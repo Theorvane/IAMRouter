@@ -38,6 +38,7 @@ import {
   type ValidatedBuiltinManagementSso,
   validateBuiltinManagementSsoConfiguration,
 } from './builtin-management-sso-config.ts';
+import { createManagementReadback, type ManagementHealthPort } from './management-readback.ts';
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
 
@@ -64,6 +65,8 @@ const unconfiguredBootstrapMethods = Object.freeze({
   sso: Object.freeze({ enabled: false }),
 });
 type DomainRoute =
+  | 'health'
+  | 'reservations'
   | 'usage'
   | 'audit'
   | 'model-detail'
@@ -73,6 +76,8 @@ type DomainRoute =
   | 'token-issue'
   | 'token-revoke';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
+  '/management/v1/health': 'health',
+  '/management/v1/reservations': 'reservations',
   '/management/v1/usage': 'usage',
   '/management/v1/audit': 'audit',
   '/management/v1/routing-configurations/read': 'routing-read',
@@ -132,7 +137,7 @@ interface SsoTransaction {
   consumed: boolean;
 }
 
-export interface BuiltinManagementPorts extends BuiltinManagementWritePorts {
+export interface BuiltinManagementPorts extends BuiltinManagementWritePorts, ManagementHealthPort {
   readonly client: IdentitySnapshotSqlClient;
   /** Transactional port for the same runtime role; enables durable domain reads. */
   readonly connection?: MigrationConnection;
@@ -314,6 +319,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
   const identity = createPostgresIdentitySnapshotStore(ports.client);
   const catalog = createPostgresModelCatalogReader(ports.client);
   const ssoBindings = sso ? createPostgresSsoIdentityBindingReader(ports.client) : undefined;
+  const readback = createManagementReadback({
+    now,
+    ...(ports.connection ? { client: ports.client } : {}),
+    ...(ports.readHealth ? { readHealth: ports.readHealth } : {}),
+  });
   const operations = createBuiltinManagementOperations({
     client: ports.client,
     now: () => {
@@ -1096,7 +1106,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       )
         return error(404);
       operation = route;
-      const queryRoute = domain === 'usage' || domain === 'audit';
+      const queryRoute = domain === 'usage' || domain === 'audit' || domain === 'health';
       const mutation =
         operation === 'login' ||
         operation === 'logout' ||
@@ -1104,6 +1114,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         (domain !== undefined &&
           domain !== 'usage' &&
           domain !== 'audit' &&
+          domain !== 'health' &&
+          domain !== 'reservations' &&
           domain !== 'model-detail');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
@@ -1384,15 +1396,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         return error(401);
       }
       const principalId = found.session.principalId ?? '';
-      const commit = (result: Response) => {
+      const commit = (result: Response, evidenceCurrent: () => boolean = () => true) => {
         const { key, session } = found;
         if (request.signal.aborted || sessions.get(key) !== session || !alive(session))
           return error(401);
+        if (!evidenceCurrent()) return error(503);
         found.session.wall = now();
         found.session.mono = monotonic();
         return protect(
           result,
-          () => !request.signal.aborted && sessions.get(key) === session && alive(session),
+          () =>
+            !request.signal.aborted &&
+            sessions.get(key) === session &&
+            alive(session) &&
+            evidenceCurrent(),
         );
       };
       if (domain === 'model-detail') {
@@ -1422,6 +1439,28 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         return commit(visible ? response(200, projectSsoCatalogModel(model)) : error(404));
       }
       if (domain !== undefined) {
+        if (domain === 'health' || domain === 'reservations') {
+          const result = await readback.read(
+            domain,
+            {
+              id: principalId,
+              statements: policy.statements,
+              policyVersions: policy.policyVersions,
+            },
+            url.search,
+          );
+          await audit(
+            result.kind === 'json' ? 'allowed' : result.status === 403 ? 'denied' : 'unavailable',
+            principalId,
+            policy.policyVersions,
+          );
+          return commit(
+            operationResponse(result),
+            () =>
+              result.kind === 'error' ||
+              (now() >= result.observedAt && now() < result.releaseBefore),
+          );
+        }
         // Durable admission evidence on the built-in audit table, then the domain decision.
         await audit('allowed', principalId, policy.policyVersions);
         const actor = {

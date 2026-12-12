@@ -143,3 +143,9 @@ An operator-enrolled sign-in identity bound to an existing human principal, with
 
 **Management session**:
 A bounded sign-in continuity relationship that identifies a human principal while current permissions remain subject to evaluation.
+
+**Monetary exposure**:
+The sum of a principal's unresolved reservation liability across all windows and authoritative settled debits in the current quota window, in one policy currency.
+
+**Reservation readback**:
+A timestamped observation of a principal's reservation policy, admitted request count and monetary exposure, without a promise of future admission.

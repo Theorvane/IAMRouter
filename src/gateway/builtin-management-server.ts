@@ -23,6 +23,8 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/me', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/models', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/usage', { method: 'GET', maxBytes: 0, query: true }],
+  ['/management/v1/health', { method: 'GET', maxBytes: 0, query: true }],
+  ['/management/v1/reservations', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/audit', { method: 'GET', maxBytes: 0, query: true }],
   ['/management/v1/routing-configurations/read', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/routing-configurations/create', { method: 'POST', maxBytes: 262144 }],

@@ -31,6 +31,7 @@ function validPorts(value: unknown): value is BuiltinManagementBootstrapPorts {
   try {
     if (
       typeof row.openConnection !== 'function' ||
+      (row.readHealth !== undefined && typeof row.readHealth !== 'function') ||
       typeof row.origin !== 'string' ||
       managementOrigin(row.origin) !== row.origin ||
       (row.bootstrapSignup !== undefined && !isValidBootstrapSignupPort(row.bootstrapSignup)) ||

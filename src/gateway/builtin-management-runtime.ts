@@ -14,8 +14,9 @@ import {
 } from './builtin-management-http.ts';
 import { createBuiltinManagementServer } from './builtin-management-server.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
+import type { ManagementHealthPort } from './management-readback.ts';
 
-export interface BuiltinManagementBootstrapPorts {
+export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   readonly origin: string;
   readonly bootstrapSignup?: BuiltinManagementBootstrapSignupPort;
@@ -47,6 +48,8 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management token writer configuration');
   if (ports.routingWrites !== undefined && !isValidWriterPort(ports.routingWrites, true))
     throw new Error('Invalid management routing writer configuration');
+  if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
+    throw new Error('Invalid management health reader');
   // Validate optional OIDC/SSO configuration strictly BEFORE opening DB or listening.
   const validatedSso =
     ports.sso !== undefined
@@ -75,6 +78,7 @@ export async function startBuiltinManagementRuntime(
     connection: client,
     origin,
     now: ports.now,
+    ...(ports.readHealth ? { readHealth: ports.readHealth } : {}),
     ...(tokenWriter ? { tokenWrites: { connection: tokenWriter } } : {}),
     ...(routingWriter && ports.routingWrites
       ? {

@@ -10,6 +10,7 @@ import { createBuiltinManagementServer } from '../src/gateway/builtin-management
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { createBuiltinManagementStore } from '../src/identity/postgres-builtin-management.ts';
 import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
+import { captureHealthPolicy, createHealthCollector } from '../src/routing/automatic-health.ts';
 import type { MigrationConnection } from '../src/storage/postgres-migrations.ts';
 import { createPostgresUsageLedger } from '../src/usage/postgres-ledger.ts';
 import { buildUsageRecord } from '../src/usage/record-usage.ts';
@@ -62,6 +63,132 @@ const configuration = () => ({
   ],
 });
 
+const healthDestination = {
+  id: 'approved-destination',
+  transportProviderId: 'openai',
+  providerId: 'openai',
+  upstreamModelId: 'private-model',
+};
+const healthSnapshot = () => ({
+  destination: healthDestination,
+  policy: {
+    version: 'health-v1',
+    mode: 'passive',
+    windowMs: 10000,
+    freshnessMs: 5000,
+    minimumSamples: 1,
+    maxSamples: 10,
+    maxFailurePermille: 0,
+    pollIntervalMs: 1000,
+    timeoutMs: 100,
+    backoffBaseMs: 1000,
+    backoffMaxMs: 2000,
+  },
+  approvedAt: 90000,
+  validUntil: 200000,
+  evidence: {
+    destination: healthDestination,
+    policyVersion: 'health-v1',
+    healthy: true,
+    reason: 'healthy',
+    passiveObservedAt: 99999,
+    statusObservedAt: null,
+  },
+});
+
+test('health readback requires an explicit destination grant and current approved evidence', async () => {
+  const collector = createHealthCollector({
+    policy: captureHealthPolicy(healthSnapshot().policy),
+    destinations: [healthDestination],
+    now: () => 100000,
+  });
+  assert.equal(
+    collector.ingest(healthDestination.id, {
+      id: 'synthetic-observation',
+      observedAt: 99999,
+      outcome: 'success',
+    }),
+    true,
+  );
+  let snapshot: unknown = {
+    ...healthSnapshot(),
+    evidence: collector.evidence(healthDestination.id),
+  };
+  let reads = 0;
+  const f = await fixture({
+    readHealth: async () => {
+      reads++;
+      return snapshot;
+    },
+  });
+  try {
+    const session = await f.login();
+    const read = (target = 'approved-destination') =>
+      f.request(`/management/v1/health?destination=${target}`, { cookie: session.cookie });
+    await f.grant([{ effect: 'Allow', actions: ['routing:*', 'usage:*'], resources: ['*'] }]);
+    assert.equal((await read()).status, 403);
+    assert.equal(reads, 0);
+    await f.grant([
+      {
+        effect: 'Allow',
+        actions: ['health:Read'],
+        resources: ['health-destination:approved-destination'],
+      },
+    ]);
+    const result = await read();
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), {
+      destinationId: 'approved-destination',
+      policyVersion: 'health-v1',
+      observedAt: 100000,
+      passiveObservedAt: 99999,
+      statusObservedAt: null,
+      status: 'healthy',
+    });
+    assert.equal((await read('foreign-tenant')).status, 403);
+    for (const bad of [
+      undefined,
+      { ...healthSnapshot(), validUntil: 100000 },
+      { ...healthSnapshot(), approvedAt: 100001 },
+      { ...healthSnapshot(), evidence: { ...healthSnapshot().evidence, passiveObservedAt: 95000 } },
+      { ...healthSnapshot(), evidence: { ...healthSnapshot().evidence, statusObservedAt: 100001 } },
+      { ...healthSnapshot(), evidence: { ...healthSnapshot().evidence, passiveObservedAt: null } },
+      { ...healthSnapshot(), evidence: { ...healthSnapshot().evidence, healthy: false } },
+      { ...healthSnapshot(), policy: { ...healthSnapshot().policy, mode: 'both' } },
+      { ...healthSnapshot(), evidence: { ...healthSnapshot().evidence, policyVersion: 'wrong' } },
+      {
+        ...healthSnapshot(),
+        evidence: {
+          ...healthSnapshot().evidence,
+          destination: { ...healthDestination, providerId: 'foreign' },
+        },
+      },
+    ]) {
+      snapshot = bad;
+      assert.equal((await read()).status, 503);
+    }
+    await f.grant([
+      { effect: 'Allow', actions: ['health:Read'], resources: ['*'] },
+      {
+        effect: 'Deny',
+        actions: ['health:Read'],
+        resources: ['health-destination:approved-destination'],
+      },
+    ]);
+    assert.equal((await read()).status, 403);
+    await f.grant([{ effect: 'Allow', actions: ['health:Read'], resources: ['*'] }]);
+    snapshot = {
+      ...healthSnapshot(),
+      evidence: { ...healthSnapshot().evidence, healthy: false, reason: 'unhealthy' },
+    };
+    assert.equal(((await (await read()).json()) as { status: string }).status, 'unhealthy');
+    await f.db.exec('SET synchronous_commit=off');
+    assert.equal((await read()).status, 503);
+  } finally {
+    await f.db.close();
+  }
+});
+
 function connectionFor(db: PGlite): MigrationConnection & {
   query: (sql: string, params: readonly unknown[]) => Promise<{ rows: unknown[] }>;
 } {
@@ -77,8 +204,127 @@ function connectionFor(db: PGlite): MigrationConnection & {
   };
 }
 
+test('readback never releases expired evidence and missing sources remain unavailable', async () => {
+  let now = 100000;
+  const f = await fixture({ clock: () => now, readHealth: async () => healthSnapshot() });
+  try {
+    assert.equal(
+      (await f.request('/management/v1/health?destination=approved-destination')).status,
+      401,
+    );
+    const session = await f.login();
+    await f.grant([
+      { effect: 'Allow', actions: ['health:Read', 'reservations:ReadSelf'], resources: ['*'] },
+    ]);
+    const response = await f.request('/management/v1/health?destination=approved-destination', {
+      cookie: session.cookie,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(f.handle.canCommit(response), true);
+    now = 104999;
+    assert.equal(f.handle.canCommit(response), false);
+    assert.equal(
+      (await f.request('/management/v1/reservations', { cookie: session.cookie })).status,
+      503,
+    );
+    await f.db.query('UPDATE management_credentials SET enabled=false WHERE principal_id=$1', [
+      human,
+    ]);
+    assert.equal(
+      (
+        await f.request('/management/v1/health?destination=approved-destination', {
+          cookie: session.cookie,
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    await f.db.close();
+  }
+  const absent = await fixture({ connection: false });
+  try {
+    const session = await absent.login();
+    await absent.grant([
+      { effect: 'Allow', actions: ['health:Read', 'reservations:ReadSelf'], resources: ['*'] },
+    ]);
+    assert.equal(
+      (
+        await absent.request('/management/v1/health?destination=approved-destination', {
+          cookie: session.cookie,
+        })
+      ).status,
+      503,
+    );
+    assert.equal(
+      (await absent.request('/management/v1/reservations', { cookie: session.cookie })).status,
+      503,
+    );
+  } finally {
+    await absent.db.close();
+  }
+});
+
+test('readback GET paths cross the bounded loopback socket with session authorization', async () => {
+  const f = await fixture({ readHealth: async () => healthSnapshot() });
+  const server = createBuiltinManagementServer(origin, f.handle, f.handle.canCommit);
+  try {
+    const session = await f.login();
+    await f.grant([
+      { effect: 'Allow', actions: ['health:Read', 'reservations:ReadSelf'], resources: ['*'] },
+    ]);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const port = address.port;
+    const wire = (path: string) =>
+      new Promise<number>((resolve, reject) => {
+        const request = nodeRequest(
+          {
+            host: '127.0.0.1',
+            port,
+            path,
+            headers: {
+              host: new URL(origin).host,
+              cookie: session.cookie,
+              'sec-fetch-site': 'same-origin',
+              'sec-fetch-mode': 'same-origin',
+              'sec-fetch-dest': 'empty',
+              'x-opengranter-management': '1',
+              accept: 'application/json',
+            },
+          },
+          (response) => {
+            response.resume();
+            response.once('end', () => resolve(response.statusCode ?? 0));
+          },
+        );
+        request.once('error', reject);
+        request.end();
+      });
+    assert.equal(await wire('/management/v1/health?destination=approved-destination'), 200);
+    assert.equal(await wire('/management/v1/reservations'), 503);
+    assert.equal(await wire('/management/v1/reservations?principalId=other-human'), 403);
+    await f.grant([{ effect: 'Deny', actions: ['health:Read'], resources: ['*'] }]);
+    assert.equal(await wire('/management/v1/health?destination=approved-destination'), 403);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening)
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    await f.db.close();
+  }
+});
+
 async function fixture(
-  options: { tokenWrites?: boolean; routingWrites?: boolean; connection?: boolean } = {},
+  options: {
+    tokenWrites?: boolean;
+    routingWrites?: boolean;
+    connection?: boolean;
+    clock?: () => number;
+    readHealth?: (id: string) => Promise<unknown>;
+  } = {},
 ) {
   const db = new PGlite();
   await applyPgliteTestMigrations(db);
@@ -133,9 +379,10 @@ async function fixture(
     });
   const now = 100000;
   const handle = createBuiltinManagementHandler({
+    ...(options.readHealth ? { readHealth: options.readHealth } : {}),
     client: connection,
     origin,
-    now: () => now,
+    now: options.clock ?? (() => now),
     monotonic: () => now,
     ...(options.connection === false ? {} : { connection }),
     ...(options.tokenWrites ? { tokenWrites: { connection } } : {}),
@@ -202,6 +449,118 @@ async function fixture(
   }
   return { db, handle, request, login, grant };
 }
+
+test('reservation readback requires its own grant and preserves exact self quota semantics', async () => {
+  const f = await fixture();
+  try {
+    const session = await f.login();
+    const read = (query = '') =>
+      f.request(`/management/v1/reservations${query}`, { cookie: session.cookie });
+    await f.grant([{ effect: 'Allow', actions: ['usage:*', 'routing:*'], resources: ['*'] }]);
+    assert.equal((await read()).status, 403);
+    await f.grant([
+      { effect: 'Allow', actions: ['reservations:ReadSelf'], resources: [`principal:${human}`] },
+    ]);
+    assert.equal((await read()).status, 503);
+    await f.db.query('INSERT INTO reservation_principals VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
+      human,
+      'policy-v1',
+      'USD',
+      10000,
+      0,
+      '0.1234567890123456789',
+      200000,
+      true,
+    ]);
+    await f.db.query('INSERT INTO reservation_principals VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
+      'other-human',
+      'foreign-policy',
+      'EUR',
+      10000,
+      999,
+      '999999',
+      200000,
+      false,
+    ]);
+    for (const [requestId, principalId, window] of [
+      ['old-hold', human, 90000],
+      ['current-debit', human, 100000],
+      ['old-debit', human, 90000],
+      ['foreign', 'other-human', 100000],
+    ] as const) {
+      await f.db.query(
+        'INSERT INTO routing_reservations VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb)',
+        [
+          requestId,
+          principalId,
+          window,
+          principalId === human ? 'USD' : 'EUR',
+          10000,
+          95000,
+          null,
+          '{}',
+          'policy-v1',
+          '{}',
+        ],
+      );
+      await f.db.query(
+        'INSERT INTO routing_reservation_attempts (request_id,candidate_id,liability,debit) VALUES ($1,$2,$3,$4)',
+        [requestId, 'candidate', '0.1', requestId === 'old-hold' ? null : '0.02'],
+      );
+    }
+    const response = await read();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), {
+      observedAt: 100000,
+      policyVersion: 'policy-v1',
+      currency: 'USD',
+      windowStart: 100000,
+      windowMs: 10000,
+      requestLimit: 0,
+      admittedRequests: 1,
+      budget: '0.1234567890123456789',
+      monetaryExposure: '0.12',
+      validUntil: 200000,
+      blocked: true,
+    });
+    assert.equal((await read('?principalId=other-human')).status, 403);
+    await f.grant([
+      { effect: 'Allow', actions: ['reservations:ReadSelf'], resources: ['principal:other-human'] },
+    ]);
+    assert.equal((await read()).status, 403);
+    await f.grant([
+      { effect: 'Allow', actions: ['reservations:ReadSelf'], resources: ['*'] },
+      { effect: 'Deny', actions: ['reservations:ReadSelf'], resources: [`principal:${human}`] },
+    ]);
+    assert.equal((await read()).status, 403);
+    const audit = await f.db.query<{ outcome: string }>(
+      "SELECT outcome FROM management_auth_audit WHERE operation='session'",
+    );
+    assert.ok(audit.rows.some((row) => row.outcome === 'denied'));
+    await f.grant([
+      { effect: 'Allow', actions: ['reservations:ReadSelf'], resources: [`principal:${human}`] },
+    ]);
+    await f.db.query(
+      'UPDATE reservation_principals SET valid_until_ms=100000 WHERE principal_id=$1',
+      [human],
+    );
+    assert.equal((await read()).status, 503);
+    await f.db.query(
+      'UPDATE reservation_principals SET valid_until_ms=200000, currency=$2 WHERE principal_id=$1',
+      [human, 'EUR'],
+    );
+    assert.equal((await read()).status, 503);
+    await f.db.query('UPDATE reservation_principals SET currency=$2 WHERE principal_id=$1', [
+      human,
+      'USD',
+    ]);
+    await f.db.query('UPDATE iam_principals SET active=false WHERE principal_id=$1', [human]);
+    assert.equal((await read()).status, 401);
+  } finally {
+    await f.db.close();
+  }
+});
 
 test('session usage history returns the caller page with ReadSelf and audits admission plus decision', async () => {
   const f = await fixture();
