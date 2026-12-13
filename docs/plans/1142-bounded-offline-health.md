@@ -45,5 +45,6 @@
 - Deadline/abort regressions reproduced uncancellable pending reads before lifecycle implementation; the pending test was cancelled because no event could settle the source promise.
 - Snapshot-expiry regression failed with `120000 !== 100001` before capping returned validity at envelope expiry.
 - Fixed-file transport test failed with a missing module before implementation.
-- Final focused suite: 17 passed, zero failed/skipped, including signed file transport through canonical session/IAM, required durable audit failure, and original-evidence/envelope commit expiry.
-- `npm run check` exited 0: 11835 tests, 11802 passed, 33 skipped, zero failures; strict TypeScript, lint, planning/contract/fixture checks and all six pinned OpenRouter schema checks passed. Final supplemental reference/management fence assertions were rerun in the 17-test focused suite and separately typechecked/formatted; production behavior was unchanged.
+- Final review found a post-audit clock race: the new regression returned healthy at clock cutoff 6 after original freshness expired. A final freshness-derived release fence now withholds, uses one clock sample per binding fence, and caps the canonical snapshot accordingly.
+- Final focused suite: 18 passed, zero failed/skipped, including signed file transport through canonical session/IAM, required durable audit failure, original-evidence/envelope commit expiry and expiry at every post-audit clock fence.
+- Final `npm run check` exited 0 after the freshness correction: 11836 tests, 11803 passed, 33 skipped, zero failures; strict TypeScript, lint, planning/contract/fixture checks and all six pinned OpenRouter schema checks passed. The focused suite has 18 passing cases.

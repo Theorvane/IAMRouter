@@ -12,7 +12,7 @@ This opt-in offline library has no operational bootstrap. It reuses item 1399's 
 
 Every account, served-model and region evidence reference must be present and match the synthetic reference format. References may repeat: one retained record may describe several assertions. Three different strings are not independent attestations; authority and truth require separate custodian evidence. Missing/null/malformed fields, extra/accessor properties, invalid signatures, foreign scope, source/policy drift and invalid time fail closed.
 
-Original observation IDs and timestamps feed the unchanged collector. Publication/readback never renews them. Envelope and binding validity, future timestamps, monotonic read time and collector freshness are checked independently, including after audit. `readHealth` exposes only state; `readSnapshot` supplies the existing server-only management shape, preserving destination/policy/original evidence and capping validity at the earlier envelope/binding expiry. It must never be sent directly to clients.
+Original observation IDs and timestamps feed the unchanged collector. Publication/readback never renews them. Envelope and binding validity, future timestamps, monotonic read time and collector freshness are checked independently, including at the final post-audit clock fence. `readHealth` exposes only state; `readSnapshot` supplies the existing server-only management shape, preserving destination/policy/original evidence and capping validity at the earliest original freshness, envelope or binding expiry. It must never be sent directly to clients.
 
 ## Protected audit composition
 

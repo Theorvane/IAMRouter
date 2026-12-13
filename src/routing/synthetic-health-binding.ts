@@ -1,6 +1,20 @@
 /** Synthetic-only candidate materializer, not a production source or approval authority. */
 import { createHash } from 'node:crypto';
-import { captureHealthPolicy, createHealthCollector } from './automatic-health.ts';
+import {
+  captureHealthPolicy,
+  createHealthCollector,
+  type HealthDestination,
+  type HealthEvidence,
+  type HealthPolicy,
+} from './automatic-health.ts';
+
+export interface SyntheticHealthSnapshot {
+  readonly destination: HealthDestination;
+  readonly policy: HealthPolicy;
+  readonly approvedAt: number;
+  readonly validUntil: number;
+  readonly evidence: HealthEvidence;
+}
 
 function fields(value: unknown, names: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype)
@@ -84,7 +98,7 @@ export function createSyntheticBoundLoader(ports: {
     destinationId: destination.id,
   });
   return {
-    async readHealth(id: string): Promise<unknown> {
+    async readHealth(id: string): Promise<SyntheticHealthSnapshot | undefined> {
       const now = time(ports.now());
       if (id !== destination.id || now < approvedAt || now >= validUntil) return undefined;
       try {

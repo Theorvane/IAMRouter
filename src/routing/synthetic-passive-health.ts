@@ -1,6 +1,9 @@
 /** Offline synthetic capability only. No NVIDIA credential, registry or operational runtime hook. */
 import { type KeyObject, sign, verify } from 'node:crypto';
-import { createSyntheticBoundLoader } from './synthetic-health-binding.ts';
+import {
+  createSyntheticBoundLoader,
+  type SyntheticHealthSnapshot,
+} from './synthetic-health-binding.ts';
 
 type Scope = Readonly<{
   destinationId: string;
@@ -177,8 +180,7 @@ export function createScopedReader(ports: {
     binding.destination.region !== scope.region
   )
     throw Error('Binding scope mismatch');
-  const validBinding = () => {
-    const t = time(now());
+  const validBinding = (t = time(now())) => {
     return t >= time(binding.approvedAt) && t < time(binding.validUntil);
   };
   createSyntheticBoundLoader({
@@ -198,7 +200,8 @@ export function createScopedReader(ports: {
     let result: { state: string } | undefined;
     let revalidate: (() => boolean) | undefined;
     let postAudit: (() => Promise<boolean>) | undefined;
-    let managementSnapshot: unknown;
+    let managementSnapshot: SyntheticHealthSnapshot | undefined;
+    let releaseBefore = Number.POSITIVE_INFINITY;
     try {
       if (principal !== 'synthetic-reader' || id !== scope.destinationId) outcome = 'denied';
       else if (!signal?.aborted && validBinding()) {
@@ -225,7 +228,7 @@ export function createScopedReader(ports: {
           now,
           readSnapshot: async () => m.snapshot,
         });
-        const value = (await loader.readHealth(id)) as { evidence: { reason: string } } | undefined;
+        const value = await loader.readHealth(id);
         if (
           value &&
           (value.evidence.reason === 'healthy' || value.evidence.reason === 'unhealthy')
@@ -235,12 +238,19 @@ export function createScopedReader(ports: {
           outcome = 'allowed';
           revalidate = () => {
             const end = time(now());
-            return end >= current && end < m.validUntil && validBinding();
+            return end >= current && end < m.validUntil && end < releaseBefore && validBinding(end);
           };
           postAudit = async () => {
-            const again = (await loader.readHealth(id)) as typeof value;
+            const again = await loader.readHealth(id);
+            if (again !== undefined && again.evidence.passiveObservedAt !== null) {
+              releaseBefore = Math.min(
+                time(binding.validUntil),
+                m.validUntil,
+                again.evidence.passiveObservedAt + again.policy.freshnessMs,
+              );
+            }
             managementSnapshot = again
-              ? { ...again, validUntil: Math.min(time(binding.validUntil), m.validUntil) }
+              ? { ...again, validUntil: Math.min(again.validUntil, releaseBefore) }
               : undefined;
             return again?.evidence.reason === result?.state;
           };

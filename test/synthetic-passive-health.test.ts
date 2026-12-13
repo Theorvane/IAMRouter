@@ -320,6 +320,27 @@ test('post-audit expiry or stale original observation cannot be renewed', async 
     assert.equal(await f.read(), undefined);
   }
 });
+
+test('freshness expiry at any post-audit clock fence withholds the result', async () => {
+  for (let cutoff = 0; cutoff < 12; cutoff++) {
+    const f = fixture();
+    let afterAudit = false;
+    let clocks = 0;
+    let expired = false;
+    f.ports.now = () => {
+      if (!afterAudit) return 100000;
+      if (clocks++ < cutoff) return 104998;
+      expired = true;
+      return 104999;
+    };
+    f.ports.audit = async () => {
+      afterAudit = true;
+      return true;
+    };
+    const result = await f.read();
+    if (expired) assert.equal(result, undefined, `clock cutoff ${cutoff}`);
+  }
+});
 test('source failure and signed unknown content stay unavailable without raw error leakage', async () => {
   const f = fixture();
   f.ports.readEnvelope = async () => {
