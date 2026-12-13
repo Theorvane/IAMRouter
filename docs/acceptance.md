@@ -1,5 +1,11 @@
 # Acceptance and Verification Scenarios
 
+## Offline private launch preflight (#1146)
+
+- An018 bundle on019 history denies before launch; complete019 rollback composition passes while preserving schema/history/correlated audit and allowing deliberately uncorrelated new audit.
+- Missing/wrong image or bundle evidence, missing/incomplete/newer/changed history and load/connection/query/transaction/preflight process failures deny. Runtime process failures report failure without retry/fallback. The actual in-image sequence hands the validated connection to the raw launcher and starts only after preflight.
+- Operator/Infra must separately execute the [isolated acceptance contract](../contracts/offline-private-launch.md), retaining exact identities, listener absence and row comparisons. Synthetic tests do not approve Docker artifacts, production bootstrap or deployment. Historical raw artifacts and all prior holds remain.
+
 ## Offline NVIDIA GLM request preview (#1140)
 
 Synthetic cases require the exact dotted API model, fixed HTTPS origin, explicit nonstream mode and bounded plain history/token output. Supported sampling fields retain their values; aliases, routing overrides, richer modalities, reasoning controls, accessors and exceeded bounds reject. Returned requests are detached and frozen. Separate reviewed proposal checks reject unknown region/model labels, stale original observations and unapproved source identity; absent account/served-model attestation remains an explicitly unrepresented blocker. No synthetic pass constitutes production readiness. See [contract](../contracts/nvidia-glm-offline.md).

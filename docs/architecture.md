@@ -1,5 +1,7 @@
 # Architecture Draft
 
+The #1146 isolated offline host wrapper verifies an immutable local Docker image ID and runs that exact ID with pull disabled. Its in-image entrypoint uses the complete SQL loader, independently pinned bundle digest and shared canonical history comparison in a read-only transaction. A process-local bootstrap handoff passes the same validated connection to the unchanged raw private launcher. Pending/unknown/mismatched history fails before launch; migration execution is separate. This point-in-time gate does not fence concurrent migrations, attest optional writer/health targets, gate historical/raw bypasses or approve production composition. See [contract](../contracts/offline-private-launch.md) and [plan](plans/1146-offline-launch-preflight.md); all prior operational holds remain.
+
 ## Offline NVIDIA GLM request preview (#1140)
 
 The isolated pure request projection has no transport, runtime, registry, grant or admission dependency. It preserves PR1056's source-pinned Nemotron codec and all safety holds. Separate external synthetic proposal checks do not attest provider accounts or actual served models. See [contract](../contracts/nvidia-glm-offline.md).

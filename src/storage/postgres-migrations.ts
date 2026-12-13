@@ -105,6 +105,49 @@ function historyRows(value: readonly unknown[]): { version: string; checksum: st
   });
 }
 
+function assertMatchingHistory(
+  prepared: ReturnType<typeof preparedSources>,
+  history: ReturnType<typeof historyRows>,
+  complete = false,
+): void {
+  if (history.length > prepared.length || (complete && history.length !== prepared.length))
+    throw new MigrationHistoryMismatch();
+  for (const [index, applied] of history.entries()) {
+    const source = prepared[index];
+    if (
+      source?.version !== applied.version ||
+      (source.checksum !== applied.checksum && source.historicalChecksum !== applied.checksum)
+    )
+      throw new MigrationHistoryMismatch();
+  }
+}
+
+/** Validate an already-migrated target without creating history or applying SQL. */
+export async function validatePostgresMigrationHistory(
+  connection: MigrationConnection,
+  sources: readonly MigrationSource[],
+): Promise<void> {
+  const prepared = preparedSources(sources);
+  try {
+    await connection.transaction(async (tx) => {
+      await tx.exec('SET TRANSACTION READ ONLY');
+      assertMatchingHistory(
+        prepared,
+        historyRows(
+          (await tx.query('SELECT version, checksum FROM schema_migrations ORDER BY version', []))
+            .rows,
+        ),
+        true,
+      );
+      if (prepared[15]?.checksum === OWNED_BRIDGE_016) await validateOwnedStorageSchema(tx, 'both');
+      if (prepared[16]?.checksum === PROTECTED_IMPORT_017) await validateProtectedImportSchema(tx);
+    });
+  } catch (error) {
+    if (error instanceof MigrationHistoryMismatch) throw error;
+    throw new MigrationUnavailable();
+  }
+}
+
 /** Apply trusted SQL sources on a dedicated transaction-capable connection. */
 export async function applyPostgresMigrations(
   connection: MigrationConnection,
@@ -133,16 +176,7 @@ export async function applyPostgresMigrations(
     if (error instanceof MigrationHistoryMismatch) throw error;
     throw new MigrationUnavailable();
   }
-  if (history.length > prepared.length) throw new MigrationHistoryMismatch();
-  for (const [index, applied] of history.entries()) {
-    const source = prepared[index];
-    if (
-      source?.version !== applied.version ||
-      (source.checksum !== applied.checksum && source.historicalChecksum !== applied.checksum)
-    ) {
-      throw new MigrationHistoryMismatch();
-    }
-  }
+  assertMatchingHistory(prepared, history);
 
   if (bridge && history.length >= 16) {
     try {

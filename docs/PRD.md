@@ -1,3 +1,7 @@
+## Offline private launch preflight (#1146)
+
+The supported isolated offline entrypoint pins an immutable runtime and complete SQL bundle, then requires exact already-applied canonical target history before private management launch. It performs no migrations and hands the validated read connection to the runtime. Historical raw launchers remain ungated. Rollback after019 requires a019-capable artifact and trusted correlation-disabled composition preserving history/audit. No approved production bootstrap or prior hold is resolved; see [contract](../contracts/offline-private-launch.md).
+
 ## Offline NVIDIA GLM request preview (#1140)
 
 An inactive pure text request preview covers the documented exact `z-ai/glm-5.3-flash` payload independently of PR1056's Nemotron codec. It grants no admission or health authority and supplies no runtime integration. Account, region, actual served model, source approval and held prerequisites remain unresolved. See [contract](../contracts/nvidia-glm-offline.md).
