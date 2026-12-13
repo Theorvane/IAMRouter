@@ -183,3 +183,71 @@ test('stalled fencing journal cannot delay shutdown after serving lock loss', as
   await assert.rejects(running);
   assert.equal(shutdownStarted, true);
 });
+
+for (const phase of ['running-journal', 'publish'] as const) {
+  test(`loss fences workload and DB while ${phase} is stalled`, { timeout: 2000 }, async () => {
+    const f = fixture();
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    const running = superviseOfflineOperation('deploy', {
+      ...f.ports,
+      claim: async () => {
+        const claim = await f.ports.claim();
+        return {
+          ...claim,
+          record: async (next) => {
+            if (phase === 'running-journal' && next === 'running') {
+              entered.resolve();
+              await resume.promise;
+            }
+            await claim.record(next);
+          },
+        };
+      },
+      publish: async () => {
+        entered.resolve();
+        await resume.promise;
+        await f.ports.publish();
+      },
+    });
+    await entered.promise;
+    f.loss.resolve();
+    await new Promise<void>((done) => setImmediate(done));
+    const stopped = f.events.includes('fence-workload');
+    const connectionsFenced = f.events.includes('fence-database');
+    assert.ok(!f.events.includes('release'));
+    assert.ok(
+      !f.events.includes('fencing'),
+      'journal writes remain serialized behind the stalled phase',
+    );
+    resume.resolve();
+    await assert.rejects(running);
+    assert.equal(stopped, true);
+    assert.equal(connectionsFenced, true);
+  });
+}
+
+test('uncertain workload cleanup cannot postpone independent database fencing', {
+  timeout: 2000,
+}, async () => {
+  const f = fixture();
+  const stopping = deferred<void>();
+  const resume = deferred<void>();
+  const running = superviseOfflineOperation('deploy', {
+    ...f.ports,
+    fenceWorkload: async () => {
+      stopping.resolve();
+      await resume.promise;
+      await f.ports.fenceWorkload();
+    },
+  });
+  await f.ready.promise;
+  f.exit.resolve();
+  await stopping.promise;
+  await new Promise<void>((done) => setImmediate(done));
+  const databaseStarted = f.events.includes('fence-database');
+  assert.ok(!f.events.includes('release'));
+  resume.resolve();
+  await running;
+  assert.equal(databaseStarted, true);
+});

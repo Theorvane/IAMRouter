@@ -26,6 +26,8 @@ export async function superviseOfflineOperation(
   let lease: Awaited<ReturnType<OfflineOperationPorts['acquire']>> | undefined;
   let failed = false;
   let lost = false;
+  let finalizing = false;
+  let lossFencing: Promise<void> | undefined;
   let notifyLoss!: () => void;
   const loss = new Promise<void>((resolve) => {
     notifyLoss = resolve;
@@ -34,6 +36,15 @@ export async function superviseOfflineOperation(
     lost = true;
     // Synchronous: no storage/network wait before removing ingress and live sockets.
     ports.withdraw();
+    if (claim && !finalizing && !lossFencing) {
+      // Initiate both boundaries without waiting for setup or serialized journal
+      // writes. They are early attempts, not release evidence: initialization
+      // may still be settling, so final cleanup repeats and confirms both.
+      lossFencing = Promise.allSettled([
+        Promise.resolve().then(ports.fenceWorkload),
+        Promise.resolve().then(ports.fenceDatabase),
+      ]).then(() => {});
+    }
     notifyLoss();
   };
   const requireOwnership = async () => {
@@ -65,6 +76,9 @@ export async function superviseOfflineOperation(
   } finally {
     // A denied entrant must never withdraw or fence the actual owner's workload.
     if (claim) {
+      // Final cleanup initiates both fences itself; do not launch an untracked
+      // early attempt after taking the lossFencing snapshot below.
+      finalizing = true;
       ports.withdraw();
       let fenced = true;
       // The durable gate already exists. A stalled journal must not postpone
@@ -73,14 +87,13 @@ export async function superviseOfflineOperation(
         () => true,
         () => false,
       );
+      await lossFencing;
       // Always attempt both independent boundaries, even when one fails.
-      for (const fence of [ports.fenceWorkload, ports.fenceDatabase]) {
-        try {
-          await fence();
-        } catch {
-          fenced = false;
-        }
-      }
+      const confirmations = await Promise.allSettled([
+        Promise.resolve().then(ports.fenceWorkload),
+        Promise.resolve().then(ports.fenceDatabase),
+      ]);
+      if (confirmations.some((result) => result.status === 'rejected')) fenced = false;
       if (!(await recorded)) fenced = false;
       try {
         await lease?.close();
