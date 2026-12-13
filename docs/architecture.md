@@ -1783,3 +1783,8 @@ The sanitized matrix reconciler preserves metadata without resolving secrets or 
 ## Independent management readback (#1138)
 
 The built-in session handler delegates two bounded GET paths to a read-only projection service after fresh account/principal/IAM resolution. Health uses an optional trusted approved collector-snapshot loader and the existing explicit health-policy validator. Reservation readback uses one MVCC SELECT over the authenticated principal's durable policy/count/exposure and the existing policy validator. Separate health:Read and reservations:ReadSelf evaluations precede source access; required durable session audit and combined session/evidence-expiry socket commit guards precede release. There is no cross-principal selector, database mutation, provider probe or grant provisioning. Infra must separately supply trusted health binding, scoped grants, restricted SQL privileges and private ingress verification; held bridges/items 348/349 remain outside this composition. See [contract](../contracts/management-readback.md) and [plan](plans/1138-health-quota-readback.md).
+
+
+## Offline passive evidence composition (#1142)
+
+The synthetic reader reuses the canonical collector and reviewed binding parser. A fixed-file cancellable stream feeds bounded signature/scope validation; server-only readSnapshot preserves original evidence and caps expiry at envelope/binding validity. The existing management handler owns session/IAM, mandatory durable audit and final commit fencing. No operational bootstrap or held admission/settlement bridge is added. Exact-envelope audit correlation and real source/custodian authority remain separate held prerequisites. See [contract](../contracts/synthetic-passive-health.md).

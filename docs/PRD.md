@@ -1704,3 +1704,8 @@ Explicit `oidc` selects the existing supported **Bearer API**, without authentic
 ## Independent management readback (#1138)
 
 Built-in authenticated GET health and self reservation readback require separate default-deny health:Read and reservations:ReadSelf permissions; no production grants or inherited usage/configuration authority are added. Exact principal-scoped durable policy/count/exposure and approved fresh collector evidence remain timestamped observations, with mandatory audit, redacted fields and unavailable results for missing/stale evidence. Synthetic normal-entry tests cover default/explicit Deny, foreign scope, revoked sessions, audit failure, expired evidence, blocked/zero quota and cross-window monetary exposure. Infra loader provenance, scoped grants/database privileges, private ingress and operational cutover acceptance remain separate; UI cards and held bridges/items 348/349 are unchanged. See [contract](../contracts/management-readback.md) and [plan](plans/1138-health-quota-readback.md).
+
+
+## Offline passive evidence library (#1142)
+
+An opt-in synthetic signed-evidence library supports bounded cancellable reads and original-timestamp management snapshots, exercised through existing session/IAM and protected durable audit. It supplies no operational source approval, bootstrap, grant, provider access or activation. Repeated evidence references require presence and format but do not establish independent attestation. See [contract](../contracts/synthetic-passive-health.md) and [plan](plans/1142-bounded-offline-health.md).
