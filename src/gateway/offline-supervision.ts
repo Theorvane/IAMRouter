@@ -67,11 +67,12 @@ export async function superviseOfflineOperation(
     if (claim) {
       ports.withdraw();
       let fenced = true;
-      try {
-        await claim.record('fencing');
-      } catch {
-        fenced = false;
-      }
+      // The durable gate already exists. A stalled journal must not postpone
+      // stopping a serving workload; its result is still required before release.
+      const recorded = claim.record('fencing').then(
+        () => true,
+        () => false,
+      );
       // Always attempt both independent boundaries, even when one fails.
       for (const fence of [ports.fenceWorkload, ports.fenceDatabase]) {
         try {
@@ -80,6 +81,7 @@ export async function superviseOfflineOperation(
           fenced = false;
         }
       }
+      if (!(await recorded)) fenced = false;
       try {
         await lease?.close();
       } catch {

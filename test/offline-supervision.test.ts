@@ -158,3 +158,28 @@ test('loss during preparation never starts or publishes a late workload', async 
   assert.ok(!f.events.includes('start:deploy'));
   assert.ok(!f.events.includes('ready'));
 });
+
+test('stalled fencing journal cannot delay shutdown after serving lock loss', async () => {
+  const f = fixture();
+  const journalWrite = deferred<void>();
+  const running = superviseOfflineOperation('deploy', {
+    ...f.ports,
+    claim: async () => {
+      const claim = await f.ports.claim();
+      return {
+        ...claim,
+        record: async (phase) => {
+          if (phase === 'fencing') await journalWrite.promise;
+          await claim.record(phase);
+        },
+      };
+    },
+  });
+  await f.ready.promise;
+  f.loss.resolve();
+  await new Promise<void>((done) => setImmediate(done));
+  const shutdownStarted = f.events.includes('fence-workload');
+  journalWrite.resolve();
+  await assert.rejects(running);
+  assert.equal(shutdownStarted, true);
+});

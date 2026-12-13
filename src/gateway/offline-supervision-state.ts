@@ -60,9 +60,20 @@ export async function claimOfflineTarget(
       !/^[a-f0-9]{32}$/u.test(previous.identity)
     )
       throw new Error();
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-      throw new Error('Offline operation unavailable');
+    if (
+      binding !== undefined &&
+      (!('binding' in previous) ||
+        !previous.binding ||
+        typeof previous.binding !== 'object' ||
+        !('systemIdentifier' in previous.binding) ||
+        previous.binding.systemIdentifier !== binding.systemIdentifier ||
+        !('databaseOid' in previous.binding) ||
+        previous.binding.databaseOid !== binding.databaseOid)
+    )
+      throw new Error();
+  } catch {
+    // Absence cannot distinguish first enrollment from lost state over a live workload.
+    throw new Error('Offline operation unavailable');
   }
   const identity = randomUUID().replaceAll('-', '');
   let phase: OfflineOperationPhase = 'starting';

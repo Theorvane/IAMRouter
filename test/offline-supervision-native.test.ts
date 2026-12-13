@@ -302,6 +302,20 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
       factoryModule: '/app/fixture.ts',
     };
     evidence.bundleDigest = release.bundleDigest;
+    // Only fixture setup knows this newly created database has never hosted a workload.
+    // The executor itself must never auto-initialize missing/lost state.
+    await writeFile(
+      '/control/state/operation.json',
+      JSON.stringify({
+        version: 1,
+        identity: randomBytes(16).toString('hex'),
+        operation: 'deploy',
+        supervisorPid: process.pid,
+        phase: 'idle',
+        binding: { systemIdentifier: target.system, databaseOid: target.oid },
+      }),
+      { mode: 0o600 },
+    );
     const config = {
       version: 1,
       stateDirectory: '/control/state',
