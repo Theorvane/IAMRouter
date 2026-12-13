@@ -1,9 +1,19 @@
 /** Offline synthetic capability only. No NVIDIA credential, registry or operational runtime hook. */
-import { type KeyObject, sign, verify } from 'node:crypto';
+import { createHash, type KeyObject, sign, verify } from 'node:crypto';
+import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import {
   createSyntheticBoundLoader,
+  digest,
   type SyntheticHealthSnapshot,
 } from './synthetic-health-binding.ts';
+
+const snapshotCorrelations = new WeakMap<object, EvidenceCorrelation>();
+/** Identity-bound server metadata: plain JSON and caller-selected hashes cannot populate it. */
+export function syntheticSnapshotCorrelation(snapshot: unknown): EvidenceCorrelation | undefined {
+  return snapshot !== null && typeof snapshot === 'object'
+    ? snapshotCorrelations.get(snapshot)
+    : undefined;
+}
 
 type Scope = Readonly<{
   destinationId: string;
@@ -163,6 +173,9 @@ export function createScopedReader(ports: {
     throw Error('Synthetic Ed25519 reader required');
   const key = ports.publicKey,
     scope = captureScope(ports.scope);
+  const signerSha256 = createHash('sha256')
+    .update(key.export({ type: 'spki', format: 'der' }))
+    .digest('hex');
   const now = ports.now,
     source = ports.readEnvelope,
     audit = ports.audit;
@@ -201,6 +214,7 @@ export function createScopedReader(ports: {
     let revalidate: (() => boolean) | undefined;
     let postAudit: (() => Promise<boolean>) | undefined;
     let managementSnapshot: SyntheticHealthSnapshot | undefined;
+    let correlation: EvidenceCorrelation | undefined;
     let releaseBefore = Number.POSITIVE_INFINITY;
     try {
       if (principal !== 'synthetic-reader' || id !== scope.destinationId) outcome = 'denied';
@@ -236,6 +250,13 @@ export function createScopedReader(ports: {
           // Re-materialize after audit to fence original observation freshness without renewal.
           result = { state: value.evidence.reason };
           outcome = 'allowed';
+          correlation = Object.freeze({
+            kind: 'synthetic-envelope-sha256-v1',
+            // Fixed field order and UTF-8 JSON encoding, independent of source file whitespace.
+            envelopeSha256: digest(JSON.stringify({ payload: e.payload, signature: e.signature })),
+            bindingSha256: expectedBindingSha256,
+            signerSha256,
+          });
           revalidate = () => {
             const end = time(now());
             return end >= current && end < m.validUntil && end < releaseBefore && validBinding(end);
@@ -271,8 +292,11 @@ export function createScopedReader(ports: {
         (await postAudit?.()) &&
         revalidate() &&
         !signal?.aborted
-      )
+      ) {
+        if (managementSnapshot && correlation)
+          snapshotCorrelations.set(Object.freeze(managementSnapshot), correlation);
         return snapshot ? managementSnapshot : Object.freeze(result);
+      }
     } catch {
       /* No successful readback and no retry of an ambiguous audit write. */
     }

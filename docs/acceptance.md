@@ -2273,7 +2273,7 @@ The pinned actual AI SDK consumer must cross both authenticated owned HTTP bases
 
 - The offline operator (#1124) requires explicit reviewed connection, approved token and
   literal-boolean reference verifiers and a valid configuration-identifier namespace checked
-  before any database access; missing ports and changed full `001..018` migration history
+  before any database access; missing ports and changed full `001..019` migration history
   fail closed. History is checked in a read-only preflight and re-verified inside the
   serialized mutating transaction, so a change after preflight cannot mutate. Both trusted
   015 checksums remain accepted. Synthetic executable errors remain private. Verify dry-run,
@@ -2441,6 +2441,9 @@ The pure source codec must preserve31 original models/30 literal identities plus
 
 
 ## Bounded offline passive evidence (#1142)
+
+- #1144: exact accepted envelope, pinned binding and public-key digests appear only in the same protected access-audit row, with unchanged request/principal/IAM policy versions. Public output remains redacted; clones/caller hashes cannot forge identity association. Replacement changes the next correlation without changing a prior response.
+- Migration 019 preserves NULL old rows and legacy INSERT behavior; missing schema, failed durable write and expiry after committed audit withhold correlated readback. Run the isolated rollout contract against disposable PostgreSQL as well as embedded fixtures. Separately review schema/role rollout ordering and retain operational source-authority, HA/TLS and admission/settlement holds. See [plan](plans/1144-offline-audit-correlation.md).
 
 - Signed synthetic success and unhealthy evidence preserve original timestamps; source/scope drift, tamper, malformed/missing references and stale/future/expired evidence withhold. Repeated well-formed references are permitted without an independence claim.
 - Pending source timeout and caller abort reach the actual transport signal and withhold late completion. The fixed-file adapter rejects oversized, missing, symlink and aborted reads.

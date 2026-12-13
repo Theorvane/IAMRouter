@@ -58,7 +58,7 @@ but no inventory snapshot. The executable creates no IAM, secrets, routes or lis
 
 ## Isolated database, complete migration bundle, backup and rollback
 
-The trusted bundle is the complete ordered `001..018` set returned by
+The trusted bundle is the complete ordered `001..019` set returned by
 `loadPostgresMigrationSources()`, including `018_builtin_management.sql`. Application
 017 remains the protected import schema and its reopen gate stays explicit.
 
@@ -69,12 +69,12 @@ The trusted bundle is the complete ordered `001..018` set returned by
    ownership. Before schema work capture a private custom-format `pg_dump` and migration
    history; restore-test into a second fresh disposable database. Keep backups out of Git/logs.
 3. In a separately authorized maintenance step use the existing source loader and migration
-   runner. Fresh fixtures apply 001..018; isolated 016 or 017 fixtures apply the remaining
+   runner. Fresh fixtures apply 001..019; isolated 016 or 017 fixtures apply the remaining
    versions through that runner. Preserve both accepted 015 histories, the 016 bridge, all
    checksums and rows.
    Never rewrite history. Application `017_protected_source_inventory.sql` is independent
    of deployment-owned `347_import`.
-4. Verify complete ordered exact `001..018` history and the existing 017 schema/constraint/
+4. Verify complete ordered exact `001..019` history and the existing 017 schema/constraint/
    key/FK/PUBLIC-access reopen gate. The executable first checks history in a
    `SET TRANSACTION READ ONLY` preflight transaction, then re-verifies the same exact history
    inside every bootstrap transaction, including the serialized mutating store transaction

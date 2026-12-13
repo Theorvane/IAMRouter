@@ -5,7 +5,23 @@ import { digest } from '../src/routing/synthetic-health-binding.ts';
 import {
   createCaptureProducer,
   createScopedReader,
+  syntheticSnapshotCorrelation,
 } from '../src/routing/synthetic-passive-health.ts';
+
+test('accepted correlation is immutable and cannot be copied or supplied as JSON metadata', async () => {
+  const f = fixture();
+  const snapshot = await createScopedReader(f.ports).readSnapshot(
+    'synthetic-reader',
+    destination.id,
+  );
+  assert.ok(snapshot && typeof snapshot === 'object');
+  const correlation = syntheticSnapshotCorrelation(snapshot);
+  assert.ok(correlation);
+  assert.equal(Object.isFrozen(correlation), true);
+  assert.equal(Object.isFrozen(snapshot), true);
+  assert.equal(syntheticSnapshotCorrelation(structuredClone(snapshot)), undefined);
+  assert.equal(syntheticSnapshotCorrelation({ evidenceCorrelation: correlation }), undefined);
+});
 
 const destination = {
   id: 'synthetic-nvidia',

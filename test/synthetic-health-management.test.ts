@@ -1,7 +1,7 @@
 /** Reuses canonical handler/PGlite; native IAM/PG/HTTPS evidence remains e15059. */
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -25,10 +25,19 @@ test('new binding crosses canonical session authorization, audit and expiry boun
   const transport = createSyntheticFileTransport({ syntheticOnly: true, path });
   let now = 100000,
     reads = 0;
+  let afterCorrelatedAudit: (() => void) | undefined;
   try {
     await applyPgliteTestMigrations(db);
     const connection = {
-      query: (sql: string, params: readonly unknown[] = []) => db.query(sql, [...params]),
+      query: async (sql: string, params: readonly unknown[] = []) => {
+        const result = await db.query(sql, [...params]);
+        if (
+          sql.startsWith('INSERT INTO management_auth_audit') &&
+          sql.includes('evidence_correlation')
+        )
+          afterCorrelatedAudit?.();
+        return result;
+      },
       transaction: <T>(fn: (tx: MigrationTransaction) => Promise<T>) =>
         db.transaction((tx) =>
           fn({
@@ -113,6 +122,7 @@ test('new binding crosses canonical session authorization, audit and expiry boun
     const producer = createCaptureProducer({ syntheticOnly: true, privateKey: keys.privateKey });
     let aborted = false;
     let envelopeValidUntil = 110000;
+    let acceptedEnvelope: unknown;
     const loader = createScopedReader({
       syntheticOnly: true,
       publicKey: keys.publicKey,
@@ -142,6 +152,7 @@ test('new binding crosses canonical session authorization, audit and expiry boun
           validUntil: envelopeValidUntil,
           snapshot,
         });
+        acceptedEnvelope = envelope;
         await writeFile(path, JSON.stringify(envelope));
         return transport(context);
       },
@@ -149,13 +160,17 @@ test('new binding crosses canonical session authorization, audit and expiry boun
       audit: async () => true,
     });
     const origin = 'https://management.synthetic.test';
+    let legacySnapshot = false;
     const handle = createBuiltinManagementHandler({
       client: connection,
       connection,
       origin,
       now: () => now,
       monotonic: () => 100000,
-      readHealth: (id) => loader.readSnapshot('synthetic-reader', id),
+      readHealth: async (id) => {
+        const snapshot = await loader.readSnapshot('synthetic-reader', id);
+        return legacySnapshot ? structuredClone(snapshot) : snapshot;
+      },
     });
     const request = (path: string, cookie?: string, body?: unknown) =>
       handle(
@@ -204,8 +219,79 @@ test('new binding crosses canonical session authorization, audit and expiry boun
     assert.match(output, /healthy/);
     assert.doesNotMatch(
       output,
-      /sourceId|adapterSha256|synthetic-model|synthetic-region|approvalId/,
+      /sourceId|adapterSha256|synthetic-model|synthetic-region|approvalId|Sha256|correlation/,
     );
+    const correlated = await db.query<{ evidence_correlation: unknown }>(
+      "SELECT evidence_correlation FROM management_auth_audit WHERE operation='session' AND outcome='allowed' ORDER BY event_id DESC LIMIT 1",
+    );
+    assert.deepEqual(correlated.rows[0]?.evidence_correlation, {
+      kind: 'synthetic-envelope-sha256-v1',
+      envelopeSha256: digest(JSON.stringify(acceptedEnvelope)),
+      bindingSha256: sha,
+      signerSha256: createHash('sha256')
+        .update(keys.publicKey.export({ type: 'spki', format: 'der' }))
+        .digest('hex'),
+    });
+    const access = (
+      await db.query<{
+        request_id: string;
+        principal_id: string;
+        policy_versions: unknown;
+      }>(
+        'SELECT request_id,principal_id,policy_versions FROM management_auth_audit WHERE evidence_correlation IS NOT NULL ORDER BY event_id DESC LIMIT 1',
+      )
+    ).rows[0];
+    assert.ok(access?.request_id);
+    assert.equal(access.principal_id, 'synthetic-human');
+    assert.deepEqual(access.policy_versions, [{ id: 'synthetic', version: 'v1' }]);
+    const legacy = await db.query<{ evidence_correlation: unknown }>(
+      "SELECT evidence_correlation FROM management_auth_audit WHERE operation='enroll'",
+    );
+    assert.equal(legacy.rows[0]?.evidence_correlation, null);
+    legacySnapshot = true;
+    assert.equal((await request(health, cookie)).status, 200);
+    assert.equal(
+      (
+        await db.query<{ evidence_correlation: unknown }>(
+          'SELECT evidence_correlation FROM management_auth_audit ORDER BY event_id DESC LIMIT 1',
+        )
+      ).rows[0]?.evidence_correlation,
+      null,
+    );
+    legacySnapshot = false;
+    const replacementObservation = snapshot.observations[1];
+    assert.ok(replacementObservation);
+    replacementObservation.id = 'synthetic-replacement';
+    assert.equal((await request(health, cookie)).status, 200);
+    const replacement = (
+      await db.query<{ evidence_correlation: unknown }>(
+        'SELECT evidence_correlation FROM management_auth_audit ORDER BY event_id DESC LIMIT 1',
+      )
+    ).rows[0]?.evidence_correlation;
+    assert.notDeepEqual(replacement, correlated.rows[0]?.evidence_correlation);
+    assert.deepEqual(replacement, {
+      ...(correlated.rows[0]?.evidence_correlation as object),
+      envelopeSha256: digest(JSON.stringify(acceptedEnvelope)),
+    });
+    await db.exec('ALTER TABLE management_auth_audit DROP COLUMN evidence_correlation');
+    assert.equal((await request(health, cookie)).status, 503);
+    legacySnapshot = true;
+    assert.equal((await request(health, cookie)).status, 200);
+    legacySnapshot = false;
+    await db.exec(
+      await readFile(
+        new URL('../migrations/019_management_evidence_correlation.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await db.query("INSERT INTO iam_policies VALUES ('synthetic-deny','v1',$1::jsonb)", [
+      JSON.stringify([{ effect: 'Deny', actions: ['health:Read'], resources: ['*'] }]),
+    ]);
+    await db.exec("INSERT INTO iam_principal_policies VALUES ('synthetic-human','synthetic-deny')");
+    const beforeDeny = reads;
+    assert.equal((await request(health, cookie)).status, 403);
+    assert.equal(reads, beforeDeny);
+    await db.exec("DELETE FROM iam_principal_policies WHERE policy_id='synthetic-deny'");
     const count = reads;
     assert.equal((await request('/management/v1/health?destination=foreign', cookie)).status, 403);
     assert.equal(reads, count);
@@ -236,6 +322,22 @@ test('new binding crosses canonical session authorization, audit and expiry boun
     );
     for (const outcome of ['allowed', 'denied', 'unavailable'])
       assert.ok(audit.rows.some((r) => r.outcome === outcome));
+    assert.equal(
+      (
+        await db.query(
+          "SELECT event_id FROM management_auth_audit WHERE outcome<>'allowed' AND evidence_correlation IS NOT NULL",
+        )
+      ).rows.length,
+      0,
+    );
+    now = 110000;
+    envelopeValidUntil = 110001;
+    snapshot.producedAt = 110000;
+    for (const observation of snapshot.observations) observation.observedAt = 109999;
+    afterCorrelatedAudit = () => {
+      now = 110001;
+    };
+    assert.equal((await request(health, cookie)).status, 503);
   } finally {
     await db.close();
     await rm(directory, { recursive: true, force: true });

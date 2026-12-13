@@ -5,7 +5,7 @@ An inactive pure text request preview covers the documented exact `z-ai/glm-5.3-
 ## Offline inactive import operation (#1124)
 
 A local one-request operator executable wraps the existing protected inactive import
-bootstrap with explicit reviewed verifier/connection inputs, a read-only exact `001..018`
+bootstrap with explicit reviewed verifier/connection inputs, a read-only exact `001..019`
 migration history preflight and the same history re-verified inside every bootstrap
 transaction. It preserves human binding, both permissions and inactive-only audit/apply/
 rollback semantics. Adapter approval and operational deployment remain separate. See the
@@ -1707,5 +1707,7 @@ Built-in authenticated GET health and self reservation readback require separate
 
 
 ## Offline passive evidence library (#1142)
+
+The optional #1144 extension correlates an accepted synthetic envelope with protected management audit using envelope, pinned binding and public-key digests. It preserves public redaction and legacy rows/reads with nullable additive schema, and fails closed on unavailable correlation storage. It confers no source authority or operational acceptance. See the [correlation contract](../contracts/synthetic-passive-health.md#optional-protected-correlation-1144) and [plan](plans/1144-offline-audit-correlation.md).
 
 An opt-in synthetic signed-evidence library supports bounded cancellable reads and original-timestamp management snapshots, exercised through existing session/IAM and protected durable audit. It supplies no operational source approval, bootstrap, grant, provider access or activation. Repeated evidence references require presence and format but do not establish independent attestation. See [contract](../contracts/synthetic-passive-health.md) and [plan](plans/1142-bounded-offline-health.md).

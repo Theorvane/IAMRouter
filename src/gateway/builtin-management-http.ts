@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import {
   hashManagementPassword,
   validManagementPassword,
@@ -573,7 +574,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       outcome: ManagementAuthOutcome,
       principalId: string | null = null,
       policyVersions: readonly PolicyVersion[] | null = null,
-    ) => store.audit(operation, outcome, principalId, requestId, policyVersions);
+      evidenceCorrelation?: EvidenceCorrelation,
+    ) =>
+      store.audit(operation, outcome, principalId, requestId, policyVersions, evidenceCorrelation);
 
     try {
       const url = new URL(request.url);
@@ -1453,6 +1456,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             result.kind === 'json' ? 'allowed' : result.status === 403 ? 'denied' : 'unavailable',
             principalId,
             policy.policyVersions,
+            result.kind === 'json' ? result.evidenceCorrelation : undefined,
           );
           return commit(
             operationResponse(result),
