@@ -2438,3 +2438,11 @@ The pure source codec must preserve31 original models/30 literal identities plus
 - Missing, malformed, mismatched, expired, stale, future or insufficient health evidence returns unavailable. Fresh explicit unhealthy evidence remains unhealthy. Evidence that expires before socket commit cannot release a successful read.
 - Reservation readback preserves exact decimal budget/exposure, zero limits, blocked state and admitted requests without refunds. Unresolved old-window liability remains included; settled old-window debit is excluded. Missing/expired policy or incompatible historical currency/window layout returns unavailable, and no foreign-principal state is projected.
 - These synthetic checks establish no production grants, health-loader provenance, deployed SQL privileges, private ingress or operational cutover acceptance. UI cards and held bridges/items 348/349 remain unchanged. See [contract](../contracts/management-readback.md) and [plan](plans/1138-health-quota-readback.md).
+
+
+## Bounded offline passive evidence (#1142)
+
+- Signed synthetic success and unhealthy evidence preserve original timestamps; source/scope drift, tamper, malformed/missing references and stale/future/expired evidence withhold. Repeated well-formed references are permitted without an independence claim.
+- Pending source timeout and caller abort reach the actual transport signal and withhold late completion. The fixed-file adapter rejects oversized, missing, symlink and aborted reads.
+- Canonical management tests require session and exact IAM before source access, redacted no-store responses, protected durable audit success and failure, and evidence/envelope expiry commit fencing.
+- These isolated checks confer no real source authority, deployed restricted privileges, grant, registry, provider invocation, admission, settlement or operational acceptance. See [contract](../contracts/synthetic-passive-health.md).
