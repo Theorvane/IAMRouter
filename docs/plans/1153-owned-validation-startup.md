@@ -29,6 +29,8 @@
 
 ## Delivery
 
+- PR #1155 review follow-up: capture the prepared handle once and consume that exact registry key before reading other caller properties; snapshot supported ports inside an ownership-aware sanitized error boundary. Regressions must deny accessor-induced replay and close exactly once when a supported enumerable getter throws. Preserve the same-adapter, not lifetime physical-session, guarantee.
+
 - Add tests, record RED, implement minimum seam, record GREEN, update contracts and acceptance, run checks and publish a reviewable PR.
 - Risks: preflight is startup validation, not a deployment fence; trusted connection adapter and bundle pin custody remain external prerequisites.
 - Rollback: use existing installed entrypoint; this seam alone enables no inference cutover.

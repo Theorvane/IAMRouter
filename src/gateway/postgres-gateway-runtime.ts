@@ -159,13 +159,63 @@ export async function startValidatedPostgresOwnedRoutingGateway(
     readonly prepared: ValidatedOwnedGatewayConnection;
   },
 ) {
-  const connection = validatedConnections.get(ports.prepared);
-  if (!connection) throw new GatewayStartupUnavailable();
-  validatedConnections.delete(ports.prepared);
+  let connection: PostgresConnection | undefined;
+  let snapshot: Omit<
+    PostgresOwnedRoutingGatewayRuntimePorts,
+    'openConnection' | 'migrationDirectory'
+  >;
+  try {
+    const prepared = ports.prepared;
+    connection = validatedConnections.get(prepared);
+    if (!connection) throw new GatewayStartupUnavailable();
+    validatedConnections.delete(prepared);
+    // Consume before any other caller code runs. Never read the capability again,
+    // or retain accessor-bearing ports across the ownership transfer.
+    const {
+      host,
+      port,
+      now,
+      newRequestId,
+      loadRuntimeApproval,
+      readHealth,
+      bindingKey,
+      resolveSecret,
+      resolveEvidence,
+      fetcher,
+      jevEnvironment,
+      jevFetcher,
+      jevTimeoutMs,
+    } = ports;
+    snapshot = {
+      host,
+      port,
+      now,
+      newRequestId,
+      loadRuntimeApproval,
+      readHealth,
+      bindingKey,
+      resolveSecret,
+      resolveEvidence,
+      ...(fetcher === undefined ? {} : { fetcher }),
+      ...(jevEnvironment === undefined ? {} : { jevEnvironment }),
+      ...(jevFetcher === undefined ? {} : { jevFetcher }),
+      ...(jevTimeoutMs === undefined ? {} : { jevTimeoutMs }),
+    };
+  } catch {
+    if (connection) {
+      try {
+        await closeResources(undefined, connection);
+      } catch {
+        /* Sanitized startup failure below. */
+      }
+    }
+    throw new GatewayStartupUnavailable();
+  }
+  const owned = connection;
   return startOwnedPostgresGateway(
-    { ...ports, openConnection: () => connection },
-    (client) => buildOwnedRoutingServer(ports, client),
-    async () => connection,
+    { ...snapshot, openConnection: () => owned },
+    (client) => buildOwnedRoutingServer(snapshot, client),
+    async () => owned,
   );
 }
 

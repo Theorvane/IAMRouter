@@ -165,6 +165,61 @@ test('handler construction failure closes prevalidated connection', async () => 
   assert.equal(f.counts().closes, 1);
 });
 
+test('changing prepared accessor cannot start two listeners on one owned connection', async () => {
+  const f = await fixture();
+  const prepared = await prepareValidatedOwnedGatewayConnection(f.options);
+  let reads = 0;
+  const runtime = await startValidatedPostgresOwnedRoutingGateway({
+    ...handler,
+    get prepared() {
+      reads++;
+      return reads === 1 ? prepared : { close: async () => {} };
+    },
+  });
+  let duplicate: Awaited<ReturnType<typeof startValidatedPostgresOwnedRoutingGateway>> | undefined;
+  try {
+    await assert.rejects(async () => {
+      duplicate = await startValidatedPostgresOwnedRoutingGateway({ ...handler, prepared });
+    }, unavailable);
+    assert.equal(reads, 1);
+    assert.deepEqual(f.counts(), { opens: 1, closes: 0 });
+  } finally {
+    await runtime.close();
+    await duplicate?.close().catch(() => {});
+  }
+  assert.equal(f.counts().closes, 1);
+});
+
+test('throwing enumerable startup getter sanitizes failure and closes consumed connection once', async () => {
+  const f = await fixture();
+  const prepared = await prepareValidatedOwnedGatewayConnection(f.options);
+  try {
+    await assert.rejects(
+      startValidatedPostgresOwnedRoutingGateway({
+        ...handler,
+        prepared,
+        get now(): () => number {
+          throw new Error('private getter detail');
+        },
+      }),
+      (error: unknown) => {
+        assert.equal((error as Error).message, unavailable.message);
+        assert.equal((error as Error).cause, undefined);
+        return true;
+      },
+    );
+    await prepared.close();
+    await assert.rejects(
+      startValidatedPostgresOwnedRoutingGateway({ ...handler, prepared }),
+      unavailable,
+    );
+    assert.deepEqual(f.counts(), { opens: 1, closes: 1 });
+  } finally {
+    await prepared.close();
+    await f.db.close().catch(() => {});
+  }
+});
+
 test('invalid listener input closes consumed connection and cannot be retried', async () => {
   const f = await fixture();
   const prepared = await prepareValidatedOwnedGatewayConnection(f.options);
