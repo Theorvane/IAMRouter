@@ -2426,3 +2426,11 @@ The pure two-model codec preserves exact proposals and all9 image rows, serializ
 ## Offline AI Horde text subset (#1084 / THE-100)
 
 The pure source codec must preserve31 original models/30 literal identities plus the unresolved inactive row, exact68 credential namespaces and NULL key assignments. Explicit bounded text history, output minimum16 without flooring/defaulting, stop-array intent and strict supplied model/choice/finish/JSON/usage parsing must pass synthetic zero-fetch tests. This blocking historical proxy framing is not native streaming, anonymous permission, billed/free usage, worker identity, actual admission/invocation or complete OpenRouter/provider/runtime parity. See [plan](plans/1084-aihorde-text.md) and [contract](../contracts/source-aihorde-text.md).
+
+
+## Independent management readback (#1138)
+
+- Exercise authenticated normal management and bounded loopback GET paths with synthetic explicit grants, default/explicit Deny, foreign destination/principal scope, revoked accounts and mandatory audit failure. Existing usage/configuration permissions alone must deny, and denial must precede source access.
+- Missing, malformed, mismatched, expired, stale, future or insufficient health evidence returns unavailable. Fresh explicit unhealthy evidence remains unhealthy. Evidence that expires before socket commit cannot release a successful read.
+- Reservation readback preserves exact decimal budget/exposure, zero limits, blocked state and admitted requests without refunds. Unresolved old-window liability remains included; settled old-window debit is excluded. Missing/expired policy or incompatible historical currency/window layout returns unavailable, and no foreign-principal state is projected.
+- These synthetic checks establish no production grants, health-loader provenance, deployed SQL privileges, private ingress or operational cutover acceptance. UI cards and held bridges/items 348/349 remain unchanged. See [contract](../contracts/management-readback.md) and [plan](plans/1138-health-quota-readback.md).
