@@ -11,7 +11,7 @@ The opt-in owned-routing gateway (`OPENGRANTER_ROUTING_MODE=owned`) now wires `c
 ## Offline protected import executable (#1124)
 
 The local entry point consumes one bounded stdin request and an explicit reviewed operator
-module. A `SET TRANSACTION READ ONLY` complete `001..018` migration-history check precedes
+module. A `SET TRANSACTION READ ONLY` complete `001..019` migration-history check precedes
 the unchanged protected import bootstrap; the same exact history is re-verified inside every
 bootstrap transaction, including the serialized mutating store transaction that runs the
 017 reopen gate, so history changed after preflight fails closed. Signal handlers interrupt
@@ -1786,5 +1786,7 @@ The built-in session handler delegates two bounded GET paths to a read-only proj
 
 
 ## Offline passive evidence composition (#1142)
+
+The #1144 opt-in extension associates immutable accepted snapshots with server-only versioned envelope/binding/public-key digests by object identity. Canonical management carries this metadata separately from public JSON and IAM policy versions into the same durable audit INSERT. Additive nullable migration 019 preserves existing rows and legacy SQL; correlated reads require schema and separately reviewed column permissions first, otherwise fail closed. No production migration/grants or operational source, HA/TLS, admission or settlement acceptance is included. See [contract](../contracts/synthetic-passive-health.md#optional-protected-correlation-1144) and [plan](plans/1144-offline-audit-correlation.md).
 
 The synthetic reader reuses the canonical collector and reviewed binding parser. A fixed-file cancellable stream feeds bounded signature/scope validation; server-only readSnapshot preserves original evidence and caps expiry at envelope/binding validity. The existing management handler owns session/IAM, mandatory durable audit and final commit fencing. No operational bootstrap or held admission/settlement bridge is added. Exact-envelope audit correlation and real source/custodian authority remain separate held prerequisites. See [contract](../contracts/synthetic-passive-health.md).

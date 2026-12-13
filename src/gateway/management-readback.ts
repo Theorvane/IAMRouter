@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import { captureHealthPolicy } from '../routing/automatic-health.ts';
+import { syntheticSnapshotCorrelation } from '../routing/synthetic-passive-health.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
 import { parseReservationPolicyConfiguration } from '../usage/reservation-policy-configuration.ts';
 import type { BuiltinManagementActor } from './builtin-management-operations.ts';
@@ -13,6 +15,7 @@ type ReadbackResult =
       readonly body: unknown;
       readonly observedAt: number;
       readonly releaseBefore: number;
+      readonly evidenceCorrelation?: EvidenceCorrelation;
     };
 
 const integer = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -86,7 +89,9 @@ export function createManagementReadback(
         const observedAt = integer.parse(ports.now());
         if (domain === 'health') {
           if (!ports.readHealth || target === null) throw new Error();
-          const snapshot = healthSchema.parse(await ports.readHealth(target));
+          const rawSnapshot = await ports.readHealth(target);
+          const correlation = syntheticSnapshotCorrelation(rawSnapshot);
+          const snapshot = healthSchema.parse(rawSnapshot);
           const policy = captureHealthPolicy(snapshot.policy);
           const evidence = snapshot.evidence;
           const end = integer.parse(ports.now());
@@ -130,6 +135,7 @@ export function createManagementReadback(
             status: 200,
             observedAt: end,
             releaseBefore,
+            ...(correlation ? { evidenceCorrelation: correlation } : {}),
             body: {
               destinationId: target,
               policyVersion: policy.version,

@@ -105,6 +105,9 @@ A link from a policy to a principal or role. A principal can receive the policy 
 **Audit event**:
 A record of an access decision or administrative change that explains what happened later.
 
+**Evidence correlation**:
+A protected link between an access decision and the authenticated evidence accepted for that decision. It identifies the evidence without establishing the external truth or authority of its assertions.
+
 **Content audit**:
 Optional retention of LLM prompts and responses linked to audit events.
 

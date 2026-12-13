@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import {
+  type EvidenceCorrelation,
+  evidenceCorrelationSchema,
+} from '../audit/evidence-correlation.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
 import { validManagementPasswordRecord } from './builtin-management-password.ts';
@@ -210,12 +214,19 @@ export function createBuiltinManagementStore(client: IdentitySnapshotSqlClient) 
       principalId: string | null,
       requestId: string,
       policyVersions: readonly PolicyVersion[] | null = null,
+      evidenceCorrelation?: EvidenceCorrelation,
     ): Promise<void> {
       if (!identifier(requestId) || (principalId !== null && !identifier(principalId)))
         throw unavailable();
       try {
+        const correlation =
+          evidenceCorrelation === undefined
+            ? undefined
+            : evidenceCorrelationSchema.parse(evidenceCorrelation);
         const result = await client.query(
-          `INSERT INTO management_auth_audit(request_id,operation,outcome,principal_id,policy_versions) SELECT $1,$2,$3,$4,$5::jsonb WHERE ${durableAudit} RETURNING event_id`,
+          correlation === undefined
+            ? `INSERT INTO management_auth_audit(request_id,operation,outcome,principal_id,policy_versions) SELECT $1,$2,$3,$4,$5::jsonb WHERE ${durableAudit} RETURNING event_id`
+            : `INSERT INTO management_auth_audit(request_id,operation,outcome,principal_id,policy_versions,evidence_correlation) SELECT $1,$2,$3,$4,$5::jsonb,$6::jsonb WHERE ${durableAudit} RETURNING event_id`,
           [
             requestId,
             operation,
@@ -224,6 +235,7 @@ export function createBuiltinManagementStore(client: IdentitySnapshotSqlClient) 
             policyVersions === null
               ? null
               : JSON.stringify(policyVersions.map(({ id, version }) => ({ id, version }))),
+            ...(correlation === undefined ? [] : [JSON.stringify(correlation)]),
           ],
         );
         if (result.rows.length !== 1) throw unavailable();

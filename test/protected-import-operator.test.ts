@@ -433,14 +433,14 @@ test('offline operator preserves exact apply, replay, rollback, IAM and literal 
   }
 });
 
-test('operator requires exact 001..018 history and accepts only both trusted 015 checksums', async () => {
+test('operator requires exact 001..019 history and accepts only both trusted 015 checksums', async () => {
   const fixture = await operatorFixture();
   const { db, dir, ports } = fixture;
   try {
     const sources = await loadPostgresMigrationSources();
     assert.deepEqual(
       sources.map((source) => source.version),
-      Array.from({ length: 18 }, (_, index) => String(index + 1).padStart(3, '0')),
+      Array.from({ length: 19 }, (_, index) => String(index + 1).padStart(3, '0')),
     );
     const dryRun = async () =>
       (
@@ -451,16 +451,16 @@ test('operator requires exact 001..018 history and accepts only both trusted 015
         )
       ).outcome;
     assert.equal(await dryRun(), 'planned');
-    const latest = sources[17];
+    const latest = sources[18];
     assert.ok(latest);
-    await db.exec("DELETE FROM schema_migrations WHERE version='018'");
+    await db.exec("DELETE FROM schema_migrations WHERE version='019'");
     assert.equal(await dryRun(), 'unavailable');
     await db.exec(
-      `INSERT INTO schema_migrations VALUES ('018','${sha256(latest.sql)}',1);
-       INSERT INTO schema_migrations VALUES ('019','${'1'.repeat(64)}',1)`,
+      `INSERT INTO schema_migrations VALUES ('019','${sha256(latest.sql)}',1);
+       INSERT INTO schema_migrations VALUES ('020','${'1'.repeat(64)}',1)`,
     );
     assert.equal(await dryRun(), 'unavailable');
-    await db.exec("DELETE FROM schema_migrations WHERE version='019'");
+    await db.exec("DELETE FROM schema_migrations WHERE version='020'");
     assert.equal(await dryRun(), 'planned');
     for (const [checksum, outcome] of [
       [RESERVATIONS_015, 'planned'],
