@@ -2,6 +2,8 @@
 
 The supported isolated offline entrypoint pins an immutable runtime and complete SQL bundle, then requires exact already-applied canonical target history before private management launch. It performs no migrations and hands the validated read connection to the runtime. Historical raw launchers remain ungated. Rollback after019 requires a019-capable artifact and trusted correlation-disabled composition preserving history/audit. No approved production bootstrap or prior hold is resolved; see [contract](../contracts/offline-private-launch.md).
 
+The #1148 validators retain transaction-held relation locks through zero-row SELECTs, allowing one reviewed column grant per owned/protected table plus separate history version/checksum reads. Granted column values and row counts remain visible. Supported deployment requires an operator-enforced shared fence covering preflight/service lifetime and all migration steps; the application does not enforce it. Direct raw launch is excluded from support. Production grant approval ownership, packaging/admission and fence enforcement remain unresolved.
+
 ## Offline NVIDIA GLM request preview (#1140)
 
 An inactive pure text request preview covers the documented exact `z-ai/glm-5.3-flash` payload independently of PR1056's Nemotron codec. It grants no admission or health authority and supplies no runtime integration. Account, region, actual served model, source approval and held prerequisites remain unresolved. See [contract](../contracts/nvidia-glm-offline.md).

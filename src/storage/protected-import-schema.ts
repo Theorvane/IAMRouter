@@ -77,7 +77,8 @@ export async function protectedImportSchemaDescriptor(
   name: ProtectedImportTable,
 ): Promise<unknown> {
   if (!tables.includes(name)) throw new Error('Protected inventory schema unavailable');
-  await tx.exec(`LOCK TABLE ${name} IN ACCESS SHARE MODE`);
+  // Hold AccessShareLock without retrieving rows or requiring table-wide SELECT.
+  await tx.exec(`SELECT FROM ${name} LIMIT 0`);
   const result = await tx.query(
     `SELECT jsonb_build_object(
     'kind',c.relkind,'persistence',c.relpersistence,

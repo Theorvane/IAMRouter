@@ -179,8 +179,9 @@ export async function validateOwnedStorageSchema(
         ? reservations
         : [...configuration, ...reservations];
   for (const table of tables) {
-    // All names are module-owned constants. Prevent concurrent destructive DDL until commit.
-    await tx.exec(`LOCK TABLE ${table.name} IN ACCESS SHARE MODE`);
+    // Fixed names only. A zero-row SELECT holds AccessShareLock until transaction end,
+    // like LOCK TABLE ACCESS SHARE, but accepts SELECT on any one user column.
+    await tx.exec(`SELECT FROM ${table.name} LIMIT 0`);
     const result = await tx.query(
       `SELECT c.relkind, c.relpersistence,
       c.relnamespace = (SELECT relnamespace FROM pg_catalog.pg_class WHERE oid = 'schema_migrations'::regclass) AS same_namespace,

@@ -19,11 +19,80 @@ import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-
 import {
   applyPostgresMigrations,
   type MigrationConnection,
+  type MigrationTransaction,
 } from '../src/storage/postgres-migrations.ts';
 
 const sources = await loadPostgresMigrationSources();
 const image = `sha256:${'a'.repeat(64)}`;
 const digest = migrationBundleDigest(sources);
+
+test('actual preflight permits column-only lock grants and denies each missing grant', async () => {
+  const db = new PGlite();
+  const owner: MigrationConnection = {
+    transaction: (callback) =>
+      db.transaction((tx) =>
+        callback({
+          exec: (sql) => tx.exec(sql),
+          query: (sql, params) => tx.query(sql, [...params]),
+        }),
+      ),
+  };
+  const columns = [
+    ['owned_configuration_revisions', 'revision_id'],
+    ['owned_configuration_publication', 'singleton'],
+    ['owned_configuration_audit', 'event_id'],
+    ['reservation_principals', 'blocked'],
+    ['routing_reservations', 'window_start_ms'],
+    ['routing_reservation_attempts', 'handed_off'],
+    ['protected_import_namespaces', 'namespace'],
+    ['protected_import_snapshots', 'import_id'],
+    ['protected_import_rows', 'effective_enabled'],
+    ['protected_import_audit', 'audit_id'],
+    ['schema_migrations', 'version, checksum'],
+  ] as const;
+  let starts = 0;
+  const launch = () =>
+    launchOfflinePrivateManagement({
+      expectedBundleDigest: digest,
+      loadSources: async () => sources,
+      openConnection: async () => ({
+        transaction: <T>(callback: (tx: MigrationTransaction) => Promise<T>) =>
+          db.transaction(async (tx) => {
+            await tx.exec('SET LOCAL ROLE offline_column_reader');
+            return callback({
+              exec: (sql) => tx.exec(sql),
+              query: (sql, params) => tx.query(sql, [...params]),
+            });
+          }),
+        close: async () => {},
+      }),
+      start: async () => {
+        starts++;
+      },
+    });
+  try {
+    await applyPostgresMigrations(owner, sources, () => 1);
+    await db.exec(
+      'CREATE ROLE offline_column_reader NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS',
+    );
+    await assert.rejects(launch, /Offline launch unavailable/);
+    assert.equal(starts, 0);
+    for (const [table, column] of columns)
+      await db.exec(`GRANT SELECT (${column}) ON ${table} TO offline_column_reader`);
+    await launch();
+    assert.equal(starts, 1);
+    for (const [table, column] of columns) {
+      await db.exec(`REVOKE SELECT (${column}) ON ${table} FROM offline_column_reader`);
+      await assert.rejects(launch, /Offline launch unavailable/);
+      assert.equal(starts, 1);
+      await db.exec(`GRANT SELECT (${column}) ON ${table} TO offline_column_reader`);
+    }
+    await launch();
+    assert.equal(starts, 2);
+  } finally {
+    await db.close();
+  }
+});
 
 test('018 launcher is denied on 019 history; 019-capable rollback retains history and audit', async () => {
   const db = new PGlite();
