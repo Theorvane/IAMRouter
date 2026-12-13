@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Offline NVIDIA GLM request preview (#1140)
+
+The isolated exact-model plain-text preview adds no public adapter or discovery registration. Focused synthetic request conformance covers supported sampling and rejection of unsupported caller intent. Response, stream, tools, reasoning and external-client conformance remain unimplemented; no complete compatibility is claimed. Future compatible runtime paths still require the same IAM, limits, audit and usage controls. See [contract](../contracts/nvidia-glm-offline.md).
+
 ## Built-in management dashboard (#1135 / THE-183)
 
 The dashboard adds session-authorized management routes only on the separate private management listener. It changes no public OpenAI/OpenRouter request, response, streaming, tool-call, discovery or provider adapter path, and no external conformance case. The model detail projection reuses the existing published metadata. This is no claim of complete OpenRouter compatibility.

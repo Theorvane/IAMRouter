@@ -1,5 +1,9 @@
 # Acceptance and Verification Scenarios
 
+## Offline NVIDIA GLM request preview (#1140)
+
+Synthetic cases require the exact dotted API model, fixed HTTPS origin, explicit nonstream mode and bounded plain history/token output. Supported sampling fields retain their values; aliases, routing overrides, richer modalities, reasoning controls, accessors and exceeded bounds reject. Returned requests are detached and frozen. Separate reviewed proposal checks reject unknown region/model labels, stale original observations and unapproved source identity; absent account/served-model attestation remains an explicitly unrepresented blocker. No synthetic pass constitutes production readiness. See [contract](../contracts/nvidia-glm-offline.md).
+
 ## Unified built-in management dashboard (#1135 / THE-183)
 
 - With a valid built-in session, usage, audit, model detail and routing read return the caller's data only under the existing IAM actions; explicit Deny wins and signing in grants nothing. Unauthenticated requests return `401` with no domain read or decision row.
