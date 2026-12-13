@@ -1,0 +1,32 @@
+# Supported offline private management launch (#1146)
+
+The single supported offline host entrypoint is:
+
+```text
+node --experimental-strip-types scripts/launch-offline-private-management.ts <sha256:image-config-id> <bundle-sha256> <isolated-network-name> </absolute/protected/env-file>
+```
+
+This is an isolated acceptance entrypoint, not an approved production bootstrap or deployment. The trusted operator supplies independently reviewed immutable image and bundle pins. The wrapper inspects the local Docker image ID and runs that exact ID with pull disabled, read-only root filesystem, no arbitrary Docker flags, no bind mounts and no published ports. Tags, missing IDs, failed inspection, identity mismatch and nonzero Docker exit fail with an opaque error. Operators must create and verify a disposable internal network first: a name does not prove isolation. `host` and default `bridge` are rejected. Docker daemon, image custody and protected environment configuration are trusted boundaries.
+
+The image must contain `scripts/start-offline-private-management.ts`, its helpers, dependencies, complete canonical migrations and an embedded reviewed `createBuiltinManagementPorts` module. Its working directory must be the repository runtime root. The protected environment file configures `OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE` as the absolute embedded module path and built-in authentication (default or explicit `builtin`). OIDC is outside this entrypoint. Existing raw1143/1145 images do not gain this gate and must never be relabeled. Synthetic tests do not establish actual Docker/native acceptance, signature, provenance approval or vulnerability scanning.
+
+The existing complete SQL loader requires exact filename membership, including both trusted015 files. The bundle pin is SHA256 of UTF-8 `JSON.stringify` of ordered normalized sources: objects contain `version`, `sql`, then optional `historicalSql`. Generate it independently from reviewed source with exported `migrationBundleDigest(await loadPostgresMigrationSources())`. Exact SQL and historical015 bytes are covered. A digest from an untrusted image is not independent approval; this is a version-specific digest, not a signed artifact format.
+
+The in-image entrypoint opens the actual bootstrap read connection and validates complete already-applied history in a read-only transaction. It reuses the canonical migrator's version/checksum/historical015 comparison and existing owned/protected schema checks. Missing history/table, pending migrations, extra/newer history, changed checksums, malformed rows, failed reads/transactions or missing bundle evidence deny before `start-private-management.ts`. It never calls `applyPostgresMigrations`, creates history or applies SQL.
+
+After success a process-local bootstrap handoff supplies that exact connection to the unchanged raw launcher, without reopening a separately configured target. The runtime owns its normal lifetime and shutdown. Trusted factory initialization must not launch services, migrate, invoke providers or perform operational actions. Optional writer/health ports and factory code remain independently reviewed trusted composition; their destinations are not attested here. Errors exclude original driver/process errors and environment contents. Operators must configure connection/query deadlines in their factory; arbitrary bootstrap ports do not have universal cancellation.
+
+## Protection boundary and rollback
+
+Only this wrapper and in-image sequence are gated. Direct raw launch, historical private launchers, custom bootstraps, other Docker invocations and operator bypass are not prevented. The trusted image pin must identify the reviewed gate itself. Validation is point-in-time, not a concurrent migration fence: exclude migrations/configuration changes between preflight and service use. History and existing schema validators do not prove every018/019 column/ACL or application health. Runtime correlation still fails closed when schema/grants are insufficient.
+
+After019, rollback requires a019-capable immutable artifact, complete019-capable bundle and passing full history validation. Trusted correlation-disabled composition may intentionally omit private correlation; failure never selects it automatically. Preserve019, complete history and all existing audit rows. Never delete history/audit to admit018. A separate pre018 restore rehearsal is not permission for a lossy rollback. Raw legacy artifacts remain historical evidence without an automatic startup rejection claim.
+
+## Operator / Infra isolated acceptance contract
+
+1. Independently verify source/runtime membership, new immutable image ID, complete bundle digest and embedded factory/configuration. Retain1143/1145 artifacts unchanged. Use only synthetic credentials/data and a new internal network/database; verify no host ports, external/provider access, protected import or existing-service changes.
+2. Prepare018/019 synthetic targets outside the launcher. Record complete history/audit checksums including correlated rows. An018-capable bundle on019 must deny with no raw launcher/listener and unchanged history/audit. Keep historical raw018 behavior as a separate ungated observation.
+3. Run the019-capable pinned gate with deliberately reviewed correlation-disabled composition. Require actual listener/session behavior, existing IAM/audit semantics, retained019/history/correlated rows, and new legacy NULL-correlation audit behavior. Verify the runtime receives the preflight connection. Clean up only new synthetic resources.
+4. Substitute missing/wrong image/bundle pins, missing/changed/newer/incomplete history, failed DB/permissions and preflight process evidence. Require nonzero and no launch for preflight failures. A failure after service startup reports nonzero without retry/fallback; it cannot retroactively prove that no listener started. Retain sanitized exact identities, commands, exit codes, listener absence, row comparisons and cleanup proof; do not conceal earlier failed attempts.
+
+All previous source-authority/custody/rotation/revocation, real reader/signer, column-grant, HA/standby, TLS/ingress, admission/settlement, import, registry approval and production activation holds remain. No production access, credentials, migration, deploy, switch, provider call or merge is authorized. See [plan](../docs/plans/1146-offline-launch-preflight.md).

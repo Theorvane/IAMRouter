@@ -25,7 +25,9 @@ type Options = Omit<
   readonly builtin?: () => Promise<void>;
   readonly oidc?: () => Promise<void>;
 };
-function validPorts(value: unknown): value is BuiltinManagementBootstrapPorts {
+export function validBuiltinManagementPorts(
+  value: unknown,
+): value is BuiltinManagementBootstrapPorts {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   try {
@@ -75,7 +77,7 @@ export async function runPrivateManagementService(options: Options): Promise<voi
             OPENGRANTER_SHUTDOWN_MS: options.env.OPENGRANTER_MANAGEMENT_SHUTDOWN_MS,
           },
           factoryName: 'createBuiltinManagementPorts',
-          validatePorts: validPorts,
+          validatePorts: validBuiltinManagementPorts,
           start: startBuiltinManagementRuntime,
         }))
     )();
