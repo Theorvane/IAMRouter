@@ -46,5 +46,7 @@
 - Snapshot-expiry regression failed with `120000 !== 100001` before capping returned validity at envelope expiry.
 - Fixed-file transport test failed with a missing module before implementation.
 - Final review found a post-audit clock race: the new regression returned healthy at clock cutoff 6 after original freshness expired. A final freshness-derived release fence now withholds, uses one clock sample per binding fence, and caps the canonical snapshot accordingly.
-- Final focused suite: 18 passed, zero failed/skipped, including signed file transport through canonical session/IAM, required durable audit failure, original-evidence/envelope commit expiry and expiry at every post-audit clock fence.
-- Final `npm run check` exited 0 after the freshness correction: 11836 tests, 11803 passed, 33 skipped, zero failures; strict TypeScript, lint, planning/contract/fixture checks and all six pinned OpenRouter schema checks passed. The focused suite has 18 passing cases.
+- At c0c1246, `npm run check` exited 0: 11836 tests, 11803 passed, 33 skipped, zero failures; strict TypeScript, lint, planning/contract/fixture checks and all six pinned OpenRouter schema checks passed.
+- Independent COMMENT review 6317345155 identified staggered contributing-sample expiry. New minimum-count and failure-ratio regressions observed `104999 !== 100001`; canonical management could still commit after the older sample expired (`true !== false`).
+- The materializer now caps snapshots at the earliest expiry of samples contributing at materialization, using collector freshness/window bounds. Final wrapper release honors that cap; no aggregate is kept valid solely because the newest observation remains fresh.
+- Updated focused suite: 20 passed, zero failed/skipped; includes both staggered scenarios and canonical commit fencing. Run `npm run check` and exact-head CI again for this correction; final results belong in the PR.

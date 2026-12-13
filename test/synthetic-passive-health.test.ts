@@ -204,6 +204,46 @@ test('management snapshot retains original evidence and caps validity at envelop
   assert.equal(snapshot.validUntil, 100001);
   assert.equal(snapshot.evidence.passiveObservedAt, 99999);
 });
+
+for (const scenario of ['minimum-samples', 'failure-ratio']) {
+  test(`staggered ${scenario} snapshot expires before the newest observation`, async () => {
+    const f = fixture();
+    const configured = JSON.parse(bindingBytes);
+    configured.policy.minimumSamples = scenario === 'minimum-samples' ? 2 : 1;
+    configured.policy.maxFailurePermille = 500;
+    f.ports.bindingBytes = JSON.stringify(configured);
+    f.ports.expectedBindingSha256 = digest(f.ports.bindingBytes);
+    f.metadata.snapshot.bindingSha256 = f.ports.expectedBindingSha256;
+    f.metadata.snapshot.observations = [
+      {
+        id: 'synthetic-older-success',
+        observedAt: 95001,
+        classification: 'upstream-success',
+        destination,
+        policyVersion: policy.version,
+      },
+      {
+        id: 'synthetic-newer',
+        observedAt: 99999,
+        classification: scenario === 'failure-ratio' ? 'upstream-failure' : 'upstream-success',
+        destination,
+        policyVersion: policy.version,
+      },
+    ];
+    f.envelope = f.producer.capture(f.metadata);
+    const snapshot = (await createScopedReader(f.ports).readSnapshot(
+      'synthetic-reader',
+      destination.id,
+    )) as { validUntil: number; evidence: { reason: string } };
+    assert.equal(snapshot.evidence.reason, 'healthy');
+    assert.equal(snapshot.validUntil, 100001);
+    f.ports.audit = async () => {
+      f.now = 100001;
+      return true;
+    };
+    assert.equal(await f.read(), undefined);
+  });
+}
 test('unknown reader and destination deny before source access and audit', async () => {
   const f = fixture(),
     r = createScopedReader(f.ports);

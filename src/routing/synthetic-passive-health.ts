@@ -244,6 +244,7 @@ export function createScopedReader(ports: {
             const again = await loader.readHealth(id);
             if (again !== undefined && again.evidence.passiveObservedAt !== null) {
               releaseBefore = Math.min(
+                again.validUntil,
                 time(binding.validUntil),
                 m.validUntil,
                 again.evidence.passiveObservedAt + again.policy.freshnessMs,

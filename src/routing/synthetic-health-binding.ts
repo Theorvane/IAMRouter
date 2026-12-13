@@ -124,6 +124,7 @@ export function createSyntheticBoundLoader(ports: {
           now: ports.now,
         });
         try {
+          const sampleExpiries: number[] = [];
           for (const value of s.observations) {
             const event = fields(value, [
               'id',
@@ -160,15 +161,23 @@ export function createSyntheticBoundLoader(ports: {
               })
             )
               return undefined;
+            sampleExpiries.push(
+              time(event.observedAt) + Math.min(policy.windowMs, policy.freshnessMs),
+            );
           }
           const end = time(ports.now());
           if (end < now || end >= validUntil) return undefined;
+          // Every contributing sample affects count/ratio; the newest sample alone is insufficient.
+          const releaseBefore = Math.min(
+            validUntil,
+            ...sampleExpiries.filter((expiry) => expiry > end),
+          );
           // Exact management port shape. No source identity, payload or approval principal escapes.
           return {
             destination,
             policy,
             approvedAt,
-            validUntil,
+            validUntil: releaseBefore,
             evidence: collector.evidence(destination.id),
           };
         } finally {

@@ -57,7 +57,7 @@ test('new binding crosses canonical session authorization, audit and expiry boun
       mode: 'passive',
       windowMs: 10000,
       freshnessMs: 5000,
-      minimumSamples: 1,
+      minimumSamples: 2,
       maxSamples: 10,
       maxFailurePermille: 0,
       pollIntervalMs: 1000,
@@ -83,6 +83,13 @@ test('new binding crosses canonical session authorization, audit and expiry boun
       bindingSha256: sha,
       producedAt: 99999,
       observations: [
+        {
+          id: 'synthetic-older-success',
+          observedAt: 95002,
+          classification: 'upstream-success',
+          destination,
+          policyVersion: policy.version,
+        },
         {
           id: 'synthetic-event-1',
           observedAt: 99999,
@@ -219,6 +226,8 @@ test('new binding crosses canonical session authorization, audit and expiry boun
     now = 100001;
     assert.equal(handle.canCommit(shortLived), false);
     assert.equal((await request(health, cookie)).status, 503);
+    now = 100002;
+    assert.equal(handle.canCommit(good), false);
     now = 104999;
     assert.equal(handle.canCommit(good), false);
     assert.equal((await request(health, cookie)).status, 503);

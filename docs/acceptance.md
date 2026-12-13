@@ -2444,5 +2444,5 @@ The pure source codec must preserve31 original models/30 literal identities plus
 
 - Signed synthetic success and unhealthy evidence preserve original timestamps; source/scope drift, tamper, malformed/missing references and stale/future/expired evidence withhold. Repeated well-formed references are permitted without an independence claim.
 - Pending source timeout and caller abort reach the actual transport signal and withhold late completion. The fixed-file adapter rejects oversized, missing, symlink and aborted reads.
-- Canonical management tests require session and exact IAM before source access, redacted no-store responses, protected durable audit success and failure, and evidence/envelope expiry commit fencing.
+- Canonical management tests require session and exact IAM before source access, redacted no-store responses, protected durable audit success and failure, and evidence/envelope expiry commit fencing. Staggered samples must cap commit at the earliest contributing expiry, including when older-sample removal changes minimum count or failure ratio before the newest expires.
 - These isolated checks confer no real source authority, deployed restricted privileges, grant, registry, provider invocation, admission, settlement or operational acceptance. See [contract](../contracts/synthetic-passive-health.md).
