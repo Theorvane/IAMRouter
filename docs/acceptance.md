@@ -2,6 +2,8 @@
 
 ## Single-host offline supervision (#1150)
 
+- #1152: reject missing/malformed/noncanonical/overlong HTTPS management origins before admission; propagate the exact approved value into the admitted container and built-in environment factory. Exercise certificate-verified synthetic HTTPS bootstrap and wrong-Host denial through the supervised path, then retain lock-loss withdrawal, independent fencing and blocked cleanup checks. No synthetic result authorizes production TLS, deployment, SSO, writers or provider calls.
+
 - Real synthetic CLI deploy/migrate/rollback processes must share the durable target gate and dedicated DB lock. Terminate the lock backend while serving: withdraw readiness, stop the exact pinned/labeled workload and prove its unique role/sessions fenced before replacement. Busy entrants, lost ownership, malformed/stale state and failed cleanup must deny.
 - Prove delegated UID denial for daemon/configuration/state and DB capability denials for history/DDL/role bypass. Raw privileged launch remains outside that delegated threat model; an application flag is insufficient. Explicit019 rollback and canonical no-op migration preserve complete history and correlated audit. Keep production/multi-host blocked pending named supervisor/DB authority, fresh release pins and independent acceptance. See [contract](../contracts/offline-supervision.md) and [plan](plans/1150-offline-supervision.md).
 

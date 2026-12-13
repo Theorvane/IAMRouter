@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -47,8 +48,26 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
       await chmod(ctx, 0o755);
       await writeFile(
         join(ctx, 'fixture.ts'),
-        "import {createPostgresConnection} from './src/storage/postgres-connection.ts'; export function createBuiltinManagementPorts(){return {origin:'https://management.synthetic.test',openConnection:()=>{const c=createPostgresConnection({max:1,connectionTimeoutMillis:1000,query_timeout:1000,statement_timeout:1000});return {...c,close:async()=>{await new Promise(r=>setTimeout(r,800));await c.close()}}}};}\n",
+        "import {createBuiltinManagementPortsFromEnv} from './src/gateway/builtin-management-bootstrap-config.ts'; export function createBuiltinManagementPorts(){const p=createBuiltinManagementPortsFromEnv(process.env);return {...p,openConnection:()=>{const c=p.openConnection();return {...c,close:async()=>{await new Promise(r=>setTimeout(r,800));await c.close()}}}};}\n",
       );
+      // Ephemeral synthetic TLS material never enters Git or a production trust store.
+      await exec('openssl', [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        join(ctx, 'synthetic.key'),
+        '-out',
+        join(ctx, 'synthetic.crt'),
+        '-days',
+        '1',
+        '-subj',
+        '/CN=management.synthetic.test',
+        '-addext',
+        'subjectAltName=DNS:management.synthetic.test',
+      ]);
       const membership: Record<string, string> = {};
       const inventory = async (directory: string, relative = '') => {
         for (const item of await readdir(directory, { withFileTypes: true })) {
@@ -318,6 +337,7 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
     );
     const config = {
       version: 1,
+      managementOrigin: 'https://management.synthetic.test:43443',
       stateDirectory: '/control/state',
       dockerSocketPath: '/var/run/docker.sock',
       database: {
@@ -382,6 +402,77 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
       clearInterval(logWatch);
     }
     const firstState = await remember();
+    const admitted = (await docker('GET', `/containers/ogop-${firstState.identity}/json`)) as {
+      Config: { Env: string[] };
+    };
+    assert.deepEqual(
+      admitted.Config.Env.filter((value) => value.startsWith('OPENGRANTER_MANAGEMENT_ORIGIN=')),
+      [`OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`],
+    );
+    const tls = createHttpsServer(
+      {
+        key: await readFile('/app/synthetic.key'),
+        cert: await readFile('/app/synthetic.crt'),
+      },
+      (incoming, outgoing) => {
+        const upstream = request(
+          {
+            hostname: '127.0.0.1',
+            port: config.ingressPort,
+            path: incoming.url,
+            method: incoming.method,
+            headers: incoming.headers,
+          },
+          (response) => {
+            outgoing.writeHead(response.statusCode ?? 502, response.headers);
+            response.pipe(outgoing);
+          },
+        );
+        upstream.on('error', () => outgoing.destroy());
+        incoming.pipe(upstream);
+      },
+    );
+    await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = tls.address();
+      assert.ok(address && typeof address === 'object');
+      const ca = await readFile('/app/synthetic.crt');
+      const wire = (host: string) =>
+        new Promise<number>((resolve, reject) => {
+          const call = httpsRequest(
+            {
+              hostname: '127.0.0.1',
+              port: address.port,
+              servername: 'management.synthetic.test',
+              // Trust only this test's ephemeral certificate.
+              ca,
+              path: '/management/auth/bootstrap',
+              headers: {
+                host,
+                accept: 'application/json',
+                'sec-fetch-site': 'same-origin',
+                'sec-fetch-mode': 'same-origin',
+                'sec-fetch-dest': 'empty',
+                'x-opengranter-management': '1',
+              },
+            },
+            (response) => {
+              response.resume();
+              response.on('end', () => resolve(response.statusCode ?? 0));
+            },
+          );
+          call.on('error', reject);
+          call.end();
+        });
+      assert.equal(await wire(new URL(config.managementOrigin).host), 200);
+      assert.equal(await wire('wrong.synthetic.test:43443'), 403);
+      evidence.managementOrigin = config.managementOrigin;
+      evidence.syntheticHttpsRequest = true;
+      evidence.wrongHostDenied = true;
+    } finally {
+      tls.closeAllConnections();
+      await new Promise<void>((resolve) => tls.close(() => resolve()));
+    }
     const oldRole = `ogop_${firstState.identity}`;
     assert.equal(await launch('migrate').done, 1);
     assert.ok(
@@ -424,8 +515,16 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
     const rollback = launch('rollback');
     await until(ready);
     await remember();
-    rollback.child.kill('SIGTERM');
-    await rollback.done;
+    assert.equal(rollback.child.kill('SIGTERM'), true);
+    await Promise.race([
+      rollback.done,
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`Rollback stop timed out: ${rollback.diagnostic()}`)),
+          10_000,
+        ),
+      ),
+    ]);
     const migration = launch('migrate');
     assert.equal(await migration.done, 0, migration.diagnostic());
     await remember();
