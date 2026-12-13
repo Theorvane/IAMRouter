@@ -2463,3 +2463,7 @@ The pure source codec must preserve31 original models/30 literal identities plus
 - Pending source timeout and caller abort reach the actual transport signal and withhold late completion. The fixed-file adapter rejects oversized, missing, symlink and aborted reads.
 - Canonical management tests require session and exact IAM before source access, redacted no-store responses, protected durable audit success and failure, and evidence/envelope expiry commit fencing. Staggered samples must cap commit at the earliest contributing expiry, including when older-sample removal changes minimum count or failure ratio before the newest expires.
 - These isolated checks confer no real source authority, deployed restricted privileges, grant, registry, provider invocation, admission, settlement or operational acceptance. See [contract](../contracts/synthetic-passive-health.md).
+
+## Validation-only owned startup
+
+A pinned complete migration bundle and matching actual PostgreSQL system identifier/database OID permit a single-use connection-bound handoff into the owned listener without migration DDL. Missing, altered or extra history, wrong target, missing read privileges, and forged/reused/abandoned handoffs deny; startup failures close the connection. Installed migrated startup remains unchanged. See [contract](../contracts/owned-validation-startup.md) and [plan](plans/1153-owned-validation-startup.md). This seam does not enable inference cutover or supervisor integration.

@@ -3,12 +3,16 @@ import type { AddressInfo } from 'node:net';
 import { createManagementBrowserHandler } from '../management/browser-http.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
 import { loadPostgresMigrationSources } from '../storage/postgres-migration-sources.ts';
-import { applyPostgresMigrations } from '../storage/postgres-migrations.ts';
+import {
+  applyPostgresMigrations,
+  validatePostgresMigrationHistory,
+} from '../storage/postgres-migrations.ts';
 import type { BundledPostgresServerPorts } from './bundled-postgres-server.ts';
 import { createClientErrorResponse } from './client-errors.ts';
 import { createNodePostgresDirectChatServer } from './node-postgres-chat-server.ts';
 import { createNodePostgresDualRouteChatServer } from './node-postgres-dual-chat-server.ts';
 import { createNodeRequestServer } from './node-request-server.ts';
+import { migrationBundleDigest } from './offline-private-launch.ts';
 import type { PostgresDualRouteChatHandlerPorts } from './postgres-dual-chat-handler.ts';
 import {
   createPostgresOwnedChatHandler,
@@ -49,7 +53,16 @@ export interface PostgresOwnedRoutingGatewayRuntimePorts
 export async function startPostgresOwnedRoutingGateway(
   ports: PostgresOwnedRoutingGatewayRuntimePorts,
 ) {
-  return startOwnedPostgresGateway(ports, async (connection) =>
+  return startOwnedPostgresGateway(ports, (connection) =>
+    buildOwnedRoutingServer(ports, connection),
+  );
+}
+
+function buildOwnedRoutingServer(
+  ports: Omit<PostgresOwnedRoutingGatewayRuntimePorts, 'openConnection' | 'migrationDirectory'>,
+  connection: PostgresConnection,
+) {
+  return Promise.resolve(
     createNodeRequestServer(
       createPostgresOwnedChatHandler({
         connection,
@@ -66,6 +79,93 @@ export async function startPostgresOwnedRoutingGateway(
         ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
       }),
     ),
+  );
+}
+
+/** Opaque capability: only this module can bind it to a validated connection. */
+export interface ValidatedOwnedGatewayConnection {
+  readonly close: () => Promise<void>;
+}
+
+const validatedConnections = new WeakMap<ValidatedOwnedGatewayConnection, PostgresConnection>();
+
+/** Own one restricted connection; never apply migrations or open an alternate connection. */
+export async function prepareValidatedOwnedGatewayConnection(options: {
+  readonly expectedBundleDigest: string;
+  readonly target: { readonly systemIdentifier: string; readonly databaseOid: number };
+  readonly migrationDirectory?: URL;
+  readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
+}): Promise<ValidatedOwnedGatewayConnection> {
+  let connection: PostgresConnection | undefined;
+  try {
+    // Capture trusted pins before awaiting any caller-provided I/O.
+    const { expectedBundleDigest, migrationDirectory, openConnection } = options;
+    const { systemIdentifier, databaseOid } = options.target;
+    if (
+      !/^[a-f0-9]{64}$/u.test(expectedBundleDigest) ||
+      !/^[0-9]+$/u.test(systemIdentifier) ||
+      !Number.isSafeInteger(databaseOid) ||
+      databaseOid <= 0
+    )
+      throw new GatewayStartupUnavailable();
+    const sources = await loadPostgresMigrationSources(migrationDirectory);
+    if (migrationBundleDigest(sources) !== expectedBundleDigest)
+      throw new GatewayStartupUnavailable();
+    connection = await openConnection();
+    await connection.transaction(async (tx) => {
+      await tx.exec('SET TRANSACTION READ ONLY');
+      const result = await tx.query(
+        'SELECT system_identifier::text AS system, (SELECT oid::int FROM pg_database WHERE datname = current_database()) AS oid FROM pg_control_system()',
+        [],
+      );
+      const row = result.rows[0];
+      if (
+        result.rows.length !== 1 ||
+        typeof row !== 'object' ||
+        row === null ||
+        !('system' in row) ||
+        row.system !== systemIdentifier ||
+        !('oid' in row) ||
+        row.oid !== databaseOid
+      )
+        throw new GatewayStartupUnavailable();
+      await validatePostgresMigrationHistory({ transaction: (callback) => callback(tx) }, sources);
+    });
+    const owned = connection;
+    let closing: Promise<void> | undefined;
+    const prepared = Object.freeze({
+      close() {
+        if (validatedConnections.delete(prepared)) closing = closeResources(undefined, owned);
+        return closing ?? Promise.resolve();
+      },
+    });
+    validatedConnections.set(prepared, owned);
+    return prepared;
+  } catch {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch {
+        /* Sanitized startup failure below. */
+      }
+    }
+    throw new GatewayStartupUnavailable();
+  }
+}
+
+/** Consume the exact prevalidated connection once; installed startup remains migrated. */
+export async function startValidatedPostgresOwnedRoutingGateway(
+  ports: Omit<PostgresOwnedRoutingGatewayRuntimePorts, 'openConnection' | 'migrationDirectory'> & {
+    readonly prepared: ValidatedOwnedGatewayConnection;
+  },
+) {
+  const connection = validatedConnections.get(ports.prepared);
+  if (!connection) throw new GatewayStartupUnavailable();
+  validatedConnections.delete(ports.prepared);
+  return startOwnedPostgresGateway(
+    { ...ports, openConnection: () => connection },
+    (client) => buildOwnedRoutingServer(ports, client),
+    async () => connection,
   );
 }
 
@@ -120,6 +220,7 @@ async function closeResources(server: Server | undefined, connection: PostgresCo
 async function startOwnedPostgresGateway(
   ports: GatewayRuntimeInfrastructure,
   buildServer: (client: PostgresConnection) => Promise<Server>,
+  prevalidated?: () => Promise<PostgresConnection>,
 ): Promise<{
   readonly address: Readonly<AddressInfo>;
   readonly close: () => Promise<void>;
@@ -134,15 +235,26 @@ async function startOwnedPostgresGateway(
     ports.port < 0 ||
     ports.port > 65535
   ) {
+    if (prevalidated) {
+      try {
+        await (await prevalidated()).close();
+      } catch {
+        /* Sanitized input failure. */
+      }
+    }
     throw new InvalidGatewayRuntimeInput();
   }
   let connection: PostgresConnection | undefined;
   let server: Server | undefined;
   try {
     const { openConnection, host, port, migrationDirectory } = ports;
-    const migrations = await loadPostgresMigrationSources(migrationDirectory);
-    connection = await openConnection();
-    await applyPostgresMigrations(connection, migrations, ports.now);
+    if (prevalidated) {
+      connection = await prevalidated();
+    } else {
+      const migrations = await loadPostgresMigrationSources(migrationDirectory);
+      connection = await openConnection();
+      await applyPostgresMigrations(connection, migrations, ports.now);
+    }
     server = await buildServer(connection);
     const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
