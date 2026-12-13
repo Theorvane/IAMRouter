@@ -3,6 +3,7 @@ import { createServer, request } from 'node:http';
 import type { Socket } from 'node:net';
 import pg from 'pg';
 import { z } from 'zod';
+import { managementOrigin } from './builtin-management-http.ts';
 import { offlineDockerControl } from './offline-docker-control.ts';
 import { type OfflineOperation, superviseOfflineOperation } from './offline-supervision.ts';
 import { claimOfflineTarget } from './offline-supervision-state.ts';
@@ -18,6 +19,16 @@ const releaseSchema = z.strictObject({
 });
 const configSchema = z.strictObject({
   version: z.literal(1),
+  managementOrigin: z
+    .string()
+    .max(2048)
+    .refine((value) => {
+      try {
+        return managementOrigin(value) === value;
+      } catch {
+        return false;
+      }
+    }),
   stateDirectory: z.string().startsWith('/'),
   dockerSocketPath: z.string().startsWith('/'),
   database: z.strictObject({
@@ -284,6 +295,7 @@ export async function runDockerOfflineOperation(
           `OPENGRANTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
           `OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE=${release.factoryModule}`,
           'OPENGRANTER_MANAGEMENT_AUTH_MODE=builtin',
+          `OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`,
           `OPENGRANTER_SUPERVISED_FORWARD_PORT=${config.containerPort}`,
           `OPENGRANTER_MIGRATION_ROLE=${config.migrationRole}`,
           'OPENGRANTER_MANAGEMENT_HOST=127.0.0.1',
