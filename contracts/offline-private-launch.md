@@ -1,5 +1,7 @@
 # Supported offline private management launch (#1146)
 
+The [#1150 single-host reference supervisor](offline-supervision.md) now supplies a separate supervised deploy/migrate/rollback boundary with durable target state and detected-lock-loss fencing. The commands below remain lower-level preflight tools; they do not independently enforce that supervision. Historical statements about absent enforcement describe these lower-level paths. Production authority and multi-host acceptance remain held.
+
 The single supported offline host entrypoint is:
 
 ```text
