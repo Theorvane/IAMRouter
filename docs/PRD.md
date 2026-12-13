@@ -1,3 +1,7 @@
+## Offline NVIDIA GLM request preview (#1140)
+
+An inactive pure text request preview covers the documented exact `z-ai/glm-5.3-flash` payload independently of PR1056's Nemotron codec. It grants no admission or health authority and supplies no runtime integration. Account, region, actual served model, source approval and held prerequisites remain unresolved. See [contract](../contracts/nvidia-glm-offline.md).
+
 ## Offline inactive import operation (#1124)
 
 A local one-request operator executable wraps the existing protected inactive import
