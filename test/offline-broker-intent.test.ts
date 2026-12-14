@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import {
+  createOfflineBrokerFixture as fixture,
+  syntheticBrokerPolicy as policy,
+  syntheticBrokerRequest as request,
+  syntheticBrokerRoute as route,
+} from '../scripts/fixtures/offline-broker.ts';
 import {
   captureOfflineRequest,
   createOfflineBroker,
@@ -12,136 +17,6 @@ import {
 } from '../src/broker/offline-operation.ts';
 import { digest } from '../src/gateway/owned-runtime-approval.ts';
 import type { MigrationConnection } from '../src/storage/postgres-migrations.ts';
-
-const route = {
-  id: 'synthetic-route',
-  version: 'v1',
-  model: 'synthetic-model',
-  transportProvider: 'synthetic-transport',
-  inferenceProvider: 'synthetic-provider',
-  region: 'synthetic-region',
-  account: 'synthetic-account',
-};
-const request = {
-  version: 1,
-  operation: 'synthetic-text',
-  routeId: route.id,
-  text: 'synthetic prompt',
-  maxOutputTokens: 4,
-};
-function policy() {
-  return {
-    enabled: true,
-    epoch: 'e1',
-    route,
-    validUntil: 200,
-    subject: 'synthetic-operator',
-    principals: [
-      { id: 'synthetic-vm', cohort: 'synthetic-allocation', active: true },
-      { id: 'synthetic-stolen', cohort: 'synthetic-allocation', active: true },
-    ],
-    revokedIdentities: [],
-    revokedIntents: [],
-    statements: [{ effect: 'Allow', actions: ['broker:Execute'], resources: ['*'] }],
-    bounds: {
-      maxInputBytes: 1024,
-      maxTextBytes: 256,
-      maxOutputTokens: 8,
-      maxIntentSeconds: 30,
-      maxConcurrent: 2,
-      maxPrincipalRequests: 3,
-      maxCohortRequests: 3,
-      maxGlobalRequests: 4,
-      maxPrincipalTokens: 1000,
-      maxCohortTokens: 1000,
-      maxGlobalTokens: 2000,
-      maxPrincipalBytes: 3000,
-      maxCohortBytes: 3000,
-      maxGlobalBytes: 4000,
-      liabilityUnits: 2,
-      maxPrincipalLiability: 6,
-      maxCohortLiability: 6,
-      maxGlobalLiability: 8,
-    },
-  };
-}
-async function fixture(directory?: string) {
-  const db = new PGlite(directory);
-  if (!directory)
-    await db.exec(
-      await readFile(new URL('../contracts/sql/offline-broker.sql', import.meta.url), 'utf8'),
-    );
-  const identity = await generateKeyPair('EdDSA');
-  const intent = await generateKeyPair('EdDSA');
-  let now = 100;
-  const destination = createSyntheticDestination();
-  const connection: MigrationConnection = {
-    transaction: (callback) =>
-      db.transaction((tx) =>
-        callback({
-          exec: (sql) => tx.exec(sql),
-          query: (sql, params) => tx.query(sql, [...params]),
-        }),
-      ),
-  };
-  const options = {
-    connection,
-    identityKeys: { keys: [{ ...(await exportJWK(identity.publicKey)), kid: 'identity' }] },
-    intentKeys: { keys: [{ ...(await exportJWK(intent.publicKey)), kid: 'intent' }] },
-    now: () => now,
-    destination,
-  };
-  const broker = createOfflineBroker(options);
-  async function tokens(
-    nonce = 'synthetic-nonce',
-    principal = 'synthetic-vm',
-    changes = {},
-    body: unknown = request,
-    approvedPolicy: unknown = policy(),
-  ) {
-    const captured = captureOfflineRequest(body);
-    const identityToken = await new SignJWT({ epoch: 'e1' })
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'identity', typ: 'offline-identity+jwt' })
-      .setIssuer('urn:synthetic:identity')
-      .setAudience('urn:synthetic:broker')
-      .setSubject(principal)
-      .setJti(`identity-${principal}`)
-      .setIssuedAt(90)
-      .setExpirationTime(130)
-      .sign(identity.privateKey);
-    const intentToken = await new SignJWT({
-      principal,
-      epoch: 'e1',
-      routeDigest: digest(route),
-      requestDigest: captured.digest,
-      policyDigest: digest(approvedPolicy),
-      iss: 'urn:synthetic:intent',
-      aud: 'urn:synthetic:broker',
-      sub: 'synthetic-operator',
-      jti: nonce,
-      iat: 95,
-      exp: 120,
-      ...changes,
-    })
-      .setProtectedHeader({ alg: 'EdDSA', kid: 'intent', typ: 'offline-intent+jwt' })
-      .sign(intent.privateKey);
-    return { identityToken, intentToken, wire: captured.wire };
-  }
-  const setPolicy = async (value: unknown = policy()) => {
-    await db.query('UPDATE offline_broker_state SET policy = $1', [JSON.stringify(value)]);
-  };
-  return {
-    db,
-    broker,
-    tokens,
-    setPolicy,
-    destination,
-    options,
-    setNow: (value: number) => {
-      now = value;
-    },
-  };
-}
 
 test('offline broker requires independent exact one-use intent; stolen exact intent spends only once', async () => {
   const f = await fixture();
@@ -565,3 +440,82 @@ test('malformed admission audit acknowledgment rolls back reservation and denies
     await f.db.close();
   }
 });
+
+test('current explicit Deny and revocations independently reject correctly policy-bound intent', async () => {
+  const f = await fixture();
+  try {
+    const policies = [
+      { ...policy(), revokedIdentities: ['identity-synthetic-vm'] },
+      { ...policy(), revokedIntents: ['synthetic-nonce'] },
+      {
+        ...policy(),
+        statements: [
+          ...policy().statements,
+          { effect: 'Deny', actions: ['broker:Execute'], resources: [route.inferenceProvider] },
+        ],
+      },
+    ];
+    for (const p of policies) {
+      await f.setPolicy(p);
+      // Intent commits to this exact current policy: digest mismatch cannot explain denial.
+      const input = await f.tokens('synthetic-nonce', 'synthetic-vm', {}, request, p);
+      assert.equal((await f.broker.execute(input)).status, 403);
+      assert.equal(f.destination.contacts(), 0);
+      assert.equal((await f.db.query('SELECT * FROM offline_broker_nonces')).rows.length, 0);
+      assert.equal((await f.db.query('SELECT * FROM offline_broker_counters')).rows.length, 0);
+    }
+    assert.deepEqual(
+      (await f.db.query<{ action: string }>('SELECT action FROM offline_broker_audit')).rows.map(
+        (row) => row.action,
+      ),
+      ['denied', 'denied', 'denied'],
+    );
+    await f.setPolicy();
+    assert.equal((await f.broker.execute(await f.tokens())).status, 200);
+    assert.equal(f.destination.contacts(), 1);
+  } finally {
+    await f.db.close();
+  }
+});
+
+for (const cap of ['maxPrincipalRequests', 'maxCohortRequests', 'maxGlobalRequests'] as const) {
+  test(`request-count cap ${cap} independently denies with every other cap available`, async () => {
+    const f = await fixture();
+    try {
+      const p = policy();
+      // Only the selected request cap is exhausted: all other request, byte, token,
+      // liability and concurrency bounds retain headroom at the denied operation.
+      p.bounds.maxPrincipalRequests = 20;
+      p.bounds.maxCohortRequests = 20;
+      p.bounds.maxGlobalRequests = 20;
+      p.bounds[cap] = 1;
+      await f.setPolicy(p);
+      assert.equal(
+        (await f.broker.execute(await f.tokens('first', 'synthetic-vm', {}, request, p))).status,
+        200,
+      );
+      const principal = cap === 'maxPrincipalRequests' ? 'synthetic-vm' : 'synthetic-stolen';
+      const before = await f.db.query('SELECT * FROM offline_broker_counters ORDER BY scope');
+      assert.equal(
+        (await f.broker.execute(await f.tokens('second', principal, {}, request, p))).status,
+        403,
+      );
+      assert.deepEqual(
+        (await f.db.query('SELECT * FROM offline_broker_counters ORDER BY scope')).rows,
+        before.rows,
+      );
+      assert.equal((await f.db.query('SELECT * FROM offline_broker_nonces')).rows.length, 1);
+      assert.equal(f.destination.contacts(), 1);
+      // Raising only this cap admits the exact same nonce: no other cap caused denial.
+      const relaxed = { ...p, bounds: { ...p.bounds, [cap]: 2 } };
+      await f.setPolicy(relaxed);
+      assert.equal(
+        (await f.broker.execute(await f.tokens('second', principal, {}, request, relaxed))).status,
+        200,
+      );
+      assert.equal(f.destination.contacts(), 2);
+    } finally {
+      await f.db.close();
+    }
+  });
+}

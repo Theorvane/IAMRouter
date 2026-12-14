@@ -2,6 +2,8 @@
 
 Status: isolated executable module and disposable SQL fixture only; no production composition, endpoint, route registration, issuer service, deployment, grant or activation. The production policy is empty/disabled: no runtime imports this module, and its fixture starts with NULL policy. Missing policy returns sanitized503. This does not implement held provider admission/settlement or change owned-chat readiness.
 
+The [standalone fixture contract](offline-broker-fixture.md) supplies an eight-case single-process broker/authorizer/client runner, private-state cleanup evidence and a pinned offline packaging contract. Correctly policy-bound revocation/Deny and independently exhausted principal/cohort/global request-count caps have dedicated source tests. No A01–A17 native gate is promoted to passed by this runner or its image.
+
 ## Trust and exact protocol
 
 Owner346 e15985 requires independent outside-VM122 intent on **every** operation and accepts trusted shared hypervisor/admin/storage. The broker guest, administration, issuer keys, policy, ledger, audit and credential domain must remain outside VM122 control. VM126/127 are unreserved placement candidates, not selected or provisioned resources. A stolen workload identity alone cannot supply independent authorization; an attacker can steal and redeem an exact independently authorized operation once, read its result or suppress delivery. Shared host administrators remain trusted. No cryptographic library establishes the proposed administrative isolation.
