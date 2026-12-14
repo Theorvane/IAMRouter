@@ -1723,3 +1723,5 @@ An opt-in synthetic signed-evidence library supports bounded cancellable reads a
 ## Validation-only owned startup boundary
 
 An explicit validation-only owned runtime seam supports restricted startup against an already migrated, pinned target; it preserves the existing installed startup mode and enables no inference cutover. See [contract](../contracts/owned-validation-startup.md).
+
+The Infra347 supervisor can explicitly select one closed owned-chat workload with a pinned embedded factory and validation-only same-target startup, or an explicit019-compatible feature-disabled rollback. Optional writers, SSO and alternate credentials remain denied. Operational authority and cutover remain separate. See [contract](../contracts/supervised-owned-chat.md) and [plan](plans/1156-supervised-owned-chat.md).

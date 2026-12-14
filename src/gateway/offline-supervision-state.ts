@@ -34,6 +34,9 @@ export async function claimOfflineTarget(
     readonly imageId: string;
     readonly bundleDigest: string;
     readonly network: string;
+    readonly workloadKind?: 'management' | 'owned-chat';
+    readonly factorySha256?: string;
+    readonly feature?: 'enabled' | 'disabled';
   },
 ) {
   await requirePrivatePath(directory, true);

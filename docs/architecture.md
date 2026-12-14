@@ -1799,4 +1799,4 @@ The synthetic reader reuses the canonical collector and reviewed binding parser.
 
 ## Validation-only owned runtime seam
 
-The explicit owned runtime can consume a single-use prevalidated connection after complete pinned history and actual target validation, without runtime DDL. Installed migrated startup remains available. This source seam provides no supervisor wiring or production authority; see [contract](../contracts/owned-validation-startup.md).
+The explicit owned runtime can consume a single-use prevalidated connection after complete pinned history and actual target validation, without runtime DDL. Installed migrated startup remains available. The closed supervised owned-chat launcher composes that seam with fixed loopback forwarding, pinned embedded factory and existing target lock/journal/operation-role fencing. Deploy and explicitly disabled rollback share one target/state root; optional writers, SSO and alternate credentials remain denied. No production authority is supplied; see [startup contract](../contracts/owned-validation-startup.md) and [supervision contract](../contracts/supervised-owned-chat.md).

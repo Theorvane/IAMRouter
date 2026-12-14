@@ -12,52 +12,78 @@ const identifier = z
   .string()
   .regex(/^[a-z][a-z0-9_]{0,48}$/u)
   .refine((value) => !value.startsWith('pg_') && value !== 'postgres');
-const releaseSchema = z.strictObject({
+const managementReleaseSchema = z.strictObject({
+  kind: z.literal('management').optional(),
   imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
   bundleDigest: z.string().regex(/^[a-f0-9]{64}$/u),
   factoryModule: z.string().startsWith('/'),
 });
-const configSchema = z.strictObject({
-  version: z.literal(1),
-  managementOrigin: z
+const ownedReleaseSchema = z.strictObject({
+  kind: z.literal('owned-chat'),
+  imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
+  bundleDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+  factoryModule: z
     .string()
-    .max(2048)
-    .refine((value) => {
-      try {
-        return managementOrigin(value) === value;
-      } catch {
-        return false;
-      }
-    }),
-  stateDirectory: z.string().startsWith('/'),
-  dockerSocketPath: z.string().startsWith('/'),
-  database: z.strictObject({
-    host: z.string().min(1),
-    port: z.number().int().min(1).max(65535),
-    workloadHost: z.string().regex(/^[a-zA-Z0-9_.-]+$/u),
-    workloadPort: z.number().int().min(1).max(65535),
-    database: z.string().min(1),
-    user: z.string().min(1),
-    password: z.string().min(1),
-    systemIdentifier: z.string().regex(/^[0-9]+$/u),
-    databaseOid: z.number().int().positive(),
-  }),
-  network: z
-    .string()
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u)
-    .refine((value) => !['host', 'bridge', 'none'].includes(value)),
-  runtimeRole: identifier,
-  migrationRole: identifier,
-  ingressPort: z.number().int().min(1024).max(65535),
-  containerPort: z
-    .number()
-    .int()
-    .min(1024)
-    .max(65535)
-    .refine((port) => port !== 8082),
-  deploy: releaseSchema,
-  rollback: releaseSchema,
+    .regex(/^\/app\/[a-zA-Z0-9_/-]+\.ts$/u)
+    .refine((p) => !p.includes('..')),
+  factorySha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  feature: z.enum(['enabled', 'disabled']),
 });
+const releaseSchema = z.union([managementReleaseSchema, ownedReleaseSchema]);
+const configSchema = z
+  .strictObject({
+    version: z.literal(1),
+    managementOrigin: z
+      .string()
+      .max(2048)
+      .refine((value) => {
+        try {
+          return managementOrigin(value) === value;
+        } catch {
+          return false;
+        }
+      }),
+    stateDirectory: z.string().startsWith('/'),
+    dockerSocketPath: z.string().startsWith('/'),
+    database: z.strictObject({
+      host: z.string().min(1),
+      port: z.number().int().min(1).max(65535),
+      workloadHost: z.string().regex(/^[a-zA-Z0-9_.-]+$/u),
+      workloadPort: z.number().int().min(1).max(65535),
+      database: z.string().min(1),
+      user: z.string().min(1),
+      password: z.string().min(1),
+      systemIdentifier: z.string().regex(/^[0-9]+$/u),
+      databaseOid: z.number().int().positive(),
+    }),
+    network: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u)
+      .refine((value) => !['host', 'bridge', 'none'].includes(value)),
+    runtimeRole: identifier,
+    migrationRole: identifier,
+    ingressPort: z.number().int().min(1024).max(65535),
+    containerPort: z
+      .number()
+      .int()
+      .min(1024)
+      .max(65535)
+      .refine((port) => port !== 8082),
+    deploy: releaseSchema,
+    rollback: releaseSchema,
+  })
+  .superRefine((config, ctx) => {
+    if (config.deploy.kind === 'owned-chat' || config.rollback.kind === 'owned-chat') {
+      if (
+        config.deploy.kind !== 'owned-chat' ||
+        config.rollback.kind !== 'owned-chat' ||
+        config.deploy.feature !== 'enabled' ||
+        config.rollback.feature !== 'disabled' ||
+        config.containerPort === 8081
+      )
+        ctx.addIssue({ code: 'custom', message: 'Invalid owned workload pair' });
+    }
+  });
 
 export function parseOfflineSupervisorConfig(value: unknown) {
   return configSchema.parse(value);
@@ -179,6 +205,10 @@ export async function runDockerOfflineOperation(
           imageId: release.imageId,
           bundleDigest: release.bundleDigest,
           network: config.network,
+          workloadKind: release.kind ?? 'management',
+          ...(release.kind === 'owned-chat'
+            ? { factorySha256: release.factorySha256, feature: release.feature }
+            : {}),
         });
         identity = claim.identity;
         name = `ogop-${identity}`;
@@ -293,13 +323,27 @@ export async function runDockerOfflineOperation(
           `PGPASSWORD=${password}`,
           `PGAPPNAME=${role}`,
           `OPENGRANTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
-          `OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE=${release.factoryModule}`,
-          'OPENGRANTER_MANAGEMENT_AUTH_MODE=builtin',
-          `OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`,
           `OPENGRANTER_SUPERVISED_FORWARD_PORT=${config.containerPort}`,
-          `OPENGRANTER_MIGRATION_ROLE=${config.migrationRole}`,
-          'OPENGRANTER_MANAGEMENT_HOST=127.0.0.1',
-          'OPENGRANTER_MANAGEMENT_PORT=8082',
+          ...(operation === 'migrate'
+            ? [`OPENGRANTER_MIGRATION_ROLE=${config.migrationRole}`]
+            : release.kind === 'owned-chat'
+              ? [
+                  `OPENGRANTER_OWNED_FACTORY=${release.factoryModule}`,
+                  `OPENGRANTER_OWNED_FACTORY_SHA256=${release.factorySha256}`,
+                  `OPENGRANTER_OWNED_FEATURE=${release.feature}`,
+                  `OPENGRANTER_TARGET_SYSTEM=${config.database.systemIdentifier}`,
+                  `OPENGRANTER_TARGET_OID=${config.database.databaseOid}`,
+                ]
+              : []),
+          ...(release.kind !== 'owned-chat'
+            ? [
+                `OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE=${release.factoryModule}`,
+                'OPENGRANTER_MANAGEMENT_AUTH_MODE=builtin',
+                `OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`,
+                'OPENGRANTER_MANAGEMENT_HOST=127.0.0.1',
+                'OPENGRANTER_MANAGEMENT_PORT=8082',
+              ]
+            : []),
         ];
         containerId = z.object({ Id: z.string() }).parse(
           await docker('POST', `/containers/create?name=${name}`, {
@@ -309,7 +353,9 @@ export async function runDockerOfflineOperation(
               '--experimental-strip-types',
               operation === 'migrate'
                 ? 'scripts/migrate-offline-management.ts'
-                : 'scripts/start-offline-private-management.ts',
+                : release.kind === 'owned-chat'
+                  ? 'scripts/start-offline-owned-chat.ts'
+                  : 'scripts/start-offline-private-management.ts',
             ],
             Env: environment,
             Labels: { 'org.opengranter.operation': identity },
@@ -331,7 +377,9 @@ export async function runDockerOfflineOperation(
               Cmd: [
                 'node',
                 '--experimental-strip-types',
-                'scripts/forward-supervised-management.ts',
+                release.kind === 'owned-chat'
+                  ? 'scripts/forward-supervised-owned-chat.ts'
+                  : 'scripts/forward-supervised-management.ts',
               ],
             }),
           );
