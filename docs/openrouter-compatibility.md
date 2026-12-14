@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Supervised owned startup (#1156)
+
+The closed Infra347 owned-chat workload reuses the existing owned HTTP handler after validation-only startup. It adds no client fields, routes, model discovery projection or provider transport. Proxy authentication, model/transport/final-provider IAM, limits, mandatory audit and usage/reservation controls remain unchanged. Feature-disabled rollback responds503 and retains durable history/audit. Synthetic supervision verifies denial and failure at actual HTTP boundaries; existing owned/OpenRouter conformance remains required. This integration does not claim complete OpenRouter compatibility or external-client/streaming cases beyond the compatibility matrix. See [contract](../contracts/supervised-owned-chat.md).
+
 ## Offline NVIDIA GLM request preview (#1140)
 
 The isolated exact-model plain-text preview adds no public adapter or discovery registration. Focused synthetic request conformance covers supported sampling and rejection of unsupported caller intent. Response, stream, tools, reasoning and external-client conformance remain unimplemented; no complete compatibility is claimed. Future compatible runtime paths still require the same IAM, limits, audit and usage controls. See [contract](../contracts/nvidia-glm-offline.md).

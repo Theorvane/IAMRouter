@@ -84,3 +84,29 @@ test('supervisor requires a bounded exact HTTPS management origin', () => {
   ])
     assert.throws(() => parseOfflineSupervisorConfig({ ...config, managementOrigin }));
 });
+
+const ownedRelease = {
+  ...config.deploy,
+  kind: 'owned-chat',
+  factorySha256: 'd'.repeat(64),
+  feature: 'enabled',
+};
+const ownedConfig = {
+  ...config,
+  deploy: ownedRelease,
+  rollback: { ...ownedRelease, feature: 'disabled' },
+};
+test('owned supervision closes workload kinds, pins and explicit disabled rollback', () => {
+  assert.equal(parseOfflineSupervisorConfig(ownedConfig).deploy.kind, 'owned-chat');
+  for (const patch of [
+    { deploy: { ...ownedRelease, kind: 'arbitrary' } },
+    { deploy: { ...ownedRelease, factorySha256: undefined } },
+    { deploy: { ...ownedRelease, feature: 'disabled' } },
+    { rollback: ownedRelease },
+    { rollback: config.rollback },
+    { deploy: { ...ownedRelease, tokenWrites: true } },
+    { deploy: { ...ownedRelease, factoryModule: '/app/../outside.ts' } },
+    { containerPort: 8081 },
+  ])
+    assert.throws(() => parseOfflineSupervisorConfig({ ...ownedConfig, ...patch }));
+});
