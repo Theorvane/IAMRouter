@@ -1,3 +1,7 @@
+## Offline broker exclusion (#1158)
+
+The custom inert offline synthetic-text boundary is not an OpenAI/OpenRouter HTTP client/provider path and is not wired into model discovery, adapters or runtime. It rejects streams, tools, URLs, headers and richer fields; no external-client parity is claimed. Existing compatible paths and IAM/limits/audit controls are unchanged. Any future broker integration must pass supported request/response/stream/tool and external-client conformance with the same controls; see [offline contract](../contracts/offline-broker-intent.md).
+
 # OpenRouter external-client compatibility
 
 ## Supervised owned startup (#1156)

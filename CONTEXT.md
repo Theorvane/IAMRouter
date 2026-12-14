@@ -1,5 +1,8 @@
 # OpenGranter
 
+**Independent operation intent**:
+One-use authorization issued outside the requesting workload's control for one exact bounded operation.
+
 **Reservation**:
 A temporary allocation of request allowance and potential monetary exposure before model inference.
 

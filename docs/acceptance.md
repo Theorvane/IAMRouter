@@ -1,3 +1,7 @@
+## Offline broker one-use intent (#1158)
+
+Local tests cover exact signed intent, stolen-identity replay, concurrent nonce consumption/shared caps, substitution, expiry/revocation, missing policy/bounds/ledger, durable audit rollback and retained uncertainty. Reopened database state denies replay; outputs/audit omit dummy keys and request content. The [contract](../contracts/offline-broker-intent.md) maps all17 Infra cases and distinguishes local evidence from unexecuted topology/role/fencing/recovery acceptance. No synthetic pass activates production or completes OpenRouter compatibility.
+
 # Acceptance and Verification Scenarios
 
 ## Single-host offline supervision (#1150)

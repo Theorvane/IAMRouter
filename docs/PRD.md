@@ -1,3 +1,7 @@
+## Offline one-use broker intent (#1158)
+
+An isolated synthetic broker/client boundary requires independently signed exact request-bound one-use intent, current deny-by-default policy and durable bounded admission/audit before a fixed fake destination. It has no runtime registration, real credential or networking path. Production policy stays empty/disabled pending named authorities, exact routes and approved bounds. Held provider admission/settlement and deployment remain out of scope; see [contract](../contracts/offline-broker-intent.md) and [plan](plans/1158-offline-broker-intent.md).
+
 ## Offline private launch preflight (#1146)
 
 The #1150 single-host reference supervisor adds durable per-target admission for deploy/migrate/explicit019 rollback, detected-lock-loss ingress withdrawal and exact workload/DB-session fencing before replacement. #1152 requires a bounded exact administrator-owned HTTPS management origin and propagates it to the built-in factory. Delegated bypass denial relies on restricted daemon/service/configuration and DB capabilities, not an application flag. Production authority, multi-host operation and all prior activation holds remain unresolved; see [contract](../contracts/offline-supervision.md).
