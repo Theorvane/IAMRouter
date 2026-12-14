@@ -1719,3 +1719,7 @@ Built-in authenticated GET health and self reservation readback require separate
 The optional #1144 extension correlates an accepted synthetic envelope with protected management audit using envelope, pinned binding and public-key digests. It preserves public redaction and legacy rows/reads with nullable additive schema, and fails closed on unavailable correlation storage. It confers no source authority or operational acceptance. See the [correlation contract](../contracts/synthetic-passive-health.md#optional-protected-correlation-1144) and [plan](plans/1144-offline-audit-correlation.md).
 
 An opt-in synthetic signed-evidence library supports bounded cancellable reads and original-timestamp management snapshots, exercised through existing session/IAM and protected durable audit. It supplies no operational source approval, bootstrap, grant, provider access or activation. Repeated evidence references require presence and format but do not establish independent attestation. See [contract](../contracts/synthetic-passive-health.md) and [plan](plans/1142-bounded-offline-health.md).
+
+## Validation-only owned startup boundary
+
+An explicit validation-only owned runtime seam supports restricted startup against an already migrated, pinned target; it preserves the existing installed startup mode and enables no inference cutover. See [contract](../contracts/owned-validation-startup.md).
