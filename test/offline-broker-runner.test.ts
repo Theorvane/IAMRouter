@@ -4,6 +4,39 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
+for (const fault of ['nonce', 'completion', 'denial', 'audit-rollback']) {
+  test(`standalone runner withholds success for incorrect ${fault} evidence`, async () => {
+    await assert.rejects(
+      exec(
+        process.execPath,
+        [
+          '--experimental-strip-types',
+          '--import',
+          './test/fixtures/offline-broker-evidence-fault.ts',
+          'scripts/run-offline-broker-fixture.ts',
+        ],
+        {
+          cwd: new URL('..', import.meta.url),
+          timeout: 180000,
+          maxBuffer: 16384,
+          env: {
+            PATH: process.env.PATH,
+            NODE_OPTIONS: '--disable-warning=ExperimentalWarning',
+            OPENGRANTER_OFFLINE_EVIDENCE_FAULT: fault,
+          },
+        },
+      ),
+      (error: unknown) => {
+        const failure = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+        assert.equal(failure.code, 1);
+        assert.equal(failure.stdout, '');
+        assert.equal(failure.stderr, 'Offline fixture unavailable\n');
+        return true;
+      },
+    );
+  });
+}
+
 test('standalone offline broker runner emits bounded per-case evidence and cleans its private state', async () => {
   const result = await exec(
     process.execPath,

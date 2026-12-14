@@ -24,6 +24,28 @@ const ids = [
   'audit-failure',
   'uncertain-contact',
 ] as const;
+const terminalEvidence: Record<
+  (typeof ids)[number],
+  { readonly states: readonly string[]; readonly auditActions: readonly string[] }
+> = {
+  'exact-and-replay': {
+    states: ['completed'],
+    auditActions: ['admitted', 'contact-intent', 'completed', 'denied'],
+  },
+  'missing-intent': { states: [], auditActions: ['denied'] },
+  'revoked-identity': { states: [], auditActions: ['denied'] },
+  'revoked-intent': { states: [], auditActions: ['denied'] },
+  'explicit-deny': { states: [], auditActions: ['denied'] },
+  'request-count': {
+    states: ['completed'],
+    auditActions: ['admitted', 'contact-intent', 'completed', 'denied'],
+  },
+  'audit-failure': { states: [], auditActions: [] },
+  'uncertain-contact': {
+    states: ['started'],
+    auditActions: ['admitted', 'contact-intent', 'denied'],
+  },
+};
 interface CaseEvidence {
   id: string;
   passed: boolean;
@@ -145,6 +167,14 @@ async function run() {
         );
         const audit = await f.db.query<{ action: string }>(
           'SELECT action FROM offline_broker_audit ORDER BY sequence',
+        );
+        assert.deepEqual(
+          nonces.rows.map((nonce) => nonce.state),
+          terminalEvidence[id].states,
+        );
+        assert.deepEqual(
+          audit.rows.map((event) => event.action),
+          terminalEvidence[id].auditActions,
         );
         const counters = await f.db.query<{ requests: number; liability: number; active: number }>(
           "SELECT requests,liability,active FROM offline_broker_counters WHERE scope='global'",
