@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { createEncryptedProviderStore } from '../src/storage/encrypted-provider-storage.ts';
@@ -85,4 +87,81 @@ test('storage errors and invalid inputs never expose provider material', async (
     /^Error: Provider credential unavailable$/,
   );
   await assert.rejects(store.read('ref'), /^Error: Provider credential unavailable$/);
+});
+
+test('permitted leading BOM is preserved including BOM-only credentials', async () => {
+  let stored: unknown;
+  const store = createEncryptedProviderStore(
+    {
+      query: async (sql, params) => {
+        if (sql.startsWith('INSERT')) {
+          stored = JSON.parse(String(params[1]));
+          return { rows: [] };
+        }
+        return { rows: [{ credential_ref: params[0], envelope: stored }] };
+      },
+    },
+    async () => Buffer.alloc(32, 7),
+  );
+  for (const secret of ['\uFEFFdummy-text', '\uFEFF']) {
+    await store.put('dummy-ref', 'dummy-key', secret);
+    assert.equal(await store.read('dummy-ref'), secret);
+  }
+});
+
+test('decipher intermediates are cleared after success and either layer rejects authentication', async (t) => {
+  const intermediates: Buffer[] = [];
+  const create = crypto.createDecipheriv;
+  t.mock.method(crypto, 'createDecipheriv', (...args: Parameters<typeof create>) => {
+    const decipher = create(...args);
+    const update = decipher.update.bind(decipher);
+    const final = decipher.final.bind(decipher);
+    t.mock.method(decipher, 'update', (value: Buffer) => {
+      const result = update(value);
+      intermediates.push(result);
+      return result;
+    });
+    t.mock.method(decipher, 'final', () => {
+      const result = final();
+      intermediates.push(result);
+      return result;
+    });
+    return decipher;
+  });
+  syncBuiltinESMExports();
+  try {
+    let stored: Record<string, unknown> = {};
+    const store = createEncryptedProviderStore(
+      {
+        query: async (sql, params) => {
+          if (sql.startsWith('INSERT')) {
+            stored = JSON.parse(String(params[1]));
+            return { rows: [] };
+          }
+          return { rows: [{ credential_ref: params[0], envelope: stored }] };
+        },
+      },
+      async () => Buffer.alloc(32, 7),
+    );
+    for (const rejected of [undefined, 'wrappedKey', 'payload']) {
+      await store.put('dummy-ref', 'dummy-key', 'dummy-provider-secret');
+      if (rejected) {
+        const part = stored[rejected];
+        assert.ok(part && typeof part === 'object');
+        Object.assign(part, { tag: '0'.repeat(32) });
+      }
+      intermediates.length = 0;
+      if (rejected)
+        await assert.rejects(store.read('dummy-ref'), /^Error: Provider credential unavailable$/);
+      else assert.equal(await store.read('dummy-ref'), 'dummy-provider-secret');
+      assert.ok(intermediates.some((value) => value.length > 0));
+      assert.ok(
+        intermediates.every((value) => value.every((byte) => byte === 0)),
+        `uncleared intermediates: ${rejected ?? 'success'}`,
+      );
+    }
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

@@ -45,10 +45,19 @@ function seal(key: Buffer, value: Buffer, aad: Buffer): Sealed {
 }
 
 function open(key: Buffer, value: Sealed, aad: Buffer): Buffer {
-  const cipher = createDecipheriv('aes-256-gcm', key, Buffer.from(value.nonce, 'hex'));
-  cipher.setAAD(aad);
-  cipher.setAuthTag(Buffer.from(value.tag, 'hex'));
-  return Buffer.concat([cipher.update(Buffer.from(value.ciphertext, 'hex')), cipher.final()]);
+  let updated: Buffer | undefined;
+  let finalized: Buffer | undefined;
+  try {
+    const cipher = createDecipheriv('aes-256-gcm', key, Buffer.from(value.nonce, 'hex'));
+    cipher.setAAD(aad);
+    cipher.setAuthTag(Buffer.from(value.tag, 'hex'));
+    updated = cipher.update(Buffer.from(value.ciphertext, 'hex'));
+    finalized = cipher.final();
+    return Buffer.concat([updated, finalized]);
+  } finally {
+    updated?.fill(0);
+    finalized?.fill(0);
+  }
 }
 
 /** Isolated storage capability. Never composed into inference without separate approval. */
@@ -119,7 +128,7 @@ export function createEncryptedProviderStore(
         dataKey = open(wrapping, envelope.wrappedKey, context(reference, envelope.keyId, 'wrap'));
         if (dataKey.length !== 32) throw new Error();
         plaintext = open(dataKey, envelope.payload, context(reference, envelope.keyId, 'payload'));
-        return new TextDecoder('utf-8', { fatal: true }).decode(plaintext);
+        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(plaintext);
       } catch {
         throw new Error('Provider credential unavailable');
       } finally {

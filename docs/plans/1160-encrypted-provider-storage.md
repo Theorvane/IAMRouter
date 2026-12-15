@@ -23,6 +23,8 @@
 
 ## TDD plan
 
+- Independent review item 1494 identified uncleared decipher update/final buffers and stripped leading U+FEFF. Add public round-trip BOM regressions and instrument actual crypto result buffers for successful reads and both layers' rejected authentication before fixing. Clear intermediate buffers in finally; retain fatal decoding with ignoreBOM to preserve credential bytes.
+
 - First run the new public adapter test before implementation: expected missing-module failure.
 - Cover randomized ciphertext, round trip, row substitution, tampering, missing/wrong wrapping key, SQL failure sanitization and dummy SQL install/rollback.
 - Run focused tests and npm run check; record exact evidence in the PR.
