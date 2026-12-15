@@ -1,5 +1,11 @@
 # Acceptance and Verification Scenarios
 
+## Custodied management-only executable (#1162)
+
+- Separate opt-in startup rejects missing/malformed protected config, unsafe dummy input, unavailable DDL custody, busy lifecycle lease, incorrect actual custody/reader target, unsupported major and missing/changed019 structure before readiness.
+- Full001–019 disposable PostgreSQL17 with narrow reader and explicitly approved target-function capability starts only under retained locks/lease. ALTER/inheritance DDL blocks while mandatory audit INSERT remains possible. Existing real socket login/IAM/session controls apply; lock-session loss withdraws sockets, restart rejects old cookies and history/audit survive.
+- Disposable dump/restore into a separate DB preserves history/credentials/audit and rejects the stale OID binding. This is not cross-image or actual-target restore acceptance. Distinct recovery image/source/build/factory/config appointment and all real VM122/grant/first-human/TLS/service/custody approvals remain held; existing defaults do not change.
+
 ## Single-host offline supervision (#1150)
 
 - #1152: reject missing/malformed/noncanonical/overlong HTTPS management origins before admission; propagate the exact approved value into the admitted container and built-in environment factory. Exercise certificate-verified synthetic HTTPS bootstrap and wrong-Host denial through the supervised path, then retain lock-loss withdrawal, independent fencing and blocked cleanup checks. No synthetic result authorizes production TLS, deployment, SSO, writers or provider calls.
