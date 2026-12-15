@@ -1,0 +1,330 @@
+{
+  "rules": [],
+  "columns": [
+    {
+      "name": "event_id",
+      "type": "bigint",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": true,
+      "identity": "a",
+      "collation": null,
+      "generated": ""
+    },
+    {
+      "name": "evidence_correlation",
+      "type": "jsonb",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": false,
+      "identity": "",
+      "collation": null,
+      "generated": ""
+    },
+    {
+      "name": "occurred_at",
+      "type": "timestamp with time zone",
+      "table": "management_auth_audit",
+      "default": "clock_timestamp()",
+      "notNull": true,
+      "identity": "",
+      "collation": null,
+      "generated": ""
+    },
+    {
+      "name": "operation",
+      "type": "text",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "outcome",
+      "type": "text",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "policy_versions",
+      "type": "jsonb",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": false,
+      "identity": "",
+      "collation": null,
+      "generated": ""
+    },
+    {
+      "name": "principal_id",
+      "type": "text",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": false,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "request_id",
+      "type": "text",
+      "table": "management_auth_audit",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "account_name",
+      "type": "text",
+      "table": "management_credentials",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "enabled",
+      "type": "boolean",
+      "table": "management_credentials",
+      "default": "true",
+      "notNull": true,
+      "identity": "",
+      "collation": null,
+      "generated": ""
+    },
+    {
+      "name": "password_record",
+      "type": "text",
+      "table": "management_credentials",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "principal_id",
+      "type": "text",
+      "table": "management_credentials",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    },
+    {
+      "name": "revision",
+      "type": "text",
+      "table": "management_credentials",
+      "default": null,
+      "notNull": true,
+      "identity": "",
+      "collation": "default",
+      "generated": ""
+    }
+  ],
+  "indexes": [
+    {
+      "live": true,
+      "name": "management_auth_audit_pkey",
+      "ready": true,
+      "table": "management_auth_audit",
+      "valid": true,
+      "definition": "CREATE UNIQUE INDEX management_auth_audit_pkey ON public.management_auth_audit USING btree (event_id)"
+    },
+    {
+      "live": true,
+      "name": "management_credentials_pkey",
+      "ready": true,
+      "table": "management_credentials",
+      "valid": true,
+      "definition": "CREATE UNIQUE INDEX management_credentials_pkey ON public.management_credentials USING btree (account_name)"
+    }
+  ],
+  "sequence": {
+    "max": "9223372036854775807",
+    "min": "1",
+    "name": "management_auth_audit_event_id_seq",
+    "type": "bigint",
+    "cache": "1",
+    "cycle": false,
+    "start": "1",
+    "column": "event_id",
+    "increment": "1",
+    "dependency": "i",
+    "identityLink": "public.management_auth_audit_event_id_seq"
+  },
+  "triggers": [
+    {
+      "type": 9,
+      "table": "iam_principals",
+      "enabled": "O",
+      "deferred": false,
+      "function": "\"RI_FKey_noaction_del\"",
+      "internal": true,
+      "constraint": "management_credentials_principal_id_fkey",
+      "deferrable": false,
+      "definition": null
+    },
+    {
+      "type": 17,
+      "table": "iam_principals",
+      "enabled": "O",
+      "deferred": false,
+      "function": "\"RI_FKey_noaction_upd\"",
+      "internal": true,
+      "constraint": "management_credentials_principal_id_fkey",
+      "deferrable": false,
+      "definition": null
+    },
+    {
+      "type": 5,
+      "table": "management_credentials",
+      "enabled": "O",
+      "deferred": false,
+      "function": "\"RI_FKey_check_ins\"",
+      "internal": true,
+      "constraint": "management_credentials_principal_id_fkey",
+      "deferrable": false,
+      "definition": null
+    },
+    {
+      "type": 17,
+      "table": "management_credentials",
+      "enabled": "O",
+      "deferred": false,
+      "function": "\"RI_FKey_check_upd\"",
+      "internal": true,
+      "constraint": "management_credentials_principal_id_fkey",
+      "deferrable": false,
+      "definition": null
+    }
+  ],
+  "relations": [
+    {
+      "rls": false,
+      "kind": "r",
+      "name": "management_auth_audit",
+      "forceRls": false,
+      "partition": false,
+      "persistence": "p"
+    },
+    {
+      "rls": false,
+      "kind": "S",
+      "name": "management_auth_audit_event_id_seq",
+      "forceRls": false,
+      "partition": false,
+      "persistence": "p"
+    },
+    {
+      "rls": false,
+      "kind": "r",
+      "name": "management_credentials",
+      "forceRls": false,
+      "partition": false,
+      "persistence": "p"
+    }
+  ],
+  "constraints": [
+    {
+      "name": "management_auth_audit_evidence_correlation_check",
+      "type": "c",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (evidence_correlation IS NULL OR jsonb_typeof(evidence_correlation) = 'object'::text AND evidence_correlation ?& ARRAY['kind'::text, 'envelopeSha256'::text, 'bindingSha256'::text, 'signerSha256'::text] AND (evidence_correlation - ARRAY['kind'::text, 'envelopeSha256'::text, 'bindingSha256'::text, 'signerSha256'::text]) = '{}'::jsonb AND (evidence_correlation ->> 'kind'::text) = 'synthetic-envelope-sha256-v1'::text AND jsonb_typeof(evidence_correlation -> 'envelopeSha256'::text) = 'string'::text AND jsonb_typeof(evidence_correlation -> 'bindingSha256'::text) = 'string'::text AND jsonb_typeof(evidence_correlation -> 'signerSha256'::text) = 'string'::text AND (evidence_correlation ->> 'envelopeSha256'::text) ~ '^[a-f0-9]{64}$'::text AND (evidence_correlation ->> 'bindingSha256'::text) ~ '^[a-f0-9]{64}$'::text AND (evidence_correlation ->> 'signerSha256'::text) ~ '^[a-f0-9]{64}$'::text AND NOT evidence_correlation @> '{\"kind\": null}'::jsonb AND NOT evidence_correlation @> '{\"envelopeSha256\": null}'::jsonb AND NOT evidence_correlation @> '{\"bindingSha256\": null}'::jsonb AND NOT evidence_correlation @> '{\"signerSha256\": null}'::jsonb)"
+    },
+    {
+      "name": "management_auth_audit_operation_check",
+      "type": "c",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (operation = ANY (ARRAY['enroll'::text, 'login'::text, 'logout'::text, 'session'::text, 'principal'::text, 'models'::text]))"
+    },
+    {
+      "name": "management_auth_audit_outcome_check",
+      "type": "c",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (outcome = ANY (ARRAY['allowed'::text, 'denied'::text, 'throttled'::text, 'unavailable'::text]))"
+    },
+    {
+      "name": "management_auth_audit_pkey",
+      "type": "p",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "PRIMARY KEY (event_id)"
+    },
+    {
+      "name": "management_auth_audit_policy_versions_check",
+      "type": "c",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (policy_versions IS NULL OR jsonb_typeof(policy_versions) = 'array'::text)"
+    },
+    {
+      "name": "management_auth_audit_request_id_check",
+      "type": "c",
+      "table": "management_auth_audit",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (length(request_id) >= 1 AND length(request_id) <= 256)"
+    },
+    {
+      "name": "management_credentials_account_name_check",
+      "type": "c",
+      "table": "management_credentials",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (account_name ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)"
+    },
+    {
+      "name": "management_credentials_password_record_check",
+      "type": "c",
+      "table": "management_credentials",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "CHECK (password_record ~ '^scrypt-v1\\$32768\\$8\\$3\\$[0-9a-f]{64}\\$[0-9a-f]{128}$'::text)"
+    },
+    {
+      "name": "management_credentials_pkey",
+      "type": "p",
+      "table": "management_credentials",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "PRIMARY KEY (account_name)"
+    },
+    {
+      "name": "management_credentials_principal_id_fkey",
+      "type": "f",
+      "table": "management_credentials",
+      "deferred": false,
+      "validated": true,
+      "deferrable": false,
+      "definition": "FOREIGN KEY (principal_id) REFERENCES iam_principals(principal_id)"
+    }
+  ]
+}
