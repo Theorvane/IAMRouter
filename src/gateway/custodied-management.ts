@@ -8,6 +8,10 @@ import { managementBrowserResponse } from '../management/builtin-management-brow
 import { createPostgresConnection } from '../storage/postgres-connection.ts';
 import { createBuiltinManagementHandler, managementOrigin } from './builtin-management-http.ts';
 import { createBuiltinManagementServer } from './builtin-management-server.ts';
+import {
+  closeCustodiedManagementResources,
+  listenCustodiedManagement,
+} from './custodied-management-lifetime.ts';
 import { preflight } from './management-019-preflight.ts';
 import { requirePrivatePath } from './offline-supervision-state.ts';
 
@@ -139,6 +143,7 @@ export async function startCustodiedManagement(value: unknown, signal?: AbortSig
     application_name: 'og-custodied-reader',
   });
   let server: Server | undefined;
+  let listening: Promise<void> | undefined;
   let live = false;
   let timer: NodeJS.Timeout | undefined;
   let closing: Promise<void> | undefined;
@@ -157,10 +162,12 @@ export async function startCustodiedManagement(value: unknown, signal?: AbortSig
     closing ??= (async () => {
       try {
         signal?.removeEventListener('abort', abort);
-        if (server?.listening) await new Promise<void>((resolve) => server?.close(() => resolve()));
-        // Release remaining custody only after confirmed listener/reader shutdown.
-        await reader.close();
-        await custody.end();
+        await closeCustodiedManagementResources({
+          server,
+          listening,
+          closeReader: () => reader.close(),
+          closeCustody: () => custody.end(),
+        });
       } catch {
         failed = true;
         throw unavailable();
@@ -276,10 +283,12 @@ export async function startCustodiedManagement(value: unknown, signal?: AbortSig
       },
       (response) => live && handle.canCommit(response),
     );
-    await new Promise<void>((resolve, reject) => {
-      server?.once('error', reject);
-      server?.listen(config.port, '127.0.0.1', resolve);
-    });
+    listening = listenCustodiedManagement(
+      server,
+      config.port,
+      () => live && !closing && !signal?.aborted,
+    );
+    await listening;
     await assertAuthority();
     const heartbeat = async () => {
       try {

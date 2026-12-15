@@ -61,6 +61,7 @@ test('protected configuration intake uses dummy owner-only input and denies unsa
 });
 
 test('custodied structural gate rejects unsupported major before table reads and absent expected bytes before SQL', async () => {
+  const queries: string[] = [];
   await assert.rejects(
     preflight(
       {
@@ -68,7 +69,7 @@ test('custodied structural gate rejects unsupported major before table reads and
           callback({
             exec: async () => {},
             query: async (sql) => {
-              assert.match(sql, /server_version_num/u);
+              queries.push(sql);
               return { rows: [{ version: 180003 }] };
             },
           }),
@@ -76,16 +77,21 @@ test('custodied structural gate rejects unsupported major before table reads and
       'synthetic_owner',
     ),
   );
+  assert.equal(queries.length, 1);
+  assert.match(queries[0] ?? '', /server_version_num/u);
+  let missingArtifactQueries = 0;
   await assert.rejects(
     validateStructure(
       {
         exec: async () => {},
         query: async () => {
-          assert.fail('Missing pinned bytes must deny before querying SQL');
+          missingArtifactQueries++;
+          return { rows: [] };
         },
       },
       'synthetic_owner',
       new URL('./absent-019.json', import.meta.url),
     ),
   );
+  assert.equal(missingArtifactQueries, 0);
 });

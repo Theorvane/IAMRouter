@@ -17,7 +17,8 @@ try {
   process.stderr.write('Custodied management ready\n');
   await service.wait();
 } catch {
-  process.stderr.write('Custodied management unavailable\n');
-  process.exitCode = 1;
   controller.abort();
+  // Cleanup failure is terminal: no unknown reader/listener may keep this
+  // supported process alive or silently retain authority after reporting error.
+  process.stderr.write('Custodied management unavailable\n', () => process.exit(1));
 }
