@@ -28,7 +28,7 @@ When revisiting the plan, read `skills/grill-with-docs/SKILL.md` and its depende
 
 - Deny by default; an explicit Deny overrides Allow. Administrators do not bypass policy evaluation unless a product policy explicitly defines that behavior.
 - Never put provider API keys or user tokens in logs, audit events, or error messages. Store prompt and response bodies only in the protected content-audit store when content auditing is explicitly enabled. Keep them out of operational logs, event bodies, and errors.
-- Never commit secrets to fixtures, documentation, or Git. Store a reference to each provider key in a secret manager.
+- Never commit secrets to fixtures, documentation, or Git. Keep production provider keys in a secret manager and database references only. Owner-approved #1160 permits an opt-in isolated authenticated envelope store in PostgreSQL with wrapping keys delivered outside the database through trusted bootstrap; inference activation remains disabled pending independent authorization and production key-custody decisions. See contracts/encrypted-provider-storage.md.
 - Process model calls in this order: authenticate, resolve approved route candidates, evaluate policy for the complete enforceable destination scope, check limits, call the selected upstream. Audit denials and configuration changes.
 - Distinguish estimated cost from provider-billed cost. Surface missing usage data and possible duplicate accounting.
 - Call only upstream hosts registered and allowed by an administrator. Never proxy an arbitrary URL supplied by a caller. Reject routing overrides that could reach an unevaluated model, provider, or region.
