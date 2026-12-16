@@ -1,5 +1,16 @@
 # Acceptance and Verification Scenarios
 
+## Staged independently signed credential admission (#1165)
+
+- Dummy signed request/context succeeds only after durable one-use commit;
+  replay across instances/concurrent delivery permits one protected callback.
+- Missing/invalid signature/profile, complete binding mismatch, expiry,
+  missing durable storage, uncertain commit and cancellation deny before
+  credential/provider access. Downstream failure does not refund consumption.
+- This inactive library and optional SQL are not installed runtime authority.
+  Item346 issuer approval, Backend composition, real custody and native database
+  acceptance remain pending. See [contract](../contracts/signed-credential-admission.md).
+
 ## Custodied management-only executable (#1162)
 
 - Separate opt-in startup rejects missing/malformed protected config, unsafe dummy input, unavailable DDL custody, busy lifecycle lease, incorrect actual custody/reader target, unsupported major and missing/changed019 structure before readiness.

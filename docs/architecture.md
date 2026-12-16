@@ -1802,3 +1802,14 @@ The synthetic reader reuses the canonical collector and reviewed binding parser.
 ## Validation-only owned runtime seam
 
 The explicit owned runtime can consume a single-use prevalidated connection after complete pinned history and actual target validation, without runtime DDL. Installed migrated startup remains available. The closed supervised owned-chat launcher composes that seam with fixed loopback forwarding, pinned embedded factory and existing target lock/journal/operation-role fencing. Deploy and explicitly disabled rollback share one target/state root; optional writers, SSO and alternate credentials remain denied. No production authority is supplied; see [startup contract](../contracts/owned-validation-startup.md) and [supervision contract](../contracts/supervised-owned-chat.md).
+
+## Staged independent credential admission (#1165)
+
+An inactive library verifies a pinned independent signature over exact request
+and trusted admission context, then commits an issuer-scoped unique nonce before
+entering a protected credential operation. It reuses local signature verification
+and durable transaction checks, adds no service, and installs no route/migration.
+Existing authentication/policy/reservations/usage controls are still required.
+Issuer authority (item346), real protected custody and production composition
+remain unresolved; PR1161 stays storage-only. See the
+[contract](../contracts/signed-credential-admission.md).

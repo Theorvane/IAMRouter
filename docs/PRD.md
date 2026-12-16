@@ -1727,3 +1727,11 @@ An opt-in synthetic signed-evidence library supports bounded cancellable reads a
 An explicit validation-only owned runtime seam supports restricted startup against an already migrated, pinned target; it preserves the existing installed startup mode and enables no inference cutover. See [contract](../contracts/owned-validation-startup.md).
 
 The Infra347 supervisor can explicitly select one closed owned-chat workload with a pinned embedded factory and validation-only same-target startup, or an explicit019-compatible feature-disabled rollback. Optional writers, SSO and alternate credentials remain denied. Operational authority and cutover remain separate. See [contract](../contracts/supervised-owned-chat.md) and [plan](plans/1156-supervised-owned-chat.md).
+
+## Staged independent admission (#1165)
+
+The opt-in independent signed-request gate is a defensive library only. It
+requires durable one-use commit before a protected credential operation and does
+not activate inference or establish issuer, key-custody or deployment authority.
+Management-only startup remains separate. See
+[contract](../contracts/signed-credential-admission.md).
