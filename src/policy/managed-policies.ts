@@ -100,7 +100,7 @@ export const MANAGED_POLICIES: readonly ManagedPolicyDefinition[] = Object.freez
             'routing:WriteConfiguration',
             'routing:PublishConfiguration',
           ],
-          Resource: ['arn:iamrouter::route/*', 'routing:configuration'],
+          Resource: ['arn:iamrouter::route/*', 'routing-configuration:organization'],
         },
         {
           Sid: 'InspectHealth',
@@ -122,7 +122,7 @@ export const MANAGED_POLICIES: readonly ManagedPolicyDefinition[] = Object.freez
           Sid: 'ManageProviderAccountsAndKeys',
           Effect: 'Allow',
           Action: ['provider:Write', 'routing:ReadConfiguration', 'routing:WriteConfiguration'],
-          Resource: ['arn:iamrouter::provider/*', 'routing:configuration'],
+          Resource: ['arn:iamrouter::provider/*', 'routing-configuration:organization'],
         },
         {
           Sid: 'InspectProviderHealth',

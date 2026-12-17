@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
+import type {
+  BuiltinManagementProviderAccountsPort,
+  RedactedProviderAccount,
+} from '../src/gateway/builtin-management-provider-accounts.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
-import { bootstrapFirstOwner } from '../src/identity/postgres-builtin-management.ts';
+import {
+  bootstrapFirstOwner,
+  createBuiltinManagementStore,
+} from '../src/identity/postgres-builtin-management.ts';
 import {
   type DashboardEnv,
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
+import {
+  buildConditionBlock,
+  canViewShadcnNavItem,
+  flattenConditions,
+  isPartialConditionDraft,
+} from '../src/management/shadcn/lib/iam-builder.ts';
 import { SUPPORTED_CONDITION_OPERATORS } from '../src/policy/conditions.ts';
 import { evaluate } from '../src/policy/evaluate.ts';
 import { MANAGED_POLICIES } from '../src/policy/managed-policies.ts';
@@ -596,4 +610,722 @@ test('built-in /iam UI supports Visual <-> JSON sync, template/clone creation, s
         String((m.body as Record<string, unknown>).policyId).startsWith('ModelInvokeAll'),
     ),
   );
+});
+
+test('P1 regression: RoutingOperator and ProviderKeyManager authorize live routing and provider-account endpoints without 403', async () => {
+  const catalog = getPolicyCatalog();
+  for (const actionId of [
+    'routing:ReadConfiguration',
+    'routing:WriteConfiguration',
+    'routing:PublishConfiguration',
+  ]) {
+    const def = catalog.actions.find((a) => a.id === actionId);
+    assert.equal(
+      def?.resourcePrefix,
+      'routing-configuration:organization',
+      `expected ${actionId} resourcePrefix to match live routing-configuration:organization`,
+    );
+  }
+  assert.ok(
+    catalog.resourcePresets.some((p) => p.value === 'routing-configuration:organization'),
+    'expected IAM_RESOURCE_PRESETS to include routing-configuration:organization',
+  );
+
+  const db = new PGlite();
+  try {
+    await applyPgliteTestMigrations(db);
+    const conn = {
+      query: (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
+      transaction: <T>(
+        callback: (tx: {
+          exec: (sql: string) => Promise<unknown>;
+          query: (sql: string, params: readonly unknown[]) => Promise<{ rows: readonly unknown[] }>;
+        }) => Promise<T>,
+      ) =>
+        db.transaction((tx) =>
+          callback({
+            exec: (sql) => tx.exec(sql),
+            query: (sql, params) => tx.query(sql, [...params]),
+          }),
+        ),
+    };
+
+    const ownerPw = 'synthetic-p1-owner-password-1234';
+    const routerPw = 'synthetic-p1-router-password-1234';
+    const keyMgrPw = 'synthetic-p1-keymgr-password-1234';
+    assert.equal(
+      (await bootstrapFirstOwner(conn, 'owner', await hashManagementPassword(ownerPw), 'boot-p1'))
+        .status,
+      'enrolled',
+    );
+
+    const store = createBuiltinManagementStore(conn);
+    await db.exec(`
+      INSERT INTO iam_principals (principal_id, kind, active) VALUES
+        ('human:router', 'human', true),
+        ('human:keymgr', 'human', true);
+      INSERT INTO iam_principal_policies (principal_id, policy_id) VALUES
+        ('human:router', 'RoutingOperator'),
+        ('human:keymgr', 'ProviderKeyManager');
+    `);
+    await store.enroll('router', 'human:router', await hashManagementPassword(routerPw), 'enr-1');
+    await store.enroll('keymgr', 'human:keymgr', await hashManagementPassword(keyMgrPw), 'enr-2');
+
+    const accounts = new Map<string, RedactedProviderAccount>();
+    const providerAccountsPort: BuiltinManagementProviderAccountsPort = {
+      async list() {
+        return [...accounts.values()];
+      },
+      async write(_ctx, mutation) {
+        if (mutation.action === 'create') {
+          const acc: RedactedProviderAccount = {
+            accountId: mutation.accountId,
+            providerKind: mutation.providerKind,
+            origin: mutation.origin,
+            label: mutation.label,
+            enabled: mutation.enabled,
+            credentialConfigured: true,
+            credentialKeyVersion: 'v1',
+            credentialUpdatedAtMs: 1_700_000_000_000,
+            updatedAtMs: 1_700_000_000_000,
+          };
+          accounts.set(mutation.accountId, acc);
+          return { status: 'ok', account: acc };
+        }
+        return { status: 'not_found' };
+      },
+    };
+
+    const registry = {
+      version: 'registry-p1-v1',
+      providers: [
+        {
+          id: 'openai-primary',
+          kind: 'openai' as const,
+          origin: 'https://api.openai.com',
+          credentialRef: 'secret:synthetic-openai-ref',
+        },
+      ],
+      mappings: [
+        {
+          alias: 'chat/primary',
+          transportProviderId: 'openai-primary',
+          providerId: 'openai-primary',
+          upstreamModelId: 'gpt-4.1-mini',
+          providerSlug: null,
+          verified: true as const,
+        },
+      ],
+    };
+
+    const origin = 'https://management.synthetic.test';
+    const handle = createBuiltinManagementHandler({
+      client: conn,
+      connection: conn,
+      origin,
+      now: () => 1_700_000_000_000,
+      monotonic: () => 1_700_000_000_000,
+      iamWrites: { connection: conn },
+      routingWrites: { connection: conn, loadRegistry: async () => registry },
+      providerAccounts: providerAccountsPort,
+    });
+
+    const req = async (
+      path: string,
+      opts: { method?: 'GET' | 'POST'; cookie?: string; csrf?: string; body?: unknown } = {},
+    ) => {
+      const method = opts.method ?? 'GET';
+      const headers = new Headers({
+        host: new URL(origin).host,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'same-origin',
+        'sec-fetch-dest': 'empty',
+        'x-iamrouter-management': '1',
+        accept: 'application/json',
+      });
+      if (opts.cookie) headers.set('cookie', opts.cookie);
+      if (opts.csrf) headers.set('x-csrf-token', opts.csrf);
+      if (method === 'POST') {
+        headers.set('origin', origin);
+        headers.set('content-type', 'application/json');
+      }
+      return handle(
+        new Request(`${origin}${path}`, {
+          method,
+          headers,
+          ...(method === 'POST' ? { body: JSON.stringify(opts.body ?? {}) } : {}),
+        }),
+      );
+    };
+
+    const signIn = async (account: string, password: string) => {
+      const boot = await req('/management/auth/bootstrap');
+      const bootCookie = boot.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const bootBody = (await boot.json()) as { csrf: string };
+      const login = await req('/management/auth/login', {
+        method: 'POST',
+        cookie: bootCookie,
+        body: { account, password, csrf: bootBody.csrf },
+      });
+      assert.equal(login.status, 200);
+      const cookie = login.headers.get('set-cookie')?.split(';')[0] ?? '';
+      const body = (await login.json()) as { csrf: string };
+      return { cookie, csrf: body.csrf };
+    };
+
+    // RoutingOperator can read, create, and publish routing configurations, and session exposes routingRead/routingWrite
+    const routerAuth = await signIn('router', routerPw);
+    const routerSessionRes = await req('/management/auth/session', { cookie: routerAuth.cookie });
+    assert.equal(routerSessionRes.status, 200);
+    const routerSession = (await routerSessionRes.json()) as {
+      permissions: { routingRead: boolean; routingWrite: boolean; isAdmin: boolean };
+    };
+    assert.equal(routerSession.permissions.routingRead, true);
+    assert.equal(routerSession.permissions.routingWrite, true);
+    assert.equal(routerSession.permissions.isAdmin, false);
+
+    const createRoutingRes = await req('/management/v1/routing-configurations/create', {
+      method: 'POST',
+      cookie: routerAuth.cookie,
+      csrf: routerAuth.csrf,
+      body: {
+        configuration: {
+          schemaVersion: 1,
+          providers: [{ id: 'openai-primary', kind: 'openai', origin: 'https://api.openai.com' }],
+          routes: [
+            {
+              id: 'route-chat-primary',
+              alias: 'chat/primary',
+              strategy: 'administrator-priority',
+              candidates: [
+                {
+                  id: 'primary-openai',
+                  transportProviderId: 'openai-primary',
+                  providerId: 'openai-primary',
+                  upstreamModelId: 'gpt-4.1-mini',
+                  providerSlug: null,
+                  priority: 10,
+                },
+              ],
+              research: { enabled: false, environment: 'research', sharePrompt: false },
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(
+      createRoutingRes.status,
+      201,
+      'RoutingOperator must be allowed to create routing revision',
+    );
+    const createdBody = (await createRoutingRes.json()) as { revision: number };
+    assert.equal(createdBody.revision, 1);
+
+    const readRoutingRes = await req('/management/v1/routing-configurations/read', {
+      method: 'POST',
+      cookie: routerAuth.cookie,
+      csrf: routerAuth.csrf,
+      body: { revision: createdBody.revision },
+    });
+    assert.equal(
+      readRoutingRes.status,
+      200,
+      'RoutingOperator must be allowed to read routing config',
+    );
+
+    const publishRoutingRes = await req('/management/v1/routing-configurations/publish', {
+      method: 'POST',
+      cookie: routerAuth.cookie,
+      csrf: routerAuth.csrf,
+      body: { revision: createdBody.revision, expectedRevision: null, expectedGeneration: 0 },
+    });
+    assert.equal(
+      publishRoutingRes.status,
+      200,
+      'RoutingOperator must be allowed to publish routing revision',
+    );
+
+    // Least privilege: RoutingOperator cannot read IAM users
+    const routerIamRes = await req('/management/v1/iam/users', { cookie: routerAuth.cookie });
+    assert.equal(routerIamRes.status, 403);
+
+    // ProviderKeyManager can list and write provider accounts, and session exposes routingRead/routingWrite
+    const keyMgrAuth = await signIn('keymgr', keyMgrPw);
+    const keyMgrSessionRes = await req('/management/auth/session', { cookie: keyMgrAuth.cookie });
+    assert.equal(keyMgrSessionRes.status, 200);
+    const keyMgrSession = (await keyMgrSessionRes.json()) as {
+      permissions: { routingRead: boolean; routingWrite: boolean; isAdmin: boolean };
+    };
+    assert.equal(keyMgrSession.permissions.routingRead, true);
+    assert.equal(keyMgrSession.permissions.routingWrite, true);
+    assert.equal(keyMgrSession.permissions.isAdmin, false);
+
+    const listProvidersRes = await req('/management/v1/provider-accounts', {
+      cookie: keyMgrAuth.cookie,
+    });
+    assert.equal(
+      listProvidersRes.status,
+      200,
+      'ProviderKeyManager must be allowed to list provider accounts',
+    );
+
+    const writeProviderRes = await req('/management/v1/provider-accounts/write', {
+      method: 'POST',
+      cookie: keyMgrAuth.cookie,
+      csrf: keyMgrAuth.csrf,
+      body: {
+        action: 'create',
+        accountId: 'openai-prod',
+        providerKind: 'openai',
+        origin: 'https://api.openai.com',
+        label: 'OpenAI Production',
+        enabled: true,
+        credential: 'sk-synthetic-provider-key-for-p1-regression-test',
+      },
+    });
+    assert.equal(
+      writeProviderRes.status,
+      201,
+      'ProviderKeyManager must be allowed to write provider accounts',
+    );
+
+    // Least privilege: ProviderKeyManager cannot publish routing revisions
+    const keyMgrPublishRes = await req('/management/v1/routing-configurations/publish', {
+      method: 'POST',
+      cookie: keyMgrAuth.cookie,
+      csrf: keyMgrAuth.csrf,
+      body: { revision: createdBody.revision, expectedRevision: 1, expectedGeneration: 1 },
+    });
+    assert.equal(keyMgrPublishRes.status, 403);
+  } finally {
+    await db.close();
+  }
+});
+
+test('P2 #1 regression: DenyHighCostModels and RouteInvokeScoped align with live gateway llm:InvokeModel and llm:UseProvider resources', () => {
+  const modelInvokeAll = MANAGED_POLICIES.find((p) => p.id === 'ModelInvokeAll');
+  const denyHighCost = IAM_POLICY_TEMPLATES.find((t) => t.id === 'DenyHighCostModels');
+  const routeScoped = IAM_POLICY_TEMPLATES.find((t) => t.id === 'RouteInvokeScoped');
+  assert.ok(modelInvokeAll && denyHighCost && routeScoped);
+
+  const combinedStatements = [
+    ...parsePolicyDocument(modelInvokeAll.document).statements,
+    ...parsePolicyDocument(denyHighCost.document).statements,
+  ];
+  for (const highCostAlias of [
+    'model:anthropic/claude-opus-4',
+    'model:claude-opus-4',
+    'model:openai/o1',
+    'model:openai/o3-pro',
+  ]) {
+    const decision = evaluate({
+      principalActive: true,
+      statements: combinedStatements,
+      action: 'llm:InvokeModel',
+      resource: highCostAlias,
+    });
+    assert.equal(decision.effect, 'Deny', `expected DenyHighCostModels to deny ${highCostAlias}`);
+    assert.equal(decision.reason, 'explicit-deny');
+  }
+  assert.equal(
+    evaluate({
+      principalActive: true,
+      statements: combinedStatements,
+      action: 'llm:InvokeModel',
+      resource: 'model:google/gemini-2.5-flash',
+    }).effect,
+    'Allow',
+  );
+
+  // RouteInvokeScoped alone must allow live gateway invocation of auto and auto:coding + provider:*
+  const scopedStatements = parsePolicyDocument(routeScoped.document).statements;
+  assert.equal(
+    evaluate({
+      principalActive: true,
+      statements: scopedStatements,
+      action: 'llm:InvokeModel',
+      resource: 'model:auto',
+    }).effect,
+    'Allow',
+  );
+  assert.equal(
+    evaluate({
+      principalActive: true,
+      statements: scopedStatements,
+      action: 'llm:InvokeModel',
+      resource: 'model:auto:coding',
+    }).effect,
+    'Allow',
+  );
+  assert.equal(
+    evaluate({
+      principalActive: true,
+      statements: scopedStatements,
+      action: 'llm:UseProvider',
+      resource: 'provider:openai',
+    }).effect,
+    'Allow',
+  );
+  assert.equal(
+    evaluate({
+      principalActive: true,
+      statements: scopedStatements,
+      action: 'llm:InvokeModel',
+      resource: 'model:anthropic/claude-opus-4',
+    }).effect,
+    'Deny',
+  );
+});
+
+test('P2 #3 & P3 regressions: built-in Set as default clears stale editor state, validateClientPolicyDoc rejects invalid Sid/Id/Condition types, and comma in StringEquals is preserved', async () => {
+  const root = new FakeNode('div');
+  let activeVersion = 2;
+  const v1Doc = {
+    Version: '2026-12-17',
+    Statement: [
+      {
+        Sid: 'OriginalV1Rule',
+        Effect: 'Allow',
+        Action: ['route:Invoke'],
+        Resource: ['arn:iamrouter::route/auto'],
+      },
+    ],
+  };
+  const v2Doc = {
+    Version: '2026-12-17',
+    Statement: [
+      {
+        Sid: 'LatestV2Rule',
+        Effect: 'Deny',
+        Action: ['route:Invoke'],
+        Resource: ['arn:iamrouter::route/*'],
+        Condition: {
+          StringEquals: { 'sso:Group': 'eng, core' },
+          NumericGreaterThanEquals: { 'iam:SpendTodayUsd': 5 },
+        },
+      },
+    ],
+  };
+
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    root,
+    async request(path, init) {
+      if (init?.method === 'POST' && path === '/management/v1/iam/policies/write') {
+        const body = init.body as { action?: string; versionNumber?: number };
+        if (body.action === 'set-default' && body.versionNumber) {
+          activeVersion = body.versionNumber;
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ ok: true }),
+          text: async () => '{}',
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/iam/catalog') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => getPolicyCatalog(),
+          text: async () => JSON.stringify(getPolicyCatalog()),
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/iam/policies') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            object: 'list',
+            data: [
+              {
+                policyId: 'RollbackPolicy',
+                kind: 'custom',
+                description: 'Versioned custom policy',
+                version: `v${activeVersion}`,
+                defaultVersion: activeVersion,
+                document: activeVersion === 1 ? v1Doc : v2Doc,
+                versions: [
+                  {
+                    versionNumber: 2,
+                    versionLabel: 'v2',
+                    createdBy: 'human:owner',
+                    createdAtMs: 2000,
+                    document: v2Doc,
+                  },
+                  {
+                    versionNumber: 1,
+                    versionLabel: 'v1',
+                    createdBy: 'human:owner',
+                    createdAtMs: 1000,
+                    document: v1Doc,
+                  },
+                ],
+                attachedTo: { users: [], groups: [], roles: [] },
+              },
+            ],
+          }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [] }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    },
+    now: () => Date.UTC(2026, 11, 17),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+  };
+
+  const session: DashboardSession = {
+    principalId: 'human:owner',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: true,
+      routingWrites: false,
+      iam: true,
+      iamWrites: true,
+      overview: true,
+    },
+    permissions: {
+      isAdmin: true,
+      iamRead: true,
+      iamWrite: true,
+      usageReadAll: true,
+      usageReadSelf: true,
+      tokenManage: true,
+      tokenManageSelf: true,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: true,
+    },
+  };
+
+  const dashboard = mountManagementDashboard(env);
+  dashboard.open(session);
+  await flush();
+
+  all(root)
+    .find((n) => n.attributes['data-view'] === 'iam')
+    ?.click();
+  await flush();
+  all(root)
+    .find((n) => n.attributes['data-iam-tab'] === 'policies')
+    ?.click();
+  await flush();
+  all(root)
+    .find((n) => n.tag === 'button' && n.textContent === 'RollbackPolicy')
+    ?.click();
+  await flush();
+
+  // P3 comma preservation: edit the numeric condition row (5 -> 10) and verify untouched StringEquals "eng, core" stays a single string
+  const numInput = all(root).find((n) => n.tag === 'input' && n.value === '5');
+  assert.ok(numInput, 'missing numeric condition input');
+  numInput.value = '10';
+  numInput.fire('change');
+  await flush();
+
+  all(root)
+    .find((n) => n.tag === 'button' && n.textContent === 'JSON Editor')
+    ?.click();
+  await flush();
+  const taAfterCond = all(root).find(
+    (n) => n.tag === 'textarea' && n.attributes['aria-label'] === 'Policy JSON editor',
+  );
+  assert.ok(taAfterCond);
+  const parsedCondDoc = JSON.parse(taAfterCond.value) as {
+    Statement: [{ Condition: { StringEquals: Record<string, unknown> } }];
+  };
+  assert.equal(
+    parsedCondDoc.Statement[0].Condition.StringEquals['sso:Group'],
+    'eng, core',
+    'editing another condition must not split an untouched single StringEquals value containing a comma',
+  );
+
+  // P3 client validation parity: invalid Sid, Id, condition key, numeric, bool, and IP/CIDR operands must fail validation
+  const invalidDocs = [
+    {
+      Version: '2026-12-17',
+      Id: '',
+      Statement: [{ Effect: 'Allow', Action: 'route:Invoke', Resource: '*' }],
+    },
+    {
+      Version: '2026-12-17',
+      Statement: [{ Sid: '', Effect: 'Allow', Action: 'route:Invoke', Resource: '*' }],
+    },
+    {
+      Version: '2026-12-17',
+      Statement: [
+        {
+          Effect: 'Deny',
+          Action: 'route:Invoke',
+          Resource: '*',
+          Condition: { NumericGreaterThan: { 'bad key': 5 } },
+        },
+      ],
+    },
+    {
+      Version: '2026-12-17',
+      Statement: [
+        {
+          Effect: 'Deny',
+          Action: 'route:Invoke',
+          Resource: '*',
+          Condition: { NumericGreaterThan: { 'iam:SpendTodayUsd': 'not-a-number' } },
+        },
+      ],
+    },
+    {
+      Version: '2026-12-17',
+      Statement: [
+        {
+          Effect: 'Deny',
+          Action: 'route:Invoke',
+          Resource: '*',
+          Condition: { Bool: { 'jev:PromptShared': 'maybe' } },
+        },
+      ],
+    },
+    {
+      Version: '2026-12-17',
+      Statement: [
+        {
+          Effect: 'Deny',
+          Action: 'route:Invoke',
+          Resource: '*',
+          Condition: { IpAddress: { 'iam:SourceIp': '999.999.999.999/99' } },
+        },
+      ],
+    },
+  ];
+  for (const bad of invalidDocs) {
+    taAfterCond.value = JSON.stringify(bad, null, 2);
+    taAfterCond.fire('input');
+    const text = content(root);
+    assert.match(
+      text,
+      /validation error\(s\)/,
+      `expected client validator to reject ${JSON.stringify(bad)}`,
+    );
+  }
+
+  // P2 #3 regression: click "Set as default" on v1 and verify editor reloads v1 (not stale v2!)
+  const setDefaultBtn = all(root).find(
+    (n) => n.tag === 'button' && n.textContent === 'Set as default',
+  );
+  assert.ok(setDefaultBtn, 'missing Set as default button');
+  setDefaultBtn.click();
+  await flush();
+
+  const taAfterRollback = all(root).find(
+    (n) => n.tag === 'textarea' && n.attributes['aria-label'] === 'Policy JSON editor',
+  );
+  assert.ok(taAfterRollback);
+  assert.match(
+    taAfterRollback.value,
+    /OriginalV1Rule/,
+    'Set as default must sync editor document to the newly active rolled-back version',
+  );
+  assert.doesNotMatch(taAfterRollback.value, /LatestV2Rule/);
+  assert.doesNotMatch(content(root), /Unsaved policy changes/);
+});
+
+test('P2 #2 & P3 shadcn regressions: stable statement keys, loadAll deps, Policy Versions table, JSON Editor guard, and routingRead nav gating', async () => {
+  const iamViewSrc = await readFile(
+    new URL('../src/management/shadcn/views/IamView.tsx', import.meta.url),
+    'utf8',
+  );
+  const appSrc = await readFile(
+    new URL('../src/management/shadcn/App.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // Statement card key must not depend on mutable stmt.Sid or stmt.Effect
+  assert.doesNotMatch(
+    iamViewSrc,
+    /key=\{`\$\{selectedPolicy\.policyId\}-\$\{stmt\.Sid/,
+    'Statement card key must not include mutable stmt.Sid/stmt.Effect',
+  );
+  // loadAll must not depend on selectedPolicyId
+  assert.doesNotMatch(
+    iamViewSrc,
+    /\[request,\s*onUnauthenticated,\s*selectedPolicyId\]/,
+    'loadAll must not refetch all 4 IAM endpoints when selectedPolicyId changes',
+  );
+  // Policy Versions table & Set as default rollback rendered in shadcn
+  assert.match(iamViewSrc, /Policy Versions/);
+  assert.match(iamViewSrc, /Set as default/);
+  // Clicking JSON Editor while already in JSON mode must not overwrite editorJson
+  assert.match(iamViewSrc, /if \(editorMode === 'visual'\)/);
+  // Routing nav gated on routingRead in shadcn App.tsx
+  assert.match(appSrc, /routingRead/);
+
+  // Unit tests for shadcn iam-builder helpers (decimals, multi-CIDRs, comma preservation, routingRead nav gating)
+  assert.equal(isPartialConditionDraft('number', '5.'), true);
+  assert.equal(isPartialConditionDraft('number', '5.5'), false);
+  assert.equal(isPartialConditionDraft('cidr', '10.0.0.0/8,'), true);
+  assert.equal(isPartialConditionDraft('cidr', '10.0.0.0/8, 192.168.0.0/16'), false);
+
+  const builtMulti = buildConditionBlock([
+    {
+      op: 'NumericGreaterThanEquals',
+      key: 'iam:SpendTodayUsd',
+      val: '5.5',
+      edited: true,
+    },
+    {
+      op: 'NotIpAddress',
+      key: 'iam:SourceIp',
+      val: '10.0.0.0/8, 192.168.0.0/16',
+      edited: true,
+    },
+  ]);
+  assert.deepEqual(builtMulti, {
+    NumericGreaterThanEquals: { 'iam:SpendTodayUsd': 5.5 },
+    NotIpAddress: { 'iam:SourceIp': ['10.0.0.0/8', '192.168.0.0/16'] },
+  });
+
+  // Untouched single StringEquals with literal comma is preserved when another condition is edited
+  const flattened = flattenConditions({
+    StringEquals: { 'sso:Group': 'eng, core' },
+    NumericGreaterThan: { 'iam:RequestsLastMinute': 30 },
+  });
+  const rebuilt = buildConditionBlock(
+    flattened.map((row) =>
+      row.key === 'iam:RequestsLastMinute' ? { ...row, val: '60', edited: true } : row,
+    ),
+  );
+  assert.deepEqual(rebuilt, {
+    StringEquals: { 'sso:Group': 'eng, core' },
+    NumericGreaterThan: { 'iam:RequestsLastMinute': 60 },
+  });
+
+  // Non-admin RoutingOperator can see /routing but not /iam
+  assert.equal(
+    canViewShadcnNavItem('routing', { isAdmin: false, iamRead: false, routingRead: true }),
+    true,
+  );
+  assert.equal(
+    canViewShadcnNavItem('iam', { isAdmin: false, iamRead: false, routingRead: true }),
+    false,
+  );
+  // Fail-closed default hides both /routing and /iam
+  assert.equal(canViewShadcnNavItem('routing', {}), false);
+  assert.equal(canViewShadcnNavItem('iam', {}), false);
 });

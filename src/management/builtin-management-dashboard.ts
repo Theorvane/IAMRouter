@@ -842,6 +842,72 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const errors: string[] = [];
     const docObj = obj(raw);
     if (!docObj) return ['Policy document must be a JSON object'];
+    const hasCtrl = (value: string): boolean => {
+      for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code < 32 || code === 127) return true;
+      }
+      return false;
+    };
+    const isValidSid = (value: unknown): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasCtrl(value);
+    const isValidPattern = (value: unknown): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= 512 && !hasCtrl(value);
+    const isValidIpv4 = (address: string): boolean => {
+      if (!/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/u.test(address)) return false;
+      return address.split('.').every((p) => {
+        const n = Number(p);
+        return Number.isInteger(n) && n >= 0 && n <= 255;
+      });
+    };
+    const isValidIpv6 = (address: string): boolean => {
+      if (!address.includes(':') || address.length > 45 || /[^0-9a-fA-F:.]/u.test(address)) {
+        return false;
+      }
+      const lower = address.toLowerCase();
+      const parts = lower.split('::');
+      if (parts.length > 2) return false;
+      const countSeg = (seg: string, allowV4: boolean): number => {
+        if (seg === '') return 0;
+        const pieces = seg.split(':');
+        let groups = 0;
+        for (let i = 0; i < pieces.length; i++) {
+          const piece = pieces[i] ?? '';
+          if (piece.includes('.')) {
+            if (!allowV4 || i !== pieces.length - 1 || !isValidIpv4(piece)) return -1;
+            groups += 2;
+          } else {
+            if (!/^[0-9a-f]{1,4}$/u.test(piece)) return -1;
+            groups += 1;
+          }
+        }
+        return groups;
+      };
+      const hasDouble = parts.length === 2;
+      const left = countSeg(parts[0] ?? '', !hasDouble);
+      const right = hasDouble ? countSeg(parts[1] ?? '', true) : 0;
+      if (left < 0 || right < 0) return false;
+      return hasDouble ? left + right < 8 : left === 8;
+    };
+    const isValidCidr = (value: unknown): boolean => {
+      if (typeof value !== 'string' || value.length === 0 || value.length > 64 || hasCtrl(value)) {
+        return false;
+      }
+      const slash = value.indexOf('/');
+      const ipPart = slash < 0 ? value : value.slice(0, slash);
+      const prefixPart = slash < 0 ? undefined : value.slice(slash + 1);
+      const isV4 = isValidIpv4(ipPart);
+      const isV6 = !isV4 && isValidIpv6(ipPart);
+      if (!isV4 && !isV6) return false;
+      if (prefixPart !== undefined) {
+        if (!/^(?:0|[1-9][0-9]{0,2})$/u.test(prefixPart)) return false;
+        const prefix = Number(prefixPart);
+        const maxBits = isV4 ? 32 : 128;
+        if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxBits) return false;
+      }
+      return true;
+    };
+
     const allowedTop = ['Version', 'Id', 'Statement'];
     for (const k of Object.keys(docObj)) {
       if (!allowedTop.includes(k)) errors.push(`Unknown policy field "${k}"`);
@@ -849,27 +915,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (docObj.Version !== '2026-12-17' && docObj.Version !== '2012-10-17') {
       errors.push('Version must be "2026-12-17" or "2012-10-17"');
     }
+    if (docObj.Id !== undefined && !isValidSid(docObj.Id)) {
+      errors.push('Id must be a non-empty string (max 128 chars)');
+    }
     const stmts = Array.isArray(docObj.Statement) ? docObj.Statement : null;
-    if (!stmts || stmts.length === 0) {
-      errors.push('Statement must be a non-empty array');
+    if (!stmts || stmts.length === 0 || stmts.length > 256) {
+      errors.push('Statement must be a non-empty array of up to 256 statements');
       return errors;
     }
     const allowedStmt = ['Sid', 'Effect', 'Action', 'Resource', 'Condition'];
-    const allowedOps = [
+    const numericOps = [
       'NumericEquals',
       'NumericNotEquals',
       'NumericLessThan',
       'NumericLessThanEquals',
       'NumericGreaterThan',
       'NumericGreaterThanEquals',
-      'StringEquals',
-      'StringNotEquals',
-      'StringLike',
-      'StringNotLike',
-      'Bool',
-      'IpAddress',
-      'NotIpAddress',
     ];
+    const stringOps = ['StringEquals', 'StringNotEquals', 'StringLike', 'StringNotLike'];
+    const ipOps = ['IpAddress', 'NotIpAddress'];
+    const allowedOps = [...numericOps, ...stringOps, 'Bool', ...ipOps];
+    const condKeyRe = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/u;
     stmts.forEach((rawStmt, idx) => {
       const s = obj(rawStmt);
       if (!s) {
@@ -879,35 +945,97 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       for (const k of Object.keys(s)) {
         if (!allowedStmt.includes(k)) errors.push(`Statement[${idx}]: unknown field "${k}"`);
       }
+      if (s.Sid !== undefined && !isValidSid(s.Sid)) {
+        errors.push(`Statement[${idx}].Sid must be a non-empty string (max 128 chars)`);
+      }
       if (s.Effect !== 'Allow' && s.Effect !== 'Deny') {
         errors.push(`Statement[${idx}].Effect must be Allow or Deny`);
       }
-      const actions = Array.isArray(s.Action)
-        ? s.Action
-        : typeof s.Action === 'string'
-          ? [s.Action]
-          : [];
+      const actions = Array.isArray(s.Action) ? s.Action : s.Action !== undefined ? [s.Action] : [];
       const resources = Array.isArray(s.Resource)
         ? s.Resource
-        : typeof s.Resource === 'string'
+        : s.Resource !== undefined
           ? [s.Resource]
           : [];
-      if (actions.length === 0 || actions.some((a) => typeof a !== 'string' || !a)) {
+      if (
+        actions.length === 0 ||
+        actions.length > 1024 ||
+        actions.some((a) => !isValidPattern(a))
+      ) {
         errors.push(`Statement[${idx}].Action must be a non-empty string or string array`);
       }
-      if (resources.length === 0 || resources.some((r) => typeof r !== 'string' || !r)) {
+      if (
+        resources.length === 0 ||
+        resources.length > 1024 ||
+        resources.some((r) => !isValidPattern(r))
+      ) {
         errors.push(`Statement[${idx}].Resource must be a non-empty string or string array`);
       }
       if (s.Condition !== undefined) {
         const cond = obj(s.Condition);
-        if (!cond || Object.keys(cond).length === 0) {
-          errors.push(`Statement[${idx}].Condition must be a non-empty object`);
+        const condEntriesList = cond ? Object.entries(cond) : [];
+        if (!cond || condEntriesList.length === 0 || condEntriesList.length > 32) {
+          errors.push(`Statement[${idx}].Condition must contain 1 to 32 operators`);
         } else {
-          for (const [op, kmap] of Object.entries(cond)) {
+          for (const [op, rawKmap] of condEntriesList) {
             if (!allowedOps.includes(op)) {
               errors.push(`Statement[${idx}].Condition: unknown operator "${op}"`);
-            } else if (!obj(kmap) || Object.keys(obj(kmap) ?? {}).length === 0) {
-              errors.push(`Statement[${idx}].Condition.${op} must map at least one key`);
+              continue;
+            }
+            const kmap = obj(rawKmap);
+            const kEntries = kmap ? Object.entries(kmap) : [];
+            if (!kmap || kEntries.length === 0 || kEntries.length > 64) {
+              errors.push(`Statement[${idx}].Condition.${op} must map 1 to 64 keys`);
+              continue;
+            }
+            for (const [ck, rawVal] of kEntries) {
+              if (!condKeyRe.test(ck)) {
+                errors.push(`Statement[${idx}].Condition.${op}: invalid condition key "${ck}"`);
+                continue;
+              }
+              const vals = Array.isArray(rawVal) ? rawVal : [rawVal];
+              if (vals.length === 0 || vals.length > 64) {
+                errors.push(
+                  `Statement[${idx}].Condition.${op}.${ck}: operand must be non-empty (max 64 values)`,
+                );
+                continue;
+              }
+              for (const item of vals) {
+                if (numericOps.includes(op)) {
+                  const okNum =
+                    (typeof item === 'number' && Number.isFinite(item)) ||
+                    (typeof item === 'string' &&
+                      item.trim().length > 0 &&
+                      item.length <= 64 &&
+                      Number.isFinite(Number(item)));
+                  if (!okNum) {
+                    errors.push(
+                      `Statement[${idx}].Condition.${op}.${ck}: value must be a finite number`,
+                    );
+                    break;
+                  }
+                } else if (op === 'Bool') {
+                  const okBool = typeof item === 'boolean' || item === 'true' || item === 'false';
+                  if (!okBool) {
+                    errors.push(`Statement[${idx}].Condition.${op}.${ck}: value must be a boolean`);
+                    break;
+                  }
+                } else if (ipOps.includes(op)) {
+                  if (!isValidCidr(item)) {
+                    errors.push(
+                      `Statement[${idx}].Condition.${op}.${ck}: value must be a valid IPv4/IPv6 or CIDR`,
+                    );
+                    break;
+                  }
+                } else if (stringOps.includes(op)) {
+                  if (typeof item !== 'string' || item.length > 512 || hasCtrl(item)) {
+                    errors.push(
+                      `Statement[${idx}].Condition.${op}.${ck}: value must be a valid string`,
+                    );
+                    break;
+                  }
+                }
+              }
             }
           }
         }
@@ -4006,19 +4134,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         id: 'routing:ReadConfiguration',
         label: 'Read routing & registry',
         category: 'Providers & Keys',
-        resourcePrefix: 'routing:configuration',
+        resourcePrefix: 'routing-configuration:organization',
       },
       {
         id: 'routing:WriteConfiguration',
         label: 'Write routing & providers',
         category: 'Providers & Keys',
-        resourcePrefix: 'routing:configuration',
+        resourcePrefix: 'routing-configuration:organization',
       },
       {
         id: 'routing:PublishConfiguration',
         label: 'Publish routing revision',
         category: 'Providers & Keys',
-        resourcePrefix: 'routing:configuration',
+        resourcePrefix: 'routing-configuration:organization',
       },
       {
         id: 'token:ManageSelf',
@@ -4170,7 +4298,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 'arn:iamrouter::model/anthropic/claude-opus*',
                 'arn:iamrouter::model/openai/o1*',
                 'arn:iamrouter::model/openai/o3-pro*',
+                'model:anthropic/claude-opus*',
                 'model:claude-opus*',
+                'model:openai/o1*',
+                'model:openai/o3-pro*',
               ],
             },
           ],
@@ -4260,14 +4391,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             {
               Sid: 'CallApprovedRoutes',
               Effect: 'Allow',
-              Action: ['route:Invoke', 'jev:Ask'],
-              Resource: ['arn:iamrouter::route/auto', 'arn:iamrouter::route/auto:coding'],
+              Action: ['route:Invoke', 'jev:Ask', 'llm:InvokeModel'],
+              Resource: [
+                'arn:iamrouter::route/auto',
+                'arn:iamrouter::route/auto:coding',
+                'model:auto',
+                'model:auto:coding',
+              ],
             },
             {
               Sid: 'UseApprovedTargets',
               Effect: 'Allow',
-              Action: ['model:Use', 'provider:Use'],
-              Resource: ['arn:iamrouter::model/*', 'arn:iamrouter::provider/*'],
+              Action: ['model:Use', 'provider:Use', 'llm:UseProvider'],
+              Resource: ['arn:iamrouter::model/*', 'arn:iamrouter::provider/*', 'provider:*'],
             },
           ],
         },
@@ -4329,6 +4465,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       ...liveModelAliases.map((alias) => `arn:iamrouter::route/${alias}`),
       'arn:iamrouter::model/*',
       'arn:iamrouter::provider/*',
+      'routing-configuration:organization',
       'arn:iamrouter::user/${iam:username}',
       'arn:iamrouter::user/*',
       'arn:iamrouter::iam/settings',
@@ -5772,7 +5909,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               const eff = str(st.Effect) === 'Deny' ? 'Deny' : 'Allow';
               const actionsArr = asStrArr(st.Action);
               const resArr = asStrArr(st.Resource);
-              const condEntries: { op: string; key: string; val: string }[] = [];
+              const condEntries: {
+                op: string;
+                key: string;
+                val: string;
+                raw?: unknown;
+                wasArray?: boolean;
+                edited?: boolean;
+              }[] = [];
               const condObj = obj(st.Condition);
               if (condObj) {
                 for (const [op, kmap] of Object.entries(condObj)) {
@@ -5780,33 +5924,58 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   if (!km) continue;
                   for (const [ck, cv] of Object.entries(km)) {
                     const serialized = Array.isArray(cv) ? cv.map(String).join(', ') : String(cv);
-                    condEntries.push({ op, key: ck, val: serialized });
+                    condEntries.push({
+                      op,
+                      key: ck,
+                      val: serialized,
+                      raw: cv,
+                      wasArray: Array.isArray(cv),
+                    });
                   }
                 }
               }
 
-              const writeConditionEntries = (rows: { op: string; key: string; val: string }[]) => {
+              const writeConditionEntries = (
+                rows: {
+                  op: string;
+                  key: string;
+                  val: string;
+                  raw?: unknown;
+                  wasArray?: boolean;
+                  edited?: boolean;
+                }[],
+              ) => {
                 if (rows.length === 0) {
                   delete st.Condition;
                 } else {
                   const nextCond: Record<string, Record<string, unknown>> = {};
                   for (const row of rows) {
-                    const opMeta = catalogOperators.find((o) => o.id === row.op);
-                    const vt = opMeta?.valueType ?? 'string';
-                    const rawParts = row.val
-                      .split(',')
-                      .map((x) => x.trim())
-                      .filter(Boolean);
-                    const convert = (s: string): unknown => {
-                      if (vt === 'boolean') return s === 'true';
-                      if (vt === 'number') {
-                        const n = Number(s);
-                        return s !== '' && Number.isFinite(n) ? n : s;
-                      }
-                      return s;
-                    };
-                    const val: unknown =
-                      rawParts.length > 1 ? rawParts.map(convert) : convert(rawParts[0] ?? row.val);
+                    let val: unknown;
+                    if (!row.edited && row.raw !== undefined) {
+                      val = row.raw;
+                    } else {
+                      const opMeta = catalogOperators.find((o) => o.id === row.op);
+                      const vt = opMeta?.valueType ?? 'string';
+                      const shouldSplit = vt === 'cidr' || vt === 'number' || row.wasArray === true;
+                      const rawParts = shouldSplit
+                        ? row.val
+                            .split(',')
+                            .map((x) => x.trim())
+                            .filter(Boolean)
+                        : [row.val];
+                      const convert = (s: string): unknown => {
+                        if (vt === 'boolean') return s === 'true';
+                        if (vt === 'number') {
+                          const n = Number(s);
+                          return s !== '' && Number.isFinite(n) ? n : s;
+                        }
+                        return s;
+                      };
+                      val =
+                        rawParts.length > 1
+                          ? rawParts.map(convert)
+                          : convert(rawParts[0] ?? row.val);
+                    }
                     const bucket = nextCond[row.op] ?? {};
                     bucket[row.key] = val;
                     nextCond[row.op] = bucket;
@@ -6107,7 +6276,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 }
                 const updateCond = () => {
                   const nextRows = condEntries.map((row, i) =>
-                    i === cIdx ? { key: keySel.value, op: opSel.value, val: valCtrl.value } : row,
+                    i === cIdx
+                      ? {
+                          key: keySel.value,
+                          op: opSel.value,
+                          val: valCtrl.value,
+                          ...(row.wasArray === undefined ? {} : { wasArray: row.wasArray }),
+                          edited: true,
+                        }
+                      : row,
                   );
                   writeConditionEntries(nextRows);
                   render();
@@ -6123,6 +6300,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                           key: keySel.value,
                           op: matchingOp ? matchingOp.id : row.op,
                           val: keyMeta?.placeholder ?? row.val,
+                          edited: true,
                         }
                       : row,
                   );
@@ -6249,10 +6427,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   addBlock('Deny High-Cost Models', {
                     Sid: 'DenyHighCostModels',
                     Effect: 'Deny',
-                    Action: ['model:Use'],
+                    Action: ['model:Use', 'llm:InvokeModel'],
                     Resource: [
                       'arn:iamrouter::model/anthropic/claude-opus*',
                       'arn:iamrouter::model/openai/o1*',
+                      'arn:iamrouter::model/openai/o3-pro*',
+                      'model:anthropic/claude-opus*',
+                      'model:claude-opus*',
+                      'model:openai/o1*',
+                      'model:openai/o3-pro*',
                     ],
                   }),
                   addBlock('Corporate IP Only (Deny)', {
@@ -6393,6 +6576,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                               '/management/v1/iam/policies/write',
                               { action: 'set-default', policyId: pid, versionNumber: vn },
                               `Switched ${pid} default to v${vn}.`,
+                              () => {
+                                iamEditorDoc = undefined;
+                                iamEditorText = '';
+                                iamEditorBaselineText = '';
+                                iamEditorErrors = [];
+                                iamImpactPreview = undefined;
+                              },
                             );
                           })
                         : text('span', 'dash-muted', isDef ? 'Active' : 'Read-only'),

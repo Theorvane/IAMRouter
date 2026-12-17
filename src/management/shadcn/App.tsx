@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import { Badge } from './components/ui/badge.tsx';
+import { canViewShadcnNavItem } from './lib/iam-builder.ts';
 import { cn } from './lib/utils.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { BoundaryCard } from './views/BoundaryCard.tsx';
@@ -67,8 +68,10 @@ export function ManagementShadcnApp({
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
-  // Default fail-closed until /management/auth/session confirms admin/IAM read permissions.
+  // Default fail-closed until /management/auth/session confirms permissions.
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [iamRead, setIamRead] = useState<boolean>(false);
+  const [routingRead, setRoutingRead] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -76,10 +79,12 @@ export function ManagementShadcnApp({
       .then(async (res) => {
         if (!active || !res.ok) return;
         const data = (await res.json()) as {
-          permissions?: { isAdmin?: boolean; iamRead?: boolean };
+          permissions?: { isAdmin?: boolean; iamRead?: boolean; routingRead?: boolean };
         };
         if (active && data.permissions) {
-          setIsAdmin(Boolean(data.permissions.isAdmin || data.permissions.iamRead));
+          setIsAdmin(Boolean(data.permissions.isAdmin));
+          setIamRead(Boolean(data.permissions.iamRead));
+          setRoutingRead(Boolean(data.permissions.routingRead));
         }
       })
       .catch(() => {});
@@ -88,7 +93,8 @@ export function ManagementShadcnApp({
     };
   }, [request]);
 
-  const isVisible = (id: ShadcnNavView) => isAdmin || (id !== 'iam' && id !== 'routing');
+  const isVisible = (id: ShadcnNavView) =>
+    canViewShadcnNavItem(id, { isAdmin, iamRead, routingRead });
   const visibleGroups = NAV_GROUPS.map((g) => ({
     ...g,
     items: g.items.filter((item) => isVisible(item.id)),

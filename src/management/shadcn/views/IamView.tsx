@@ -14,8 +14,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ConditionOperator, PolicyConditionBlock } from '../../../policy/conditions.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ConditionOperator } from '../../../policy/conditions.ts';
 import {
   IAM_ACTION_CATALOG,
   IAM_ACTION_CATEGORIES,
@@ -52,6 +52,12 @@ import {
   TableRow,
 } from '../components/ui/table.tsx';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.tsx';
+import {
+  buildConditionBlock,
+  flattenConditions,
+  isPartialConditionDraft,
+  type MutableConditionRow,
+} from '../lib/iam-builder.ts';
 import { cn } from '../lib/utils.ts';
 
 export interface IamViewProps {
@@ -89,6 +95,7 @@ interface IamPolicyVersionRow {
   readonly versionLabel: string;
   readonly createdBy: string;
   readonly createdAtMs: number;
+  readonly document?: PolicyDocument;
 }
 
 interface IamPolicyRow {
@@ -127,10 +134,53 @@ interface SimulationOutcome {
   }[];
 }
 
-interface MutableConditionRow {
-  op: ConditionOperator;
-  key: string;
-  val: string;
+function ConditionValueInput({
+  value,
+  valueType,
+  disabled,
+  onCommit,
+}: {
+  readonly value: string;
+  readonly valueType: 'number' | 'string' | 'boolean' | 'cidr';
+  readonly disabled: boolean;
+  readonly onCommit: (nextValue: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  return (
+    <Input
+      disabled={disabled}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        if (draft !== value) onCommit(draft);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onCommit(draft);
+        }
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (!isPartialConditionDraft(valueType, next)) {
+          onCommit(next);
+        }
+      }}
+      className="h-7 w-40 bg-white font-mono text-xs"
+    />
+  );
 }
 
 function asArray(value: string | readonly string[] | undefined): string[] {
@@ -151,50 +201,6 @@ function summarizeStatement(stmt: PolicyStatementDocument): string {
     (ress.length > 2 ? ` +${ress.length - 2}` : '');
   const condKeys = stmt.Condition ? Object.keys(stmt.Condition) : [];
   return `${actText || '—'} → ${resText || '*'}${condKeys.length > 0 ? ` · if ${condKeys.join(', ')}` : ''}`;
-}
-
-function flattenConditions(cond: PolicyConditionBlock | undefined): MutableConditionRow[] {
-  if (!cond) return [];
-  const rows: MutableConditionRow[] = [];
-  for (const [op, keyMap] of Object.entries(cond)) {
-    if (!keyMap) continue;
-    for (const [key, value] of Object.entries(keyMap)) {
-      const val = Array.isArray(value) ? value.map(String).join(', ') : String(value);
-      rows.push({ op: op as ConditionOperator, key, val });
-    }
-  }
-  return rows;
-}
-
-function buildConditionBlock(
-  rows: readonly MutableConditionRow[],
-): PolicyConditionBlock | undefined {
-  if (rows.length === 0) return undefined;
-  const out: Record<
-    string,
-    Record<string, string | number | boolean | (string | number | boolean)[]>
-  > = {};
-  for (const row of rows) {
-    const opMeta = IAM_CONDITION_OPERATORS.find((o) => o.id === row.op);
-    const vt = opMeta?.valueType ?? 'string';
-    const parts = row.val
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const convert = (s: string): string | number | boolean => {
-      if (vt === 'boolean') return s === 'true';
-      if (vt === 'number') {
-        const n = Number(s);
-        return s !== '' && Number.isFinite(n) ? n : s;
-      }
-      return s;
-    };
-    const finalVal = parts.length > 1 ? parts.map(convert) : convert(parts[0] ?? row.val);
-    const bucket = out[row.op] ?? {};
-    bucket[row.key] = finalVal;
-    out[row.op] = bucket;
-  }
-  return out as PolicyConditionBlock;
 }
 
 export function IamView({ request, onUnauthenticated }: IamViewProps) {
@@ -220,15 +226,23 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
   const [newPolicyTemplateId, setNewPolicyTemplateId] = useState('__blank__');
 
   const [selectedPolicyId, setSelectedPolicyId] = useState('');
+  const selectedPolicyIdRef = useRef('');
+  selectedPolicyIdRef.current = selectedPolicyId;
   const [editorMode, setEditorMode] = useState<'visual' | 'json'>('visual');
   const [editorDoc, setEditorDoc] = useState<PolicyDocument | null>(null);
   const [editorJson, setEditorJson] = useState('');
   const [editorBaseline, setEditorBaseline] = useState('');
   const [editorErrors, setEditorErrors] = useState<readonly string[]>([]);
+  const stmtKeySeqRef = useRef(0);
+  const nextStmtKey = useCallback(() => {
+    stmtKeySeqRef.current += 1;
+    return `stmt-${stmtKeySeqRef.current}`;
+  }, []);
+  const [statementKeys, setStatementKeys] = useState<readonly string[]>([]);
   const [openActionPickerIdx, setOpenActionPickerIdx] = useState<number | null>(null);
   const [actionSearch, setActionSearch] = useState('');
-  const [customActionText, setCustomActionText] = useState('');
-  const [customResourceText, setCustomResourceText] = useState('');
+  const [customActionByStmt, setCustomActionByStmt] = useState<Record<string, string>>({});
+  const [customResourceByStmt, setCustomResourceByStmt] = useState<Record<string, string>>({});
   const [impactPreview, setImpactPreview] = useState<readonly string[] | null>(null);
 
   const [simPrincipal, setSimPrincipal] = useState('');
@@ -245,21 +259,34 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
   const [simResult, setSimResult] = useState<SimulationOutcome | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
 
-  const openPolicy = useCallback((pol: IamPolicyRow) => {
-    setSelectedPolicyId(pol.policyId);
-    const cloned = JSON.parse(JSON.stringify(pol.document)) as PolicyDocument;
-    const formatted = JSON.stringify(cloned, null, 2);
-    setEditorDoc(cloned);
-    setEditorJson(formatted);
-    setEditorBaseline(formatted);
-    const checked = validatePolicyDocument(cloned);
-    setEditorErrors(checked.valid ? [] : checked.errors);
-    setImpactPreview(null);
-    setOpenActionPickerIdx(null);
-    setActiveTab('policies');
-  }, []);
+  const syncEditorToDocument = useCallback(
+    (doc: PolicyDocument) => {
+      const cloned = JSON.parse(JSON.stringify(doc)) as PolicyDocument;
+      const formatted = JSON.stringify(cloned, null, 2);
+      setEditorDoc(cloned);
+      setEditorJson(formatted);
+      setEditorBaseline(formatted);
+      setStatementKeys(cloned.Statement.map(() => nextStmtKey()));
+      const checked = validatePolicyDocument(cloned);
+      setEditorErrors(checked.valid ? [] : checked.errors);
+      setImpactPreview(null);
+      setOpenActionPickerIdx(null);
+      setCustomActionByStmt({});
+      setCustomResourceByStmt({});
+    },
+    [nextStmtKey],
+  );
 
-  const loadAll = useCallback(async () => {
+  const openPolicy = useCallback(
+    (pol: IamPolicyRow) => {
+      setSelectedPolicyId(pol.policyId);
+      syncEditorToDocument(pol.document);
+      setActiveTab('policies');
+    },
+    [syncEditorToDocument],
+  );
+
+  const loadAll = useCallback(async (): Promise<readonly IamPolicyRow[] | null> => {
     setStatus('loading');
     try {
       const [uRes, gRes, rRes, pRes] = await Promise.all([
@@ -270,15 +297,15 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
       ]);
       if ([uRes, gRes, rRes, pRes].some((r) => r.status === 401)) {
         onUnauthenticated();
-        return;
+        return null;
       }
       if ([uRes, gRes, rRes, pRes].some((r) => r.status === 403)) {
         setStatus('denied');
-        return;
+        return null;
       }
       if (!uRes.ok || !gRes.ok || !rRes.ok || !pRes.ok) {
         setStatus('unavailable');
-        return;
+        return null;
       }
       const [uBody, gBody, rBody, pBody] = (await Promise.all([
         uRes.json(),
@@ -303,20 +330,18 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
       setSelectedUserId((prev) => prev || uList[0]?.principalId || '');
       setSelectedGroupId((prev) => prev || gList[0]?.groupId || '');
       setSelectedRoleId((prev) => prev || rList[0]?.roleId || '');
-      if (!selectedPolicyId && pList[0]) {
+      if (!selectedPolicyIdRef.current && pList[0]) {
         const first = pList[0];
-        const formatted = JSON.stringify(first.document, null, 2);
         setSelectedPolicyId(first.policyId);
-        setEditorDoc(first.document);
-        setEditorJson(formatted);
-        setEditorBaseline(formatted);
-        setEditorErrors([]);
+        syncEditorToDocument(first.document);
       }
       setStatus('ready');
+      return pList;
     } catch {
       setStatus('unavailable');
+      return null;
     }
-  }, [request, onUnauthenticated, selectedPolicyId]);
+  }, [request, onUnauthenticated, syncEditorToDocument]);
 
   useEffect(() => {
     void loadAll();
@@ -388,6 +413,12 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
       setEditorErrors(checked.valid ? [] : checked.errors);
       if (checked.valid) {
         setEditorDoc(checked.document);
+        setStatementKeys((prev) => {
+          const needed = checked.document.Statement.length;
+          if (prev.length === needed) return prev;
+          if (prev.length > needed) return prev.slice(0, needed);
+          return [...prev, ...Array.from({ length: needed - prev.length }, () => nextStmtKey())];
+        });
       }
     } catch {
       setEditorErrors(['Invalid JSON syntax']);
@@ -408,11 +439,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
     );
     if (created) {
       setSelectedPolicyId(nextId);
-      const formatted = JSON.stringify(doc, null, 2);
-      setEditorDoc(doc);
-      setEditorJson(formatted);
-      setEditorBaseline(formatted);
-      setEditorErrors([]);
+      syncEditorToDocument(doc);
       setActiveTab('policies');
     }
   };
@@ -433,11 +460,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
     );
     if (created) {
       setSelectedPolicyId(nextId);
-      const formatted = JSON.stringify(tpl.document, null, 2);
-      setEditorDoc(tpl.document);
-      setEditorJson(formatted);
-      setEditorBaseline(formatted);
-      setEditorErrors([]);
+      syncEditorToDocument(tpl.document);
     }
   };
 
@@ -1277,11 +1300,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                         setNewPolicyName('');
                         setNewPolicyDesc('');
                         setSelectedPolicyId(pid);
-                        const formatted = JSON.stringify(starter, null, 2);
-                        setEditorDoc(starter);
-                        setEditorJson(formatted);
-                        setEditorBaseline(formatted);
-                        setEditorErrors([]);
+                        syncEditorToDocument(starter);
                       }
                     });
                   }}
@@ -1560,7 +1579,9 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                         <button
                           type="button"
                           onClick={() => {
-                            setEditorJson(JSON.stringify(editorDoc, null, 2));
+                            if (editorMode === 'visual') {
+                              setEditorJson(JSON.stringify(editorDoc, null, 2));
+                            }
                             setEditorMode('json');
                           }}
                           className={cn(
@@ -1607,7 +1628,20 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                 setEditorJson(formatted);
                                 const checked = validatePolicyDocument(parsed);
                                 setEditorErrors(checked.valid ? [] : checked.errors);
-                                if (checked.valid) setEditorDoc(checked.document);
+                                if (checked.valid) {
+                                  setEditorDoc(checked.document);
+                                  setStatementKeys((prev) => {
+                                    const needed = checked.document.Statement.length;
+                                    if (prev.length === needed) return prev;
+                                    if (prev.length > needed) return prev.slice(0, needed);
+                                    return [
+                                      ...prev,
+                                      ...Array.from({ length: needed - prev.length }, () =>
+                                        nextStmtKey(),
+                                      ),
+                                    ];
+                                  });
+                                }
                               } catch {
                                 setEditorErrors(['Invalid JSON syntax']);
                               }
@@ -1647,6 +1681,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                   ) : (
                     <div className="flex flex-col gap-3">
                       {editorDoc.Statement.map((stmt, idx) => {
+                        const stmtKey = statementKeys[idx] ?? `stmt-fallback-${idx}`;
                         const actions = asArray(stmt.Action);
                         const resources = asArray(stmt.Resource);
                         const condRows = flattenConditions(stmt.Condition);
@@ -1660,7 +1695,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
 
                         return (
                           <div
-                            key={`${selectedPolicy.policyId}-${stmt.Sid ?? summarizeStatement(stmt)}-${stmt.Effect}`}
+                            key={stmtKey}
                             className={cn(
                               'flex flex-col gap-3 rounded-lg border border-[#e5e7ed] border-l-[3px] bg-white p-3.5',
                               stmt.Effect === 'Deny' ? 'border-l-[#c5352c]' : 'border-l-[#1c8a4b]',
@@ -1716,6 +1751,9 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                       };
                                       const next = [...editorDoc.Statement];
                                       next.splice(idx + 1, 0, copy);
+                                      const nextKeys = [...statementKeys];
+                                      nextKeys.splice(idx + 1, 0, nextStmtKey());
+                                      setStatementKeys(nextKeys);
                                       updateDoc({ ...editorDoc, Statement: next });
                                     }}
                                   >
@@ -1730,6 +1768,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                         const next = editorDoc.Statement.filter(
                                           (_, i) => i !== idx,
                                         );
+                                        setStatementKeys(statementKeys.filter((_, i) => i !== idx));
                                         updateDoc({ ...editorDoc, Statement: next });
                                       }}
                                     >
@@ -1887,8 +1926,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                     })}
                                     <div className="flex items-center gap-1.5">
                                       <Input
-                                        value={customActionText}
-                                        onChange={(e) => setCustomActionText(e.target.value)}
+                                        value={customActionByStmt[stmtKey] ?? ''}
+                                        onChange={(e) =>
+                                          setCustomActionByStmt((prev) => ({
+                                            ...prev,
+                                            [stmtKey]: e.target.value,
+                                          }))
+                                        }
                                         placeholder="Custom wildcard action (e.g., route:*)"
                                         className="h-7 bg-white text-xs"
                                       />
@@ -1897,10 +1941,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                         size="sm"
                                         className="h-7 text-xs"
                                         onClick={() => {
-                                          const v = customActionText.trim();
+                                          const v = (customActionByStmt[stmtKey] ?? '').trim();
                                           if (!v || actions.includes(v)) return;
                                           patchStmt({ ...stmt, Action: [...actions, v] });
-                                          setCustomActionText('');
+                                          setCustomActionByStmt((prev) => ({
+                                            ...prev,
+                                            [stmtKey]: '',
+                                          }));
                                         }}
                                       >
                                         + Add
@@ -1966,8 +2013,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                     </div>
                                     <div className="flex items-center gap-1.5">
                                       <Input
-                                        value={customResourceText}
-                                        onChange={(e) => setCustomResourceText(e.target.value)}
+                                        value={customResourceByStmt[stmtKey] ?? ''}
+                                        onChange={(e) =>
+                                          setCustomResourceByStmt((prev) => ({
+                                            ...prev,
+                                            [stmtKey]: e.target.value,
+                                          }))
+                                        }
                                         placeholder="Custom resource ARN (e.g., arn:iamrouter::model/openai/*)"
                                         className="h-7 text-xs"
                                       />
@@ -1976,10 +2028,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                         size="sm"
                                         className="h-7 text-xs"
                                         onClick={() => {
-                                          const v = customResourceText.trim();
+                                          const v = (customResourceByStmt[stmtKey] ?? '').trim();
                                           if (!v || resources.includes(v)) return;
                                           patchStmt({ ...stmt, Resource: [...resources, v] });
-                                          setCustomResourceText('');
+                                          setCustomResourceByStmt((prev) => ({
+                                            ...prev,
+                                            [stmtKey]: '',
+                                          }));
                                         }}
                                       >
                                         + Add
@@ -2007,7 +2062,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                     );
                                     const updateRow = (next: MutableConditionRow) => {
                                       const nextRows = condRows.map((r, i) =>
-                                        i === cIdx ? next : r,
+                                        i === cIdx ? { ...next, edited: true } : r,
                                       );
                                       const cond = buildConditionBlock(nextRows);
                                       const base = { ...stmt };
@@ -2079,13 +2134,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                             <option value="false">false</option>
                                           </select>
                                         ) : (
-                                          <Input
+                                          <ConditionValueInput
                                             disabled={readonlyPolicy}
                                             value={row.val}
-                                            onChange={(e) =>
-                                              updateRow({ ...row, val: e.target.value })
+                                            valueType={opMeta?.valueType ?? 'string'}
+                                            onCommit={(nextVal) =>
+                                              updateRow({ ...row, val: nextVal })
                                             }
-                                            className="h-7 w-36 bg-white font-mono text-xs"
                                           />
                                         )}
                                         {!readonlyPolicy ? (
@@ -2132,6 +2187,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                           op: nextOp?.id ?? 'NumericGreaterThanEquals',
                                           key: nextKey?.id ?? 'iam:SpendTodayUsd',
                                           val: nextKey?.placeholder ?? '5',
+                                          edited: true,
                                         },
                                       ];
                                       const cond = buildConditionBlock(nextRows);
@@ -2181,8 +2237,16 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                 {
                                   Sid: 'DenyHighCostModels',
                                   Effect: 'Deny',
-                                  Action: ['model:Use'],
-                                  Resource: ['arn:iamrouter::model/anthropic/claude-opus*'],
+                                  Action: ['model:Use', 'llm:InvokeModel'],
+                                  Resource: [
+                                    'arn:iamrouter::model/anthropic/claude-opus*',
+                                    'arn:iamrouter::model/openai/o1*',
+                                    'arn:iamrouter::model/openai/o3-pro*',
+                                    'model:anthropic/claude-opus*',
+                                    'model:claude-opus*',
+                                    'model:openai/o1*',
+                                    'model:openai/o3-pro*',
+                                  ],
                                 },
                               ],
                               [
@@ -2203,12 +2267,13 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                               key={label}
                               type="button"
                               className="rounded-full border border-[#d8dce5] bg-white px-2.5 py-0.5 text-xs font-medium text-[#16181d] hover:border-[#8d96a8]"
-                              onClick={() =>
+                              onClick={() => {
+                                setStatementKeys((prev) => [...prev, nextStmtKey()]);
                                 updateDoc({
                                   ...editorDoc,
                                   Statement: [...editorDoc.Statement, block],
-                                })
-                              }
+                                });
+                              }}
                             >
                               + {label}
                             </button>
@@ -2346,6 +2411,86 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                       ) : null}
                     </div>
                   </div>
+
+                  {/* Immutable Policy Versions & Rollback */}
+                  {(selectedPolicy.versions?.length ?? 0) > 0 ? (
+                    <div className="rounded-lg border border-[#e5e7ed] bg-white p-3">
+                      <div className="mb-2 flex items-center justify-between">
+                        <p className="m-0 text-xs font-semibold text-[#16181d]">Policy Versions</p>
+                        <span className="font-mono text-[11px] text-[#5f6776]">
+                          {selectedPolicy.versions?.length ?? 0} VERSIONS
+                        </span>
+                      </div>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-xs">Version</TableHead>
+                            <TableHead className="text-xs">Author</TableHead>
+                            <TableHead className="text-xs">Status</TableHead>
+                            <TableHead className="text-right text-xs">Action</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(selectedPolicy.versions ?? []).map((v) => {
+                            const isDef = v.versionNumber === selectedPolicy.defaultVersion;
+                            return (
+                              <TableRow key={`${selectedPolicy.policyId}-v-${v.versionNumber}`}>
+                                <TableCell className="font-mono text-xs font-semibold">
+                                  {v.versionLabel}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs text-[#5f6776]">
+                                  {v.createdBy}
+                                </TableCell>
+                                <TableCell>
+                                  <span
+                                    className={cn(
+                                      'rounded px-1.5 py-0.5 text-[11px] font-semibold',
+                                      isDef
+                                        ? 'bg-[#e6f4e8] text-[#0f6234]'
+                                        : 'bg-[#f1f3f7] text-[#5f6776]',
+                                    )}
+                                  >
+                                    {isDef ? 'Default (Active)' : 'Archived'}
+                                  </span>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {!isDef && !readonlyPolicy ? (
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={busy}
+                                      className="h-7 text-xs"
+                                      onClick={() =>
+                                        void mutateIam(
+                                          '/management/v1/iam/policies/write',
+                                          {
+                                            action: 'set-default',
+                                            policyId: selectedPolicy.policyId,
+                                            versionNumber: v.versionNumber,
+                                          },
+                                          `Switched ${selectedPolicy.policyId} default to ${v.versionLabel}.`,
+                                        ).then((res) => {
+                                          if (res && v.document) {
+                                            syncEditorToDocument(v.document);
+                                          }
+                                        })
+                                      }
+                                    >
+                                      Set as default
+                                    </Button>
+                                  ) : (
+                                    <span className="text-xs text-[#5f6776]">
+                                      {isDef ? 'Active' : 'Read-only'}
+                                    </span>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ) : null}
                 </CardContent>
               </Card>
             ) : null}
