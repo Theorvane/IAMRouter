@@ -437,3 +437,21 @@ test('createSingleFlightGuard prevents duplicate token issuance mutations on rep
   assert.deepEqual(observedResult, settled);
   assert.equal(mutationCount, 1, 'total mutations must remain 1');
 });
+
+test('usage page outcomes count attempts and distinct requests separately', async () => {
+  const { summarizeUsageOutcomes } = await import('../src/management/usage-page-summary.ts');
+  assert.deepEqual(
+    summarizeUsageOutcomes([
+      makeUsageRecord({ requestId: 'first', attemptId: 'a', outcome: 'failed' }),
+      makeUsageRecord({ requestId: 'first', attemptId: 'b', outcome: 'succeeded' }),
+      makeUsageRecord({ requestId: 'second', attemptId: 'c', outcome: 'unknown' }),
+    ]),
+    { requests: 2, succeeded: 1, failed: 1, unknown: 1 },
+  );
+  assert.deepEqual(summarizeUsageOutcomes([]), {
+    requests: 0,
+    succeeded: 0,
+    failed: 0,
+    unknown: 0,
+  });
+});

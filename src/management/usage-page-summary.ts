@@ -1,6 +1,17 @@
 import type { UsageRecord } from '../usage/record-usage.ts';
 import type { CatalogElement } from './catalog-view.ts';
 
+/** Counts from validated ledger rows in the current page. */
+export function summarizeUsageOutcomes(records: readonly UsageRecord[]) {
+  const requestIds = new Set<string>();
+  const outcomes = { succeeded: 0, failed: 0, unknown: 0 };
+  for (const record of records) {
+    requestIds.add(record.requestId);
+    outcomes[record.outcome] += 1;
+  }
+  return { requests: requestIds.size, ...outcomes };
+}
+
 type Amount = { units: bigint; scale: number };
 
 // Inputs are validated ledger decimal strings. Never round money through Number.
@@ -67,6 +78,7 @@ export function renderUsagePageSummary(
     return card;
   };
 
+  const outcomes = summarizeUsageOutcomes(records);
   grid.append(
     tile('Estimated cost', [
       `Estimated totals: ${totals(records, 'estimatedCost')}`,
@@ -82,6 +94,12 @@ export function renderUsagePageSummary(
         (state) =>
           `${state.charAt(0).toUpperCase()}${state.slice(1)} usage: ${records.filter((row) => row.usage.status === state).length}`,
       ),
+    ]),
+    tile('Recorded outcomes', [
+      `Distinct requests: ${outcomes.requests}`,
+      `Attempts succeeded: ${outcomes.succeeded}`,
+      `Attempts failed: ${outcomes.failed}`,
+      `Attempts unknown: ${outcomes.unknown}`,
     ]),
     tile('Accounting flags', [
       `Possibly billed: ${records.filter((row) => row.possiblyBilled).length}`,
