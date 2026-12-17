@@ -624,6 +624,10 @@ export function createBuiltinManagementOperations(
       if (!iam) return { kind: 'error', status: 404 };
       return iamResultToOperation(await iam.assumeRole(actor, authMethod, requestId, input));
     },
+    async iamCatalog(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
+      if (!iam) return { kind: 'error', status: 404 };
+      return iamResultToOperation(await iam.getCatalog(actor, requestId));
+    },
     async iamSimulate(
       actor: BuiltinManagementActor,
       requestId: string,

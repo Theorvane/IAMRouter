@@ -98,6 +98,7 @@ type DomainRoute =
   | 'iam-roles-assume'
   | 'iam-policies-list'
   | 'iam-policies-write'
+  | 'iam-catalog'
   | 'iam-simulate';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/health': 'health',
@@ -122,6 +123,7 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/iam/roles/assume': 'iam-roles-assume',
   '/management/v1/iam/policies': 'iam-policies-list',
   '/management/v1/iam/policies/write': 'iam-policies-write',
+  '/management/v1/iam/catalog': 'iam-catalog',
   '/management/v1/iam/simulate': 'iam-simulate',
 };
 const modelDetailPrefix = '/management/v1/models/';
@@ -1151,6 +1153,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain === 'iam-groups-list' ||
           domain === 'iam-roles-list' ||
           domain === 'iam-policies-list' ||
+          domain === 'iam-catalog' ||
           domain === 'iam-simulate') &&
           !operations.wired('iam')) ||
         ((domain === 'iam-users-write' ||
@@ -1181,7 +1184,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'iam-users-list' &&
           domain !== 'iam-groups-list' &&
           domain !== 'iam-roles-list' &&
-          domain !== 'iam-policies-list');
+          domain !== 'iam-policies-list' &&
+          domain !== 'iam-catalog');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
@@ -1573,6 +1577,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           result = await operations.iamList('roles', actor, requestId);
         else if (domain === 'iam-policies-list')
           result = await operations.iamList('policies', actor, requestId);
+        else if (domain === 'iam-catalog') result = await operations.iamCatalog(actor, requestId);
         else if (
           domain === 'iam-users-write' ||
           domain === 'iam-groups-write' ||

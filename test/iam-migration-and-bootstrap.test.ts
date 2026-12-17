@@ -170,8 +170,12 @@ test('bootstrapFirstOwner attaches AdministratorAccess atomically and enables im
     );
     assert.deepEqual(managed.rows, [
       { policy_id: 'AdministratorAccess', kind: 'managed' },
+      { policy_id: 'ModelInvokeAll', kind: 'managed' },
+      { policy_id: 'ProviderKeyManager', kind: 'managed' },
       { policy_id: 'ReadOnlyAudit', kind: 'managed' },
+      { policy_id: 'RoutingOperator', kind: 'managed' },
       { policy_id: 'SelfService', kind: 'managed' },
+      { policy_id: 'UsageAnalyticsViewer', kind: 'managed' },
     ]);
   } finally {
     await db.close();
