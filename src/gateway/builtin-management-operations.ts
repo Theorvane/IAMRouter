@@ -238,6 +238,8 @@ export function createBuiltinManagementOperations(
       iam: iam !== undefined,
       iamWrites: iam?.writesEnabled === true,
       overview: ports.connection !== undefined,
+      accountSessions: true,
+      passwordChange: iam?.writesEnabled === true,
     }),
     wired(
       domain:
@@ -248,7 +250,8 @@ export function createBuiltinManagementOperations(
         | 'provider-accounts'
         | 'iam'
         | 'iam-writes'
-        | 'overview',
+        | 'overview'
+        | 'password-change',
       operation?: string,
     ): boolean {
       if (domain === 'usage') return usage !== undefined;
@@ -256,7 +259,8 @@ export function createBuiltinManagementOperations(
       if (domain === 'tokens') return tokens !== undefined;
       if (domain === 'provider-accounts') return ports.providerAccounts !== undefined;
       if (domain === 'iam') return iam !== undefined;
-      if (domain === 'iam-writes') return iam?.writesEnabled === true;
+      if (domain === 'iam-writes' || domain === 'password-change')
+        return iam?.writesEnabled === true;
       if (domain === 'overview') return ports.connection !== undefined;
       return routingWriteOperations.has(operation as ConfigurationOperation)
         ? configurationWriter !== undefined
@@ -494,6 +498,29 @@ export function createBuiltinManagementOperations(
     ): Promise<boolean> {
       if (!iam) return true;
       return iam.recordDomainDenial(actor, requestId, operation, actor.id);
+    },
+    async auditAccountEvent(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: 'account:password-change' | 'account:session-revoke',
+      outcome: 'allowed' | 'denied' | 'invalid',
+      summary?: Record<string, unknown>,
+    ): Promise<boolean> {
+      if (!iam?.writesEnabled) return true;
+      return iam.recordAccountAudit(actor, requestId, operation, outcome, summary);
+    },
+    async changeOwnPassword(input: {
+      readonly actor: BuiltinManagementActor;
+      readonly requestId: string;
+      readonly account: string;
+      readonly expectedPasswordRecord: string;
+      readonly expectedRevision: string;
+      readonly nextPasswordRecord: string;
+      readonly nextRevision: string;
+      readonly revokedOtherSessions: number;
+    }): Promise<IamStoreResult> {
+      if (!iam?.writesEnabled) return { status: 'not_found' };
+      return iam.changeOwnPassword(input);
     },
     async overview(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };

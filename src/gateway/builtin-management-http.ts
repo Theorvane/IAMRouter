@@ -98,7 +98,10 @@ type DomainRoute =
   | 'iam-roles-assume'
   | 'iam-policies-list'
   | 'iam-policies-write'
-  | 'iam-simulate';
+  | 'iam-simulate'
+  | 'account-password'
+  | 'account-sessions-list'
+  | 'account-sessions-revoke';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/health': 'health',
   '/management/v1/reservations': 'reservations',
@@ -123,12 +126,18 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/iam/policies': 'iam-policies-list',
   '/management/v1/iam/policies/write': 'iam-policies-write',
   '/management/v1/iam/simulate': 'iam-simulate',
+  '/management/v1/account/password': 'account-password',
+  '/management/v1/account/sessions': 'account-sessions-list',
+  '/management/v1/account/sessions/revoke': 'account-sessions-revoke',
 };
 const modelDetailPrefix = '/management/v1/models/';
 const catalogAlias = /^[A-Za-z0-9][A-Za-z0-9._+:/@-]*$/u;
 /** Keep the enriched catalog list well under the socket's 1 MiB response bound. */
 const catalogListBudget = 900_000;
 const token = () => randomBytes(32).toString('base64url');
+const newSessionId = () => `sess_${randomBytes(12).toString('hex')}`;
+const sessionIdPattern = /^sess_[0-9a-f]{24}$/u;
+const maskSessionId = (id: string) => (id.length > 13 ? `${id.slice(0, 9)}…${id.slice(-4)}` : id);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const digestBytes = (value: string) => createHash('sha256').update(value, 'utf8').digest();
 const signupMaxInvalidTokens = 5;
@@ -143,6 +152,7 @@ function safeEqual(left: string, right: string): boolean {
 
 type AuthMethod = 'standard' | 'sso';
 interface Session {
+  readonly sessionId?: string;
   readonly csrf: string;
   readonly birth: number;
   readonly monoBirth: number;
@@ -413,6 +423,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
   const attempts = new Map<string, { count: number; start: number }>();
   let globalStart = monotonic();
   let globalAttempts = 0;
+  const passwordAttempts = new Map<string, { count: number; start: number }>();
+  let passwordGlobalStart = monotonic();
+  let passwordGlobalAttempts = 0;
   let activeRequests = 0;
 
   function alive(session: Session): boolean {
@@ -533,6 +546,45 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       attempts.set(account, { count: 1, start: time });
     }
     return true;
+  }
+
+  function throttlePasswordChange(principalId: string): boolean {
+    const time = monotonic();
+    if (!Number.isFinite(time) || time < passwordGlobalStart) return false;
+    if (time - passwordGlobalStart >= 60000) {
+      passwordGlobalStart = time;
+      passwordGlobalAttempts = 0;
+    }
+    for (const [key, value] of passwordAttempts)
+      if (time - value.start >= 60000) passwordAttempts.delete(key);
+    if (passwordGlobalAttempts >= 30) return false;
+    passwordGlobalAttempts++;
+    const value = passwordAttempts.get(principalId);
+    if (value) {
+      if (value.count >= 10) return false;
+      value.count++;
+    } else {
+      if (passwordAttempts.size >= capacity) return false;
+      passwordAttempts.set(principalId, { count: 1, start: time });
+    }
+    return true;
+  }
+
+  function revokePrincipalSessions(targetPrincipalId: string, exceptKey?: string): number {
+    let revoked = 0;
+    for (const [key, session] of sessions) {
+      if (
+        key !== exceptKey &&
+        session.authMethod !== undefined &&
+        session.principalId === targetPrincipalId
+      ) {
+        const wasAlive = alive(session);
+        cancelControlTransactions(key);
+        sessions.delete(key);
+        if (wasAlive) revoked++;
+      }
+    }
+    return revoked;
   }
 
   async function fresh(session: Session) {
@@ -1007,6 +1059,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           const rawSession = token();
           const sessionKey = digest(rawSession);
           const ssoSession: Session = {
+            sessionId: newSessionId(),
             authMethod: 'sso',
             principalId,
             ssoIssuer: verified.issuer,
@@ -1159,6 +1212,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain === 'iam-roles-assume' ||
           domain === 'iam-policies-write') &&
           !operations.wired('iam-writes')) ||
+        (domain === 'account-password' && !operations.wired('password-change')) ||
         (domain?.startsWith('routing-') &&
           !operations.wired('configuration', domain.slice('routing-'.length)))
       )
@@ -1181,7 +1235,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'iam-users-list' &&
           domain !== 'iam-groups-list' &&
           domain !== 'iam-roles-list' &&
-          domain !== 'iam-policies-list');
+          domain !== 'iam-policies-list' &&
+          domain !== 'account-sessions-list');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
@@ -1389,6 +1444,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           return error(401);
         }
         const candidate: Session = {
+          sessionId: newSessionId(),
           authMethod: 'standard',
           account: credential.account,
           principalId: credential.principalId,
@@ -1532,6 +1588,439 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           statements: policy.statements,
           policyVersions: policy.policyVersions,
         };
+        if (domain === 'account-sessions-list') {
+          sweep();
+          const activeList = [...sessions.entries()]
+            .filter(
+              ([, s]) => s.authMethod !== undefined && s.principalId === principalId && alive(s),
+            )
+            .map(([k, s]) => {
+              const sid = s.sessionId ?? '';
+              const absExp =
+                s.authMethod === 'sso' ? s.birth + (s.absoluteLimitMs ?? 0) : s.birth + absoluteMs;
+              const effExp = s.authMethod === 'sso' ? absExp : Math.min(absExp, s.wall + idleMs);
+              return {
+                sessionId: sid,
+                maskedId: maskSessionId(sid),
+                authMethod: s.authMethod,
+                createdAt: s.birth,
+                lastSeenAt: s.wall,
+                expiresAt: effExp,
+                absoluteExpiresAt: absExp,
+                isCurrent: k === found.key,
+              };
+            })
+            .sort(
+              (a, b) => Number(b.isCurrent) - Number(a.isCurrent) || b.lastSeenAt - a.lastSeenAt,
+            );
+          await audit('allowed', principalId, policy.policyVersions);
+          return commit(response(200, { object: 'list', data: activeList }));
+        }
+        if (domain === 'account-sessions-revoke') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, 4096);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          const keys = body ? Object.keys(body) : [];
+          const isOthers = body !== undefined && keys.length === 1 && body.scope === 'others';
+          const isSingle =
+            body !== undefined &&
+            keys.length === 2 &&
+            body.scope === 'single' &&
+            typeof body.sessionId === 'string' &&
+            sessionIdPattern.test(body.sessionId);
+          if (!body || (!isOthers && !isSingle)) {
+            await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'invalid',
+              { reason: 'invalid_request' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'invalid_request',
+                    message: 'Specify scope "others" or scope "single" with a valid sessionId.',
+                  })
+                : error(503),
+            );
+          }
+          sweep();
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          if (isOthers) {
+            const otherKeys = [...sessions.entries()]
+              .filter(
+                ([k, s]) =>
+                  k !== found.key &&
+                  s.authMethod !== undefined &&
+                  s.principalId === principalId &&
+                  alive(s),
+              )
+              .map(([k]) => k);
+            await store.audit('logout', 'allowed', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'allowed',
+              { scope: 'others', revokedCount: otherKeys.length },
+            );
+            if (!iamOk) return commit(error(503));
+            // Re-verify caller session liveness immediately before mutating sessions (prevents TOCTOU).
+            if (
+              request.signal.aborted ||
+              sessions.get(found.key) !== found.session ||
+              !alive(found.session)
+            )
+              return error(401);
+            let revokedCount = 0;
+            for (const targetKey of otherKeys) {
+              const target = sessions.get(targetKey);
+              if (
+                target &&
+                targetKey !== found.key &&
+                target.authMethod !== undefined &&
+                target.principalId === principalId
+              ) {
+                cancelControlTransactions(targetKey);
+                sessions.delete(targetKey);
+                revokedCount++;
+              }
+            }
+            return commit(response(200, { scope: 'others', revokedCount }));
+          }
+          const targetSessionId = body.sessionId as string;
+          let matchedKey: string | undefined;
+          let matchedSession: Session | undefined;
+          for (const [k, s] of sessions) {
+            if (
+              s.authMethod !== undefined &&
+              s.sessionId !== undefined &&
+              safeEqual(s.sessionId, targetSessionId) &&
+              alive(s)
+            ) {
+              matchedKey = k;
+              matchedSession = s;
+              break;
+            }
+          }
+          if (!matchedKey || !matchedSession) {
+            await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'denied',
+              { scope: 'single', reason: 'not_found' },
+            );
+            return commit(
+              iamOk
+                ? response(404, {
+                    error: 'session_not_found',
+                    message: 'Session not found or already expired.',
+                  })
+                : error(503),
+            );
+          }
+          if (matchedSession.principalId !== principalId) {
+            await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'denied',
+              { scope: 'single', reason: 'cross_user' },
+            );
+            // Return the exact same 404 body as missing/expired sessions so cross-user session existence/liveness cannot be probed.
+            return commit(
+              iamOk
+                ? response(404, {
+                    error: 'session_not_found',
+                    message: 'Session not found or already expired.',
+                  })
+                : error(503),
+            );
+          }
+          if (matchedKey === found.key) {
+            await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'invalid',
+              { scope: 'single', reason: 'cannot_revoke_current_session' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'cannot_revoke_current_session',
+                    message: 'Use Sign out to end your current session.',
+                  })
+                : error(503),
+            );
+          }
+          await store.audit('logout', 'allowed', principalId, requestId, policy.policyVersions);
+          const iamOk = await operations.auditAccountEvent(
+            actor,
+            requestId,
+            'account:session-revoke',
+            'allowed',
+            { scope: 'single', revokedCount: 1 },
+          );
+          if (!iamOk) return commit(error(503));
+          // Re-verify caller session liveness immediately before mutating sessions (prevents TOCTOU).
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
+          if (
+            sessions.get(matchedKey) === matchedSession &&
+            matchedKey !== found.key &&
+            matchedSession.principalId === principalId
+          ) {
+            cancelControlTransactions(matchedKey);
+            sessions.delete(matchedKey);
+          }
+          return commit(
+            response(200, { scope: 'single', sessionId: targetSessionId, revokedCount: 1 }),
+          );
+        }
+        if (domain === 'account-password') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, 4096);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          if (found.session.authMethod !== 'standard' || !found.session.account) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'denied',
+              { reason: 'sso_account_unsupported' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'sso_account_unsupported',
+                    message:
+                      'Password change is unavailable for SSO-only accounts without a local password.',
+                  })
+                : error(503),
+            );
+          }
+          if (
+            !body ||
+            Object.keys(body).some((k) => k !== 'currentPassword' && k !== 'newPassword') ||
+            typeof body.currentPassword !== 'string' ||
+            typeof body.newPassword !== 'string'
+          ) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'invalid',
+              { reason: 'invalid_request' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'invalid_request',
+                    message: 'Current password and new password are required.',
+                  })
+                : error(503),
+            );
+          }
+          const currentPassword = body.currentPassword;
+          const newPassword = body.newPassword;
+          const currentBytes = Buffer.byteLength(currentPassword, 'utf8');
+          if (currentBytes === 0 || currentBytes > 1024 || currentPassword.includes('\0')) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'invalid',
+              { reason: 'invalid_current_password' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'invalid_request',
+                    message: 'Current password is required and must be valid UTF-8.',
+                  })
+                : error(503),
+            );
+          }
+          if (!validManagementPassword(newPassword)) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'invalid',
+              { reason: 'password_policy_violation' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'password_policy_violation',
+                    message:
+                      'New password must be 12 to 1024 UTF-8 bytes and cannot contain NUL characters.',
+                  })
+                : error(503),
+            );
+          }
+          if (safeEqual(newPassword, currentPassword)) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'invalid',
+              { reason: 'password_unchanged' },
+            );
+            return commit(
+              iamOk
+                ? response(400, {
+                    error: 'password_unchanged',
+                    message: 'New password must be different from your current password.',
+                  })
+                : error(503),
+            );
+          }
+          if (!throttlePasswordChange(principalId)) {
+            await audit('throttled', principalId, policy.policyVersions);
+            return commit(error(429));
+          }
+          const credential = await store.credential(found.session.account);
+          const verified = await verifyManagementPassword(
+            currentPassword,
+            credential?.passwordRecord,
+          );
+          if (!verified || !credential?.enabled || credential.principalId !== principalId) {
+            await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'denied',
+              { reason: 'invalid_current_password' },
+            );
+            return commit(
+              iamOk
+                ? response(403, {
+                    error: 'invalid_current_password',
+                    message: 'Current password is incorrect.',
+                  })
+                : error(503),
+            );
+          }
+          const nextPasswordRecord = await hashManagementPassword(newPassword);
+          const nextRevision = randomUUID();
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
+          sweep();
+          const otherCount = [...sessions.entries()].filter(
+            ([k, s]) =>
+              k !== found.key &&
+              s.authMethod !== undefined &&
+              s.principalId === principalId &&
+              alive(s),
+          ).length;
+          const changeResult = await operations.changeOwnPassword({
+            actor,
+            requestId,
+            account: credential.account,
+            expectedPasswordRecord: credential.passwordRecord,
+            expectedRevision: credential.revision,
+            nextPasswordRecord,
+            nextRevision,
+            revokedOtherSessions: otherCount,
+          });
+          if (changeResult.status === 'conflict') {
+            return commit(
+              response(409, {
+                error: 'credential_changed',
+                message: 'Credentials were modified concurrently. Please try again.',
+              }),
+            );
+          }
+          if (changeResult.status !== 'ok') {
+            return commit(error(changeResult.status === 'not_found' ? 404 : 503));
+          }
+          // Re-verify caller session liveness and finite clocks AFTER DB commit so a concurrently
+          // logged-out, revoked, expired, or aborted session can never be resurrected.
+          const wallNow = now();
+          const monoNow = monotonic();
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session) ||
+            !Number.isFinite(wallNow) ||
+            !Number.isFinite(monoNow)
+          ) {
+            revokePrincipalSessions(principalId);
+            const res = error(401);
+            res.headers.set('set-cookie', cookie('', 0));
+            return res;
+          }
+          const revokedOtherSessions = revokePrincipalSessions(principalId, found.key);
+          cancelControlTransactions(found.key);
+          sessions.delete(found.key);
+          sweep();
+          if (sessions.size >= capacity) {
+            const res = error(503);
+            res.headers.set('set-cookie', cookie('', 0));
+            return res;
+          }
+          const newRaw = token();
+          const newKey = digest(newRaw);
+          const newCsrf = token();
+          const newSid = newSessionId();
+          const rotated: Session = {
+            sessionId: newSid,
+            authMethod: 'standard',
+            account: credential.account,
+            principalId,
+            revision: nextRevision,
+            passwordFingerprint: digest(nextPasswordRecord),
+            csrf: newCsrf,
+            generation: 0,
+            birth: wallNow,
+            monoBirth: monoNow,
+            wall: wallNow,
+            mono: monoNow,
+          };
+          sessions.set(newKey, rotated);
+          await audit('allowed', principalId, policy.policyVersions).catch(() => {});
+          const res = response(200, {
+            changed: true,
+            csrf: newCsrf,
+            sessionId: newSid,
+            revokedOtherSessions,
+          });
+          res.headers.set('set-cookie', cookie(newRaw, absoluteMs / 1000));
+          return protect(
+            res,
+            () => !request.signal.aborted && sessions.get(newKey) === rotated && alive(rotated),
+          );
+        }
         if (domain === 'provider-accounts-list' || domain === 'provider-accounts-write') {
           const providerOperation = domain === 'provider-accounts-list' ? 'list' : 'write';
           if (!operations.authorizeProviderAccounts(actor, providerOperation)) {
@@ -1620,6 +2109,26 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                       requestId,
                       body,
                     );
+          if (
+            domain === 'iam-users-write' &&
+            body?.action === 'reset-password' &&
+            typeof body.principalId === 'string' &&
+            result.kind === 'json' &&
+            result.status === 200
+          ) {
+            const targetPid = body.principalId;
+            const revokedSessions = revokePrincipalSessions(targetPid);
+            const enriched = {
+              ...(result.body as Record<string, unknown>),
+              revokedSessions,
+            };
+            if (targetPid === principalId) {
+              const res = response(200, enriched);
+              res.headers.append('set-cookie', cookie('', 0));
+              return res;
+            }
+            result = { kind: 'json', status: 200, body: enriched };
+          }
         } else if (domain === 'provider-accounts-list')
           result = await operations.listProviderAccounts(actor, requestId);
         else if (domain === 'provider-accounts-write') {
@@ -1730,6 +2239,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         ...(operation === 'session'
           ? {
               csrf: found.session.csrf,
+              ...(found.session.sessionId ? { sessionId: found.session.sessionId } : {}),
               authMethod: found.session.authMethod,
               capabilities: operations.capabilities,
               permissions: {

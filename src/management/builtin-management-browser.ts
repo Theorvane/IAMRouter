@@ -326,6 +326,9 @@ const script = `(function () {
     signOut: function () {
       void signOut();
     },
+    onSessionRotated: function (nextCsrf) {
+      if (typeof nextCsrf === 'string' && nextCsrf) csrf = nextCsrf;
+    },
     download: downloadText,
     copy: function (text) {
       return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error());
@@ -401,6 +404,8 @@ const script = `(function () {
         iam: caps.iam === true,
         iamWrites: caps.iamWrites === true,
         overview: caps.overview === true,
+        accountSessions: caps.accountSessions === true,
+        passwordChange: caps.passwordChange === true,
       },
       ...(perms
         ? {

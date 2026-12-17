@@ -797,6 +797,7 @@ test('write routes are absent without writer ports and routing read is absent wi
       '/management/v1/routing-configurations/create',
       '/management/v1/routing-configurations/publish',
       '/management/v1/routing-configurations/read',
+      '/management/v1/account/password',
     ])
       assert.equal(
         (
@@ -826,6 +827,8 @@ test('write routes are absent without writer ports and routing read is absent wi
       iam: false,
       iamWrites: false,
       overview: false,
+      accountSessions: true,
+      passwordChange: false,
     });
   } finally {
     await f.db.close();

@@ -1,5 +1,5 @@
 import { Cpu, History, KeyRound, LayoutDashboard, Route, Shield, User } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import { Badge } from './components/ui/badge.tsx';
@@ -49,6 +49,31 @@ export function ManagementShadcnApp({
   const [scopedPrincipal, setScopedPrincipal] = useState('');
   // Default fail-closed until /management/auth/session confirms admin/IAM read permissions.
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
+  const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
+  const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
+  const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
+  const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
+  const csrfRef = useRef<string>('');
+
+  const handleSessionRotated = useCallback((nextCsrf: string) => {
+    if (nextCsrf) csrfRef.current = nextCsrf;
+  }, []);
+
+  const sessionRequest = useCallback<CatalogRequest>(
+    (path, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method !== 'POST' || !csrfRef.current) {
+        return request(path, init);
+      }
+      const headers = new Headers(init?.headers);
+      if (!headers.has('x-csrf-token')) headers.set('x-csrf-token', csrfRef.current);
+      if (!headers.has('x-iamrouter-management')) headers.set('x-iamrouter-management', '1');
+      if (!headers.has('accept')) headers.set('accept', 'application/json');
+      return request(path, { ...init, headers });
+    },
+    [request],
+  );
 
   useEffect(() => {
     let active = true;
@@ -56,10 +81,34 @@ export function ManagementShadcnApp({
       .then(async (res) => {
         if (!active || !res.ok) return;
         const data = (await res.json()) as {
-          permissions?: { isAdmin?: boolean; iamRead?: boolean };
+          principalId?: string;
+          csrf?: string;
+          authMethod?: 'standard' | 'sso';
+          capabilities?: {
+            accountSessions?: boolean;
+            passwordChange?: boolean;
+            iamWrites?: boolean;
+          };
+          permissions?: { isAdmin?: boolean; iamRead?: boolean; iamWrite?: boolean };
         };
-        if (active && data.permissions) {
+        if (!active) return;
+        if (typeof data.principalId === 'string') setCurrentPrincipalId(data.principalId);
+        if (typeof data.csrf === 'string') csrfRef.current = data.csrf;
+        if (data.authMethod === 'sso' || data.authMethod === 'standard') {
+          setAuthMethod(data.authMethod);
+        }
+        if (data.capabilities) {
+          setAccountSessionsEnabled(Boolean(data.capabilities.accountSessions));
+          setPasswordChangeEnabled(Boolean(data.capabilities.passwordChange));
+        }
+        if (data.permissions) {
           setIsAdmin(Boolean(data.permissions.isAdmin || data.permissions.iamRead));
+          setCanWriteIam(
+            Boolean(
+              data.capabilities?.iamWrites &&
+                (data.permissions.isAdmin || data.permissions.iamWrite),
+            ),
+          );
         }
       })
       .catch(() => {});
@@ -177,10 +226,19 @@ export function ManagementShadcnApp({
             onUnauthenticated={handleUnauthenticated}
           />
         ) : view === 'iam' ? (
-          <IamView request={request} onUnauthenticated={handleUnauthenticated} />
+          <IamView
+            request={sessionRequest}
+            canWrite={canWriteIam}
+            currentPrincipalId={currentPrincipalId}
+            onUnauthenticated={handleUnauthenticated}
+          />
         ) : (
           <AccountView
-            request={request}
+            request={sessionRequest}
+            authMethod={authMethod}
+            accountSessionsEnabled={accountSessionsEnabled}
+            passwordChangeEnabled={passwordChangeEnabled}
+            onSessionRotated={handleSessionRotated}
             onOpenHistory={(id) => {
               setScopedPrincipal(id);
               setView('history');

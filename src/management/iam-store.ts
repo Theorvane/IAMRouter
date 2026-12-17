@@ -1,5 +1,9 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { BuiltinManagementActor } from '../gateway/builtin-management-operations.ts';
+import {
+  hashManagementPassword,
+  validManagementPassword,
+} from '../identity/builtin-management-password.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import type { ConditionContext } from '../policy/conditions.ts';
 import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
@@ -318,7 +322,8 @@ export function createIamManagementStore(ports: {
                COALESCE((SELECT jsonb_agg(pp.policy_id ORDER BY pp.policy_id) FROM iam_principal_policies pp WHERE pp.principal_id = p.principal_id), '[]'::jsonb) AS direct_policies,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('name', ip.name, 'document', ip.document) ORDER BY ip.name) FROM iam_inline_policies ip WHERE ip.owner_kind = 'user' AND ip.owner_id = p.principal_id), '[]'::jsonb) AS inline_policies,
                (SELECT jsonb_build_object('requestLimit', rp.request_limit, 'budget', rp.budget::text, 'currency', rp.currency, 'windowMs', rp.window_ms, 'validUntil', rp.valid_until_ms, 'blocked', rp.blocked)
-                FROM reservation_principals rp WHERE rp.principal_id = p.principal_id AND rp.valid_until_ms > $1) AS quota
+                FROM reservation_principals rp WHERE rp.principal_id = p.principal_id AND rp.valid_until_ms > $1) AS quota,
+               EXISTS (SELECT 1 FROM management_credentials mc WHERE mc.principal_id = p.principal_id AND mc.enabled = true) AS has_local_password
              FROM iam_principals p
              ORDER BY p.principal_id`,
             [ports.now()],
@@ -355,6 +360,7 @@ export function createIamManagementStore(ports: {
               inlinePolicies:
                 (raw.inline_policies as { name: string; document: PolicyDocument }[]) ?? [],
               quota: raw.quota ?? null,
+              hasLocalPassword: Boolean(raw.has_local_password),
               isAdmin,
             });
           }
@@ -552,6 +558,85 @@ export function createIamManagementStore(ports: {
       if (!principalId) return { status: 'invalid', errors: ['Valid principalId required'] };
       const now = ports.now();
       try {
+        if (action === 'reset-password') {
+          // Password reset grants complete identity takeover; require full IAM administrator
+          // authority (arn:iamrouter::iam/settings) in addition to target user write permission.
+          assertWritePermission(actor, 'arn:iamrouter::iam/settings');
+          if (
+            Object.keys(input).some((k) => !['action', 'principalId', 'newPassword'].includes(k)) ||
+            typeof input.newPassword !== 'string' ||
+            !validManagementPassword(input.newPassword)
+          ) {
+            throw new InvalidPolicyDocumentError([
+              'New password must be 12 to 1024 UTF-8 bytes without NUL characters',
+            ]);
+          }
+          await ports.reader.transaction(async (tx) => {
+            const targetRes = await tx.query(
+              'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
+              [principalId],
+            );
+            const target = targetRes.rows[0] as { principal_id: string; kind: string } | undefined;
+            if (!target) throw new NotFoundError();
+            if (target.kind !== 'human') {
+              throw new InvalidPolicyDocumentError([
+                'Service accounts do not have local management passwords',
+              ]);
+            }
+            const credCheck = await tx.query(
+              'SELECT 1 FROM management_credentials WHERE principal_id = $1 AND enabled = true LIMIT 1',
+              [principalId],
+            );
+            if (credCheck.rows.length === 0) {
+              throw new InvalidPolicyDocumentError([
+                'User does not have an enabled local password credential',
+              ]);
+            }
+          });
+          const passwordRecord = await hashManagementPassword(input.newPassword);
+          const nextRevision = randomUUID();
+          return await ports.writer.transaction(async (tx) => {
+            await acquireAdminMutationLock(tx);
+            const targetRes = await tx.query(
+              'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
+              [principalId],
+            );
+            const target = targetRes.rows[0] as { principal_id: string; kind: string } | undefined;
+            if (!target) throw new NotFoundError();
+            if (target.kind !== 'human') {
+              throw new InvalidPolicyDocumentError([
+                'Service accounts do not have local management passwords',
+              ]);
+            }
+            const updated = await tx.query(
+              `UPDATE management_credentials
+               SET password_record = $1, revision = $2
+               WHERE principal_id = $3 AND enabled = true
+               RETURNING account_name`,
+              [passwordRecord, nextRevision, principalId],
+            );
+            if (updated.rows.length === 0) {
+              throw new InvalidPolicyDocumentError([
+                'User does not have an enabled local password credential',
+              ]);
+            }
+            await appendAudit(tx, now, {
+              requestId,
+              actorId: actor.id,
+              operation: 'iam:user:reset-password',
+              targetKind: 'user',
+              targetId: principalId,
+              outcome: 'allowed',
+              policyVersions: actor.policyVersions,
+              summary: { accountsReset: updated.rows.length },
+            });
+            return {
+              status: 'ok',
+              httpStatus: 200,
+              body: { principalId, action: 'reset-password', accountsReset: updated.rows.length },
+            } as const;
+          });
+        }
         return await ports.writer.transaction(async (tx) => {
           await ensureManagedPoliciesInTx(tx, now);
           if (action === 'create') {
@@ -1527,6 +1612,90 @@ export function createIamManagementStore(ports: {
       targetId = actor.id,
     ): Promise<boolean> {
       return recordDenial(actor, requestId, operation, 'user', targetId, 'denied');
+    },
+
+    async recordAccountAudit(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: 'account:password-change' | 'account:session-revoke',
+      outcome: 'allowed' | 'denied' | 'invalid',
+      summary?: Record<string, unknown>,
+    ): Promise<boolean> {
+      try {
+        await auditClient.transaction(async (tx) => {
+          await appendAudit(tx, ports.now(), {
+            requestId,
+            actorId: actor.id,
+            operation,
+            targetKind: 'user',
+            targetId: actor.id,
+            outcome,
+            policyVersions: actor.policyVersions,
+            ...(summary ? { summary } : {}),
+          });
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async changeOwnPassword(input: {
+      readonly actor: BuiltinManagementActor;
+      readonly requestId: string;
+      readonly account: string;
+      readonly expectedPasswordRecord: string;
+      readonly expectedRevision: string;
+      readonly nextPasswordRecord: string;
+      readonly nextRevision: string;
+      readonly revokedOtherSessions: number;
+    }): Promise<IamStoreResult> {
+      if (!ports.writer) return { status: 'not_found' };
+      const now = ports.now();
+      try {
+        return await ports.writer.transaction(async (tx) => {
+          const updated = await tx.query(
+            `UPDATE management_credentials
+             SET password_record = $1, revision = $2
+             WHERE account_name = $3
+               AND principal_id = $4
+               AND enabled = true
+               AND password_record = $5
+               AND revision = $6
+               AND EXISTS (
+                 SELECT 1 FROM iam_principals
+                 WHERE principal_id = $4 AND kind = 'human' AND active = true
+               )
+             RETURNING account_name`,
+            [
+              input.nextPasswordRecord,
+              input.nextRevision,
+              input.account,
+              input.actor.id,
+              input.expectedPasswordRecord,
+              input.expectedRevision,
+            ],
+          );
+          if (updated.rows.length !== 1) throw new ConflictError('credential_changed');
+          await appendAudit(tx, now, {
+            requestId: input.requestId,
+            actorId: input.actor.id,
+            operation: 'account:password-change',
+            targetKind: 'user',
+            targetId: input.actor.id,
+            outcome: 'allowed',
+            policyVersions: input.actor.policyVersions,
+            summary: {
+              revokedOtherSessions: input.revokedOtherSessions,
+              rotatedCurrentSession: true,
+            },
+          });
+          return { status: 'ok', httpStatus: 200, body: { changed: true } } as const;
+        });
+      } catch (error) {
+        if (error instanceof ConflictError) return { status: 'conflict', code: error.code };
+        return { status: 'unavailable' };
+      }
     },
 
     async simulate(

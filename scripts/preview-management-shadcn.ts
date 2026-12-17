@@ -370,7 +370,10 @@ export async function startShadcnManagementPreview(
         path === '/management/v1/routing-configurations/create' ||
         path === '/management/v1/routing-configurations/publish' ||
         path === '/management/v1/routing-configurations/import' ||
-        path === '/management/v1/routing-configurations/approved-registry'
+        path === '/management/v1/routing-configurations/approved-registry' ||
+        path === '/management/v1/account/password' ||
+        path === '/management/v1/account/sessions/revoke' ||
+        path === '/management/v1/iam/users/write'
       ) {
         return methodNotAllowed('');
       }
