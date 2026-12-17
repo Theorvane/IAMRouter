@@ -520,6 +520,7 @@ test('summarizeUsageAnalytics computes measured outcomes, latency, tokens, and m
     failed: 1,
     unknown: 0,
     totalTokens: 300,
+    measuredTokenAttempts: 1,
     avgLatencyMs: 600,
     estimatedCost: '0.02 USD',
     reportedCost: '0.025 USD',
@@ -528,13 +529,42 @@ test('summarizeUsageAnalytics computes measured outcomes, latency, tokens, and m
     analytics.byProvider.map((p) => ({
       id: p.providerId,
       tokens: p.totalTokens,
+      measured: p.measuredTokenAttempts,
       attempts: p.attempts,
     })),
     [
-      { id: 'anthropic', tokens: 300, attempts: 1 },
-      { id: 'openai', tokens: 100, attempts: 2 },
+      { id: 'anthropic', tokens: 300, measured: 1, attempts: 1 },
+      { id: 'openai', tokens: 100, measured: 1, attempts: 2 },
     ],
   );
+
+  // Missing-only group must keep totalTokens: null (distinct from true measured zero)
+  const missingOnly = summarizeUsageAnalytics([
+    makeUsageRecord({
+      requestId: 'req-missing',
+      attemptId: 'att-missing',
+      modelAlias: 'missing/only',
+      actualInferenceProviderId: 'openai',
+      outcome: 'failed',
+      usage: { status: 'missing', promptTokens: null, completionTokens: null, totalTokens: null },
+    }),
+    makeUsageRecord({
+      requestId: 'req-zero',
+      attemptId: 'att-zero',
+      modelAlias: 'zero/measured',
+      actualInferenceProviderId: 'anthropic',
+      outcome: 'succeeded',
+      usage: { status: 'reported', promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    }),
+  ]);
+  const missingModel = missingOnly.byModel.find((m) => m.modelAlias === 'missing/only');
+  const zeroModel = missingOnly.byModel.find((m) => m.modelAlias === 'zero/measured');
+  assert.equal(missingModel?.totalTokens, null);
+  assert.equal(missingModel?.measuredTokenAttempts, 0);
+  assert.equal(zeroModel?.totalTokens, 0);
+  assert.equal(zeroModel?.measuredTokenAttempts, 1);
+  assert.equal(missingOnly.byProvider.find((p) => p.providerId === 'openai')?.totalTokens, null);
+  assert.equal(missingOnly.byProvider.find((p) => p.providerId === 'anthropic')?.totalTokens, 0);
 
   const empty = summarizeUsageAnalytics([]);
   assert.deepEqual(empty.outcomes, { requests: 0, succeeded: 0, failed: 0, unknown: 0 });

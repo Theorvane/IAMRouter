@@ -26,7 +26,8 @@ export interface UsageModelBreakdownRow {
   readonly succeeded: number;
   readonly failed: number;
   readonly unknown: number;
-  readonly totalTokens: number;
+  readonly totalTokens: number | null;
+  readonly measuredTokenAttempts: number;
   readonly avgLatencyMs: number | null;
   readonly estimatedCost: string;
   readonly reportedCost: string;
@@ -38,7 +39,8 @@ export interface UsageProviderBreakdownRow {
   readonly succeeded: number;
   readonly failed: number;
   readonly unknown: number;
-  readonly totalTokens: number;
+  readonly totalTokens: number | null;
+  readonly measuredTokenAttempts: number;
   readonly estimatedCost: string;
   readonly reportedCost: string;
 }
@@ -118,9 +120,14 @@ export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsageP
       const modelOutcomes = summarizeUsageOutcomes(rows);
       const modelLatency = summarizeLatency(rows);
       let modelTokens = 0;
+      let measuredTokenAttempts = 0;
       for (const row of rows) {
-        if (row.usage.status === 'reported' || row.usage.status === 'partial') {
-          modelTokens += row.usage.totalTokens ?? 0;
+        if (
+          (row.usage.status === 'reported' || row.usage.status === 'partial') &&
+          row.usage.totalTokens !== null
+        ) {
+          modelTokens += row.usage.totalTokens;
+          measuredTokenAttempts += 1;
         }
       }
       return {
@@ -130,7 +137,8 @@ export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsageP
         succeeded: modelOutcomes.succeeded,
         failed: modelOutcomes.failed,
         unknown: modelOutcomes.unknown,
-        totalTokens: modelTokens,
+        totalTokens: measuredTokenAttempts === 0 ? null : modelTokens,
+        measuredTokenAttempts,
         avgLatencyMs: modelLatency ? modelLatency.avgMs : null,
         estimatedCost: totals(rows, 'estimatedCost'),
         reportedCost: totals(rows, 'upstreamBilledCost'),
@@ -142,9 +150,14 @@ export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsageP
     .map(([providerId, rows]) => {
       const providerOutcomes = summarizeUsageOutcomes(rows);
       let providerTokens = 0;
+      let measuredTokenAttempts = 0;
       for (const row of rows) {
-        if (row.usage.status === 'reported' || row.usage.status === 'partial') {
-          providerTokens += row.usage.totalTokens ?? 0;
+        if (
+          (row.usage.status === 'reported' || row.usage.status === 'partial') &&
+          row.usage.totalTokens !== null
+        ) {
+          providerTokens += row.usage.totalTokens;
+          measuredTokenAttempts += 1;
         }
       }
       return {
@@ -153,12 +166,16 @@ export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsageP
         succeeded: providerOutcomes.succeeded,
         failed: providerOutcomes.failed,
         unknown: providerOutcomes.unknown,
-        totalTokens: providerTokens,
+        totalTokens: measuredTokenAttempts === 0 ? null : providerTokens,
+        measuredTokenAttempts,
         estimatedCost: totals(rows, 'estimatedCost'),
         reportedCost: totals(rows, 'upstreamBilledCost'),
       };
     })
-    .sort((a, b) => b.totalTokens - a.totalTokens || a.providerId.localeCompare(b.providerId));
+    .sort(
+      (a, b) =>
+        (b.totalTokens ?? -1) - (a.totalTokens ?? -1) || a.providerId.localeCompare(b.providerId),
+    );
 
   return {
     outcomes,

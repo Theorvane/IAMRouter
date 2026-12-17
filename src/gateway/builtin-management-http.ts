@@ -1473,13 +1473,25 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               (now() >= result.observedAt && now() < result.releaseBefore),
           );
         }
-        // Durable admission evidence on the built-in audit table, then the domain decision.
-        await audit('allowed', principalId, policy.policyVersions);
         const actor = {
           id: principalId,
           statements: policy.statements,
           policyVersions: policy.policyVersions,
         };
+        if (domain === 'provider-accounts-list' || domain === 'provider-accounts-write') {
+          const providerOperation = domain === 'provider-accounts-list' ? 'list' : 'write';
+          if (!operations.authorizeProviderAccounts(actor, providerOperation)) {
+            await audit('denied', principalId, policy.policyVersions);
+            const providerAuditOk = await operations.auditProviderAccountDenied(
+              actor,
+              requestId,
+              providerOperation,
+            );
+            return commit(error(providerAuditOk ? 403 : 503));
+          }
+        }
+        // Durable admission evidence on the built-in audit table, then the domain decision.
+        await audit('allowed', principalId, policy.policyVersions);
         let result: OperationResult;
         if (domain === 'usage') result = await operations.usage(actor, requestId, url.search);
         else if (domain === 'audit') result = await operations.audit(actor, requestId, url.search);

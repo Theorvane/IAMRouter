@@ -52,9 +52,9 @@ async function appendAudit(
   tx: MigrationTransaction,
   nowMs: number,
   context: ProviderAccountAuditContext,
-  operation: 'list' | 'create' | 'update' | 'rotate-credential' | 'set-enabled',
+  operation: 'list' | 'write' | 'create' | 'update' | 'rotate-credential' | 'set-enabled',
   accountId: string | null,
-  outcome: 'allowed' | 'conflict' | 'not_found' | 'invalid' | 'unavailable',
+  outcome: 'allowed' | 'denied' | 'conflict' | 'not_found' | 'invalid' | 'unavailable',
   keyVersion: string | null = null,
 ): Promise<void> {
   const { rows } = await tx.query(
@@ -101,6 +101,14 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
   };
 
   return {
+    async auditDenied(
+      context: ProviderAccountAuditContext,
+      operation: 'list' | 'write',
+    ): Promise<void> {
+      await durable.transaction(async (tx) => {
+        await appendAudit(tx, currentTime(), context, operation, null, 'denied');
+      });
+    },
     async list(context: ProviderAccountAuditContext): Promise<readonly RedactedProviderAccount[]> {
       return await durable.transaction(async (tx) => {
         const nowMs = currentTime();

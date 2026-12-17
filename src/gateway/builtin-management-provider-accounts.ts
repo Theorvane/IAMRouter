@@ -61,6 +61,10 @@ export interface BuiltinManagementProviderAccountsPort {
     context: ProviderAccountAuditContext,
     mutation: ProviderAccountWriteAction,
   ) => Promise<ProviderAccountWriteResult>;
+  readonly auditDenied?: (
+    context: ProviderAccountAuditContext,
+    operation: 'list' | 'write',
+  ) => Promise<void>;
 }
 
 const providerKindSchema = z.enum(['openai', 'anthropic', 'google', 'openrouter']);
@@ -146,7 +150,11 @@ export function isValidProviderAccountsPort(
 ): value is BuiltinManagementProviderAccountsPort {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
-  return typeof candidate.list === 'function' && typeof candidate.write === 'function';
+  return (
+    typeof candidate.list === 'function' &&
+    typeof candidate.write === 'function' &&
+    (candidate.auditDenied === undefined || typeof candidate.auditDenied === 'function')
+  );
 }
 
 export function parseProviderAccountWriteAction(

@@ -21,9 +21,9 @@ CREATE TABLE management_provider_account_audit (
   request_id text NOT NULL CHECK (length(request_id) BETWEEN 1 AND 256),
   actor_id text NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 256),
   policy_versions jsonb NOT NULL CHECK (jsonb_typeof(policy_versions) = 'array'),
-  operation text NOT NULL CHECK (operation IN ('list', 'create', 'update', 'rotate-credential', 'set-enabled')),
+  operation text NOT NULL CHECK (operation IN ('list', 'write', 'create', 'update', 'rotate-credential', 'set-enabled')),
   account_id text CHECK (account_id IS NULL OR length(account_id) BETWEEN 1 AND 64),
-  outcome text NOT NULL CHECK (outcome IN ('allowed', 'conflict', 'not_found', 'invalid', 'unavailable')),
+  outcome text NOT NULL CHECK (outcome IN ('allowed', 'denied', 'conflict', 'not_found', 'invalid', 'unavailable')),
   key_version text CHECK (key_version IS NULL OR length(key_version) BETWEEN 1 AND 64)
 );
 

@@ -293,6 +293,31 @@ export function createBuiltinManagementOperations(
         return { kind: 'error', status: 503 };
       }
     },
+    authorizeProviderAccounts(actor: BuiltinManagementActor, operation: 'list' | 'write'): boolean {
+      const decision = evaluate({
+        principalActive: true,
+        statements: actor.statements,
+        action: operation === 'list' ? 'routing:ReadConfiguration' : 'routing:WriteConfiguration',
+        resource: 'routing-configuration:organization',
+      });
+      return decision.effect === 'Allow';
+    },
+    async auditProviderAccountDenied(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: 'list' | 'write',
+    ): Promise<boolean> {
+      if (!ports.providerAccounts?.auditDenied) return true;
+      try {
+        await ports.providerAccounts.auditDenied(
+          { actorId: actor.id, requestId, policyVersions: actor.policyVersions },
+          operation,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async listProviderAccounts(
       actor: BuiltinManagementActor,
       requestId: string,
@@ -304,7 +329,19 @@ export function createBuiltinManagementOperations(
         action: 'routing:ReadConfiguration',
         resource: 'routing-configuration:organization',
       });
-      if (decision.effect !== 'Allow') return { kind: 'error', status: 403 };
+      if (decision.effect !== 'Allow') {
+        if (ports.providerAccounts.auditDenied) {
+          try {
+            await ports.providerAccounts.auditDenied(
+              { actorId: actor.id, requestId, policyVersions: actor.policyVersions },
+              'list',
+            );
+          } catch {
+            return { kind: 'error', status: 503 };
+          }
+        }
+        return { kind: 'error', status: 403 };
+      }
       try {
         const rows = await ports.providerAccounts.list({
           actorId: actor.id,
@@ -333,7 +370,19 @@ export function createBuiltinManagementOperations(
         action: 'routing:WriteConfiguration',
         resource: 'routing-configuration:organization',
       });
-      if (decision.effect !== 'Allow') return { kind: 'error', status: 403 };
+      if (decision.effect !== 'Allow') {
+        if (ports.providerAccounts.auditDenied) {
+          try {
+            await ports.providerAccounts.auditDenied(
+              { actorId: actor.id, requestId, policyVersions: actor.policyVersions },
+              'write',
+            );
+          } catch {
+            return { kind: 'error', status: 503 };
+          }
+        }
+        return { kind: 'error', status: 403 };
+      }
       const mutation = parseProviderAccountWriteAction(input);
       if (!mutation) return { kind: 'error', status: 400 };
       try {

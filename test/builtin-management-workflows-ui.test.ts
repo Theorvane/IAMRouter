@@ -515,6 +515,54 @@ test('analytics view renders durable outcomes, measured latency, and model/provi
   assert.match(text, /chat\/primary/);
   assert.match(text, /code\/fast/);
   assert.match(text, /By inference provider/);
+  // chat/primary has 1 reported (300 tok) and 1 missing attempt -> must surface partial coverage
+  assert.match(text, /300 \(1 of 2\)/);
+});
+
+test('analytics breakdowns preserve Unknown for missing-only token groups vs measured 0', async () => {
+  const stateful = createStatefulRoutes();
+  const h = harness({
+    ...stateful.routes,
+    '/management/v1/usage': {
+      status: 200,
+      body: {
+        object: 'list',
+        data: [
+          {
+            requestId: 'req-miss',
+            attemptId: 'att-miss',
+            occurredAt: Date.UTC(2026, 11, 17, 2, 0, 0),
+            modelAlias: 'chat/missing-only',
+            actualInferenceProviderId: 'openai-primary',
+            outcome: 'failed',
+            latencyMs: 120,
+            usage: { status: 'missing', totalTokens: null },
+            estimatedCost: null,
+            upstreamBilledCost: null,
+            possiblyBilled: false,
+            possibleDuplicate: false,
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      },
+    },
+  });
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'history').fire('click');
+  await flush();
+  const rows = all(h.root).filter((n) => n.tag === 'tr');
+  const providerRow = rows.find(
+    (r) => content(r).includes('openai-primary') && content(r).includes('0 / 1'),
+  );
+  const modelRow = rows.find(
+    (r) => content(r).includes('chat/missing-only') && content(r).includes('0 / 1 / 0'),
+  );
+  assert.ok(providerRow, 'provider breakdown row must exist');
+  assert.ok(modelRow, 'model breakdown row must exist');
+  assert.match(content(providerRow), /Unknown/);
+  assert.match(content(modelRow), /Unknown/);
 });
 
 test('initialView restores bookmarked section without modifying other views', async () => {

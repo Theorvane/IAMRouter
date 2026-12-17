@@ -2945,33 +2945,47 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           if (pGroup) pGroup.push(row);
           else providerGroups.set(prov, [row]);
         }
+        const summarizeGroupTokens = (group: Json[]) => {
+          let sum = 0;
+          let measured = 0;
+          for (const r of group) {
+            const u = obj(r.usage);
+            const t = num(u?.totalTokens);
+            if (t !== undefined && (u?.status === 'reported' || u?.status === 'partial')) {
+              sum += t;
+              measured += 1;
+            }
+          }
+          return { total: measured === 0 ? null : sum, measured };
+        };
+        const formatGroupTokens = (
+          tokens: { total: number | null; measured: number },
+          attempts: number,
+        ): string =>
+          tokens.total === null || tokens.measured === 0
+            ? 'Unknown'
+            : tokens.measured < attempts
+              ? `${integer(tokens.total)} (${tokens.measured} of ${attempts})`
+              : integer(tokens.total);
         const modelRows = [...modelGroups.entries()]
           .map(([alias, group]) => {
             const mo = summarizeOutcomes(group);
             const ml = summarizeLatency(group);
-            const mTok = group.reduce((sum, r) => {
-              const u = obj(r.usage);
-              const t = num(u?.totalTokens);
-              return t !== undefined && (u?.status === 'reported' || u?.status === 'partial')
-                ? sum + t
-                : sum;
-            }, 0);
+            const mTok = summarizeGroupTokens(group);
             return { alias, group, mo, ml, mTok };
           })
           .sort((a, b) => b.group.length - a.group.length || a.alias.localeCompare(b.alias));
         const providerRows = [...providerGroups.entries()]
           .map(([providerId, group]) => {
             const po = summarizeOutcomes(group);
-            const pTok = group.reduce((sum, r) => {
-              const u = obj(r.usage);
-              const t = num(u?.totalTokens);
-              return t !== undefined && (u?.status === 'reported' || u?.status === 'partial')
-                ? sum + t
-                : sum;
-            }, 0);
+            const pTok = summarizeGroupTokens(group);
             return { providerId, group, po, pTok };
           })
-          .sort((a, b) => b.pTok - a.pTok || a.providerId.localeCompare(b.providerId));
+          .sort(
+            (a, b) =>
+              (b.pTok.total ?? -1) - (a.pTok.total ?? -1) ||
+              a.providerId.localeCompare(b.providerId),
+          );
 
         body.push(
           text('p', 'dash-kpi-foot', 'Current page only — not an invoice or all-pages total'),
@@ -3027,7 +3041,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 mono(providerId),
                 mono(String(group.length)),
                 mono(`${po.succeeded} / ${po.failed}${po.unknown ? ` (${po.unknown} unk)` : ''}`),
-                mono(integer(pTok)),
+                mono(formatGroupTokens(pTok, group.length)),
                 mono(
                   `${moneyTotals(group, 'estimatedCost')} / ${moneyTotals(group, 'upstreamBilledCost')}`,
                 ),
@@ -3049,7 +3063,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 mono(String(mo.requests)),
                 mono(String(group.length)),
                 mono(`${mo.succeeded} / ${mo.failed} / ${mo.unknown}`),
-                mono(integer(mTok)),
+                mono(formatGroupTokens(mTok, group.length)),
                 mono(ml ? `${integer(ml.avgMs)} ms` : '—'),
                 mono(
                   `${moneyTotals(group, 'estimatedCost')} / ${moneyTotals(group, 'upstreamBilledCost')}`,

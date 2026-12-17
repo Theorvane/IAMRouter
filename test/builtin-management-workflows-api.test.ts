@@ -491,11 +491,21 @@ test('pluggable provider accounts port enforces auth, IAM, CSRF, encrypted write
     ).json()) as { capabilities: Record<string, boolean> };
     assert.equal(state.capabilities.providerAccounts, true);
 
-    // Missing IAM denied
+    // Missing IAM denied — must durably audit outcome='denied' (never 'allowed') and never invoke port
+    const beforeDeniedAudit = await f.db.query<{ outcome: string }>(
+      "SELECT outcome FROM management_auth_audit WHERE operation='session'",
+    );
+    const beforeCalls = synthetic.auditTrail.length;
     assert.equal(
       (await f.request('/management/v1/provider-accounts', { cookie: session.cookie })).status,
       403,
     );
+    assert.equal(synthetic.auditTrail.length, beforeCalls);
+    const afterDeniedAudit = await f.db.query<{ outcome: string }>(
+      "SELECT outcome FROM management_auth_audit WHERE operation='session' ORDER BY event_id",
+    );
+    assert.equal(afterDeniedAudit.rows.length, beforeDeniedAudit.rows.length + 1);
+    assert.equal(afterDeniedAudit.rows.at(-1)?.outcome, 'denied');
 
     await f.grant([
       {

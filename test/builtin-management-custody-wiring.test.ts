@@ -694,11 +694,30 @@ test('end-to-end runtime persists ordered routing fallbacks and PR 1161 encrypte
         ).status,
         403,
       );
+      const deniedAuthRows = await db.query<{ outcome: string }>(
+        "SELECT outcome FROM management_auth_audit WHERE operation='session' ORDER BY event_id",
+      );
+      assert.equal(deniedAuthRows.rows.at(-1)?.outcome, 'denied');
+      const deniedProviderRows = await db.query<{ outcome: string; operation: string }>(
+        'SELECT operation, outcome FROM management_provider_account_audit ORDER BY event_id',
+      );
+      assert.equal(deniedProviderRows.rows.at(-1)?.outcome, 'denied');
 
-      // Audit durability violation fails closed with 503
+      // Audit durability violation fails closed with 503 for both allowed reads and IAM denials
       await db.exec('SET synchronous_commit=off');
       assert.equal(
         (await httpCall(second.port, '/management/v1/provider-accounts', { cookie })).status,
+        503,
+      );
+      assert.equal(
+        (
+          await httpCall(second.port, '/management/v1/provider-accounts/write', {
+            method: 'POST',
+            cookie,
+            csrf,
+            body: { action: 'set-enabled', accountId: 'openai-prod', enabled: false },
+          })
+        ).status,
         503,
       );
       await db.exec('SET synchronous_commit=on');
