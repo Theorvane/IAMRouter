@@ -144,14 +144,38 @@ export function createTokenManagementCoordinator(ports: {
     targetPrincipalId: string | null,
     credentialId?: string,
   ): Promise<void> {
-    const allowed =
-      targetPrincipalId !== null &&
-      evaluate({
+    let allowed = false;
+    if (targetPrincipalId !== null) {
+      const adminDecision = evaluate({
         principalActive: actor.active,
+        principalId: actor.id,
         action: 'iam:Manage',
         resource: `principal:${targetPrincipalId}`,
         statements: actor.statements,
-      }).effect === 'Allow';
+      });
+      if (adminDecision.effect === 'Allow') {
+        allowed = true;
+      } else if (adminDecision.reason !== 'explicit-deny' && targetPrincipalId === actor.id) {
+        const selfArn = evaluate({
+          principalActive: actor.active,
+          principalId: actor.id,
+          action: 'token:ManageSelf',
+          resource: `arn:iamrouter::user/${actor.id}`,
+          statements: actor.statements,
+        });
+        const selfLegacy = evaluate({
+          principalActive: actor.active,
+          principalId: actor.id,
+          action: 'token:ManageSelf',
+          resource: `principal:${actor.id}`,
+          statements: actor.statements,
+        });
+        allowed =
+          selfArn.reason !== 'explicit-deny' &&
+          selfLegacy.reason !== 'explicit-deny' &&
+          (selfArn.effect === 'Allow' || selfLegacy.effect === 'Allow');
+      }
+    }
     await audit({
       kind: allowed ? 'token-management-allowed' : 'token-management-denied',
       operation,

@@ -96,14 +96,26 @@ _Avoid_: Proxy token
 **Upstream credential**:
 A server-held credential used by IAMRouter to call an upstream, including an OpenRouter API key or a direct provider key.
 
+**Group**:
+A permanent named collection of principals that shares attached policies without nesting groups inside groups.
+
 **Role**:
-A named collection of permissions that can be assigned to multiple principals.
+A named set of temporary assumable permissions governed by a trust policy and maximum session duration. Legacy role memberships are migrated to groups while preserving backward-compatible evaluation.
 
 **Policy**:
-A collection of rules that allows or denies a principal's actions on LLM resources.
+A composable, versioned JSON document containing statements (`Effect`, `Action`, `Resource`, and optional `Condition`) that allow or deny actions on IAMRouter resources.
+
+**Managed policy**:
+A built-in read-only policy shipped by IAMRouter (such as `AdministratorAccess`, `SelfService`, and `ReadOnlyAudit`) that can be attached to users, groups, or roles.
+
+**Custom policy**:
+An administrator-authored reusable JSON policy with immutable version history and an active default version.
+
+**Inline policy**:
+A JSON policy embedded directly on a single user, group, or role rather than shared across principals.
 
 **Policy attachment**:
-A link from a policy to a principal or role. A principal can receive the policy directly or through an assigned role.
+A link from a policy to a principal, group, or role. A principal can receive policies directly, inline, through groups, or while assuming a role.
 
 **Audit event**:
 A record of an access decision or administrative change that explains what happened later.

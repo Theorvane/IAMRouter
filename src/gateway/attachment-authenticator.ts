@@ -1,4 +1,5 @@
 import {
+  type GroupSnapshot,
   type PrincipalSnapshot,
   type RoleSnapshot,
   resolvePolicyAttachments,
@@ -14,6 +15,7 @@ export interface CredentialIdentity {
 
 export interface IdentityAttachmentSnapshot {
   readonly principal: PrincipalSnapshot;
+  readonly groups?: readonly GroupSnapshot[];
   readonly roles: readonly RoleSnapshot[];
   readonly policies: readonly VersionedPolicy[];
 }

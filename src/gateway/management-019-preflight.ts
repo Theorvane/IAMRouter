@@ -104,7 +104,7 @@ export async function preflight(
   approvedOwner: string,
 ): Promise<void> {
   try {
-    const sources = await loadPostgresMigrationSources();
+    const sources = (await loadPostgresMigrationSources()).slice(0, 19);
     if (migrationBundleDigest(sources) !== SQL_DIGEST || sources.length !== 19) throw new Error();
     await connection.transaction(async (tx) => {
       await tx.exec(

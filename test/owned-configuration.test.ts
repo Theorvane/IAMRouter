@@ -223,6 +223,7 @@ async function fixture() {
     '007_direct_provider_registrations.sql',
     '011_sso_identity_bindings.sql',
     '015_owned_configuration.sql',
+    '020_iam_management.sql',
   ]) {
     await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }

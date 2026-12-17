@@ -1,6 +1,7 @@
 import { validateBuiltinManagementSsoOrigin } from '../gateway/builtin-management-sso-config.ts';
 import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
+import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
 
 /** Serialized typed source; the runtime strips erasable types, so this is plain JavaScript. */
 const dashboardSource = mountManagementDashboard.toString();
@@ -379,6 +380,7 @@ const script = `(function () {
     if (!meRes.ok) throw new Error();
     const me = await meRes.json();
     const caps = session.capabilities && typeof session.capabilities === 'object' ? session.capabilities : {};
+    const perms = session.permissions && typeof session.permissions === 'object' ? session.permissions : undefined;
 
     clearSessionStatus();
     loginStage.classList.add('is-hidden');
@@ -396,7 +398,26 @@ const script = `(function () {
         tokenWrites: caps.tokenWrites === true,
         routingWrites: caps.routingWrites === true,
         providerAccounts: caps.providerAccounts === true,
+        iam: caps.iam === true,
+        iamWrites: caps.iamWrites === true,
+        overview: caps.overview === true,
       },
+      ...(perms
+        ? {
+            permissions: {
+              isAdmin: perms.isAdmin === true,
+              iamRead: perms.iamRead === true,
+              iamWrite: perms.iamWrite === true,
+              usageReadAll: perms.usageReadAll === true,
+              usageReadSelf: perms.usageReadSelf === true,
+              tokenManage: perms.tokenManage === true,
+              tokenManageSelf: perms.tokenManageSelf === true,
+              routingRead: perms.routingRead === true,
+              routingWrite: perms.routingWrite === true,
+              auditRead: perms.auditRead === true,
+            },
+          }
+        : {}),
     });
   }
 
@@ -661,6 +682,7 @@ const document = `<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>IAMRouter — Management Console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/management.css">
 </head>
 <body>
@@ -672,12 +694,13 @@ const document = `<!DOCTYPE html>
       <header class="brand-row">
         <div class="brand-lockup">
           <div class="emblem" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round">
-              <g class="emblem-rings">
-                <circle cx="12" cy="12" r="9" stroke-dasharray="5 3.5" />
-                <circle cx="12" cy="12" r="6" stroke-dasharray="3.5 3" />
-                <circle cx="12" cy="12" r="3" stroke-dasharray="2 2.5" />
-              </g>
+            <svg viewBox="0 0 64 64" width="32" height="32" fill="none">
+              <rect width="64" height="64" rx="14" fill="#0F172A"/>
+              <path d="M22 18.5C26.5 18.5 30.2 19.9 32.5 21.4C33.3 21.9 33.8 22.8 33.8 23.8V30.4C33.8 38.4 28.6 43.3 22 46C15.4 43.3 10.2 38.4 10.2 30.4V23.8C10.2 22.8 10.7 21.9 11.5 21.4C13.8 19.9 17.5 18.5 22 18.5Z" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M33.8 32H43.5" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+              <path d="M43.5 32L52.5 23M47.2 23H52.5V28.3" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M43.5 32L52.5 41M47.2 41H52.5V35.7" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="43.5" cy="32" r="3.6" fill="#38BDF8"/>
             </svg>
           </div>
           <span class="wordmark">IAMRouter</span>
@@ -1018,10 +1041,11 @@ export function managementBrowserResponse(
       ? validateBuiltinManagementSsoOrigin(options.ssoIssuerOrigin, origin)
       : undefined;
   const url = new URL(request.url);
-  if (!['/management', '/management.js', '/management.css'].includes(url.pathname))
+  if (!['/management', '/management.js', '/management.css', '/favicon.svg'].includes(url.pathname))
     return undefined;
   const html = url.pathname === '/management';
   const css = url.pathname === '/management.css';
+  const favicon = url.pathname === '/favicon.svg';
   const site = request.headers.get('sec-fetch-site');
   const mode = request.headers.get('sec-fetch-mode');
   const dest = request.headers.get('sec-fetch-dest');
@@ -1041,9 +1065,12 @@ export function managementBrowserResponse(
         mode === 'navigate' &&
         dest === 'document' &&
         (user === null || user === '?1')
-      : css
-        ? site === 'same-origin' && mode === 'no-cors' && dest === 'style'
-        : site === 'same-origin' && mode === 'no-cors' && dest === 'script') &&
+      : favicon
+        ? (site === 'same-origin' || site === 'none') &&
+          (dest === 'image' || dest === 'document' || dest === 'empty')
+        : css
+          ? site === 'same-origin' && mode === 'no-cors' && dest === 'style'
+          : site === 'same-origin' && mode === 'no-cors' && dest === 'script') &&
     (!request.headers.has('origin') || request.headers.get('origin') === origin);
   const csp =
     valid && html && ssoIssuerOrigin
@@ -1057,11 +1084,13 @@ export function managementBrowserResponse(
     'content-security-policy': csp,
     'content-type': html
       ? 'text/html; charset=utf-8'
-      : css
-        ? 'text/css; charset=utf-8'
-        : 'application/javascript; charset=utf-8',
+      : favicon
+        ? 'image/svg+xml; charset=utf-8'
+        : css
+          ? 'text/css; charset=utf-8'
+          : 'application/javascript; charset=utf-8',
   };
-  const body = html ? document : css ? managementStylesheet : script;
+  const body = html ? document : favicon ? IAMROUTER_ICON_SVG : css ? managementStylesheet : script;
   return new Response(valid ? body : '', {
     status: valid ? 200 : 403,
     headers,

@@ -45,6 +45,21 @@ export interface DashboardSession {
     readonly tokenWrites: boolean;
     readonly routingWrites: boolean;
     readonly providerAccounts?: boolean;
+    readonly iam?: boolean;
+    readonly iamWrites?: boolean;
+    readonly overview?: boolean;
+  };
+  readonly permissions?: {
+    readonly isAdmin: boolean;
+    readonly iamRead: boolean;
+    readonly iamWrite: boolean;
+    readonly usageReadAll: boolean;
+    readonly usageReadSelf: boolean;
+    readonly tokenManage: boolean;
+    readonly tokenManageSelf: boolean;
+    readonly routingRead: boolean;
+    readonly routingWrite: boolean;
+    readonly auditRead: boolean;
   };
 }
 export interface DashboardEnv {
@@ -76,7 +91,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const svgNs = 'http://www.w3.org/2000/svg';
   type Child = DashboardNode | string | null | undefined | false;
   type Json = Record<string, unknown>;
-  type ViewId = 'overview' | 'models' | 'routing' | 'providers' | 'tokens' | 'history' | 'account';
+  type ViewId =
+    | 'overview'
+    | 'models'
+    | 'routing'
+    | 'providers'
+    | 'tokens'
+    | 'history'
+    | 'iam'
+    | 'account';
   type DraftCandidate = {
     id: string;
     transportProviderId: string;
@@ -136,7 +159,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       id: 'tokens',
       label: 'Proxy Tokens',
       route: '/proxy-tokens',
-      subtitle: 'Issue and revoke proxy credentials under iam:Manage.',
+      subtitle: 'Issue and revoke proxy credentials under iam:Manage or token:ManageSelf.',
+    },
+    {
+      id: 'iam',
+      label: 'IAM',
+      route: '/iam',
+      subtitle: 'Users, groups, assumable roles, composable JSON policies, and policy simulator.',
     },
     {
       id: 'account',
@@ -159,6 +188,36 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let view: ViewId = 'overview';
   let models: Load<Json[]> = { state: 'idle' };
   let overviewUsage: Load<Json[]> = { state: 'idle' };
+  let overviewSummary: Load<Json> = { state: 'idle' };
+  let tokenList: Load<Json[]> = { state: 'idle' };
+  let iamTab: 'users' | 'groups' | 'roles' | 'policies' | 'simulator' = 'users';
+  let iamUsers: Load<Json[]> = { state: 'idle' };
+  let iamGroups: Load<Json[]> = { state: 'idle' };
+  let iamRoles: Load<Json[]> = { state: 'idle' };
+  let iamPolicies: Load<Json[]> = { state: 'idle' };
+  let iamSelectedUser: string | undefined;
+  let iamSelectedGroup: string | undefined;
+  let iamSelectedRole: string | undefined;
+  let iamSelectedPolicy: string | undefined;
+  let iamPolicyFilter: 'all' | 'custom' | 'managed' = 'all';
+  let iamEditorMode: 'visual' | 'json' = 'visual';
+  let iamEditorDoc: Json | undefined;
+  let iamEditorText = '';
+  let iamEditorErrors: string[] = [];
+  let iamImpactPreview: string[] | undefined;
+  let iamSimPrincipal = '';
+  let iamSimAction = 'route:Invoke';
+  let iamSimResource = 'arn:iamrouter::route/auto';
+  const iamSimContext: Record<string, string> = {
+    'iam:SpendTodayUsd': '',
+    'iam:RequestsLastMinute': '',
+    'iam:InputTokens': '',
+    'jev:PromptShared': '',
+    'sso:Group': '',
+    'iam:SourceIp': '',
+  };
+  let iamSimResult: Load<Json> = { state: 'idle' };
+  let iamNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let publication: Load<Json> = { state: 'idle' };
   let publishedConfig: Load<Json | undefined> = { state: 'idle' };
   let modelDetail: { alias: string; load: Load<Json> } | undefined;
@@ -678,6 +737,167 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     }
   }
 
+  async function loadOverviewSummary() {
+    const started = epoch;
+    if (!session?.capabilities.overview) {
+      overviewSummary = { state: 'idle' };
+      return;
+    }
+    overviewSummary = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/overview');
+    if (!current(started) || result.state === 'idle') return;
+    overviewSummary =
+      result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
+    render();
+  }
+  async function loadTokenList() {
+    const started = epoch;
+    if (!session?.capabilities.overview) {
+      tokenList = { state: 'idle' };
+      return;
+    }
+    tokenList = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/proxy-tokens/list');
+    if (!current(started) || result.state === 'idle') return;
+    tokenList =
+      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
+    render();
+  }
+  async function loadIamAll() {
+    const started = epoch;
+    if (!session?.capabilities.iam) {
+      iamUsers = { state: 'error', status: 404 };
+      iamGroups = { state: 'error', status: 404 };
+      iamRoles = { state: 'error', status: 404 };
+      iamPolicies = { state: 'error', status: 404 };
+      render();
+      return;
+    }
+    iamUsers = { state: 'loading' };
+    iamGroups = { state: 'loading' };
+    iamRoles = { state: 'loading' };
+    iamPolicies = { state: 'loading' };
+    render();
+    const [uRes, gRes, rRes, pRes] = await Promise.all([
+      read('/management/v1/iam/users'),
+      read('/management/v1/iam/groups'),
+      read('/management/v1/iam/roles'),
+      read('/management/v1/iam/policies'),
+    ]);
+    if (!current(started)) return;
+    if (uRes.state !== 'idle') {
+      iamUsers =
+        uRes.state === 'ready' ? { state: 'ready', data: list(obj(uRes.data)?.data) } : uRes;
+    }
+    if (gRes.state !== 'idle') {
+      iamGroups =
+        gRes.state === 'ready' ? { state: 'ready', data: list(obj(gRes.data)?.data) } : gRes;
+    }
+    if (rRes.state !== 'idle') {
+      iamRoles =
+        rRes.state === 'ready' ? { state: 'ready', data: list(obj(rRes.data)?.data) } : rRes;
+    }
+    if (pRes.state !== 'idle') {
+      iamPolicies =
+        pRes.state === 'ready' ? { state: 'ready', data: list(obj(pRes.data)?.data) } : pRes;
+    }
+    if (!iamSimPrincipal && iamUsers.state === 'ready' && iamUsers.data.length > 0) {
+      iamSimPrincipal = str(iamUsers.data[0]?.principalId) ?? '';
+    }
+    render();
+  }
+  function isViewAllowed(id: ViewId): boolean {
+    if (!session) return false;
+    const perms = session.permissions;
+    if (id === 'iam') {
+      return perms ? perms.isAdmin || perms.iamRead : session.capabilities.iam === true;
+    }
+    if (perms && !perms.isAdmin) {
+      if (id === 'routing' && !perms.routingRead) return false;
+      if (id === 'providers' && !perms.routingRead) return false;
+    }
+    return true;
+  }
+  function validateClientPolicyDoc(raw: unknown): string[] {
+    const errors: string[] = [];
+    const docObj = obj(raw);
+    if (!docObj) return ['Policy document must be a JSON object'];
+    const allowedTop = ['Version', 'Id', 'Statement'];
+    for (const k of Object.keys(docObj)) {
+      if (!allowedTop.includes(k)) errors.push(`Unknown policy field "${k}"`);
+    }
+    if (docObj.Version !== '2026-12-17' && docObj.Version !== '2012-10-17') {
+      errors.push('Version must be "2026-12-17" or "2012-10-17"');
+    }
+    const stmts = Array.isArray(docObj.Statement) ? docObj.Statement : null;
+    if (!stmts || stmts.length === 0) {
+      errors.push('Statement must be a non-empty array');
+      return errors;
+    }
+    const allowedStmt = ['Sid', 'Effect', 'Action', 'Resource', 'Condition'];
+    const allowedOps = [
+      'NumericEquals',
+      'NumericNotEquals',
+      'NumericLessThan',
+      'NumericLessThanEquals',
+      'NumericGreaterThan',
+      'NumericGreaterThanEquals',
+      'StringEquals',
+      'StringNotEquals',
+      'StringLike',
+      'StringNotLike',
+      'Bool',
+      'IpAddress',
+      'NotIpAddress',
+    ];
+    stmts.forEach((rawStmt, idx) => {
+      const s = obj(rawStmt);
+      if (!s) {
+        errors.push(`Statement[${idx}] must be an object`);
+        return;
+      }
+      for (const k of Object.keys(s)) {
+        if (!allowedStmt.includes(k)) errors.push(`Statement[${idx}]: unknown field "${k}"`);
+      }
+      if (s.Effect !== 'Allow' && s.Effect !== 'Deny') {
+        errors.push(`Statement[${idx}].Effect must be Allow or Deny`);
+      }
+      const actions = Array.isArray(s.Action)
+        ? s.Action
+        : typeof s.Action === 'string'
+          ? [s.Action]
+          : [];
+      const resources = Array.isArray(s.Resource)
+        ? s.Resource
+        : typeof s.Resource === 'string'
+          ? [s.Resource]
+          : [];
+      if (actions.length === 0 || actions.some((a) => typeof a !== 'string' || !a)) {
+        errors.push(`Statement[${idx}].Action must be a non-empty string or string array`);
+      }
+      if (resources.length === 0 || resources.some((r) => typeof r !== 'string' || !r)) {
+        errors.push(`Statement[${idx}].Resource must be a non-empty string or string array`);
+      }
+      if (s.Condition !== undefined) {
+        const cond = obj(s.Condition);
+        if (!cond || Object.keys(cond).length === 0) {
+          errors.push(`Statement[${idx}].Condition must be a non-empty object`);
+        } else {
+          for (const [op, kmap] of Object.entries(cond)) {
+            if (!allowedOps.includes(op)) {
+              errors.push(`Statement[${idx}].Condition: unknown operator "${op}"`);
+            } else if (!obj(kmap) || Object.keys(obj(kmap) ?? {}).length === 0) {
+              errors.push(`Statement[${idx}].Condition.${op} must map at least one key`);
+            }
+          }
+        }
+      }
+    });
+    return errors;
+  }
+
   // ---------- shell ----------
   const rail = el('nav', 'console-nav');
   rail.setAttribute('aria-label', 'Management sections');
@@ -693,19 +913,46 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const content = el('div', 'console-content');
   content.setAttribute('id', 'console-content');
   const emblem = svg('svg', {
-    viewBox: '0 0 24 24',
+    viewBox: '0 0 64 64',
+    width: '28',
+    height: '28',
     fill: 'none',
-    stroke: '#ffffff',
-    'stroke-width': '1.5',
-    'stroke-linecap': 'round',
     'aria-hidden': 'true',
   });
-  for (const [r, dash] of [
-    ['9', '5 3.5'],
-    ['6', '3.5 3'],
-    ['3', '2 2.5'],
-  ] as const)
-    emblem.append(svg('circle', { cx: '12', cy: '12', r, 'stroke-dasharray': dash }));
+  emblem.append(
+    svg('path', {
+      d: 'M14 0H50A14 14 0 0 1 64 14V50A14 14 0 0 1 50 64H14A14 14 0 0 1 0 50V14A14 14 0 0 1 14 0Z',
+      fill: '#0F172A',
+    }),
+    svg('path', {
+      d: 'M22 18.5C26.5 18.5 30.2 19.9 32.5 21.4C33.3 21.9 33.8 22.8 33.8 23.8V30.4C33.8 38.4 28.6 43.3 22 46C15.4 43.3 10.2 38.4 10.2 30.4V23.8C10.2 22.8 10.7 21.9 11.5 21.4C13.8 19.9 17.5 18.5 22 18.5Z',
+      stroke: '#FFFFFF',
+      'stroke-width': '3.6',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svg('path', {
+      d: 'M33.8 32H43.5',
+      stroke: '#FFFFFF',
+      'stroke-width': '3.6',
+      'stroke-linecap': 'round',
+    }),
+    svg('path', {
+      d: 'M43.5 32L52.5 23M47.2 23H52.5V28.3',
+      stroke: '#FFFFFF',
+      'stroke-width': '3.6',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svg('path', {
+      d: 'M43.5 32L52.5 41M47.2 41H52.5V35.7',
+      stroke: '#FFFFFF',
+      'stroke-width': '3.6',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    svg('circle', { cx: '43.5', cy: '32', r: '3.6', fill: '#38BDF8' }),
+  );
   const brand = el(
     'div',
     'console-brand',
@@ -774,6 +1021,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
     }
     if (next === 'history' && historyPage.state === 'idle') void loadHistory();
+    if (next === 'tokens' && session?.capabilities.overview && tokenList.state === 'idle')
+      void loadTokenList();
+    if (next === 'iam' && iamUsers.state === 'idle') void loadIamAll();
     render();
     navButtons.get(next)?.focus();
   }
@@ -1098,14 +1348,309 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           : 'Provider key custody: not configured',
       ].map((label) => badge(label, label.endsWith('enabled') ? 'secure' : 'dashed')),
     );
-    return [
+    const ovData = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
+    const ovKpis = obj(ovData?.kpis);
+    const ovQuota = obj(ovData?.quota);
+    const ovScope = str(ovData?.scope);
+    const isSelfScope =
+      ovScope === 'self' ||
+      (session?.permissions !== undefined &&
+        !session.permissions.isAdmin &&
+        !session.permissions.usageReadAll);
+
+    const progressMeter = (pct: number | null, label: string) => {
+      if (pct === null) {
+        return el('div', 'dash-track-empty');
+      }
+      const p = el(
+        'progress',
+        pct >= 90
+          ? 'dash-progress is-danger'
+          : pct >= 70
+            ? 'dash-progress is-warn'
+            : 'dash-progress',
+      );
+      p.setAttribute('max', '100');
+      p.setAttribute('value', String(Math.min(100, Math.max(0, pct))));
+      p.setAttribute('aria-label', label);
+      return p;
+    };
+
+    const quotaSection =
+      ovQuota !== undefined
+        ? (() => {
+            const mode = str(ovQuota.mode) ?? 'unlimited';
+            const reqLimit = num(ovQuota.requestsLimit);
+            const reqUsed = num(ovQuota.requestsUsed) ?? 0;
+            const reqRemaining = num(ovQuota.requestsRemaining);
+            const reqPct = num(ovQuota.requestsUtilizationPct) ?? null;
+            const tokUsed = num(ovQuota.tokensUsed) ?? 0;
+            const budgets = list(ovQuota.budgetByCurrency);
+            const configuredPrincipals = num(ovQuota.configuredPrincipals) ?? 0;
+            const tiles: DashboardNode[] = [
+              el(
+                'div',
+                'dash-quota-tile',
+                el(
+                  'div',
+                  'dash-quota-head',
+                  text(
+                    'span',
+                    undefined,
+                    isSelfScope ? 'Personal request quota' : 'Total request limit & usage',
+                  ),
+                  badge(
+                    mode === 'configured' && reqLimit !== undefined
+                      ? `${reqPct ?? 0}% used`
+                      : 'Unlimited / Not configured',
+                    mode === 'configured' && reqLimit !== undefined
+                      ? (reqPct ?? 0) >= 90
+                        ? 'error'
+                        : 'secure'
+                      : 'muted',
+                  ),
+                ),
+                text(
+                  'p',
+                  'dash-kpi-value mono',
+                  reqLimit !== undefined
+                    ? `${integer(reqUsed)} / ${integer(reqLimit)} req`
+                    : `${integer(reqUsed)} req (no limit set)`,
+                ),
+                progressMeter(reqPct, 'Request quota utilization'),
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  reqRemaining !== undefined
+                    ? `Remaining: ${integer(reqRemaining)} requests${!isSelfScope ? ` across ${integer(configuredPrincipals)} configured principals` : ''}`
+                    : 'Measured usage only; no request limit is configured.',
+                ),
+              ),
+              el(
+                'div',
+                'dash-quota-tile',
+                el(
+                  'div',
+                  'dash-quota-head',
+                  text(
+                    'span',
+                    undefined,
+                    isSelfScope ? 'Personal token usage' : 'Total token usage',
+                  ),
+                  badge('Measured · Unlimited', 'muted'),
+                ),
+                text('p', 'dash-kpi-value mono', `${integer(tokUsed)} tokens`),
+                el('div', 'dash-track-empty'),
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  `Prompt ${integer(num(ovKpis?.promptTokens) ?? 0)} · Completion ${integer(num(ovKpis?.completionTokens) ?? 0)} (no token cap configured)`,
+                ),
+              ),
+            ];
+            for (const b of budgets) {
+              const curr = str(b.currency) ?? 'USD';
+              const lim = str(b.limit) ?? '0';
+              const used = str(b.used) ?? '0';
+              const rem = str(b.remaining) ?? '0';
+              const pct = num(b.utilizationPct) ?? 0;
+              tiles.push(
+                el(
+                  'div',
+                  'dash-quota-tile',
+                  el(
+                    'div',
+                    'dash-quota-head',
+                    text(
+                      'span',
+                      undefined,
+                      `${isSelfScope ? 'Personal' : 'Total'} budget (${curr})`,
+                    ),
+                    badge(`${pct}% used`, pct >= 90 ? 'error' : 'secure'),
+                  ),
+                  text('p', 'dash-kpi-value mono', `${used} / ${lim} ${curr}`),
+                  progressMeter(pct, `Budget utilization (${curr})`),
+                  text('p', 'dash-kpi-line', `Remaining: ${rem} ${curr}`),
+                ),
+              );
+            }
+            return card(
+              isSelfScope
+                ? 'Total Available Limit & Usage (Personal)'
+                : 'Total Available Limit & Usage (Global Aggregate)',
+              mode === 'configured' ? 'CONFIGURED QUOTA' : 'UNLIMITED',
+              el('div', 'dash-quota-grid', ...tiles),
+            );
+          })()
+        : null;
+
+    const richKpis =
+      ovKpis !== undefined
+        ? (() => {
+            const totalReq = num(ovKpis.totalRequests) ?? 0;
+            const okReq = num(ovKpis.succeededRequests) ?? 0;
+            const failReq = num(ovKpis.failedRequests) ?? 0;
+            const succPct = num(ovKpis.successRatePct);
+            const errPct = num(ovKpis.errorRatePct);
+            const avgLat = num(ovKpis.avgLatencyMs);
+            const p95Lat = num(ovKpis.p95LatencyMs);
+            const totTok = num(ovKpis.totalTokens) ?? 0;
+            const inTok = num(ovKpis.promptTokens) ?? 0;
+            const outTok = num(ovKpis.completionTokens) ?? 0;
+            const scopeTag = isSelfScope ? 'PERSONAL' : 'GLOBAL';
+            return el(
+              'div',
+              'dash-kpis',
+              kpi(
+                isSelfScope ? 'My total requests' : 'Total requests',
+                scopeTag,
+                integer(totalReq),
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  `${integer(okReq)} succeeded · ${integer(failReq)} failed`,
+                ),
+              ),
+              kpi(
+                isSelfScope ? 'My success / error rate' : 'Success / error rate',
+                scopeTag,
+                succPct === undefined ? 'No requests' : `${succPct}% ok`,
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  errPct === undefined ? 'Waiting for recorded attempts' : `Error rate: ${errPct}%`,
+                ),
+              ),
+              kpi(
+                isSelfScope ? 'My latency (avg / P95)' : 'Latency (avg / P95)',
+                scopeTag,
+                avgLat === undefined ? 'No data' : `${integer(avgLat)} ms avg`,
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  p95Lat === undefined ? 'P95: —' : `P95: ${integer(p95Lat)} ms`,
+                ),
+              ),
+              kpi(
+                isSelfScope ? 'My total tokens' : 'Total tokens',
+                scopeTag,
+                `${integer(totTok)} tok`,
+                text('p', 'dash-kpi-line', `Input ${integer(inTok)} · Output ${integer(outTok)}`),
+              ),
+            );
+          })()
+        : null;
+
+    const topModelsCard =
+      ovData !== undefined
+        ? (() => {
+            const top = list(ovData.topModels);
+            const act = list(ovData.recentActivity);
+            return el(
+              'div',
+              'dash-grid-2',
+              card(
+                isSelfScope ? 'My top models & routes' : 'Top models & routes',
+                isSelfScope ? 'PERSONAL' : 'GLOBAL',
+                top.length === 0
+                  ? emptyState(
+                      'No model usage yet',
+                      'Requests will populate top model breakdown here.',
+                    )
+                  : table(
+                      ['Model / Route', 'Requests', 'Ok / Fail', 'Tokens', 'Avg latency'],
+                      top.map((m) => [
+                        mono(str(m.modelAlias) ?? '?'),
+                        mono(integer(num(m.requests) ?? 0)),
+                        mono(`${integer(num(m.succeeded) ?? 0)} / ${integer(num(m.failed) ?? 0)}`),
+                        mono(integer(num(m.totalTokens) ?? 0)),
+                        mono(
+                          num(m.avgLatencyMs) !== undefined
+                            ? `${integer(num(m.avgLatencyMs) ?? 0)} ms`
+                            : '—',
+                        ),
+                      ]),
+                    ),
+              ),
+              card(
+                isSelfScope ? 'My recent request activity' : 'Recent request activity',
+                isSelfScope ? 'PERSONAL' : 'GLOBAL',
+                act.length === 0
+                  ? emptyState('No activity yet', 'No requests recorded yet.')
+                  : table(
+                      isSelfScope
+                        ? ['Time (UTC)', 'Model', 'Latency', 'Tokens', 'Outcome']
+                        : ['Time (UTC)', 'Principal', 'Model', 'Latency', 'Outcome'],
+                      act.map((a) =>
+                        isSelfScope
+                          ? [
+                              mono(utc(a.occurredAt).slice(5, 16)),
+                              mono(str(a.modelAlias) ?? '?'),
+                              mono(
+                                num(a.latencyMs) !== undefined
+                                  ? `${integer(num(a.latencyMs) ?? 0)} ms`
+                                  : '—',
+                              ),
+                              mono(
+                                num(a.totalTokens) !== undefined
+                                  ? integer(num(a.totalTokens) ?? 0)
+                                  : 'missing',
+                              ),
+                              badge(
+                                str(a.outcome) ?? 'unknown',
+                                a.outcome === 'succeeded'
+                                  ? 'pass'
+                                  : a.outcome === 'failed'
+                                    ? 'error'
+                                    : 'muted',
+                              ),
+                            ]
+                          : [
+                              mono(utc(a.occurredAt).slice(5, 16)),
+                              mono(str(a.principalId) ?? '?'),
+                              mono(str(a.modelAlias) ?? '?'),
+                              mono(
+                                num(a.latencyMs) !== undefined
+                                  ? `${integer(num(a.latencyMs) ?? 0)} ms`
+                                  : '—',
+                              ),
+                              badge(
+                                str(a.outcome) ?? 'unknown',
+                                a.outcome === 'succeeded'
+                                  ? 'pass'
+                                  : a.outcome === 'failed'
+                                    ? 'error'
+                                    : 'muted',
+                              ),
+                            ],
+                      ),
+                    ),
+              ),
+            );
+          })()
+        : null;
+
+    const overviewCards: DashboardNode[] = [
       el(
         'div',
         'dash-badges',
         badge('Runtime readiness: unknown', 'muted'),
         badge('Publication ≠ activation', 'dashed'),
+        ...(ovScope
+          ? [
+              badge(
+                isSelfScope ? 'View: Regular User (Personal)' : 'View: Administrator (Global)',
+                'secure',
+              ),
+            ]
+          : []),
       ),
-      el('div', 'dash-kpis', usageKpi, quota, modelCount, sessionKpi),
+    ];
+    if (quotaSection) overviewCards.push(quotaSection);
+    if (richKpis) overviewCards.push(richKpis);
+    else overviewCards.push(el('div', 'dash-kpis', usageKpi, quota, modelCount, sessionKpi));
+    if (topModelsCard) overviewCards.push(topModelsCard);
+    overviewCards.push(
       barCard,
       el(
         'div',
@@ -1121,22 +1666,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ),
         ),
         card(
-          'Models & routing snapshot',
+          isSelfScope ? 'Authorized models' : 'Models & routing snapshot',
           'LIVE READ',
           modelPreview,
-          routingStrip,
+          ...(isSelfScope ? [] : [routingStrip]),
           el(
             'div',
             'dash-actions',
             button('Models', 'inline-switch-btn', () => navigate('models')),
-            button('Routing & Fallbacks', 'inline-switch-btn', () => navigate('routing')),
-            button('Providers & Keys', 'inline-switch-btn', () => navigate('providers')),
+            ...(isViewAllowed('routing')
+              ? [button('Routing & Fallbacks', 'inline-switch-btn', () => navigate('routing'))]
+              : []),
+            ...(isViewAllowed('providers')
+              ? [button('Providers & Keys', 'inline-switch-btn', () => navigate('providers'))]
+              : []),
+            ...(isViewAllowed('iam')
+              ? [button('IAM', 'inline-switch-btn', () => navigate('iam'))]
+              : []),
             button('Proxy Tokens', 'inline-switch-btn', () => navigate('tokens')),
           ),
         ),
       ),
       card('Capability boundaries', 'HONEST BOUNDARY', boundaries),
-    ];
+    );
+    return overviewCards;
   }
 
   function renderModelDetail(detail: { alias: string; load: Load<Json> }): DashboardNode[] {
@@ -2663,14 +3216,42 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'Server enforces iam:Manage on the target principal, mandatory decision audit, and lifetime caps of 30 days (human) or 90 days (service).',
       ),
     );
-    const inventory = card(
-      'Active token inventory',
-      'NOT AVAILABLE',
-      emptyState(
-        'Not available',
-        'No proxy-token listing API is wired. Track credential IDs at issuance; no rows are shown.',
-      ),
-    );
+    const selfOnlyTokens =
+      session?.permissions !== undefined &&
+      !session.permissions.tokenManage &&
+      session.permissions.tokenManageSelf;
+    const inventory =
+      tokenList.state === 'ready'
+        ? card(
+            selfOnlyTokens ? 'My API keys' : 'Active token inventory',
+            'LIVE READ',
+            tokenList.data.length === 0
+              ? emptyState('No API keys', 'No proxy tokens have been issued yet.')
+              : table(
+                  ['Credential ID', 'Principal', 'Expires (UTC)', 'Status'],
+                  tokenList.data.map((row) => [
+                    mono(str(row.credentialId) ?? ''),
+                    mono(str(row.principalId) ?? ''),
+                    mono(utc(row.expiresAt)),
+                    badge(
+                      str(row.status) ?? 'active',
+                      row.status === 'active'
+                        ? 'pass'
+                        : row.status === 'revoked'
+                          ? 'error'
+                          : 'muted',
+                    ),
+                  ]),
+                ),
+          )
+        : card(
+            'Active token inventory',
+            'NOT AVAILABLE',
+            emptyState(
+              'Not available',
+              'No proxy-token listing API is wired. Track credential IDs at issuance; no rows are shown.',
+            ),
+          );
     if (!caps?.tokenWrites)
       return [
         card(
@@ -2684,10 +3265,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ),
         inventory,
       ];
-    const principal = input('', 'principal ID, e.g. service:ci');
+    const principal = input(
+      selfOnlyTokens ? (session?.principalId ?? '') : '',
+      'principal ID, e.g. service:ci',
+    );
+    if (selfOnlyTokens) principal.disabled = true;
     const days = input('7', 'days', 'number');
     days.setAttribute('min', '1');
-    days.setAttribute('max', '90');
+    days.setAttribute('max', selfOnlyTokens ? '30' : '90');
     const issueForm = el(
       'form',
       'dash-form',
@@ -3244,14 +3829,1147 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     ];
   }
 
+  function renderIam(): DashboardNode[] {
+    const canWrite =
+      session?.capabilities.iamWrites === true &&
+      (session.permissions === undefined ||
+        session.permissions.iamWrite ||
+        session.permissions.isAdmin);
+
+    const subtabs = el('div', 'iam-subtabs');
+    subtabs.setAttribute('role', 'tablist');
+    for (const [key, label] of [
+      ['users', 'Users'],
+      ['groups', 'Groups'],
+      ['roles', 'Roles'],
+      ['policies', 'Policies'],
+      ['simulator', 'Policy Simulator'],
+    ] as const) {
+      const btn = button(label, 'iam-subtab', () => {
+        iamTab = key;
+        iamNotice = undefined;
+        render();
+      });
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(iamTab === key));
+      btn.setAttribute('data-iam-tab', key);
+      subtabs.append(btn);
+    }
+
+    const headerActions = el(
+      'div',
+      'dash-actions',
+      button('Refresh IAM', 'inline-switch-btn', () => void loadIamAll()),
+    );
+
+    async function iamMutate(path: string, body: unknown, successMsg: string) {
+      if (busy) return;
+      const res = await mutate(path, body);
+      if (res.state === 'idle') return;
+      if (res.state === 'ready') {
+        iamNotice = { tone: 'pass', text: successMsg };
+        await loadIamAll();
+      } else {
+        iamNotice = {
+          tone: 'error',
+          text:
+            res.status === 409
+              ? 'Conflict: action blocked (e.g., last-admin lockout protection, duplicate ID, or attached/managed policy).'
+              : statusMessage(res.status, 'IAM mutation').detail,
+        };
+        render();
+      }
+    }
+
+    const usersList = iamUsers.state === 'ready' ? iamUsers.data : [];
+    const groupsList = iamGroups.state === 'ready' ? iamGroups.data : [];
+    const rolesList = iamRoles.state === 'ready' ? iamRoles.data : [];
+    const policiesList = iamPolicies.state === 'ready' ? iamPolicies.data : [];
+    const policyIds = policiesList.map((p) => str(p.policyId) ?? '').filter(Boolean);
+
+    const selectEl = (options: readonly [string, string][], selected: string) => {
+      const s = el('select', 'input');
+      for (const [val, lbl] of options) {
+        const o = text('option', undefined, lbl);
+        o.setAttribute('value', val);
+        if (val === selected) o.setAttribute('selected', 'selected');
+        s.append(o);
+      }
+      s.value = selected;
+      return s;
+    };
+
+    const bodyCards: DashboardNode[] = [];
+
+    if (iamTab === 'users') {
+      if (iamUsers.state === 'error') {
+        bodyCards.push(card('Users', 'ERROR', errorState(iamUsers.status, 'IAM users')));
+      } else if (iamUsers.state === 'loading' || iamUsers.state === 'idle') {
+        bodyCards.push(card('Users', 'LOADING', loadingState()));
+      } else {
+        const rows = usersList.map((u) => {
+          const pid = str(u.principalId) ?? '';
+          const kind = str(u.kind) ?? 'human';
+          const active = u.active === true;
+          const isAdm = u.isAdmin === true;
+          const grps = strings(u.groups);
+          const pols = strings(u.directPolicyIds);
+          const inl = list(u.inlinePolicies);
+          return [
+            button(pid, 'inline-switch-btn', () => {
+              iamSelectedUser = pid;
+              render();
+            }),
+            badge(kind, kind === 'service' ? 'secure' : 'muted'),
+            text('span', 'mono', grps.join(', ') || '—'),
+            text('span', 'mono', `${pols.length} direct · ${inl.length} inline`),
+            badge(
+              active ? (isAdm ? 'Active · Admin' : 'Active') : 'Disabled',
+              active ? 'pass' : 'error',
+            ),
+          ];
+        });
+        const createChildren: Child[] = [];
+        if (canWrite) {
+          const pidInput = input('', 'human:dev01 or service:ci-bot');
+          const kindSel = selectEl(
+            [
+              ['human', 'Human user'],
+              ['service', 'Service account'],
+            ],
+            'human',
+          );
+          const form = el(
+            'form',
+            'dash-form',
+            el('div', 'dash-filter-row', field('Principal ID', pidInput), field('Kind', kindSel)),
+            text('button', 'btn-primary btn-compact', 'Create user'),
+          );
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!pidInput.value.trim()) return;
+            void iamMutate(
+              '/management/v1/iam/users/write',
+              { action: 'create', principalId: pidInput.value.trim(), kind: kindSel.value },
+              `Created user ${pidInput.value.trim()}.`,
+            );
+          });
+          createChildren.push(panel('dash-filters', form));
+        }
+        bodyCards.push(
+          card(
+            'Users',
+            `${integer(usersList.length)} TOTAL`,
+            ...createChildren,
+            usersList.length === 0
+              ? emptyState('No users', 'No IAM principals found.')
+              : table(['Principal ID', 'Kind', 'Groups', 'Policies', 'Status'], rows),
+          ),
+        );
+
+        const selUser = usersList.find((u) => str(u.principalId) === iamSelectedUser);
+        if (selUser) {
+          const pid = str(selUser.principalId) ?? '';
+          const active = selUser.active === true;
+          const grps = strings(selUser.groups);
+          const directPols = strings(selUser.directPolicyIds);
+          const inlPols = list(selUser.inlinePolicies);
+          const detailItems: Child[] = [
+            el(
+              'div',
+              'dash-actions',
+              canWrite
+                ? button(active ? 'Disable user' : 'Enable user', 'inline-switch-btn', () => {
+                    void iamMutate(
+                      '/management/v1/iam/users/write',
+                      { action: 'set-active', principalId: pid, active: !active },
+                      `${active ? 'Disabled' : 'Enabled'} ${pid}.`,
+                    );
+                  })
+                : null,
+              button('Simulate permissions', 'inline-switch-btn', () => {
+                iamSimPrincipal = pid;
+                iamTab = 'simulator';
+                render();
+              }),
+            ),
+          ];
+          // Attached policies + attach/detach
+          const attachSel = selectEl(
+            policyIds.filter((p) => !directPols.includes(p)).map((p) => [p, p]),
+            policyIds.find((p) => !directPols.includes(p)) ?? '',
+          );
+          detailItems.push(
+            card(
+              'Direct policies',
+              `${directPols.length}`,
+              directPols.length === 0
+                ? text('p', 'dash-muted', 'No direct policies attached.')
+                : el(
+                    'div',
+                    'iam-chips',
+                    ...directPols.map((p) =>
+                      el(
+                        'span',
+                        'iam-chip',
+                        text('span', undefined, p),
+                        canWrite
+                          ? button('×', 'inline-switch-btn', () => {
+                              void iamMutate(
+                                '/management/v1/iam/users/write',
+                                { action: 'detach-policy', principalId: pid, policyId: p },
+                                `Detached ${p} from ${pid}.`,
+                              );
+                            })
+                          : null,
+                      ),
+                    ),
+                  ),
+              canWrite && policyIds.some((p) => !directPols.includes(p))
+                ? el(
+                    'div',
+                    'dash-actions',
+                    attachSel,
+                    button('Attach policy', 'btn-primary btn-compact', () => {
+                      if (!attachSel.value) return;
+                      void iamMutate(
+                        '/management/v1/iam/users/write',
+                        { action: 'attach-policy', principalId: pid, policyId: attachSel.value },
+                        `Attached ${attachSel.value} to ${pid}.`,
+                      );
+                    }),
+                  )
+                : null,
+            ),
+          );
+          // Groups membership
+          detailItems.push(
+            card(
+              'Group memberships',
+              `${grps.length}`,
+              el(
+                'div',
+                'iam-chips',
+                ...groupsList.map((g) => {
+                  const gid = str(g.groupId) ?? '';
+                  const member = grps.includes(gid);
+                  return button(
+                    `${member ? '✓ ' : '+ '}${gid}`,
+                    member ? 'btn-primary btn-compact' : 'inline-switch-btn',
+                    () => {
+                      if (!canWrite) return;
+                      const nextGroups = member ? grps.filter((x) => x !== gid) : [...grps, gid];
+                      void iamMutate(
+                        '/management/v1/iam/users/write',
+                        { action: 'set-groups', principalId: pid, groupIds: nextGroups },
+                        `Updated groups for ${pid}.`,
+                      );
+                    },
+                  );
+                }),
+              ),
+            ),
+          );
+          // Inline policies
+          detailItems.push(
+            card(
+              'Inline policies',
+              `${inlPols.length}`,
+              inlPols.length === 0
+                ? text('p', 'dash-muted', 'No inline policies on this user.')
+                : el(
+                    'div',
+                    'iam-chips',
+                    ...inlPols.map((ip) => {
+                      const nm = str(ip.name) ?? '';
+                      return el(
+                        'span',
+                        'iam-chip',
+                        text('span', undefined, nm),
+                        canWrite
+                          ? button('×', 'inline-switch-btn', () => {
+                              void iamMutate(
+                                '/management/v1/iam/users/write',
+                                { action: 'delete-inline-policy', principalId: pid, name: nm },
+                                `Deleted inline policy ${nm}.`,
+                              );
+                            })
+                          : null,
+                      );
+                    }),
+                  ),
+            ),
+          );
+          bodyCards.push(
+            card(`User detail: ${pid}`, active ? 'ACTIVE' : 'DISABLED', ...detailItems),
+          );
+        }
+      }
+    } else if (iamTab === 'groups') {
+      if (iamGroups.state === 'error') {
+        bodyCards.push(card('Groups', 'ERROR', errorState(iamGroups.status, 'IAM groups')));
+      } else if (iamGroups.state === 'loading' || iamGroups.state === 'idle') {
+        bodyCards.push(card('Groups', 'LOADING', loadingState()));
+      } else {
+        const createGroupUi: Child[] = [];
+        if (canWrite) {
+          const gidInput = input('', 'developers');
+          const descInput = input('', 'Group description');
+          const form = el(
+            'form',
+            'dash-form',
+            el(
+              'div',
+              'dash-filter-row',
+              field('Group ID', gidInput),
+              field('Description', descInput),
+            ),
+            text('button', 'btn-primary btn-compact', 'Create group'),
+          );
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!gidInput.value.trim()) return;
+            void iamMutate(
+              '/management/v1/iam/groups/write',
+              {
+                action: 'create',
+                groupId: gidInput.value.trim(),
+                description: descInput.value.trim(),
+              },
+              `Created group ${gidInput.value.trim()}.`,
+            );
+          });
+          createGroupUi.push(panel('dash-filters', form));
+        }
+        bodyCards.push(
+          card(
+            'Groups',
+            `${integer(groupsList.length)} TOTAL`,
+            ...createGroupUi,
+            groupsList.length === 0
+              ? emptyState(
+                  'No groups',
+                  'Create a group to attach composable policies to collections of users.',
+                )
+              : table(
+                  ['Group ID', 'Description', 'Members', 'Attached policies'],
+                  groupsList.map((g) => {
+                    const gid = str(g.groupId) ?? '';
+                    return [
+                      button(gid, 'inline-switch-btn', () => {
+                        iamSelectedGroup = gid;
+                        render();
+                      }),
+                      text('span', undefined, str(g.description) ?? ''),
+                      text('span', 'mono', strings(g.members).join(', ') || '—'),
+                      text('span', 'mono', strings(g.policyIds).join(', ') || '—'),
+                    ];
+                  }),
+                ),
+          ),
+        );
+        const selGroup = groupsList.find((g) => str(g.groupId) === iamSelectedGroup);
+        if (selGroup) {
+          const gid = str(selGroup.groupId) ?? '';
+          const pols = strings(selGroup.policyIds);
+          const attachSel = selectEl(
+            policyIds.filter((p) => !pols.includes(p)).map((p) => [p, p]),
+            policyIds.find((p) => !pols.includes(p)) ?? '',
+          );
+          bodyCards.push(
+            card(
+              `Group detail: ${gid}`,
+              `${pols.length} POLICIES`,
+              el(
+                'div',
+                'iam-chips',
+                ...pols.map((p) =>
+                  el(
+                    'span',
+                    'iam-chip',
+                    text('span', undefined, p),
+                    canWrite
+                      ? button('×', 'inline-switch-btn', () => {
+                          void iamMutate(
+                            '/management/v1/iam/groups/write',
+                            { action: 'detach-policy', groupId: gid, policyId: p },
+                            `Detached ${p} from group ${gid}.`,
+                          );
+                        })
+                      : null,
+                  ),
+                ),
+              ),
+              canWrite && policyIds.some((p) => !pols.includes(p))
+                ? el(
+                    'div',
+                    'dash-actions',
+                    attachSel,
+                    button('Attach policy', 'btn-primary btn-compact', () => {
+                      if (!attachSel.value) return;
+                      void iamMutate(
+                        '/management/v1/iam/groups/write',
+                        { action: 'attach-policy', groupId: gid, policyId: attachSel.value },
+                        `Attached ${attachSel.value} to group ${gid}.`,
+                      );
+                    }),
+                  )
+                : null,
+              canWrite
+                ? el(
+                    'div',
+                    'dash-actions',
+                    button('Delete group', 'inline-switch-btn', () => {
+                      void iamMutate(
+                        '/management/v1/iam/groups/write',
+                        { action: 'delete', groupId: gid },
+                        `Deleted group ${gid}.`,
+                      );
+                      iamSelectedGroup = undefined;
+                    }),
+                  )
+                : null,
+            ),
+          );
+        }
+      }
+    } else if (iamTab === 'roles') {
+      if (iamRoles.state === 'error') {
+        bodyCards.push(card('Assumable roles', 'ERROR', errorState(iamRoles.status, 'IAM roles')));
+      } else if (iamRoles.state === 'loading' || iamRoles.state === 'idle') {
+        bodyCards.push(card('Assumable roles', 'LOADING', loadingState()));
+      } else {
+        const createRoleUi: Child[] = [];
+        if (canWrite) {
+          const ridInput = input('', 'coding-agent');
+          const descInput = input('', 'Temporary role description');
+          const maxSecInput = input('3600', '3600', 'number');
+          const trustInput = el('textarea', 'iam-json-editor');
+          trustInput.value = JSON.stringify(
+            {
+              Version: '2026-12-17',
+              Statement: [
+                {
+                  Sid: 'AllowTrustedPrincipals',
+                  Effect: 'Allow',
+                  Principal: {
+                    IAM: [`arn:iamrouter::user/${session?.principalId ?? 'human:owner'}`],
+                  },
+                  Action: 'iam:AssumeRole',
+                },
+              ],
+            },
+            null,
+            2,
+          );
+          const form = el(
+            'form',
+            'dash-form',
+            el(
+              'div',
+              'dash-filter-row',
+              field('Role ID', ridInput),
+              field('Description', descInput),
+              field('Max session (seconds)', maxSecInput),
+            ),
+            field('Trust policy JSON', trustInput),
+            text('button', 'btn-primary btn-compact', 'Create role'),
+          );
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!ridInput.value.trim()) return;
+            try {
+              const trustPolicy = JSON.parse(trustInput.value);
+              void iamMutate(
+                '/management/v1/iam/roles/write',
+                {
+                  action: 'create',
+                  roleId: ridInput.value.trim(),
+                  description: descInput.value.trim(),
+                  maxSessionSeconds: Number(maxSecInput.value) || 3600,
+                  trustPolicy,
+                },
+                `Created role ${ridInput.value.trim()}.`,
+              );
+            } catch {
+              iamNotice = { tone: 'error', text: 'Trust policy must be valid JSON.' };
+              render();
+            }
+          });
+          createRoleUi.push(panel('dash-filters', form));
+        }
+        bodyCards.push(
+          card(
+            'Assumable roles',
+            `${integer(rolesList.length)} TOTAL`,
+            ...createRoleUi,
+            rolesList.length === 0
+              ? emptyState(
+                  'No roles',
+                  'Create a temporary assumable role with a trust policy and max session duration.',
+                )
+              : table(
+                  ['Role ID', 'Description', 'Attached policies', 'Max session', 'Active sessions'],
+                  rolesList.map((r) => {
+                    const rid = str(r.roleId) ?? '';
+                    return [
+                      button(rid, 'inline-switch-btn', () => {
+                        iamSelectedRole = rid;
+                        render();
+                      }),
+                      text('span', undefined, str(r.description) ?? ''),
+                      text('span', 'mono', strings(r.policyIds).join(', ') || '—'),
+                      mono(`${integer(num(r.maxSessionSeconds) ?? 3600)}s`),
+                      mono(integer(num(r.activeSessions) ?? 0)),
+                    ];
+                  }),
+                ),
+          ),
+        );
+        const selRole = rolesList.find((r) => str(r.roleId) === iamSelectedRole);
+        if (selRole) {
+          const rid = str(selRole.roleId) ?? '';
+          const pols = strings(selRole.policyIds);
+          const attachSel = selectEl(
+            policyIds.filter((p) => !pols.includes(p)).map((p) => [p, p]),
+            policyIds.find((p) => !pols.includes(p)) ?? '',
+          );
+          bodyCards.push(
+            card(
+              `Role detail: ${rid}`,
+              `${integer(num(selRole.maxSessionSeconds) ?? 3600)}s MAX`,
+              el(
+                'div',
+                'dash-actions',
+                button('Simulate as this role', 'inline-switch-btn', () => {
+                  iamSimPrincipal = `role:${rid}`;
+                  iamTab = 'simulator';
+                  render();
+                }),
+              ),
+              el(
+                'div',
+                'iam-chips',
+                ...pols.map((p) =>
+                  el(
+                    'span',
+                    'iam-chip',
+                    text('span', undefined, p),
+                    canWrite
+                      ? button('×', 'inline-switch-btn', () => {
+                          void iamMutate(
+                            '/management/v1/iam/roles/write',
+                            { action: 'detach-policy', roleId: rid, policyId: p },
+                            `Detached ${p} from role ${rid}.`,
+                          );
+                        })
+                      : null,
+                  ),
+                ),
+              ),
+              canWrite && policyIds.some((p) => !pols.includes(p))
+                ? el(
+                    'div',
+                    'dash-actions',
+                    attachSel,
+                    button('Attach policy', 'btn-primary btn-compact', () => {
+                      if (!attachSel.value) return;
+                      void iamMutate(
+                        '/management/v1/iam/roles/write',
+                        { action: 'attach-policy', roleId: rid, policyId: attachSel.value },
+                        `Attached ${attachSel.value} to role ${rid}.`,
+                      );
+                    }),
+                  )
+                : null,
+              text('pre', 'dash-pre mono', JSON.stringify(selRole.trustPolicy ?? null, null, 2)),
+            ),
+          );
+        }
+      }
+    } else if (iamTab === 'policies') {
+      if (iamPolicies.state === 'error') {
+        bodyCards.push(card('Policies', 'ERROR', errorState(iamPolicies.status, 'IAM policies')));
+      } else if (iamPolicies.state === 'loading' || iamPolicies.state === 'idle') {
+        bodyCards.push(card('Policies', 'LOADING', loadingState()));
+      } else {
+        const filterRow = el(
+          'div',
+          'dash-actions',
+          ...(['all', 'custom', 'managed'] as const).map((f) =>
+            button(
+              f === 'all' ? 'All policies' : f === 'custom' ? 'Custom' : 'Managed',
+              iamPolicyFilter === f ? 'btn-primary btn-compact' : 'inline-switch-btn',
+              () => {
+                iamPolicyFilter = f;
+                render();
+              },
+            ),
+          ),
+        );
+        const filtered = policiesList.filter(
+          (p) => iamPolicyFilter === 'all' || str(p.kind) === iamPolicyFilter,
+        );
+        const createPolicyUi: Child[] = [];
+        if (canWrite) {
+          const nameInput = input('', 'DevLimits');
+          const descInput = input('', 'Composable JSON policy description');
+          const form = el(
+            'form',
+            'dash-form',
+            el(
+              'div',
+              'dash-filter-row',
+              field('New custom policy ID', nameInput),
+              field('Description', descInput),
+            ),
+            text('button', 'btn-primary btn-compact', 'Create custom policy'),
+          );
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (!nameInput.value.trim()) return;
+            const starterDoc = {
+              Version: '2026-12-17',
+              Statement: [
+                {
+                  Sid: 'AllowAutoRoute',
+                  Effect: 'Allow',
+                  Action: ['route:Invoke'],
+                  Resource: ['arn:iamrouter::route/auto'],
+                },
+              ],
+            };
+            void iamMutate(
+              '/management/v1/iam/policies/write',
+              {
+                action: 'create',
+                policyId: nameInput.value.trim(),
+                description: descInput.value.trim(),
+                document: starterDoc,
+              },
+              `Created policy ${nameInput.value.trim()}.`,
+            );
+          });
+          createPolicyUi.push(panel('dash-filters', form));
+        }
+
+        bodyCards.push(
+          card(
+            'Composable JSON Policies',
+            `${integer(filtered.length)} SHOWN`,
+            filterRow,
+            ...createPolicyUi,
+            table(
+              ['Policy ID', 'Kind', 'Active version', 'Attached to'],
+              filtered.map((p) => {
+                const pid = str(p.policyId) ?? '';
+                const kind = str(p.kind) ?? 'custom';
+                const att = obj(p.attachedTo);
+                const attCount =
+                  strings(att?.users).length +
+                  strings(att?.groups).length +
+                  strings(att?.roles).length;
+                return [
+                  button(pid, 'inline-switch-btn', () => {
+                    iamSelectedPolicy = pid;
+                    iamEditorDoc = JSON.parse(JSON.stringify(obj(p.document) ?? {})) as Json;
+                    iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                    iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                    iamImpactPreview = undefined;
+                    render();
+                  }),
+                  badge(
+                    kind === 'managed' ? 'Managed' : 'Custom',
+                    kind === 'managed' ? 'secure' : 'muted',
+                  ),
+                  mono(str(p.version) ?? 'v1'),
+                  mono(`${attCount} attachments`),
+                ];
+              }),
+            ),
+          ),
+        );
+
+        const selPol = policiesList.find((p) => str(p.policyId) === iamSelectedPolicy);
+        if (selPol) {
+          const pid = str(selPol.policyId) ?? '';
+          const readonlyPol = str(selPol.kind) === 'managed' || !canWrite;
+          const versions = list(selPol.versions);
+          if (!iamEditorDoc) {
+            iamEditorDoc = JSON.parse(JSON.stringify(obj(selPol.document) ?? {})) as Json;
+            iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+            iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+          }
+
+          const modeBar = el(
+            'div',
+            'dash-actions',
+            button(
+              'Visual Rule Builder',
+              iamEditorMode === 'visual' ? 'btn-primary btn-compact' : 'inline-switch-btn',
+              () => {
+                if (iamEditorMode === 'json' && iamEditorErrors.length === 0) {
+                  try {
+                    iamEditorDoc = JSON.parse(iamEditorText) as Json;
+                  } catch {}
+                }
+                iamEditorMode = 'visual';
+                render();
+              },
+            ),
+            button(
+              'JSON Editor',
+              iamEditorMode === 'json' ? 'btn-primary btn-compact' : 'inline-switch-btn',
+              () => {
+                if (iamEditorMode === 'visual' && iamEditorDoc) {
+                  iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                  iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                }
+                iamEditorMode = 'json';
+                render();
+              },
+            ),
+            badge(
+              iamEditorErrors.length === 0
+                ? 'Schema valid'
+                : `${iamEditorErrors.length} validation error(s)`,
+              iamEditorErrors.length === 0 ? 'pass' : 'error',
+            ),
+          );
+
+          const editorBody: Child[] = [modeBar];
+          if (iamEditorErrors.length > 0) {
+            editorBody.push(notice({ tone: 'error', text: iamEditorErrors.join(' · ') }));
+          }
+
+          if (iamEditorMode === 'json') {
+            const ta = el('textarea', 'iam-json-editor');
+            ta.setAttribute('aria-label', 'Policy JSON editor');
+            ta.value = iamEditorText;
+            if (readonlyPol) ta.disabled = true;
+            ta.addEventListener('input', () => {
+              iamEditorText = ta.value;
+              try {
+                const parsed = JSON.parse(ta.value);
+                iamEditorErrors = validateClientPolicyDoc(parsed);
+                if (iamEditorErrors.length === 0) iamEditorDoc = parsed as Json;
+              } catch {
+                iamEditorErrors = ['Invalid JSON syntax'];
+              }
+              render();
+            });
+            editorBody.push(ta);
+          } else {
+            const stmts = Array.isArray(iamEditorDoc?.Statement)
+              ? (iamEditorDoc.Statement as Json[])
+              : [];
+            stmts.forEach((st, idx) => {
+              const eff = str(st.Effect) === 'Deny' ? 'Deny' : 'Allow';
+              const sidInput = input(str(st.Sid) ?? '', 'Statement Sid');
+              const actionsArr = Array.isArray(st.Action)
+                ? (st.Action as string[])
+                : typeof st.Action === 'string'
+                  ? [st.Action]
+                  : [];
+              const resArr = Array.isArray(st.Resource)
+                ? (st.Resource as string[])
+                : typeof st.Resource === 'string'
+                  ? [st.Resource]
+                  : [];
+              const actInput = input(actionsArr.join(', '), 'route:Invoke, model:Use');
+              const resInput = input(resArr.join(', '), 'arn:iamrouter::route/auto');
+              if (readonlyPol) {
+                sidInput.disabled = true;
+                actInput.disabled = true;
+                resInput.disabled = true;
+              }
+              const syncVisual = () => {
+                const nextStmt: Json = {
+                  ...(sidInput.value.trim() ? { Sid: sidInput.value.trim() } : {}),
+                  Effect: eff,
+                  Action: actInput.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                  Resource: resInput.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                  ...(st.Condition !== undefined ? { Condition: st.Condition } : {}),
+                };
+                stmts[idx] = nextStmt;
+                iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+              };
+              sidInput.addEventListener('change', () => {
+                syncVisual();
+                render();
+              });
+              actInput.addEventListener('change', () => {
+                syncVisual();
+                render();
+              });
+              resInput.addEventListener('change', () => {
+                syncVisual();
+                render();
+              });
+              editorBody.push(
+                el(
+                  'div',
+                  `iam-stmt-card ${eff === 'Deny' ? 'is-deny' : 'is-allow'}`,
+                  el(
+                    'div',
+                    'dash-actions',
+                    badge(eff, eff === 'Deny' ? 'error' : 'pass'),
+                    !readonlyPol
+                      ? button(
+                          eff === 'Allow' ? 'Switch to Deny' : 'Switch to Allow',
+                          'inline-switch-btn',
+                          () => {
+                            st.Effect = eff === 'Allow' ? 'Deny' : 'Allow';
+                            iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                            iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                            render();
+                          },
+                        )
+                      : null,
+                    !readonlyPol && stmts.length > 1
+                      ? button('Remove statement', 'inline-switch-btn', () => {
+                          stmts.splice(idx, 1);
+                          iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                          iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                          render();
+                        })
+                      : null,
+                  ),
+                  el(
+                    'div',
+                    'dash-filter-row',
+                    field('Sid', sidInput),
+                    field('Actions (comma-separated)', actInput),
+                    field('Resources (comma-separated)', resInput),
+                  ),
+                  st.Condition !== undefined
+                    ? text('pre', 'dash-pre mono', `Condition: ${JSON.stringify(st.Condition)}`)
+                    : text(
+                        'p',
+                        'dash-muted',
+                        'No Condition (always applies). Use JSON editor or rule blocks to add conditions.',
+                      ),
+                ),
+              );
+            });
+            if (!readonlyPol) {
+              const addBlock = (label: string, stmt: Json) =>
+                button(`+ ${label}`, 'inline-switch-btn', () => {
+                  const arr = Array.isArray(iamEditorDoc?.Statement)
+                    ? (iamEditorDoc.Statement as Json[])
+                    : [];
+                  arr.push(stmt);
+                  if (iamEditorDoc) iamEditorDoc.Statement = arr;
+                  iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                  iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                  render();
+                });
+              editorBody.push(
+                el(
+                  'div',
+                  'dash-actions',
+                  addBlock('Allow Route', {
+                    Sid: 'AllowRoute',
+                    Effect: 'Allow',
+                    Action: ['route:Invoke'],
+                    Resource: ['arn:iamrouter::route/auto'],
+                  }),
+                  addBlock('Daily Budget Cap (Deny)', {
+                    Sid: 'StopAtBudget',
+                    Effect: 'Deny',
+                    Action: 'route:Invoke',
+                    Resource: 'arn:iamrouter::route/*',
+                    Condition: { NumericGreaterThanEquals: { 'iam:SpendTodayUsd': 5 } },
+                  }),
+                  addBlock('Rate Limit (Deny)', {
+                    Sid: 'SlowDown',
+                    Effect: 'Deny',
+                    Action: 'route:Invoke',
+                    Resource: 'arn:iamrouter::route/*',
+                    Condition: { NumericGreaterThan: { 'iam:RequestsLastMinute': 30 } },
+                  }),
+                  addBlock('Block Model (Deny)', {
+                    Sid: 'BlockModel',
+                    Effect: 'Deny',
+                    Action: 'model:Use',
+                    Resource: 'arn:iamrouter::model/z-ai/*',
+                  }),
+                ),
+              );
+            }
+          }
+
+          if (!readonlyPol) {
+            editorBody.push(
+              el(
+                'div',
+                'dash-actions',
+                button('Preview impact (dry run)', 'inline-switch-btn', async () => {
+                  if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
+                  const res = await mutate('/management/v1/iam/policies/write', {
+                    action: 'create-version',
+                    policyId: pid,
+                    document: iamEditorDoc,
+                    dryRun: true,
+                  });
+                  if (res.state === 'ready') {
+                    iamImpactPreview = strings(obj(res.data)?.impacts);
+                    render();
+                  }
+                }),
+                button('Save new version & apply', 'btn-primary btn-compact', () => {
+                  if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
+                  void iamMutate(
+                    '/management/v1/iam/policies/write',
+                    {
+                      action: 'create-version',
+                      policyId: pid,
+                      document: iamEditorDoc,
+                      setAsDefault: true,
+                    },
+                    `Saved and activated new version of ${pid}.`,
+                  );
+                }),
+              ),
+            );
+          }
+          if (iamImpactPreview !== undefined) {
+            editorBody.push(
+              notice({
+                tone: 'info',
+                text:
+                  iamImpactPreview.length === 0
+                    ? 'Impact preview: no effective permission changes detected on probed resources.'
+                    : `Impact preview: ${iamImpactPreview.join('; ')}`,
+              }),
+            );
+          }
+
+          // Immutable version history + set-default rollback
+          if (versions.length > 0) {
+            editorBody.push(
+              card(
+                'Policy versions',
+                `${versions.length} VERSIONS`,
+                table(
+                  ['Version', 'Author', 'Status', 'Action'],
+                  versions.map((v) => {
+                    const vn = num(v.versionNumber) ?? 1;
+                    const isDef = vn === num(selPol.defaultVersion);
+                    return [
+                      mono(str(v.versionLabel) ?? `v${vn}`),
+                      mono(str(v.createdBy) ?? ''),
+                      badge(isDef ? 'Default (Active)' : 'Archived', isDef ? 'pass' : 'muted'),
+                      !isDef && !readonlyPol
+                        ? button('Set as default', 'inline-switch-btn', () => {
+                            void iamMutate(
+                              '/management/v1/iam/policies/write',
+                              { action: 'set-default', policyId: pid, versionNumber: vn },
+                              `Switched ${pid} default to v${vn}.`,
+                            );
+                          })
+                        : text('span', 'dash-muted', isDef ? 'Active' : 'Read-only'),
+                    ];
+                  }),
+                ),
+              ),
+            );
+          }
+
+          bodyCards.push(
+            card(
+              `Policy editor: ${pid}`,
+              readonlyPol ? 'MANAGED · READ-ONLY' : `ACTIVE ${str(selPol.version) ?? 'v1'}`,
+              ...editorBody,
+            ),
+          );
+        }
+      }
+    } else if (iamTab === 'simulator') {
+      const principalOptions: [string, string][] = [
+        ...usersList.map(
+          (u) =>
+            [str(u.principalId) ?? '', `User: ${str(u.principalId) ?? ''}`] as [string, string],
+        ),
+        ...rolesList.map(
+          (r) =>
+            [`role:${str(r.roleId) ?? ''}`, `Role: ${str(r.roleId) ?? ''}`] as [string, string],
+        ),
+      ];
+      if (!iamSimPrincipal && principalOptions.length > 0) {
+        iamSimPrincipal = principalOptions[0]?.[0] ?? '';
+      }
+      const pSel =
+        principalOptions.length > 0
+          ? selectEl(principalOptions, iamSimPrincipal)
+          : input(iamSimPrincipal, 'human:alice or role:auditor');
+      const aInput = input(iamSimAction, 'route:Invoke');
+      const rInput = input(iamSimResource, 'arn:iamrouter::route/auto');
+
+      const ctxInputs: Record<string, DashboardNode> = {};
+      const ctxFields: DashboardNode[] = [];
+      for (const [k, label] of [
+        ['iam:SpendTodayUsd', 'iam:SpendTodayUsd'],
+        ['iam:RequestsLastMinute', 'iam:RequestsLastMinute'],
+        ['iam:InputTokens', 'iam:InputTokens'],
+        ['jev:PromptShared', 'jev:PromptShared (true/false)'],
+        ['sso:Group', 'sso:Group'],
+        ['iam:SourceIp', 'iam:SourceIp'],
+      ] as const) {
+        const inp = input(iamSimContext[k] ?? '', 'optional');
+        ctxInputs[k] = inp;
+        ctxFields.push(field(label, inp));
+      }
+
+      const simForm = el(
+        'form',
+        'dash-form',
+        el(
+          'div',
+          'dash-filter-row',
+          field('Principal (User or Role)', pSel),
+          field('Action', aInput),
+          field('Resource', rInput),
+        ),
+        el('div', 'dash-filter-row', ...ctxFields),
+        text('button', 'btn-primary btn-compact', 'Run policy simulation'),
+      );
+      simForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        iamSimPrincipal = pSel.value.trim();
+        iamSimAction = aInput.value.trim();
+        iamSimResource = rInput.value.trim();
+        const context: Record<string, string | number | boolean> = {};
+        for (const [k, node] of Object.entries(ctxInputs)) {
+          const val = node.value.trim();
+          iamSimContext[k] = val;
+          if (!val) continue;
+          if (val === 'true') context[k] = true;
+          else if (val === 'false') context[k] = false;
+          else if (
+            /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u.test(val) &&
+            k !== 'iam:SourceIp' &&
+            k !== 'sso:Group'
+          ) {
+            context[k] = Number(val);
+          } else {
+            context[k] = val;
+          }
+        }
+        iamSimResult = { state: 'loading' };
+        render();
+        const res = await mutate('/management/v1/iam/simulate', {
+          principalId: iamSimPrincipal,
+          action: iamSimAction,
+          resource: iamSimResource,
+          ...(Object.keys(context).length > 0 ? { context } : {}),
+        });
+        if (res.state === 'idle') return;
+        iamSimResult = res.state === 'ready' ? { state: 'ready', data: obj(res.data) ?? {} } : res;
+        render();
+      });
+
+      const simResultNodes: Child[] = [];
+      if (iamSimResult.state === 'ready') {
+        const d = iamSimResult.data;
+        const eff = str(d.effect) ?? 'Deny';
+        const reason = str(d.reason) ?? 'implicit-deny';
+        const deciding = obj(d.decidingStatement);
+        const stmts = list(d.statements);
+        const verdictClass =
+          eff === 'Allow'
+            ? 'iam-verdict is-allow'
+            : reason === 'explicit-deny' || reason === 'trust-denied' || reason === 'inactive'
+              ? 'iam-verdict is-deny'
+              : 'iam-verdict is-implicit';
+        const verdictTitle =
+          eff === 'Allow'
+            ? 'ALLOW'
+            : reason === 'explicit-deny'
+              ? 'EXPLICIT DENY'
+              : reason === 'trust-denied'
+                ? 'TRUST POLICY DENIED'
+                : reason === 'inactive'
+                  ? 'PRINCIPAL INACTIVE (DENY)'
+                  : 'IMPLICIT DENY';
+        simResultNodes.push(
+          el(
+            'div',
+            verdictClass,
+            text('strong', undefined, verdictTitle),
+            text(
+              'span',
+              'mono',
+              deciding
+                ? `Decided by ${str(deciding.policyId) ?? ''} (${str(deciding.policyVersion) ?? ''}) / ${str(deciding.sid) ?? `#${num(deciding.statementIndex) ?? 0}`} via ${str(deciding.source) ?? ''}`
+                : 'No matching Allow statement found across attached policies.',
+            ),
+          ),
+        );
+        if (stmts.length > 0) {
+          simResultNodes.push(
+            table(
+              ['Source', 'Policy / Version', 'Sid', 'Effect', 'Match'],
+              stmts.map((s) => [
+                mono(str(s.source) ?? ''),
+                mono(`${str(s.policyId) ?? ''} (${str(s.policyVersion) ?? ''})`),
+                mono(str(s.sid) ?? `#${num(s.statementIndex) ?? 0}`),
+                badge(str(s.effect) ?? 'Deny', s.effect === 'Allow' ? 'pass' : 'error'),
+                badge(
+                  str(s.match) ?? 'not-applicable',
+                  s.match === 'matched' ? (s.effect === 'Allow' ? 'pass' : 'error') : 'muted',
+                ),
+              ]),
+            ),
+          );
+        }
+      } else if (iamSimResult.state === 'error') {
+        simResultNodes.push(errorState(iamSimResult.status, 'policy simulation'));
+      } else if (iamSimResult.state === 'loading') {
+        simResultNodes.push(loadingState());
+      }
+
+      bodyCards.push(
+        card(
+          'Interactive Policy Simulator',
+          'EVALUATE LIVE POLICIES',
+          panel('dash-filters', simForm),
+          ...simResultNodes,
+        ),
+      );
+    }
+
+    return [
+      card(
+        'IAM Administration',
+        canWrite ? 'READ / WRITE' : 'READ-ONLY',
+        subtabs,
+        notice(iamNotice),
+        headerActions,
+      ),
+      ...bodyCards,
+    ];
+  }
+
   function render() {
     if (!session) return;
+    if (!isViewAllowed(view)) view = 'overview';
     const meta = views.find((item) => item.id === view) ?? views[0];
     if (!meta) return;
     titleNode.textContent = meta.label;
     routeNode.textContent = `/management${meta.route}`;
     subtitleNode.textContent = meta.subtitle;
     for (const [id, node] of navButtons) {
+      const visible = isViewAllowed(id);
+      if (visible) node.removeAttribute('hidden');
+      else node.setAttribute('hidden', 'hidden');
       if (id === view) node.setAttribute('aria-current', 'page');
       else node.removeAttribute('aria-current');
     }
@@ -3268,7 +4986,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ? renderTokens()
                 : view === 'history'
                   ? renderHistory()
-                  : renderAccount();
+                  : view === 'iam'
+                    ? renderIam()
+                    : renderAccount();
     content.replaceChildren(...nodes);
   }
 
@@ -3279,6 +4999,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     view = 'overview';
     models = { state: 'idle' };
     overviewUsage = { state: 'idle' };
+    overviewSummary = { state: 'idle' };
+    tokenList = { state: 'idle' };
+    iamTab = 'users';
+    iamUsers = { state: 'idle' };
+    iamGroups = { state: 'idle' };
+    iamRoles = { state: 'idle' };
+    iamPolicies = { state: 'idle' };
+    iamSelectedUser = undefined;
+    iamSelectedGroup = undefined;
+    iamSelectedRole = undefined;
+    iamSelectedPolicy = undefined;
+    iamPolicyFilter = 'all';
+    iamEditorMode = 'visual';
+    iamEditorDoc = undefined;
+    iamEditorText = '';
+    iamEditorErrors = [];
+    iamImpactPreview = undefined;
+    iamSimResult = { state: 'idle' };
+    iamNotice = undefined;
     publication = { state: 'idle' };
     publishedConfig = { state: 'idle' };
     modelDetail = undefined;
@@ -3322,6 +5061,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       render();
       void loadModels();
       void loadOverviewUsage();
+      if (next.capabilities.overview) void loadOverviewSummary();
       void loadPublication();
       if (view === 'routing') {
         void loadRevisions();
@@ -3331,6 +5071,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (next.capabilities.approvedRegistry) void loadRegistry();
       } else if (view === 'history') {
         void loadHistory();
+      } else if (view === 'tokens') {
+        if (next.capabilities.overview) void loadTokenList();
+      } else if (view === 'iam') {
+        void loadIamAll();
       }
     },
     close() {

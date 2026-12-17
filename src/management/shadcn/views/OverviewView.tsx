@@ -48,7 +48,14 @@ import {
 } from '../components/ui/table.tsx';
 import { resolveProviderVisual } from '../lib/provider-usage.ts';
 
-export type ShadcnNavView = 'overview' | 'models' | 'history' | 'tokens' | 'account' | 'routing';
+export type ShadcnNavView =
+  | 'overview'
+  | 'models'
+  | 'history'
+  | 'tokens'
+  | 'iam'
+  | 'account'
+  | 'routing';
 
 type SectionResult<T> =
   | { readonly state: 'loading' }
@@ -123,6 +130,45 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
   });
   const [routing, setRouting] = useState<SectionResult<ConfigurationRead>>({ state: 'loading' });
   const [usage, setUsage] = useState<SectionResult<readonly UsageRecord[]>>({ state: 'loading' });
+  const [overview, setOverview] = useState<{
+    readonly scope: 'admin' | 'self';
+    readonly kpis: {
+      readonly totalRequests: number;
+      readonly succeededRequests: number;
+      readonly failedRequests: number;
+      readonly successRatePct: number | null;
+      readonly errorRatePct: number | null;
+      readonly avgLatencyMs: number | null;
+      readonly p95LatencyMs: number | null;
+      readonly totalTokens: number;
+      readonly promptTokens: number;
+      readonly completionTokens: number;
+    };
+    readonly quota: {
+      readonly mode: 'configured' | 'unlimited';
+      readonly configuredPrincipals: number;
+      readonly requestsLimit: number | null;
+      readonly requestsUsed: number;
+      readonly requestsRemaining: number | null;
+      readonly requestsUtilizationPct: number | null;
+      readonly tokensUsed: number;
+      readonly budgetByCurrency: readonly {
+        readonly currency: string;
+        readonly limit: string;
+        readonly used: string;
+        readonly remaining: string;
+        readonly utilizationPct: number;
+      }[];
+    };
+    readonly topModels: readonly {
+      readonly modelAlias: string;
+      readonly requests: number;
+      readonly succeeded: number;
+      readonly failed: number;
+      readonly totalTokens: number;
+      readonly avgLatencyMs: number | null;
+    }[];
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -195,6 +241,16 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
       );
     });
 
+    void request('/management/v1/overview', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const body = (await res.json()) as typeof overview;
+        if (active && body && typeof body === 'object' && 'kpis' in body && 'quota' in body) {
+          setOverview(body);
+        }
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
       principalClient.invalidate();
@@ -231,6 +287,120 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
       </div>
 
       <Separator />
+
+      {overview ? (
+        <Card className="gap-4 py-4 sm:py-5">
+          <CardHeader className="border-b px-4 pb-3 sm:px-6">
+            <CardTitle>
+              {overview.scope === 'self'
+                ? 'Total Available Limit & Usage (Personal)'
+                : 'Total Available Limit & Usage (Global Aggregate)'}
+            </CardTitle>
+            <CardDescription>
+              {overview.scope === 'self'
+                ? 'Your personal request/token usage, latency, and allocated quota.'
+                : 'Organization-wide aggregate configured limits alongside measured usage.'}
+            </CardDescription>
+            <CardAction>
+              <Badge variant="secondary">
+                {overview.quota.mode === 'configured'
+                  ? 'Configured limits'
+                  : 'Unlimited / Unconfigured'}
+              </Badge>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">Total requests</p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {overview.kpis.totalRequests.toLocaleString('en-US')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {overview.kpis.succeededRequests} ok · {overview.kpis.failedRequests} fail
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">Success / Error rate</p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {overview.kpis.successRatePct === null
+                    ? 'No requests'
+                    : `${overview.kpis.successRatePct}% ok`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {overview.kpis.errorRatePct === null
+                    ? '—'
+                    : `${overview.kpis.errorRatePct}% errors`}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">Latency (Avg / P95)</p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {overview.kpis.avgLatencyMs === null
+                    ? 'No data'
+                    : `${overview.kpis.avgLatencyMs} ms`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  P95:{' '}
+                  {overview.kpis.p95LatencyMs === null ? '—' : `${overview.kpis.p95LatencyMs} ms`}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">Request Quota / Remaining</p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {overview.quota.requestsLimit === null
+                    ? `${overview.quota.requestsUsed.toLocaleString('en-US')} (Unlimited)`
+                    : `${overview.quota.requestsUsed.toLocaleString('en-US')} / ${overview.quota.requestsLimit.toLocaleString('en-US')}`}
+                </p>
+                {overview.quota.requestsUtilizationPct !== null ? (
+                  <progress
+                    max={100}
+                    value={overview.quota.requestsUtilizationPct}
+                    aria-label="Quota utilization"
+                    className="mt-1 h-2 w-full"
+                  />
+                ) : null}
+                <p className="text-xs text-muted-foreground">
+                  {overview.quota.requestsRemaining === null
+                    ? 'No request limit configured'
+                    : `Remaining: ${overview.quota.requestsRemaining.toLocaleString('en-US')} (${overview.quota.requestsUtilizationPct ?? 0}%)`}
+                </p>
+              </div>
+            </div>
+
+            {overview.topModels.length > 0 ? (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Top Model / Route</TableHead>
+                    <TableHead>Requests</TableHead>
+                    <TableHead>Tokens</TableHead>
+                    <TableHead>Avg Latency</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {overview.topModels.map((m) => (
+                    <TableRow key={m.modelAlias}>
+                      <TableCell className="font-mono text-xs font-medium">
+                        {m.modelAlias}
+                      </TableCell>
+                      <TableCell className="tabular-nums text-xs">
+                        {m.requests} ({m.succeeded} ok / {m.failed} fail)
+                      </TableCell>
+                      <TableCell className="tabular-nums text-xs">
+                        {m.totalTokens.toLocaleString('en-US')}
+                      </TableCell>
+                      <TableCell className="tabular-nums text-xs">
+                        {m.avgLatencyMs === null ? '—' : `${m.avgLatencyMs} ms`}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Top 4 Dashboard KPI Cards (2x2 compact grid on mobile so stacked bar fits above fold) */}
       <section

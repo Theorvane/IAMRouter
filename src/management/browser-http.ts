@@ -1,4 +1,5 @@
 import { createNodeRequestServer } from '../gateway/node-request-server.ts';
+import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
 
 export interface ManagementBrowserHttpOptions {
   /** Trusted, bundled PUBLIC JavaScript build artifact; never credentials or user HTML.
@@ -16,7 +17,7 @@ export interface ManagementBrowserHttpOptions {
 }
 
 const document =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>';
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>';
 
 // Fixed public presentation only; no values from requests or model metadata.
 // Strict CSP style-src 'self': zero @import, zero external fonts/images/URLs, zero inline styles.
@@ -226,7 +227,14 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
     const url = new URL(request.url);
     const script = url.pathname === '/management/app.js';
     const style = url.pathname === '/management/app.css';
-    if (!script && !style && url.pathname !== '/management' && url.pathname !== '/management/')
+    const favicon = url.pathname === '/favicon.svg';
+    if (
+      !script &&
+      !style &&
+      !favicon &&
+      url.pathname !== '/management' &&
+      url.pathname !== '/management/'
+    )
       return application(request);
 
     const headers = new Headers({
@@ -260,9 +268,14 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
         ? 'text/javascript; charset=utf-8'
         : style
           ? 'text/css; charset=utf-8'
-          : 'text/html; charset=utf-8',
+          : favicon
+            ? 'image/svg+xml; charset=utf-8'
+            : 'text/html; charset=utf-8',
     );
-    return respond(script ? javascript : style ? customStylesheet : document, 200);
+    return respond(
+      script ? javascript : style ? customStylesheet : favicon ? IAMROUTER_ICON_SVG : document,
+      200,
+    );
   };
 }
 
