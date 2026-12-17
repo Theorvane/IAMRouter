@@ -1,3 +1,4 @@
+import { validateConditionBlock } from '../policy/conditions.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 
@@ -74,7 +75,10 @@ function validActor(value: unknown): value is TokenManagementActor {
         'actions' in statement &&
         completeArray(statement.actions, (action: unknown) => typeof action === 'string') &&
         'resources' in statement &&
-        completeArray(statement.resources, (resource: unknown) => typeof resource === 'string'),
+        completeArray(statement.resources, (resource: unknown) => typeof resource === 'string') &&
+        (!('condition' in statement) ||
+          statement.condition === undefined ||
+          validateConditionBlock(statement.condition).errors.length === 0),
     ) &&
     completeArray(
       actor.policyVersions,
@@ -94,13 +98,19 @@ function snapshotActor(actor: TokenManagementActor): TokenManagementActor {
     id: actor.id,
     active: actor.active,
     statements: Object.freeze(
-      actor.statements.map((statement) =>
-        Object.freeze({
+      actor.statements.map((statement) => {
+        const validatedCondition =
+          statement.condition === undefined
+            ? undefined
+            : validateConditionBlock(statement.condition).block;
+        return Object.freeze({
+          ...(statement.sid === undefined ? {} : { sid: statement.sid }),
           effect: statement.effect,
           actions: Object.freeze([...statement.actions]),
           resources: Object.freeze([...statement.resources]),
-        }),
-      ),
+          ...(validatedCondition === undefined ? {} : { condition: validatedCondition }),
+        });
+      }),
     ),
     policyVersions: Object.freeze(
       actor.policyVersions.map((policy) =>

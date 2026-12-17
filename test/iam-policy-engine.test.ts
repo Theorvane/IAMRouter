@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { evaluate, evaluateWithTrace } from '../src/policy/evaluate.ts';
+import {
+  evaluateConditionBlock,
+  parseCidr,
+  validateConditionBlock,
+} from '../src/policy/conditions.ts';
+import {
+  evaluate,
+  evaluateAnyAllowed,
+  evaluateWithTrace,
+  matchesPattern,
+} from '../src/policy/evaluate.ts';
 import {
   evaluateAttachments,
   evaluateAttachmentsWithTrace,
@@ -545,4 +555,115 @@ test('trust policy parser and evaluator enforce strict Principal and Condition c
   assert.equal(trace.effect, 'Deny');
   assert.equal(trace.reason, 'implicit-deny');
   assert.equal(trace.decidingStatement, undefined);
+});
+
+test('negated condition operators fail closed on type/format mismatch and Object.prototype keys', () => {
+  // Type/format mismatch on negated operators must return 'failed', NEVER 'matched'
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ NotIpAddress: { 'aws:SourceIp': '10.0.0.0/8' } }).block,
+      { 'aws:SourceIp': 'not-an-ip-address' },
+    ),
+    'failed',
+  );
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ NumericNotEquals: { 'iam:SpendTodayUsd': 5 } }).block,
+      { 'iam:SpendTodayUsd': 'not-a-number' },
+    ),
+    'failed',
+  );
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ StringNotEquals: { 'iam:ClientApp': 'blocked' } }).block,
+      { 'iam:ClientApp': {} as unknown as string },
+    ),
+    'failed',
+  );
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ StringNotLike: { 'iam:ClientApp': 'bad-*' } }).block,
+      { 'iam:ClientApp': {} as unknown as string },
+    ),
+    'failed',
+  );
+
+  // Valid non-matching values still pass negated operators
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ NotIpAddress: { 'aws:SourceIp': '10.0.0.0/8' } }).block,
+      { 'aws:SourceIp': '192.0.2.1' },
+    ),
+    'matched',
+  );
+  assert.equal(
+    evaluateConditionBlock(
+      validateConditionBlock({ NumericNotEquals: { 'iam:SpendTodayUsd': 5 } }).block,
+      { 'iam:SpendTodayUsd': 4 },
+    ),
+    'matched',
+  );
+
+  // Object.prototype keys against plain {} context must return 'missing', NEVER read Object.prototype functions
+  for (const protoKey of ['toString', 'constructor', 'valueOf', 'hasOwnProperty'] as const) {
+    for (const block of [
+      { StringNotEquals: { [protoKey]: 'x' } },
+      { StringNotLike: { [protoKey]: 'x*' } },
+      { NumericNotEquals: { [protoKey]: 1 } },
+      { NotIpAddress: { [protoKey]: '10.0.0.0/8' } },
+    ]) {
+      const validated = validateConditionBlock(block);
+      assert.deepEqual(validated.errors, []);
+      assert.equal(evaluateConditionBlock(validated.block, {}), 'missing');
+    }
+  }
+});
+
+test('wildcard pattern matching is linear-time (ReDoS-safe) and IPv6 parser rejects malformed forms', () => {
+  const evilPattern = `${'*a'.repeat(24)}*b`;
+  const evilValue = `${'a'.repeat(48)}c`;
+  const start = performance.now();
+  assert.equal(matchesPattern(evilPattern, evilValue), false);
+  assert.equal(
+    matchesPattern(
+      `arn:iamrouter::user/\${iam:username}/${evilPattern}`,
+      `arn:iamrouter::user/alice/${evilValue}`,
+      'alice',
+    ),
+    false,
+  );
+  const likeBlock = validateConditionBlock({ StringLike: { 'iam:tag': evilPattern } }).block;
+  assert.equal(evaluateConditionBlock(likeBlock, { 'iam:tag': evilValue }), 'failed');
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 200, `Expected linear-time glob matching, took ${elapsedMs}ms`);
+
+  // Malformed IPv6 forms must be rejected
+  assert.equal(parseCidr('1:2:3:4:5:6:7:8::/128'), undefined);
+  assert.equal(parseCidr('::1:2:3:4:5:6:7:8/128'), undefined);
+  assert.equal(parseCidr('1.2.3.4::1/128'), undefined);
+  assert.equal(parseCidr('::1.2.3.4:5/128'), undefined);
+  // Valid IPv4-mapped IPv6 forms still pass
+  assert.ok(parseCidr('::ffff:192.0.2.128/128'));
+  assert.ok(parseCidr('2001:db8::192.0.2.1/128'));
+});
+
+test('evaluateAnyAllowed fails fast on Explicit Deny across alias action/resource checks', () => {
+  const statements = parsePolicyDocument({
+    Version: POLICY_DOCUMENT_VERSION,
+    Statement: [
+      { Sid: 'AllowAll', Effect: 'Allow', Action: '*', Resource: '*' },
+      { Sid: 'DenyIamWrite', Effect: 'Deny', Action: 'iam:Write', Resource: '*' },
+    ],
+  }).statements;
+
+  const decision = evaluateAnyAllowed({
+    principalActive: true,
+    principalId: 'human:ops',
+    statements,
+    checks: [
+      { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+      { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+    ],
+  });
+  assert.deepEqual(decision, { effect: 'Deny', reason: 'explicit-deny' });
 });

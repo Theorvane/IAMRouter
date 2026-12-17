@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
+import { createChatHandler } from '../src/gateway/chat-handler.ts';
+import {
+  createTokenManagementCoordinator,
+  TokenManagementDenied,
+} from '../src/gateway/token-management.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import {
   bootstrapFirstOwner,
   createBuiltinManagementStore,
 } from '../src/identity/postgres-builtin-management.ts';
-import { POLICY_DOCUMENT_VERSION } from '../src/policy/policy-document.ts';
+import { resolveOverviewPermissions } from '../src/management/overview-summary.ts';
+import { POLICY_DOCUMENT_VERSION, parsePolicyDocument } from '../src/policy/policy-document.ts';
 import { createPostgresUsageLedger } from '../src/usage/postgres-ledger.ts';
 import { buildUsageRecord } from '../src/usage/record-usage.ts';
 import { applyPgliteTestMigrations } from './helpers/apply-test-migrations.ts';
@@ -667,4 +673,535 @@ test('Overview API enforces Admin global aggregate vs Regular User strictly pers
   } finally {
     await f.db.close();
   }
+});
+
+test('security regressions: assumeRole untrusted context, Explicit Deny OR-loops, delegated escalation, SelfService parity, set-quota, overview window & 403 audit', async () => {
+  const f = await fixture();
+  try {
+    const admin = await f.login('owner', adminPassword);
+    const alice = await f.login('alice', userPassword);
+
+    // P2 #6: Built-in SelfService policy allows /management/v1/usage (200) and /management/v1/reservations (200 once quota exists, never 403)
+    const aliceUsageRes = await f.request('/management/v1/usage', { cookie: alice.cookie });
+    assert.equal(aliceUsageRes.status, 200);
+    const aliceReservationsBeforeQuota = await f.request('/management/v1/reservations', {
+      cookie: alice.cookie,
+    });
+    assert.notEqual(aliceReservationsBeforeQuota.status, 403);
+
+    // P1 #1: assumeRole rejects caller-supplied context and cannot spoof Condition checks
+    const createCondRole = await f.request('/management/v1/iam/roles/write', {
+      method: 'POST',
+      cookie: admin.cookie,
+      csrf: admin.csrf,
+      body: {
+        action: 'create',
+        roleId: 'sso-only-role',
+        maxSessionSeconds: 3600,
+        trustPolicy: {
+          Version: POLICY_DOCUMENT_VERSION,
+          Statement: [
+            {
+              Sid: 'RequireSsoAndMfa',
+              Effect: 'Allow',
+              Principal: { IAM: 'arn:iamrouter::user/human:alice' },
+              Action: 'iam:AssumeRole',
+              Condition: {
+                StringEquals: { 'iam:authMethod': 'sso' },
+                Bool: { 'iam:mfa': true },
+              },
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(createCondRole.status, 201);
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'put-inline-policy',
+            principalId: 'human:alice',
+            name: 'allow-assume-sso-role',
+            document: {
+              Version: POLICY_DOCUMENT_VERSION,
+              Statement: [
+                {
+                  Sid: 'AllowAssume',
+                  Effect: 'Allow',
+                  Action: 'iam:AssumeRole',
+                  Resource: 'arn:iamrouter::role/sso-only-role',
+                },
+              ],
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // Spoofing context in request body is rejected with 400
+    const spoofedAssume = await f.request('/management/v1/iam/roles/assume', {
+      method: 'POST',
+      cookie: alice.cookie,
+      csrf: alice.csrf,
+      body: {
+        roleId: 'sso-only-role',
+        context: { 'iam:authMethod': 'sso', 'iam:mfa': true },
+      },
+    });
+    assert.equal(spoofedAssume.status, 400);
+
+    // Without context, server-derived context has iam:authMethod='standard' and no iam:mfa -> denied (403)
+    const deniedAssume = await f.request('/management/v1/iam/roles/assume', {
+      method: 'POST',
+      cookie: alice.cookie,
+      csrf: alice.csrf,
+      body: { roleId: 'sso-only-role' },
+    });
+    assert.equal(deniedAssume.status, 403);
+
+    // P1 #3: Explicit Deny on iam:Write cannot be bypassed by iam:Manage in Allow *
+    const store = createBuiltinManagementStore(f.conn);
+    const opsPw = 'synthetic-ops-password-12345';
+    await f.db.exec(`
+      INSERT INTO iam_principals VALUES ('human:opsdeny', 'human', true) ON CONFLICT DO NOTHING;
+      INSERT INTO iam_principal_policies VALUES ('human:opsdeny', 'AdministratorAccess') ON CONFLICT DO NOTHING;
+    `);
+    await store.enroll(
+      'opsdeny',
+      'human:opsdeny',
+      await hashManagementPassword(opsPw),
+      'enroll-opsdeny',
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'put-inline-policy',
+            principalId: 'human:opsdeny',
+            name: 'deny-iam-write-and-read',
+            document: {
+              Version: POLICY_DOCUMENT_VERSION,
+              Statement: [
+                { Sid: 'DenyIamWrite', Effect: 'Deny', Action: 'iam:Write', Resource: '*' },
+                { Sid: 'DenyIamRead', Effect: 'Deny', Action: 'iam:Read', Resource: '*' },
+              ],
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+    const opsDeny = await f.login('opsdeny', opsPw);
+    const opsSession = (await (
+      await f.request('/management/auth/session', { cookie: opsDeny.cookie })
+    ).json()) as { permissions: { isAdmin: boolean; iamRead: boolean; iamWrite: boolean } };
+    assert.equal(opsSession.permissions.isAdmin, false);
+    assert.equal(opsSession.permissions.iamWrite, false);
+    assert.equal(opsSession.permissions.iamRead, false);
+
+    assert.equal(
+      (await f.request('/management/v1/iam/users', { cookie: opsDeny.cookie })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/groups/write', {
+          method: 'POST',
+          cookie: opsDeny.cookie,
+          csrf: opsDeny.csrf,
+          body: { action: 'create', groupId: 'should-be-denied' },
+        })
+      ).status,
+      403,
+    );
+
+    // P1 #3 (overview): Explicit Deny on usage:ReadSelf must NOT be bypassed by reservations:ReadSelf to leak usage_records
+    const denyUsagePerms = resolveOverviewPermissions({
+      id: 'human:alice',
+      policyVersions: [],
+      statements: parsePolicyDocument({
+        Version: POLICY_DOCUMENT_VERSION,
+        Statement: [
+          {
+            Sid: 'AllowReservations',
+            Effect: 'Allow',
+            Action: 'reservations:ReadSelf',
+            Resource: 'principal:human:alice',
+          },
+          {
+            Sid: 'DenyUsage',
+            Effect: 'Deny',
+            Action: 'usage:ReadSelf',
+            Resource: '*',
+          },
+        ],
+      }).statements,
+    });
+    assert.equal(denyUsagePerms.canReadUsage, false);
+    assert.equal(denyUsagePerms.canReadQuota, true);
+
+    // P2 #7: Delegated iam:Write scoped to one user CANNOT escalate by attaching AdministratorAccess,
+    // adding that user to admins, or putting an inline admin policy.
+    const delPw = 'synthetic-delegate-password-12345';
+    await f.db.exec(
+      "INSERT INTO iam_principals VALUES ('human:delegate', 'human', true) ON CONFLICT DO NOTHING",
+    );
+    await store.enroll(
+      'delegate',
+      'human:delegate',
+      await hashManagementPassword(delPw),
+      'enroll-delegate',
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'put-inline-policy',
+            principalId: 'human:delegate',
+            name: 'scoped-user-admin',
+            document: {
+              Version: POLICY_DOCUMENT_VERSION,
+              Statement: [
+                {
+                  Sid: 'WriteAliceOnly',
+                  Effect: 'Allow',
+                  Action: 'iam:Write',
+                  Resource: 'arn:iamrouter::user/human:alice',
+                },
+              ],
+            },
+          },
+        })
+      ).status,
+      200,
+    );
+    const delegate = await f.login('delegate', delPw);
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: delegate.cookie,
+          csrf: delegate.csrf,
+          body: {
+            action: 'attach-policy',
+            principalId: 'human:alice',
+            policyId: 'AdministratorAccess',
+          },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: delegate.cookie,
+          csrf: delegate.csrf,
+          body: {
+            action: 'set-groups',
+            principalId: 'human:alice',
+            groupIds: ['admins'],
+          },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: delegate.cookie,
+          csrf: delegate.csrf,
+          body: {
+            action: 'put-inline-policy',
+            principalId: 'human:alice',
+            name: 'escalate',
+            document: {
+              Version: POLICY_DOCUMENT_VERSION,
+              Statement: [{ Effect: 'Allow', Action: '*', Resource: '*' }],
+            },
+          },
+        })
+      ).status,
+      403,
+    );
+
+    // P2 #11: set-quota rejects null and empty string (never coerces to 0); clear-quota restores unlimited
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'set-quota',
+            principalId: 'human:alice',
+            requestLimit: null,
+            budget: '10',
+          },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'set-quota',
+            principalId: 'human:alice',
+            requestLimit: '',
+            budget: '10',
+          },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: {
+            action: 'set-quota',
+            principalId: 'human:alice',
+            requestLimit: 50,
+            budget: '12.50',
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // P2 #6: With quota configured, SelfService returns 200 on /management/v1/reservations
+    const aliceReservationsRes = await f.request('/management/v1/reservations', {
+      cookie: alice.cookie,
+    });
+    assert.equal(aliceReservationsRes.status, 200);
+
+    // P2 #10: Overview current-window quota must NOT be inflated by all-time usage_records
+    const appendUsage = createPostgresUsageLedger(f.conn);
+    await appendUsage(
+      buildUsageRecord({
+        requestId: 'req-historic-1',
+        attemptId: 'att-historic-1',
+        principalId: 'human:alice',
+        credentialId: 'cred-alice',
+        policyVersions: [{ id: 'SelfService', version: 'v1' }],
+        modelAlias: 'gpt-mini',
+        routeKind: 'managed',
+        upstreamModelId: 'gpt-4o-mini',
+        selectedCandidateId: 'cand-openai',
+        actualInferenceProviderId: 'openai',
+        occurredAt: f.now() - 10 * 86_400_000,
+        latencyMs: 250,
+        outcome: 'succeeded',
+        providerUsage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        possiblyBilled: true,
+        possibleDuplicate: false,
+      }),
+    );
+    const aliceOvConfigured = (await (
+      await f.request('/management/v1/overview', { cookie: alice.cookie })
+    ).json()) as {
+      kpis: { totalRequests: number };
+      quota: {
+        mode: string;
+        requestsLimit: number | null;
+        requestsUsed: number;
+        requestsRemaining: number | null;
+        budgetByCurrency: { currency: string; used: string; limit: string }[];
+      };
+    };
+    assert.equal(aliceOvConfigured.kpis.totalRequests, 1);
+    assert.equal(aliceOvConfigured.quota.mode, 'configured');
+    assert.equal(aliceOvConfigured.quota.requestsLimit, 50);
+    // Current window has 0 reservations even though all-time usage has 1 record
+    assert.equal(aliceOvConfigured.quota.requestsUsed, 0);
+    assert.equal(aliceOvConfigured.quota.requestsRemaining, 50);
+    assert.equal(aliceOvConfigured.quota.budgetByCurrency[0]?.used, '0');
+
+    // clear-quota restores explicit unlimited semantics
+    assert.equal(
+      (
+        await f.request('/management/v1/iam/users/write', {
+          method: 'POST',
+          cookie: admin.cookie,
+          csrf: admin.csrf,
+          body: { action: 'clear-quota', principalId: 'human:alice' },
+        })
+      ).status,
+      200,
+    );
+    const aliceOvUnlimited = (await (
+      await f.request('/management/v1/overview', { cookie: alice.cookie })
+    ).json()) as { quota: { mode: string; requestsLimit: number | null } };
+    assert.equal(aliceOvUnlimited.quota.mode, 'unlimited');
+    assert.equal(aliceOvUnlimited.quota.requestsLimit, null);
+
+    // P2 #10: 403 on /management/v1/overview and /management/v1/proxy-tokens/list writes denied auth audit + domain audit
+    const noPermsPw = 'synthetic-noperms-password-12345';
+    await f.db.exec(
+      "INSERT INTO iam_principals VALUES ('human:noperms', 'human', true) ON CONFLICT DO NOTHING",
+    );
+    await store.enroll(
+      'noperms',
+      'human:noperms',
+      await hashManagementPassword(noPermsPw),
+      'enroll-noperms',
+    );
+    const noPerms = await f.login('noperms', noPermsPw);
+    assert.equal(
+      (await f.request('/management/v1/overview', { cookie: noPerms.cookie })).status,
+      403,
+    );
+    assert.equal(
+      (await f.request('/management/v1/proxy-tokens/list', { cookie: noPerms.cookie })).status,
+      403,
+    );
+    const authDenials = await f.db.query<{ operation: string; outcome: string }>(
+      `SELECT operation, outcome FROM management_auth_audit
+       WHERE principal_id = 'human:noperms' AND operation = 'session'
+       ORDER BY outcome`,
+    );
+    assert.deepEqual(authDenials.rows, [
+      { operation: 'session', outcome: 'denied' },
+      { operation: 'session', outcome: 'denied' },
+    ]);
+    const domainDenials = await f.db.query<{ operation: string; outcome: string }>(
+      `SELECT operation, outcome FROM iam_management_audit
+       WHERE actor_id = 'human:noperms' AND operation IN ('overview:read', 'token:list')
+       ORDER BY operation`,
+    );
+    assert.deepEqual(domainDenials.rows, [
+      { operation: 'overview:read', outcome: 'denied' },
+      { operation: 'token:list', outcome: 'denied' },
+    ]);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('P1 #2 regression: runtime Condition blocks are preserved in token management and live chat handler', async () => {
+  const conditionalTokenStatements = parsePolicyDocument({
+    Version: POLICY_DOCUMENT_VERSION,
+    Statement: [
+      {
+        Sid: 'ConditionalTokenAllow',
+        Effect: 'Allow',
+        Action: 'iam:Manage',
+        Resource: 'principal:*',
+        Condition: { Bool: { 'iam:mfa': true } },
+      },
+    ],
+  }).statements;
+
+  const coordinator = createTokenManagementCoordinator({
+    findOwner: async () => 'service:bot',
+    issueToken: async () => ({ credentialId: 'cred-1', token: 'tok-1' }),
+    revokeToken: async () => true,
+    writeAudit: async () => {},
+  });
+
+  // Without Condition context, conditional Allow MUST fail closed (TokenManagementDenied), not strip Condition
+  await assert.rejects(
+    () =>
+      coordinator.issue({
+        actor: {
+          id: 'human:ops',
+          active: true,
+          statements: conditionalTokenStatements,
+          policyVersions: [{ id: 'cond-pol', version: 'v1' }],
+        },
+        requestId: 'req-cond-tok-1',
+        principalId: 'service:bot',
+        expiresAt: 2_000_000_000_000,
+      }),
+    TokenManagementDenied,
+  );
+
+  // Live chat handler snapshotPrincipal MUST preserve statement.condition so conditional Allow fails closed
+  const conditionalChatStatements = parsePolicyDocument({
+    Version: POLICY_DOCUMENT_VERSION,
+    Statement: [
+      {
+        Sid: 'ConditionalModelAllow',
+        Effect: 'Allow',
+        Action: ['llm:InvokeModel', 'llm:UseProvider'],
+        Resource: ['model:chat', 'provider:openrouter'],
+        Condition: { IpAddress: { 'aws:SourceIp': '10.0.0.0/8' } },
+      },
+    ],
+  }).statements;
+
+  let upstreamCalled = false;
+  const chatHandler = createChatHandler({
+    newRequestId: () => 'req-cond-chat-1',
+    resolveSecret: async () => 'synthetic-upstream-secret',
+    invokeDirect: async () => {
+      upstreamCalled = true;
+      throw new Error('unexpected direct invoke');
+    },
+    authenticate: async () => ({
+      id: 'service:bot',
+      active: true,
+      credentialId: 'cred-bot',
+      statements: conditionalChatStatements,
+      policyVersions: [{ id: 'cond-chat', version: 'v1' }],
+    }),
+    resolveRoute: async () => ({
+      version: 'v1',
+      modelAlias: 'chat',
+      kind: 'delegated' as const,
+      credentialRef: 'secret://openrouter-main',
+      candidates: [
+        {
+          id: 'cand-1',
+          kind: 'delegated' as const,
+          upstreamModelId: 'openai/gpt-4o-mini',
+          providerId: 'openrouter',
+        },
+      ],
+    }),
+    checkLimit: async () => false,
+    writeAudit: async () => {},
+    writeUsage: async () => {},
+    invokeOpenRouter: async () => {
+      upstreamCalled = true;
+      return {
+        status: 200,
+        body: { id: 'resp-1', choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } },
+      } as never;
+    },
+  });
+
+  const chatRes = await chatHandler(
+    new Request('https://gateway.synthetic.test/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer synthetic-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'chat',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    }),
+  );
+  assert.equal(chatRes.status, 403);
+  assert.equal(upstreamCalled, false);
 });

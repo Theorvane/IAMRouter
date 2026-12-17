@@ -94,13 +94,14 @@ function parseIpv6ToBigInt(address: string): bigint | undefined {
   const doubleColon = lower.split('::');
   if (doubleColon.length > 2) return undefined;
 
-  const parseSegment = (segment: string): number[] | undefined => {
+  const parseSegment = (segment: string, allowIpv4Tail: boolean): number[] | undefined => {
     if (segment === '') return [];
     const pieces = segment.split(':');
     const out: number[] = [];
     for (let index = 0; index < pieces.length; index++) {
       const piece = pieces[index] ?? '';
-      if (index === pieces.length - 1 && piece.includes('.')) {
+      if (piece.includes('.')) {
+        if (!allowIpv4Tail || index !== pieces.length - 1) return undefined;
         const v4 = parseIpv4ToBigInt(piece);
         if (v4 === undefined) return undefined;
         out.push(Number((v4 >> 16n) & 0xffffn), Number(v4 & 0xffffn));
@@ -112,11 +113,13 @@ function parseIpv6ToBigInt(address: string): bigint | undefined {
     return out;
   };
 
-  const left = parseSegment(doubleColon[0] ?? '');
-  const right = doubleColon.length === 2 ? parseSegment(doubleColon[1] ?? '') : [];
+  const hasDoubleColon = doubleColon.length === 2;
+  const left = parseSegment(doubleColon[0] ?? '', !hasDoubleColon);
+  const right = hasDoubleColon ? parseSegment(doubleColon[1] ?? '', true) : [];
   if (!left || !right) return undefined;
-  const missing = doubleColon.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (doubleColon.length === 1 && left.length !== 8)) return undefined;
+  const missing = hasDoubleColon ? 8 - (left.length + right.length) : 0;
+  // RFC 4291: '::' must compress at least one 16-bit group.
+  if (hasDoubleColon ? missing <= 0 : left.length !== 8) return undefined;
   const groups = [...left, ...Array.from({ length: missing }, () => 0), ...right];
   if (groups.length !== 8) return undefined;
   let value = 0n;
@@ -170,12 +173,39 @@ function ipMatchesCidr(candidateIp: string, cidrRaw: string): boolean {
   return value >> shift === cidr.network >> shift;
 }
 
+/** Linear-time iterative glob matcher with no regex backtracking (ReDoS-safe). */
+export function globMatches(pattern: string, value: string, allowQuestionMark = false): boolean {
+  let p = 0;
+  let v = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (v < value.length) {
+    if (
+      p < pattern.length &&
+      (pattern[p] === value[v] || (allowQuestionMark && pattern[p] === '?'))
+    ) {
+      p++;
+      v++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      starIdx = p;
+      matchIdx = v;
+      p++;
+    } else if (starIdx !== -1) {
+      p = starIdx + 1;
+      matchIdx++;
+      v = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === '*') {
+    p++;
+  }
+  return p === pattern.length;
+}
+
 function wildcardMatches(pattern: string, value: string): boolean {
-  const escaped = pattern
-    .replace(/[|\\{}()[\]^$+.]/g, '\\$&')
-    .replace(/\*/g, '.*')
-    .replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`, 'u').test(value);
+  return globMatches(pattern, value, true);
 }
 
 /** Strictly validate and normalize a Condition block; returns error messages on any unknown operator or bad type. */
@@ -278,49 +308,53 @@ export function validateConditionBlock(
   return { block: Object.freeze(normalized) as PolicyConditionBlock, errors: [] };
 }
 
+type ScalarComparison = 'match' | 'no-match' | 'type-mismatch';
+
 function compareScalar(
   operator: ConditionOperator,
   actual: ConditionContextValue,
   expected: ConditionScalar,
-): boolean {
+): ScalarComparison {
   if (numericOps.has(operator)) {
     const left = parseFiniteNumber(actual);
     const right = parseFiniteNumber(expected);
-    if (left === undefined || right === undefined) return false;
+    if (left === undefined || right === undefined) return 'type-mismatch';
     switch (operator) {
       case 'NumericEquals':
       case 'NumericNotEquals':
-        return left === right;
+        return left === right ? 'match' : 'no-match';
       case 'NumericLessThan':
-        return left < right;
+        return left < right ? 'match' : 'no-match';
       case 'NumericLessThanEquals':
-        return left <= right;
+        return left <= right ? 'match' : 'no-match';
       case 'NumericGreaterThan':
-        return left > right;
+        return left > right ? 'match' : 'no-match';
       case 'NumericGreaterThanEquals':
-        return left >= right;
+        return left >= right ? 'match' : 'no-match';
       default:
-        return false;
+        return 'type-mismatch';
     }
   }
   if (boolOps.has(operator)) {
     const left = parseStrictBoolean(actual);
     const right = parseStrictBoolean(expected);
-    return left !== undefined && right !== undefined && left === right;
+    if (left === undefined || right === undefined) return 'type-mismatch';
+    return left === right ? 'match' : 'no-match';
   }
   if (ipOps.has(operator)) {
-    if (typeof actual !== 'string' || typeof expected !== 'string') return false;
-    return ipMatchesCidr(actual, expected);
+    if (typeof actual !== 'string' || typeof expected !== 'string') return 'type-mismatch';
+    if (detectIpFamily(actual) === 0 || !parseCidr(expected)) return 'type-mismatch';
+    return ipMatchesCidr(actual, expected) ? 'match' : 'no-match';
   }
   if (typeof actual !== 'string' && typeof actual !== 'number' && typeof actual !== 'boolean') {
-    return false;
+    return 'type-mismatch';
   }
   const actualStr = String(actual);
   const expectedStr = String(expected);
   if (operator === 'StringLike' || operator === 'StringNotLike') {
-    return wildcardMatches(expectedStr, actualStr);
+    return wildcardMatches(expectedStr, actualStr) ? 'match' : 'no-match';
   }
-  return actualStr === expectedStr;
+  return actualStr === expectedStr ? 'match' : 'no-match';
 }
 
 const negatedOps = new Set<ConditionOperator>([
@@ -345,13 +379,20 @@ export function evaluateConditionBlock(
     if (!keyMap || !allOps.has(rawOp)) return 'failed';
     const operator = rawOp as ConditionOperator;
     for (const [key, operand] of Object.entries(keyMap)) {
-      const actual = context?.[key];
+      const hasOwn = context !== undefined && context !== null && Object.hasOwn(context, key);
+      const actual = hasOwn ? context[key] : undefined;
       if (actual === undefined || actual === null || actual === '') {
         sawMissing = true;
         continue;
       }
       const candidates = Array.isArray(operand) ? operand : [operand];
-      const anyMatched = candidates.some((expected) => compareScalar(operator, actual, expected));
+      let anyMatched = false;
+      for (const expected of candidates) {
+        const cmp = compareScalar(operator, actual, expected);
+        // Fail closed on type/format mismatch even for negated operators.
+        if (cmp === 'type-mismatch') return 'failed';
+        if (cmp === 'match') anyMatched = true;
+      }
       const clausePassed = negatedOps.has(operator) ? !anyMatched : anyMatched;
       if (!clausePassed) return 'failed';
     }

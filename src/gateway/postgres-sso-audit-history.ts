@@ -87,6 +87,7 @@ export function createPostgresAuditHistoryAccess(ports: {
         targetPrincipalId = parsed.requestedPrincipalId ?? context.id;
         const decision = evaluate({
           principalActive: context.active,
+          principalId: context.id,
           action: 'audit:Read',
           resource: `principal:${targetPrincipalId}`,
           statements: context.statements,

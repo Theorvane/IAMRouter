@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { BuiltinManagementActor } from '../gateway/builtin-management-operations.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import type { ConditionContext } from '../policy/conditions.ts';
-import { evaluate } from '../policy/evaluate.ts';
+import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { evaluateAttachments } from '../policy/evaluate-attachments.ts';
 import { MANAGED_POLICIES, MANAGED_POLICY_IDS } from '../policy/managed-policies.ts';
 import {
@@ -66,40 +66,45 @@ function validStringList(value: unknown, max = 64): string[] {
 }
 
 export function canReadIam(actor: BuiltinManagementActor): boolean {
-  for (const action of ['iam:Read', 'iam:Write', 'iam:Manage'] as const) {
-    if (
-      evaluate({
-        principalActive: true,
-        principalId: actor.id,
-        statements: actor.statements,
-        action,
-        resource: 'arn:iamrouter::iam/settings',
-      }).effect === 'Allow'
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return (
+    evaluateAnyAllowed({
+      principalActive: true,
+      principalId: actor.id,
+      statements: actor.statements,
+      checks: [
+        { action: 'iam:Read', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+      ],
+    }).effect === 'Allow'
+  );
 }
 
 export function canWriteIam(
   actor: BuiltinManagementActor,
   resource = 'arn:iamrouter::iam/settings',
 ): boolean {
-  for (const action of ['iam:Write', 'iam:Manage'] as const) {
-    if (
-      evaluate({
-        principalActive: true,
-        principalId: actor.id,
-        statements: actor.statements,
-        action,
-        resource,
-      }).effect === 'Allow'
-    ) {
-      return true;
-    }
+  return (
+    evaluateAnyAllowed({
+      principalActive: true,
+      principalId: actor.id,
+      statements: actor.statements,
+      checks: [
+        { action: 'iam:Write', resource },
+        { action: 'iam:Manage', resource },
+      ],
+    }).effect === 'Allow'
+  );
+}
+
+function assertWritePermission(actor: BuiltinManagementActor, resource: string): void {
+  if (!canWriteIam(actor, resource)) {
+    throw new DeniedError();
   }
-  return false;
+}
+
+async function acquireAdminMutationLock(tx: MigrationTransaction): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock(1172, 1)', []);
 }
 
 class LastAdminLockoutError extends Error {}
@@ -196,6 +201,7 @@ async function countActiveHumanAdmins(
 }
 
 async function assertAtLeastOneHumanAdmin(tx: MigrationTransaction): Promise<void> {
+  await acquireAdminMutationLock(tx);
   if ((await countActiveHumanAdmins(tx)) < 1) {
     throw new LastAdminLockoutError();
   }
@@ -308,13 +314,14 @@ export function createIamManagementStore(ports: {
                p.kind,
                p.active,
                COALESCE((SELECT jsonb_agg(gm.group_id ORDER BY gm.group_id) FROM iam_group_members gm WHERE gm.principal_id = p.principal_id), '[]'::jsonb) AS groups,
+               COALESCE((SELECT jsonb_agg(pr.role_id ORDER BY pr.role_id) FROM iam_principal_roles pr JOIN iam_roles r ON r.role_id = pr.role_id WHERE pr.principal_id = p.principal_id AND r.trust_policy IS NULL), '[]'::jsonb) AS legacy_roles,
                COALESCE((SELECT jsonb_agg(pp.policy_id ORDER BY pp.policy_id) FROM iam_principal_policies pp WHERE pp.principal_id = p.principal_id), '[]'::jsonb) AS direct_policies,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('name', ip.name, 'document', ip.document) ORDER BY ip.name) FROM iam_inline_policies ip WHERE ip.owner_kind = 'user' AND ip.owner_id = p.principal_id), '[]'::jsonb) AS inline_policies,
                (SELECT jsonb_build_object('requestLimit', rp.request_limit, 'budget', rp.budget::text, 'currency', rp.currency, 'windowMs', rp.window_ms, 'validUntil', rp.valid_until_ms, 'blocked', rp.blocked)
-                FROM reservation_principals rp WHERE rp.principal_id = p.principal_id) AS quota
+                FROM reservation_principals rp WHERE rp.principal_id = p.principal_id AND rp.valid_until_ms > $1) AS quota
              FROM iam_principals p
              ORDER BY p.principal_id`,
-            [],
+            [ports.now()],
           );
           const snapshots = createPostgresIdentitySnapshotStore(tx);
           const users = [];
@@ -337,11 +344,13 @@ export function createIamManagementStore(ports: {
             } catch {
               isAdmin = false;
             }
+            const legacyRoleIds = (raw.legacy_roles as string[]) ?? [];
             users.push({
               principalId,
               kind: raw.kind as 'human' | 'service',
               active: Boolean(raw.active),
               groups: (raw.groups as string[]) ?? [],
+              ...(legacyRoleIds.length > 0 ? { legacyRoleIds } : {}),
               directPolicyIds: (raw.direct_policies as string[]) ?? [],
               inlinePolicies:
                 (raw.inline_policies as { name: string; document: PolicyDocument }[]) ?? [],
@@ -553,6 +562,8 @@ export function createIamManagementStore(ports: {
             const active = input.active === undefined ? true : Boolean(input.active);
             const groupIds = validStringList(input.groupIds);
             const policyIds = validStringList(input.policyIds);
+            for (const g of groupIds) assertWritePermission(actor, `arn:iamrouter::group/${g}`);
+            for (const p of policyIds) assertWritePermission(actor, `arn:iamrouter::policy/${p}`);
             const exists = await tx.query('SELECT 1 FROM iam_principals WHERE principal_id = $1', [
               principalId,
             ]);
@@ -595,6 +606,7 @@ export function createIamManagementStore(ports: {
           if (action === 'set-active') {
             if (typeof input.active !== 'boolean')
               throw new InvalidPolicyDocumentError(['active must be boolean']);
+            if (!input.active) await acquireAdminMutationLock(tx);
             await tx.query('UPDATE iam_principals SET active = $2 WHERE principal_id = $1', [
               principalId,
               input.active,
@@ -602,6 +614,21 @@ export function createIamManagementStore(ports: {
             if (!input.active) await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'set-groups') {
             const groupIds = validStringList(input.groupIds);
+            await acquireAdminMutationLock(tx);
+            const currentGroupsRes = await tx.query(
+              'SELECT group_id FROM iam_group_members WHERE principal_id = $1',
+              [principalId],
+            );
+            const currentGroups = new Set(
+              (currentGroupsRes.rows as { group_id: string }[]).map((row) => row.group_id),
+            );
+            const nextGroups = new Set(groupIds);
+            for (const g of nextGroups) {
+              if (!currentGroups.has(g)) assertWritePermission(actor, `arn:iamrouter::group/${g}`);
+            }
+            for (const g of currentGroups) {
+              if (!nextGroups.has(g)) assertWritePermission(actor, `arn:iamrouter::group/${g}`);
+            }
             await tx.query('DELETE FROM iam_group_members WHERE principal_id = $1', [principalId]);
             for (const g of groupIds) {
               await tx.query(
@@ -613,6 +640,8 @@ export function createIamManagementStore(ports: {
           } else if (action === 'attach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'INSERT INTO iam_principal_policies (principal_id, policy_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
               [principalId, input.policyId],
@@ -621,6 +650,8 @@ export function createIamManagementStore(ports: {
           } else if (action === 'detach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'DELETE FROM iam_principal_policies WHERE principal_id = $1 AND policy_id = $2',
               [principalId, input.policyId],
@@ -629,7 +660,9 @@ export function createIamManagementStore(ports: {
           } else if (action === 'put-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
             const parsed = parsePolicyDocument(input.document);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               `INSERT INTO iam_inline_policies (owner_kind, owner_id, name, document, updated_by, updated_at_ms)
                VALUES ('user', $1, $2, $3::jsonb, $4, $5)
@@ -641,28 +674,66 @@ export function createIamManagementStore(ports: {
           } else if (action === 'delete-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
+            await acquireAdminMutationLock(tx);
             await tx.query(
               "DELETE FROM iam_inline_policies WHERE owner_kind = 'user' AND owner_id = $1 AND name = $2",
               [principalId, input.name],
             );
             await assertAtLeastOneHumanAdmin(tx);
+          } else if (action === 'clear-quota') {
+            const refs = await tx.query(
+              'SELECT 1 FROM routing_reservations WHERE principal_id = $1 LIMIT 1',
+              [principalId],
+            );
+            if (refs.rows.length === 0) {
+              await tx.query('DELETE FROM reservation_principals WHERE principal_id = $1', [
+                principalId,
+              ]);
+            } else {
+              await tx.query(
+                'UPDATE reservation_principals SET valid_until_ms = 0, blocked = false WHERE principal_id = $1',
+                [principalId],
+              );
+            }
           } else if (action === 'set-quota') {
-            const requestLimit = Number(input.requestLimit);
-            const budget =
-              typeof input.budget === 'number' ? String(input.budget) : String(input.budget ?? '');
-            const currency =
-              typeof input.currency === 'string' && /^[A-Z]{3}$/u.test(input.currency)
-                ? input.currency
-                : 'USD';
-            const windowMs = input.windowMs === undefined ? 86_400_000 : Number(input.windowMs);
-            const blocked = input.blocked === undefined ? false : Boolean(input.blocked);
             if (
-              !Number.isSafeInteger(requestLimit) ||
-              requestLimit < 0 ||
-              !/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/u.test(budget) ||
-              !Number.isSafeInteger(windowMs) ||
-              windowMs < 60_000
+              typeof input.requestLimit !== 'number' ||
+              !Number.isSafeInteger(input.requestLimit) ||
+              input.requestLimit < 0
             ) {
+              throw new InvalidPolicyDocumentError(['Invalid quota fields']);
+            }
+            const requestLimit = input.requestLimit;
+            const budget =
+              typeof input.budget === 'number'
+                ? Number.isFinite(input.budget) && input.budget >= 0
+                  ? String(input.budget)
+                  : ''
+                : typeof input.budget === 'string'
+                  ? input.budget
+                  : '';
+            if (
+              input.currency !== undefined &&
+              (typeof input.currency !== 'string' || !/^[A-Z]{3}$/u.test(input.currency))
+            ) {
+              throw new InvalidPolicyDocumentError(['Invalid quota fields']);
+            }
+            const currency = input.currency ?? 'USD';
+            if (
+              input.windowMs !== undefined &&
+              (typeof input.windowMs !== 'number' ||
+                !Number.isSafeInteger(input.windowMs) ||
+                input.windowMs < 60_000)
+            ) {
+              throw new InvalidPolicyDocumentError(['Invalid quota fields']);
+            }
+            const windowMs = input.windowMs ?? 86_400_000;
+            if (input.blocked !== undefined && typeof input.blocked !== 'boolean') {
+              throw new InvalidPolicyDocumentError(['Invalid quota fields']);
+            }
+            const blocked = input.blocked ?? false;
+            if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/u.test(budget)) {
               throw new InvalidPolicyDocumentError(['Invalid quota fields']);
             }
             const validUntilMs = now + 365 * 86_400_000;
@@ -700,6 +771,16 @@ export function createIamManagementStore(ports: {
           return { status: 'ok', httpStatus: 200, body: { principalId, action } } as const;
         });
       } catch (error) {
+        if (error instanceof DeniedError) {
+          const ok = await recordDenial(
+            actor,
+            requestId,
+            `iam:user:${action}`,
+            'user',
+            principalId,
+          );
+          return ok ? { status: 'denied' } : { status: 'unavailable' };
+        }
         if (error instanceof LastAdminLockoutError) {
           await recordDenial(
             actor,
@@ -748,6 +829,8 @@ export function createIamManagementStore(ports: {
             const description = validDescription(input.description);
             const policyIds = validStringList(input.policyIds);
             const memberIds = validStringList(input.memberIds);
+            for (const p of policyIds) assertWritePermission(actor, `arn:iamrouter::policy/${p}`);
+            for (const m of memberIds) assertWritePermission(actor, `arn:iamrouter::user/${m}`);
             const exists = await tx.query('SELECT 1 FROM iam_groups WHERE group_id = $1', [
               groupId,
             ]);
@@ -793,6 +876,7 @@ export function createIamManagementStore(ports: {
               description,
             ]);
           } else if (action === 'delete') {
+            await acquireAdminMutationLock(tx);
             await tx.query('DELETE FROM iam_groups WHERE group_id = $1', [groupId]);
             await tx.query(
               "DELETE FROM iam_inline_policies WHERE owner_kind = 'group' AND owner_id = $1",
@@ -801,6 +885,21 @@ export function createIamManagementStore(ports: {
             await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'set-members') {
             const memberIds = validStringList(input.memberIds);
+            await acquireAdminMutationLock(tx);
+            const currentMembersRes = await tx.query(
+              'SELECT principal_id FROM iam_group_members WHERE group_id = $1',
+              [groupId],
+            );
+            const currentMembers = new Set(
+              (currentMembersRes.rows as { principal_id: string }[]).map((row) => row.principal_id),
+            );
+            const nextMembers = new Set(memberIds);
+            for (const m of nextMembers) {
+              if (!currentMembers.has(m)) assertWritePermission(actor, `arn:iamrouter::user/${m}`);
+            }
+            for (const m of currentMembers) {
+              if (!nextMembers.has(m)) assertWritePermission(actor, `arn:iamrouter::user/${m}`);
+            }
             await tx.query('DELETE FROM iam_group_members WHERE group_id = $1', [groupId]);
             for (const m of memberIds) {
               await tx.query(
@@ -812,6 +911,8 @@ export function createIamManagementStore(ports: {
           } else if (action === 'attach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'INSERT INTO iam_group_policies (group_id, policy_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
               [groupId, input.policyId],
@@ -820,6 +921,8 @@ export function createIamManagementStore(ports: {
           } else if (action === 'detach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'DELETE FROM iam_group_policies WHERE group_id = $1 AND policy_id = $2',
               [groupId, input.policyId],
@@ -828,7 +931,9 @@ export function createIamManagementStore(ports: {
           } else if (action === 'put-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
             const parsed = parsePolicyDocument(input.document);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               `INSERT INTO iam_inline_policies (owner_kind, owner_id, name, document, updated_by, updated_at_ms)
                VALUES ('group', $1, $2, $3::jsonb, $4, $5)
@@ -840,6 +945,8 @@ export function createIamManagementStore(ports: {
           } else if (action === 'delete-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
+            await acquireAdminMutationLock(tx);
             await tx.query(
               "DELETE FROM iam_inline_policies WHERE owner_kind = 'group' AND owner_id = $1 AND name = $2",
               [groupId, input.name],
@@ -861,6 +968,10 @@ export function createIamManagementStore(ports: {
           return { status: 'ok', httpStatus: 200, body: { groupId, action } } as const;
         });
       } catch (error) {
+        if (error instanceof DeniedError) {
+          const ok = await recordDenial(actor, requestId, `iam:group:${action}`, 'group', groupId);
+          return ok ? { status: 'denied' } : { status: 'unavailable' };
+        }
         if (error instanceof LastAdminLockoutError) {
           await recordDenial(actor, requestId, `iam:group:${action}`, 'group', groupId, 'conflict');
           return { status: 'conflict', code: 'last_admin_protected' };
@@ -898,19 +1009,21 @@ export function createIamManagementStore(ports: {
           await ensureManagedPoliciesInTx(tx, now);
           if (action === 'create') {
             const description = validDescription(input.description);
-            const maxSessionSeconds =
-              input.maxSessionSeconds === undefined ? 3600 : Number(input.maxSessionSeconds);
             if (
-              !Number.isSafeInteger(maxSessionSeconds) ||
-              maxSessionSeconds < 900 ||
-              maxSessionSeconds > 43200
+              input.maxSessionSeconds !== undefined &&
+              (typeof input.maxSessionSeconds !== 'number' ||
+                !Number.isSafeInteger(input.maxSessionSeconds) ||
+                input.maxSessionSeconds < 900 ||
+                input.maxSessionSeconds > 43200)
             ) {
               throw new InvalidPolicyDocumentError([
                 'maxSessionSeconds must be between 900 and 43200',
               ]);
             }
+            const maxSessionSeconds = input.maxSessionSeconds ?? 3600;
             const trustPolicy = parseTrustPolicyDocument(input.trustPolicy);
             const policyIds = validStringList(input.policyIds);
+            for (const p of policyIds) assertWritePermission(actor, `arn:iamrouter::policy/${p}`);
             const exists = await tx.query('SELECT 1 FROM iam_roles WHERE role_id = $1', [roleId]);
             if (exists.rows.length > 0) throw new ConflictError('role_exists');
             await tx.query(
@@ -960,11 +1073,11 @@ export function createIamManagementStore(ports: {
               ]);
             }
             if (input.maxSessionSeconds !== undefined) {
-              const maxSessionSeconds = Number(input.maxSessionSeconds);
               if (
-                !Number.isSafeInteger(maxSessionSeconds) ||
-                maxSessionSeconds < 900 ||
-                maxSessionSeconds > 43200
+                typeof input.maxSessionSeconds !== 'number' ||
+                !Number.isSafeInteger(input.maxSessionSeconds) ||
+                input.maxSessionSeconds < 900 ||
+                input.maxSessionSeconds > 43200
               ) {
                 throw new InvalidPolicyDocumentError([
                   'maxSessionSeconds must be between 900 and 43200',
@@ -972,10 +1085,11 @@ export function createIamManagementStore(ports: {
               }
               await tx.query('UPDATE iam_roles SET max_session_seconds = $2 WHERE role_id = $1', [
                 roleId,
-                maxSessionSeconds,
+                input.maxSessionSeconds,
               ]);
             }
           } else if (action === 'delete') {
+            await acquireAdminMutationLock(tx);
             await tx.query('DELETE FROM iam_principal_roles WHERE role_id = $1', [roleId]);
             await tx.query('DELETE FROM iam_role_policies WHERE role_id = $1', [roleId]);
             await tx.query(
@@ -983,24 +1097,33 @@ export function createIamManagementStore(ports: {
               [roleId],
             );
             await tx.query('DELETE FROM iam_roles WHERE role_id = $1', [roleId]);
+            await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'attach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'INSERT INTO iam_role_policies (role_id, policy_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
               [roleId, input.policyId],
             );
+            await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'detach-policy') {
             if (!validId(input.policyId))
               throw new InvalidPolicyDocumentError(['Valid policyId required']);
+            assertWritePermission(actor, `arn:iamrouter::policy/${input.policyId}`);
+            await acquireAdminMutationLock(tx);
             await tx.query('DELETE FROM iam_role_policies WHERE role_id = $1 AND policy_id = $2', [
               roleId,
               input.policyId,
             ]);
+            await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'put-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
             const parsed = parsePolicyDocument(input.document);
+            await acquireAdminMutationLock(tx);
             await tx.query(
               `INSERT INTO iam_inline_policies (owner_kind, owner_id, name, document, updated_by, updated_at_ms)
                VALUES ('role', $1, $2, $3::jsonb, $4, $5)
@@ -1008,13 +1131,17 @@ export function createIamManagementStore(ports: {
                SET document = EXCLUDED.document, updated_by = EXCLUDED.updated_by, updated_at_ms = EXCLUDED.updated_at_ms`,
               [roleId, input.name, JSON.stringify(parsed.document), actor.id, now],
             );
+            await assertAtLeastOneHumanAdmin(tx);
           } else if (action === 'delete-inline-policy') {
             if (!validId(input.name, 128))
               throw new InvalidPolicyDocumentError(['Valid inline policy name required']);
+            assertWritePermission(actor, 'arn:iamrouter::policy/*');
+            await acquireAdminMutationLock(tx);
             await tx.query(
               "DELETE FROM iam_inline_policies WHERE owner_kind = 'role' AND owner_id = $1 AND name = $2",
               [roleId, input.name],
             );
+            await assertAtLeastOneHumanAdmin(tx);
           } else {
             throw new InvalidPolicyDocumentError([`Unsupported role action "${action}"`]);
           }
@@ -1031,6 +1158,14 @@ export function createIamManagementStore(ports: {
           return { status: 'ok', httpStatus: 200, body: { roleId, action } } as const;
         });
       } catch (error) {
+        if (error instanceof DeniedError) {
+          const ok = await recordDenial(actor, requestId, `iam:role:${action}`, 'role', roleId);
+          return ok ? { status: 'denied' } : { status: 'unavailable' };
+        }
+        if (error instanceof LastAdminLockoutError) {
+          await recordDenial(actor, requestId, `iam:role:${action}`, 'role', roleId, 'conflict');
+          return { status: 'conflict', code: 'last_admin_protected' };
+        }
         if (error instanceof ConflictError) return { status: 'conflict', code: error.code };
         if (error instanceof NotFoundError) return { status: 'not_found' };
         if (error instanceof InvalidPolicyDocumentError)
@@ -1048,16 +1183,26 @@ export function createIamManagementStore(ports: {
       if (!ports.writer) return { status: 'not_found' };
       const roleId = validId(input.roleId) ? input.roleId : '';
       if (!roleId) return { status: 'invalid', errors: ['Valid roleId required'] };
+      if (input.context !== undefined) {
+        return {
+          status: 'invalid',
+          errors: ['Caller-supplied context is not allowed on role assumption'],
+        };
+      }
       const now = ports.now();
 
-      const assumeContext = input.context as ConditionContext | undefined;
+      // Derive condition context strictly from server-verified session/actor attributes.
+      const trustedContext: ConditionContext = Object.freeze({
+        'iam:principalId': actor.id,
+        'iam:authMethod': authMethod,
+      });
       const callerPerm = evaluate({
         principalActive: true,
         principalId: actor.id,
         statements: actor.statements,
         action: 'iam:AssumeRole',
         resource: `arn:iamrouter::role/${roleId}`,
-        ...(assumeContext === undefined ? {} : { context: assumeContext }),
+        context: trustedContext,
       });
       if (callerPerm.effect !== 'Allow') {
         const ok = await recordDenial(actor, requestId, 'iam:role:assume', 'role-session', roleId);
@@ -1076,22 +1221,23 @@ export function createIamManagementStore(ports: {
           const trustCheck = evaluateTrustPolicy(trustDoc, {
             principalId: actor.id,
             authMethod,
-            ...(assumeContext === undefined ? {} : { context: assumeContext }),
+            context: trustedContext,
           });
           if (!trustCheck.allowed) throw new DeniedError();
 
           const maxSeconds = Number(row.max_session_seconds ?? 3600);
-          const requestedSeconds =
-            input.durationSeconds === undefined ? maxSeconds : Number(input.durationSeconds);
           if (
-            !Number.isSafeInteger(requestedSeconds) ||
-            requestedSeconds < 900 ||
-            requestedSeconds > maxSeconds
+            input.durationSeconds !== undefined &&
+            (typeof input.durationSeconds !== 'number' ||
+              !Number.isSafeInteger(input.durationSeconds) ||
+              input.durationSeconds < 900 ||
+              input.durationSeconds > maxSeconds)
           ) {
             throw new InvalidPolicyDocumentError([
               `durationSeconds must be between 900 and ${maxSeconds}`,
             ]);
           }
+          const requestedSeconds = input.durationSeconds ?? maxSeconds;
           const sessionToken = `iamr_sts_${randomBytes(24).toString('base64url')}`;
           const sessionHash = createHash('sha256').update(sessionToken, 'utf8').digest('hex');
           const expiresAt = now + requestedSeconds * 1000;
@@ -1204,8 +1350,11 @@ export function createIamManagementStore(ports: {
             } as const;
           }
 
+          if (input.dryRun !== true && (action === 'create-version' || action === 'set-default')) {
+            await acquireAdminMutationLock(tx);
+          }
           const existingRes = await tx.query(
-            'SELECT policy_id, kind, default_version FROM iam_policies WHERE policy_id = $1',
+            'SELECT policy_id, kind, default_version FROM iam_policies WHERE policy_id = $1 FOR UPDATE',
             [policyId],
           );
           if (existingRes.rows.length === 0) throw new NotFoundError();
@@ -1224,6 +1373,8 @@ export function createIamManagementStore(ports: {
                 body: { dryRun: true, policyId, impacts },
               } as const;
             }
+            const setAsDefault = input.setAsDefault !== false;
+            if (setAsDefault) await acquireAdminMutationLock(tx);
             const nextRes = await tx.query(
               'SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_version FROM iam_policy_versions WHERE policy_id = $1',
               [policyId],
@@ -1235,7 +1386,6 @@ export function createIamManagementStore(ports: {
                VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
               [policyId, nextVersion, versionLabel, JSON.stringify(parsed.document), actor.id, now],
             );
-            const setAsDefault = input.setAsDefault !== false;
             if (setAsDefault) {
               await tx.query(
                 `UPDATE iam_policies SET version = $2, statements = $3::jsonb, default_version = $4 WHERE policy_id = $1`,
@@ -1273,10 +1423,14 @@ export function createIamManagementStore(ports: {
           }
 
           if (action === 'set-default') {
-            const versionNumber = Number(input.versionNumber);
-            if (!Number.isSafeInteger(versionNumber) || versionNumber < 1) {
+            if (
+              typeof input.versionNumber !== 'number' ||
+              !Number.isSafeInteger(input.versionNumber) ||
+              input.versionNumber < 1
+            ) {
               throw new InvalidPolicyDocumentError(['Valid versionNumber required']);
             }
+            const versionNumber = input.versionNumber;
             const verRes = await tx.query(
               'SELECT version_label, document FROM iam_policy_versions WHERE policy_id = $1 AND version_number = $2',
               [policyId, versionNumber],
@@ -1292,6 +1446,7 @@ export function createIamManagementStore(ports: {
                 body: { dryRun: true, policyId, versionNumber, impacts },
               } as const;
             }
+            await acquireAdminMutationLock(tx);
             await tx.query(
               'UPDATE iam_policies SET version = $2, statements = $3::jsonb, default_version = $4 WHERE policy_id = $1',
               [
@@ -1363,6 +1518,15 @@ export function createIamManagementStore(ports: {
           return { status: 'invalid', errors: error.errors };
         return { status: 'unavailable' };
       }
+    },
+
+    async recordDomainDenial(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: string,
+      targetId = actor.id,
+    ): Promise<boolean> {
+      return recordDenial(actor, requestId, operation, 'user', targetId, 'denied');
     },
 
     async simulate(

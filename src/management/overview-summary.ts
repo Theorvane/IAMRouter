@@ -1,5 +1,5 @@
 import type { BuiltinManagementActor } from '../gateway/builtin-management-operations.ts';
-import { evaluate } from '../policy/evaluate.ts';
+import { evaluateAnyAllowed } from '../policy/evaluate.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
 import { parseStoredUsageRecord } from '../usage/stored-record.ts';
 
@@ -116,31 +116,55 @@ function percentile95(values: readonly number[]): number | null {
   return Math.round(sorted[index] ?? 0);
 }
 
-export function resolveOverviewScope(actor: BuiltinManagementActor): 'admin' | 'self' | 'none' {
-  const evalCheck = (action: string, resource: string) =>
-    evaluate({
-      principalActive: true,
-      principalId: actor.id,
-      statements: actor.statements,
-      action,
-      resource,
-    }).effect === 'Allow';
+export interface OverviewPermissions {
+  readonly scope: 'admin' | 'self' | 'none';
+  readonly canReadUsage: boolean;
+  readonly canReadQuota: boolean;
+}
 
-  if (
-    evalCheck('usage:ReadAll', 'principal:*') ||
-    evalCheck('usage:ReadAll', 'arn:iamrouter::user/*')
-  ) {
-    return 'admin';
+export function resolveOverviewPermissions(actor: BuiltinManagementActor): OverviewPermissions {
+  const readAllDecision = evaluateAnyAllowed({
+    principalActive: true,
+    principalId: actor.id,
+    statements: actor.statements,
+    checks: [
+      { action: 'usage:ReadAll', resource: 'principal:*' },
+      { action: 'usage:ReadAll', resource: 'arn:iamrouter::user/*' },
+    ],
+  });
+  if (readAllDecision.effect === 'Allow') {
+    return { scope: 'admin', canReadUsage: true, canReadQuota: true };
   }
-  if (
-    evalCheck('usage:ReadSelf', `principal:${actor.id}`) ||
-    evalCheck('usage:ReadSelf', `arn:iamrouter::user/${actor.id}`) ||
-    evalCheck('reservations:ReadSelf', `principal:${actor.id}`) ||
-    evalCheck('reservations:ReadSelf', `arn:iamrouter::user/${actor.id}`)
-  ) {
-    return 'self';
+
+  const readSelfUsage = evaluateAnyAllowed({
+    principalActive: true,
+    principalId: actor.id,
+    statements: actor.statements,
+    checks: [
+      { action: 'usage:ReadSelf', resource: `principal:${actor.id}` },
+      { action: 'usage:ReadSelf', resource: `arn:iamrouter::user/${actor.id}` },
+    ],
+  });
+  const readSelfQuota = evaluateAnyAllowed({
+    principalActive: true,
+    principalId: actor.id,
+    statements: actor.statements,
+    checks: [
+      { action: 'reservations:ReadSelf', resource: `principal:${actor.id}` },
+      { action: 'reservations:ReadSelf', resource: `arn:iamrouter::user/${actor.id}` },
+    ],
+  });
+  const canReadUsage = readSelfUsage.effect === 'Allow';
+  const canReadQuota =
+    readSelfQuota.reason !== 'explicit-deny' && (readSelfQuota.effect === 'Allow' || canReadUsage);
+  if (canReadUsage || readSelfQuota.effect === 'Allow') {
+    return { scope: 'self', canReadUsage, canReadQuota };
   }
-  return 'none';
+  return { scope: 'none', canReadUsage: false, canReadQuota: false };
+}
+
+export function resolveOverviewScope(actor: BuiltinManagementActor): 'admin' | 'self' | 'none' {
+  return resolveOverviewPermissions(actor).scope;
 }
 
 /**
@@ -151,13 +175,15 @@ export async function readOverviewSummary(
   actor: BuiltinManagementActor,
   now: number,
 ): Promise<OverviewReadResult> {
-  const scope = resolveOverviewScope(actor);
-  if (scope === 'none') return { status: 'denied' };
+  const perms = resolveOverviewPermissions(actor);
+  if (perms.scope === 'none') return { status: 'denied' };
+  const scope = perms.scope;
 
   try {
-    // 1. Read bounded recent usage records (strictly scoped by principal_id when scope === 'self').
-    const usageRes =
-      scope === 'admin'
+    // 1. Read bounded recent usage records only when usage read is actually permitted.
+    const usageRes = !perms.canReadUsage
+      ? { rows: [] }
+      : scope === 'admin'
         ? await client.query(
             `SELECT record FROM usage_records ORDER BY occurred_at_ms DESC, attempt_id DESC LIMIT 2000`,
             [],
@@ -309,7 +335,9 @@ export async function readOverviewSummary(
            FROM reservation_principals p
            WHERE p.principal_id = $2 AND p.valid_until_ms > $1`;
 
-    const quotaRes = await client.query(quotaSql, scope === 'admin' ? [now] : [now, actor.id]);
+    const quotaRes = !perms.canReadQuota
+      ? { rows: [] }
+      : await client.query(quotaSql, scope === 'admin' ? [now] : [now, actor.id]);
 
     const configuredRows = quotaRes.rows as {
       currency: string;
@@ -339,8 +367,8 @@ export async function readOverviewSummary(
       requestsLimit = sumLimit;
     }
 
-    const effectiveRequestsUsed =
-      configuredRows.length > 0 ? Math.max(requestsUsed, totalRequests) : totalRequests;
+    // Current-window reservation counts and exposure are kept strictly separate from all-time usage history.
+    const effectiveRequestsUsed = configuredRows.length > 0 ? requestsUsed : totalRequests;
     const requestsRemaining =
       requestsLimit === null ? null : Math.max(0, requestsLimit - effectiveRequestsUsed);
     const requestsUtilizationPct =
@@ -351,7 +379,7 @@ export async function readOverviewSummary(
     const budgetByCurrency: OverviewBudgetSummary[] = [...budgetTotals.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([currency, totals]) => {
-        const effectiveUsed = totals.used > 0n ? totals.used : (estimatedCosts.get(currency) ?? 0n);
+        const effectiveUsed = totals.used;
         const remaining = totals.limit > effectiveUsed ? totals.limit - effectiveUsed : 0n;
         const utilizationPct =
           totals.limit === 0n

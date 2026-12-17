@@ -1337,8 +1337,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'div',
       'dash-strip',
       ...[
-        'Quota / plan API: not available',
-        'Proxy-token inventory: not available',
+        caps?.overview ? 'Quota & usage overview: enabled' : 'Quota / plan API: not available',
+        caps?.overview ? 'Proxy-token inventory: enabled' : 'Proxy-token inventory: not available',
+        caps?.iam ? 'IAM management: enabled' : 'IAM management: not configured',
         'Live provider health: unknown',
         'Owned routing activation: not wired',
         caps?.tokenWrites ? 'Token writes: enabled' : 'Token writes: not configured',
@@ -3818,14 +3819,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ]),
         ),
       ),
-      card(
-        'Operator accounts & IAM policy',
-        'NOT AVAILABLE',
-        emptyState(
-          'Not available',
-          'Accounts are enrolled with the operator CLI; IAM policy editing has no management API.',
-        ),
-      ),
+      session?.capabilities.iam
+        ? card(
+            'IAM administration',
+            'AVAILABLE',
+            text(
+              'p',
+              'dash-muted',
+              'Manage Users, Groups, assumable Roles, versioned JSON Policies, and the Policy Simulator from the IAM section.',
+            ),
+          )
+        : card(
+            'Operator accounts & IAM policy',
+            'NOT AVAILABLE',
+            emptyState(
+              'Not available',
+              'Accounts are enrolled with the operator CLI; IAM policy editing is not configured on this server.',
+            ),
+          ),
     ];
   }
 
@@ -4501,6 +4512,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
           }
 
+          const statusBadgeEl = badge(
+            iamEditorErrors.length === 0
+              ? 'Schema valid'
+              : `${iamEditorErrors.length} validation error(s)`,
+            iamEditorErrors.length === 0 ? 'pass' : 'error',
+          );
+          const errorSlotEl = el('div', 'iam-editor-errors');
+          const syncErrorSlot = () => {
+            const errNode =
+              iamEditorErrors.length > 0
+                ? notice({ tone: 'error', text: iamEditorErrors.join(' · ') })
+                : null;
+            if (errNode) errorSlotEl.replaceChildren(errNode);
+            else errorSlotEl.replaceChildren();
+          };
+          syncErrorSlot();
+
           const modeBar = el(
             'div',
             'dash-actions',
@@ -4529,18 +4557,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 render();
               },
             ),
-            badge(
-              iamEditorErrors.length === 0
-                ? 'Schema valid'
-                : `${iamEditorErrors.length} validation error(s)`,
-              iamEditorErrors.length === 0 ? 'pass' : 'error',
-            ),
+            statusBadgeEl,
           );
 
-          const editorBody: Child[] = [modeBar];
-          if (iamEditorErrors.length > 0) {
-            editorBody.push(notice({ tone: 'error', text: iamEditorErrors.join(' · ') }));
-          }
+          const editorBody: Child[] = [modeBar, errorSlotEl];
 
           if (iamEditorMode === 'json') {
             const ta = el('textarea', 'iam-json-editor');
@@ -4556,7 +4576,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               } catch {
                 iamEditorErrors = ['Invalid JSON syntax'];
               }
-              render();
+              // Update validation status in place so the textarea preserves focus and cursor position.
+              statusBadgeEl.textContent =
+                iamEditorErrors.length === 0
+                  ? 'Schema valid'
+                  : `${iamEditorErrors.length} validation error(s)`;
+              statusBadgeEl.setAttribute(
+                'class',
+                `dash-badge ${iamEditorErrors.length === 0 ? 'pass' : 'error'}`,
+              );
+              syncErrorSlot();
             });
             editorBody.push(ta);
           } else {
@@ -5016,6 +5045,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     iamEditorText = '';
     iamEditorErrors = [];
     iamImpactPreview = undefined;
+    iamSimPrincipal = '';
+    iamSimAction = 'route:Invoke';
+    iamSimResource = 'arn:iamrouter::route/auto';
+    for (const key of Object.keys(iamSimContext)) iamSimContext[key] = '';
     iamSimResult = { state: 'idle' };
     iamNotice = undefined;
     publication = { state: 'idle' };

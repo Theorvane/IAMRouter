@@ -1,6 +1,7 @@
 import {
   type ConditionContext,
   evaluateConditionBlock,
+  globMatches,
   type PolicyConditionBlock,
 } from './conditions.ts';
 
@@ -68,30 +69,54 @@ export interface DetailedDecision extends Decision {
 
 const VARIABLE_TOKEN = '${iam:username}';
 
-function escapeRegexLiteral(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replace(/\*/g, '\\*');
-}
-
-function patternToRegex(pattern: string, principalId?: string): RegExp {
-  // Split around ${iam:username} before converting '*' so a principalId can never inject wildcards.
-  if (pattern.includes(VARIABLE_TOKEN)) {
-    if (!principalId) {
-      // Unresolvable variable fails closed: never match.
-      return /^$/u;
-    }
-    const literalPrincipal = escapeRegexLiteral(principalId);
-    const segments = pattern
-      .split(VARIABLE_TOKEN)
-      .map((segment) => segment.replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replace(/\*/g, '.*'));
-    return new RegExp(`^${segments.join(literalPrincipal)}$`, 'u');
-  }
-  const escaped = pattern.replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`, 'u');
-}
-
+/**
+ * Match a policy action/resource pattern against a candidate value without regex backtracking.
+ * Splits around `${iam:username}` so principal IDs are always matched literally and cannot inject wildcards.
+ */
 export function matchesPattern(pattern: string, value: string, principalId?: string): boolean {
-  if (pattern.includes(VARIABLE_TOKEN) && !principalId) return false;
-  return patternToRegex(pattern, principalId).test(value);
+  if (!pattern.includes(VARIABLE_TOKEN)) {
+    return globMatches(pattern, value, false);
+  }
+  if (!principalId) return false;
+  // Build literal/wildcard token stream: '*' only acts as wildcard outside substituted principalId.
+  const tokens: (string | null)[] = [];
+  const segments = pattern.split(VARIABLE_TOKEN);
+  for (let s = 0; s < segments.length; s++) {
+    const seg = segments[s] ?? '';
+    for (let i = 0; i < seg.length; i++) {
+      const ch = seg[i] ?? '';
+      tokens.push(ch === '*' ? null : ch);
+    }
+    if (s < segments.length - 1) {
+      for (let i = 0; i < principalId.length; i++) {
+        tokens.push(principalId[i] ?? '');
+      }
+    }
+  }
+  let p = 0;
+  let v = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (v < value.length) {
+    if (p < tokens.length && tokens[p] !== null && tokens[p] === value[v]) {
+      p++;
+      v++;
+    } else if (p < tokens.length && tokens[p] === null) {
+      starIdx = p;
+      matchIdx = v;
+      p++;
+    } else if (starIdx !== -1) {
+      p = starIdx + 1;
+      matchIdx++;
+      v = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (p < tokens.length && tokens[p] === null) {
+    p++;
+  }
+  return p === tokens.length;
 }
 
 function evaluateStatement(
@@ -205,4 +230,41 @@ export function evaluateWithTrace(input: EvaluationInput): DetailedDecision {
 export function evaluate(input: EvaluationInput): Decision {
   const detailed = evaluateWithTrace(input);
   return { effect: detailed.effect, reason: detailed.reason };
+}
+
+/**
+ * Evaluate multiple alias (action, resource) candidates without bypassing Explicit Deny.
+ * Returns Explicit Deny (or Inactive) if ANY candidate hits Explicit Deny, and Allow only
+ * when no candidate is explicitly denied and at least one candidate is allowed.
+ */
+export function evaluateAnyAllowed(input: {
+  readonly principalActive: boolean;
+  readonly principalId?: string;
+  readonly statements: readonly Statement[];
+  readonly context?: ConditionContext;
+  readonly checks: readonly { readonly action: string; readonly resource: string }[];
+}): Decision {
+  if (!input.principalActive) {
+    return { effect: 'Deny', reason: 'inactive' };
+  }
+  let allowed = false;
+  for (const check of input.checks) {
+    const decision = evaluate({
+      principalActive: input.principalActive,
+      ...(input.principalId === undefined ? {} : { principalId: input.principalId }),
+      statements: input.statements,
+      ...(input.context === undefined ? {} : { context: input.context }),
+      action: check.action,
+      resource: check.resource,
+    });
+    if (decision.reason === 'inactive' || decision.reason === 'explicit-deny') {
+      return decision;
+    }
+    if (decision.effect === 'Allow') {
+      allowed = true;
+    }
+  }
+  return allowed
+    ? { effect: 'Allow', reason: 'allowed' }
+    : { effect: 'Deny', reason: 'implicit-deny' };
 }

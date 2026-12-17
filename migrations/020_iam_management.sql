@@ -94,6 +94,16 @@ SELECT rp.role_id, rp.policy_id
 FROM iam_role_policies rp
 ON CONFLICT (group_id, policy_id) DO NOTHING;
 
+-- Retire migrated permanent iam_principal_roles bindings and legacy non-assumable iam_roles so
+-- no hidden ghost permissions remain active after groups become the source of truth.
+DELETE FROM iam_principal_roles;
+
+DELETE FROM iam_role_policies
+WHERE role_id IN (SELECT role_id FROM iam_roles WHERE trust_policy IS NULL);
+
+DELETE FROM iam_roles
+WHERE trust_policy IS NULL;
+
 -- Backfill immutable v1 policy version records for any pre-existing iam_policies rows.
 INSERT INTO iam_policy_versions (policy_id, version_number, version_label, document, created_by, created_at_ms)
 SELECT

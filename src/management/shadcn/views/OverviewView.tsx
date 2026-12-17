@@ -444,9 +444,19 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             </CardAction>
           </CardHeader>
           <CardContent className="px-3 sm:px-4 space-y-0.5 sm:space-y-1">
-            <p className="text-base font-semibold tracking-tight sm:text-lg">Quota API pending</p>
+            <p className="text-base font-semibold tracking-tight tabular-nums sm:text-lg">
+              {overview
+                ? overview.quota.mode === 'configured' && overview.quota.requestsLimit !== null
+                  ? `${overview.quota.requestsUsed.toLocaleString('en-US')} / ${overview.quota.requestsLimit.toLocaleString('en-US')} req`
+                  : 'Unlimited'
+                : 'Not configured'}
+            </p>
             <p className="text-[11px] text-muted-foreground leading-snug sm:text-xs">
-              Remaining: Unknown (no limits API)
+              {overview
+                ? overview.quota.mode === 'configured' && overview.quota.requestsRemaining !== null
+                  ? `Remaining: ${overview.quota.requestsRemaining.toLocaleString('en-US')} req (current window)`
+                  : 'No configured reservation limit'
+                : 'Reads GET /management/v1/overview'}
             </p>
           </CardContent>
         </Card>
@@ -544,35 +554,54 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                     </span>
                   </p>
                 </div>
-                <Badge variant="secondary">Plan / Quota API pending</Badge>
+                <Badge variant="secondary">
+                  {overview
+                    ? overview.quota.mode === 'configured'
+                      ? 'Configured limits active'
+                      : 'Unlimited (no cap set)'
+                    : 'Overview quota summary'}
+                </Badge>
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
-                    Used (page)
+                    Used (window)
                   </span>
                   <span className="font-semibold tabular-nums text-foreground">
-                    {usage.state === 'ready'
-                      ? `${tokenSummary.total.toLocaleString('en-US')} tok`
-                      : '—'}
+                    {overview
+                      ? `${overview.quota.requestsUsed.toLocaleString('en-US')} req`
+                      : usage.state === 'ready'
+                        ? `${tokenSummary.total.toLocaleString('en-US')} tok`
+                        : '—'}
                   </span>
                 </div>
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
                     Total cap
                   </span>
-                  <span className="font-semibold text-foreground">Pending</span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {overview
+                      ? overview.quota.requestsLimit !== null
+                        ? `${overview.quota.requestsLimit.toLocaleString('en-US')} req`
+                        : 'Unlimited'
+                      : '—'}
+                  </span>
                 </div>
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
                     Remaining
                   </span>
-                  <span className="font-semibold text-foreground">Unknown</span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {overview
+                      ? overview.quota.requestsRemaining !== null
+                        ? `${overview.quota.requestsRemaining.toLocaleString('en-US')} req`
+                        : 'Unlimited'
+                      : '—'}
+                  </span>
                 </div>
               </div>
 
-              {/* Honest dashed quota bar (zero fabricated percentage, zero inline style) */}
               <div className="space-y-1">
                 <div
                   aria-hidden="true"
@@ -580,8 +609,8 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 />
                 <p className="text-xs text-muted-foreground">
                   {usage.state === 'ready'
-                    ? `Current page sample: ${tokenSummary.prompt.toLocaleString('en-US')} prompt + ${tokenSummary.completion.toLocaleString('en-US')} completion tokens (${tokenSummary.reportedCount} reported, ${tokenSummary.missingCount} missing). Cumulative org cap requires a separate quota/limits API.`
-                    : 'Cumulative org quota bar will populate once a backend limits/budget read API is implemented.'}
+                    ? `Current page sample: ${tokenSummary.prompt.toLocaleString('en-US')} prompt + ${tokenSummary.completion.toLocaleString('en-US')} completion tokens (${tokenSummary.reportedCount} reported, ${tokenSummary.missingCount} missing).`
+                    : 'Quota capacity and current-window utilization are read from GET /management/v1/overview.'}
                 </p>
               </div>
             </div>

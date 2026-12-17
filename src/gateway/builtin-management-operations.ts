@@ -5,8 +5,8 @@ import {
   createOwnedConfigurationExecutor,
 } from '../configuration/owned-configuration-service.ts';
 import { createIamManagementStore, type IamStoreResult } from '../management/iam-store.ts';
-import { readOverviewSummary } from '../management/overview-summary.ts';
-import { evaluate, type Statement } from '../policy/evaluate.ts';
+import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
+import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -343,6 +343,7 @@ export function createBuiltinManagementOperations(
     authorizeProviderAccounts(actor: BuiltinManagementActor, operation: 'list' | 'write'): boolean {
       const decision = evaluate({
         principalActive: true,
+        principalId: actor.id,
         statements: actor.statements,
         action: operation === 'list' ? 'routing:ReadConfiguration' : 'routing:WriteConfiguration',
         resource: 'routing-configuration:organization',
@@ -372,6 +373,7 @@ export function createBuiltinManagementOperations(
       if (!ports.providerAccounts) return { kind: 'error', status: 404 };
       const decision = evaluate({
         principalActive: true,
+        principalId: actor.id,
         statements: actor.statements,
         action: 'routing:ReadConfiguration',
         resource: 'routing-configuration:organization',
@@ -413,6 +415,7 @@ export function createBuiltinManagementOperations(
       if (!ports.providerAccounts) return { kind: 'error', status: 404 };
       const decision = evaluate({
         principalActive: true,
+        principalId: actor.id,
         statements: actor.statements,
         action: 'routing:WriteConfiguration',
         resource: 'routing-configuration:organization',
@@ -451,40 +454,91 @@ export function createBuiltinManagementOperations(
         return { kind: 'error', status: 503 };
       }
     },
-    async overview(actor: BuiltinManagementActor): Promise<OperationResult> {
+    authorizeOverview(actor: BuiltinManagementActor): boolean {
+      if (!ports.connection) return true;
+      return resolveOverviewScope(actor) !== 'none';
+    },
+    authorizeListTokens(actor: BuiltinManagementActor): {
+      readonly allowed: boolean;
+      readonly canManageAll: boolean;
+    } {
+      if (!ports.connection) return { allowed: true, canManageAll: false };
+      const adminDecision = evaluate({
+        principalActive: true,
+        principalId: actor.id,
+        statements: actor.statements,
+        action: 'iam:Manage',
+        resource: 'principal:*',
+      });
+      if (adminDecision.effect === 'Allow') {
+        return { allowed: true, canManageAll: true };
+      }
+      if (adminDecision.reason === 'explicit-deny') {
+        return { allowed: false, canManageAll: false };
+      }
+      const selfDecision = evaluateAnyAllowed({
+        principalActive: true,
+        principalId: actor.id,
+        statements: actor.statements,
+        checks: [
+          { action: 'token:ManageSelf', resource: `arn:iamrouter::user/${actor.id}` },
+          { action: 'token:ManageSelf', resource: `principal:${actor.id}` },
+        ],
+      });
+      return { allowed: selfDecision.effect === 'Allow', canManageAll: false };
+    },
+    async auditDomainDenial(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: 'overview:read' | 'token:list',
+    ): Promise<boolean> {
+      if (!iam) return true;
+      return iam.recordDomainDenial(actor, requestId, operation, actor.id);
+    },
+    async overview(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
       const res = await readOverviewSummary(ports.client, actor, ports.now());
       if (res.status === 'ok') return { kind: 'json', status: 200, body: res.body };
-      if (res.status === 'denied') return { kind: 'error', status: 403 };
+      if (res.status === 'denied') {
+        const audited = iam
+          ? await iam.recordDomainDenial(actor, requestId, 'overview:read', actor.id)
+          : true;
+        return { kind: 'error', status: audited ? 403 : 503 };
+      }
       return { kind: 'error', status: 503 };
     },
-    async listTokens(actor: BuiltinManagementActor): Promise<OperationResult> {
+    async listTokens(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const canManageAll =
-        evaluate({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          action: 'iam:Manage',
-          resource: 'principal:*',
-        }).effect === 'Allow';
-      const canManageSelf =
-        canManageAll ||
-        evaluate({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          action: 'token:ManageSelf',
-          resource: `arn:iamrouter::user/${actor.id}`,
-        }).effect === 'Allow' ||
-        evaluate({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          action: 'token:ManageSelf',
-          resource: `principal:${actor.id}`,
-        }).effect === 'Allow';
-      if (!canManageSelf) return { kind: 'error', status: 403 };
+      const adminDecision = evaluate({
+        principalActive: true,
+        principalId: actor.id,
+        statements: actor.statements,
+        action: 'iam:Manage',
+        resource: 'principal:*',
+      });
+      let canManageAll = false;
+      let canManageSelf = false;
+      if (adminDecision.effect === 'Allow') {
+        canManageAll = true;
+        canManageSelf = true;
+      } else if (adminDecision.reason !== 'explicit-deny') {
+        canManageSelf =
+          evaluateAnyAllowed({
+            principalActive: true,
+            principalId: actor.id,
+            statements: actor.statements,
+            checks: [
+              { action: 'token:ManageSelf', resource: `arn:iamrouter::user/${actor.id}` },
+              { action: 'token:ManageSelf', resource: `principal:${actor.id}` },
+            ],
+          }).effect === 'Allow';
+      }
+      if (!canManageSelf) {
+        const audited = iam
+          ? await iam.recordDomainDenial(actor, requestId, 'token:list', actor.id)
+          : true;
+        return { kind: 'error', status: audited ? 403 : 503 };
+      }
       try {
         const now = ports.now();
         const res = canManageAll

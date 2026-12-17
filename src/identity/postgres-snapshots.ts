@@ -86,7 +86,9 @@ const SNAPSHOT_SQL_V2 = `
       ), '[]'::jsonb),
       'roleIds', COALESCE((
         SELECT jsonb_agg(pr.role_id ORDER BY pr.role_id)
-        FROM iam_principal_roles pr WHERE pr.principal_id = p.principal_id
+        FROM iam_principal_roles pr
+        JOIN iam_roles r ON r.role_id = pr.role_id
+        WHERE pr.principal_id = p.principal_id AND r.trust_policy IS NULL
       ), '[]'::jsonb),
       'inlinePolicies', COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
@@ -135,7 +137,7 @@ const SNAPSHOT_SQL_V2 = `
       ) ORDER BY r.role_id)
       FROM iam_principal_roles pr
       JOIN iam_roles r ON r.role_id = pr.role_id
-      WHERE pr.principal_id = p.principal_id
+      WHERE pr.principal_id = p.principal_id AND r.trust_policy IS NULL
     ), '[]'::jsonb),
     'policies', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
@@ -154,7 +156,8 @@ const SNAPSHOT_SQL_V2 = `
         UNION
         SELECT rp.policy_id FROM iam_role_policies rp
         JOIN iam_principal_roles pr ON pr.role_id = rp.role_id
-        WHERE pr.principal_id = p.principal_id
+        JOIN iam_roles r ON r.role_id = pr.role_id
+        WHERE pr.principal_id = p.principal_id AND r.trust_policy IS NULL
       )
     ), '[]'::jsonb)
   ) AS snapshot

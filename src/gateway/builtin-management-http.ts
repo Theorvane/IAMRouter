@@ -22,7 +22,7 @@ import {
   createPostgresSsoIdentityBindingReader,
   SsoIdentityBindingUnavailable,
 } from '../identity/postgres-sso-identity-bindings.ts';
-import { evaluate } from '../policy/evaluate.ts';
+import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { authorizeCandidates } from '../routing/authorize-candidates.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -1544,13 +1544,27 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             return commit(error(providerAuditOk ? 403 : 503));
           }
         }
+        if (domain === 'overview' && !operations.authorizeOverview(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'overview:read',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
+        if (domain === 'token-list' && !operations.authorizeListTokens(actor).allowed) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(actor, requestId, 'token:list');
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
         // Durable admission evidence on the built-in audit table, then the domain decision.
         await audit('allowed', principalId, policy.policyVersions);
         let result: OperationResult;
         if (domain === 'usage') result = await operations.usage(actor, requestId, url.search);
         else if (domain === 'audit') result = await operations.audit(actor, requestId, url.search);
-        else if (domain === 'overview') result = await operations.overview(actor);
-        else if (domain === 'token-list') result = await operations.listTokens(actor);
+        else if (domain === 'overview') result = await operations.overview(actor, requestId);
+        else if (domain === 'token-list') result = await operations.listTokens(actor, requestId);
         else if (domain === 'iam-users-list')
           result = await operations.iamList('users', actor, requestId);
         else if (domain === 'iam-groups-list')
@@ -1648,36 +1662,69 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         return commit(operationResponse(result));
       }
-      const can = (action: string, resource: string) =>
-        evaluate({
+      const anyAllowed = (
+        checks: readonly { readonly action: string; readonly resource: string }[],
+      ) =>
+        evaluateAnyAllowed({
           principalActive: true,
           principalId,
           statements: policy.statements,
-          action,
-          resource,
-        }).effect === 'Allow';
-      const iamWrite =
-        can('iam:Write', 'arn:iamrouter::iam/settings') || can('iam:Manage', 'principal:*');
-      const iamRead = iamWrite || can('iam:Read', 'arn:iamrouter::iam/settings');
-      const usageReadAll =
-        can('usage:ReadAll', 'principal:*') || can('usage:ReadAll', 'arn:iamrouter::user/*');
+          checks,
+        });
+      const iamWriteDecision = anyAllowed([
+        { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Manage', resource: 'principal:*' },
+      ]);
+      const iamWrite = iamWriteDecision.effect === 'Allow';
+      const iamRead =
+        anyAllowed([
+          { action: 'iam:Read', resource: 'arn:iamrouter::iam/settings' },
+          { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+          { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+        ]).effect === 'Allow';
+      const usageReadAllDecision = anyAllowed([
+        { action: 'usage:ReadAll', resource: 'principal:*' },
+        { action: 'usage:ReadAll', resource: 'arn:iamrouter::user/*' },
+      ]);
+      const usageReadAll = usageReadAllDecision.effect === 'Allow';
+      const usageReadSelfDecision = anyAllowed([
+        { action: 'usage:ReadSelf', resource: `principal:${principalId}` },
+        { action: 'usage:ReadSelf', resource: `arn:iamrouter::user/${principalId}` },
+      ]);
       const usageReadSelf =
-        usageReadAll ||
-        can('usage:ReadSelf', `principal:${principalId}`) ||
-        can('usage:ReadSelf', `arn:iamrouter::user/${principalId}`);
-      const tokenManage = can('iam:Manage', 'principal:*');
+        usageReadSelfDecision.reason !== 'explicit-deny' &&
+        (usageReadAll || usageReadSelfDecision.effect === 'Allow');
+      const tokenManageDecision = evaluate({
+        principalActive: true,
+        principalId,
+        statements: policy.statements,
+        action: 'iam:Manage',
+        resource: 'principal:*',
+      });
+      const tokenManage = tokenManageDecision.effect === 'Allow';
       const tokenManageSelf =
-        tokenManage ||
-        can('token:ManageSelf', `arn:iamrouter::user/${principalId}`) ||
-        can('token:ManageSelf', `principal:${principalId}`);
+        tokenManageDecision.reason !== 'explicit-deny' &&
+        (tokenManage ||
+          anyAllowed([
+            { action: 'token:ManageSelf', resource: `arn:iamrouter::user/${principalId}` },
+            { action: 'token:ManageSelf', resource: `principal:${principalId}` },
+          ]).effect === 'Allow');
       const routingRead =
-        can('routing:ReadConfiguration', 'routing-configuration:organization') ||
-        can('route:Read', 'arn:iamrouter::route/*');
+        anyAllowed([
+          { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+          { action: 'route:Read', resource: 'arn:iamrouter::route/*' },
+        ]).effect === 'Allow';
       const routingWrite =
-        can('routing:WriteConfiguration', 'routing-configuration:organization') ||
-        can('route:Write', 'arn:iamrouter::route/*');
+        anyAllowed([
+          { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
+          { action: 'route:Write', resource: 'arn:iamrouter::route/*' },
+        ]).effect === 'Allow';
       const auditRead =
-        can('audit:Read', 'principal:*') || can('audit:Read', `principal:${principalId}`);
+        anyAllowed([
+          { action: 'audit:Read', resource: 'principal:*' },
+          { action: 'audit:Read', resource: `principal:${principalId}` },
+        ]).effect === 'Allow';
       let data: unknown = {
         principalId: found.session.principalId,
         ...(operation === 'session'

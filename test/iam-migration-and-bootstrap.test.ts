@@ -85,6 +85,48 @@ test('migration 020 migrates legacy iam_roles into iam_groups and backfills poli
       }).effect,
       'Allow',
     );
+
+    // P1 #5 regression: migration 020 retired legacy iam_principal_roles and legacy non-assumable iam_roles
+    // so removing the user from the migrated group immediately revokes permissions with zero ghost access.
+    const remainingLegacyBindings = await db.query('SELECT * FROM iam_principal_roles');
+    assert.equal(remainingLegacyBindings.rows.length, 0);
+    const remainingLegacyRoles = await db.query(
+      'SELECT * FROM iam_roles WHERE trust_policy IS NULL',
+    );
+    assert.equal(remainingLegacyRoles.rows.length, 0);
+
+    await db.exec("DELETE FROM iam_group_members WHERE principal_id = 'human:alice'");
+    const afterRemoval = await snapshots.loadSnapshot('human:alice');
+    assert.ok(afterRemoval);
+    assert.deepEqual(afterRemoval.principal.groupIds, []);
+    assert.equal(
+      evaluateAttachments({
+        ...afterRemoval,
+        action: 'llm:InvokeModel',
+        resource: 'model:chat',
+      }).effect,
+      'Deny',
+    );
+
+    // Even if a rogue iam_principal_roles row targets an assumable role (trust_policy IS NOT NULL),
+    // SNAPSHOT_SQL_V2 must never grant permanent access without role assumption.
+    await db.exec(`
+      INSERT INTO iam_roles (role_id, description, trust_policy, max_session_seconds)
+      VALUES ('assumable-ops', 'Assumable', '{"Version":"2026-12-17","Statement":[{"Effect":"Allow","Principal":{"IAM":"arn:iamrouter::user/human:alice"},"Action":"iam:AssumeRole"}]}'::jsonb, 3600);
+      INSERT INTO iam_role_policies VALUES ('assumable-ops', 'dev-allow');
+      INSERT INTO iam_principal_roles VALUES ('human:alice', 'assumable-ops');
+    `);
+    const withAssumableRole = await snapshots.loadSnapshot('human:alice');
+    assert.ok(withAssumableRole);
+    assert.deepEqual(withAssumableRole.principal.roleIds, []);
+    assert.equal(
+      evaluateAttachments({
+        ...withAssumableRole,
+        action: 'llm:InvokeModel',
+        resource: 'model:chat',
+      }).effect,
+      'Deny',
+    );
   } finally {
     await db.close();
   }

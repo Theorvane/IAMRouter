@@ -47,7 +47,8 @@ export function ManagementShadcnApp({
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
-  const [isAdmin, setIsAdmin] = useState<boolean>(true);
+  // Default fail-closed until /management/auth/session confirms admin/IAM read permissions.
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
