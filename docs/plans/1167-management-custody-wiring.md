@@ -15,7 +15,7 @@
   - **Opt-in `routingWrites` bootstrap wiring** (`src/gateway/builtin-management-routing-registry.ts`, `builtin-management-bootstrap-config.ts`, `builtin-management-runtime.ts`):
     - Disabled by default when `OPENGRANTER_MANAGEMENT_ROUTING_WRITES` is unset or empty.
     - When `OPENGRANTER_MANAGEMENT_ROUTING_WRITES=1`, requires separate scoped PostgreSQL writer credentials (`OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGUSER`, `OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD`, optional `..._PGHOST`/`PGPORT`/`PGDATABASE`, pool `max: 2`) AND an absolute owner-only private approved registry file (`OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE`).
-    - Rejects partial, non-`'1'`, relative, symlinked, group/world-accessible, oversize, or malformed registry files fail-closed before opening DB connections or listening.
+    - Rejects partial, non-`'1'`, or relative env config before opening DB connections, and fails closed before listening (closing any opened pools) on symlinked, group/world-accessible, oversize, or malformed registry files.
     - Re-reads and validates the approved registry file through `discoverApprovedConfigurationRegistry` on every routing read/create/publish so edits remain bounded to trusted approved destinations and `credentialRef` never leaves the server.
   - **Protected external wrapping-key custody** (`src/gateway/builtin-management-wrapping-key-custody.ts`):
     - Reads an absolute owner-only private JSON key file (`OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE`) with `O_NOFOLLOW`, `lstat`/`fstat` ordinary-file, `nlink === 1`, owner UID, and zero group/other mode guards (`(mode & 0o077) === 0`), bounded size (`<= 16 KiB`).
