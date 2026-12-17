@@ -13,6 +13,7 @@ import {
   attestOwnedConfiguration,
   discoverApprovedConfigurationRegistry,
   generationNumber,
+  hydrateOwnedConfigurationProviders,
   InvalidOwnedConfiguration,
   type OwnedConfiguration,
   parseOwnedConfiguration,
@@ -238,6 +239,8 @@ export function createOwnedConfigurationExecutor(ports: {
   readonly connection: MigrationConnection;
   readonly now: () => number;
   readonly loadRegistry: (tx: MigrationTransaction) => Promise<unknown>;
+  /** Bind omitted provider credentialRef values server-side from the trusted registry inside the transaction. */
+  readonly hydrateProviderCredentialsFromRegistry?: boolean;
 }) {
   return {
     async execute(
@@ -426,11 +429,13 @@ export function createOwnedConfigurationExecutor(ports: {
               payload,
             );
             if (!parsed.success) throw new InvalidOwnedConfiguration();
-            const configuration = parseOwnedConfiguration(parsed.data.configuration);
-            const registryVersion = attestOwnedConfiguration(
-              configuration,
-              await ports.loadRegistry(tx),
-            );
+            const rawRegistry = await ports.loadRegistry(tx);
+            const rawConfiguration =
+              ports.hydrateProviderCredentialsFromRegistry && input.operation === 'create'
+                ? hydrateOwnedConfigurationProviders(parsed.data.configuration, rawRegistry)
+                : parsed.data.configuration;
+            const configuration = parseOwnedConfiguration(rawConfiguration);
+            const registryVersion = attestOwnedConfiguration(configuration, rawRegistry);
             const imported =
               input.operation === 'import' ? importSchema.safeParse(payload) : undefined;
             const provenance = imported?.success

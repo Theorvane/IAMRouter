@@ -1,5 +1,8 @@
 # OpenGranter
 
+**Provider credential envelope**:
+An authenticated encrypted provider credential whose decryption authority is held separately from its stored representation.
+
 **Reservation**:
 A temporary allocation of request allowance and potential monetary exposure before model inference.
 

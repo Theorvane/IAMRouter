@@ -110,6 +110,9 @@ test('canonical history totals only validated current page costs exactly and sep
   assert.match(result, /Estimated cost coverage: 3 of 4 records/);
   assert.match(result, /Reported cost coverage: 3 of 4 records/);
   assert.match(result, /Missing usage: 4/);
+  assert.match(result, /Distinct requests: 4/);
+  assert.match(result, /Attempts succeeded: 4/);
+  assert.match(result, /Attempts failed: 0/);
   assert.match(result, /Possibly billed: 4/);
   assert.match(result, /Possible duplicates: 4 \(included, not deduplicated\)/);
   assert.match(result, /not an invoice or all-pages total/);

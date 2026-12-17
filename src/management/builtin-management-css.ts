@@ -1486,11 +1486,19 @@ body {
 }
 
 .dash-provider-grid .form-panel,
-.dash-route.form-panel {
+.dash-route.form-panel,
+.dash-editor.form-panel {
   margin-top: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.dash-prio-input {
+  width: 84px;
+  height: 30px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
 }
 
 .dash-provider-head {

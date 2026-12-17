@@ -31,6 +31,8 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/routing-configurations/publish', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/proxy-tokens', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/proxy-tokens/revoke', { method: 'POST', maxBytes: 4096 }],
+  ['/management/v1/provider-accounts', { method: 'GET', maxBytes: 0 }],
+  ['/management/v1/provider-accounts/write', { method: 'POST', maxBytes: 16384 }],
   ['/management/auth/login', { method: 'POST', maxBytes: 4096, bodyKind: 'json' }],
   ['/management/auth/logout', { method: 'POST', maxBytes: 4096, bodyKind: 'json' }],
   ['/management/auth/signup', { method: 'POST', maxBytes: 4096, bodyKind: 'json' }],
