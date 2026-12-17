@@ -89,7 +89,7 @@ test('buildManagementShadcnAssets compiles Tailwind v4 shadcn/ui CSS and React 1
   assert.doesNotMatch(assets.stylesheet, /url\(\s*['"]?https?:|@import\s+url\s*\(/i);
   assert.match(assets.stylesheetSha256, /^[0-9a-f]{64}$/u);
 
-  assert.match(assets.javascript, /OpenGranter/);
+  assert.match(assets.javascript, /IAMRouter/);
   assert.match(assets.javascript, /Runtime readiness: unknown/);
   assert.doesNotMatch(assets.javascript, /localStorage|sessionStorage|process\.env|['"]node:/);
   assert.match(assets.javascriptSha256, /^[0-9a-f]{64}$/u);

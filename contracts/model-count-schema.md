@@ -12,4 +12,4 @@ This is partial source-change detection, not instance, authentication, live capa
 
 Canonical source SHA-256: e14bcc1e02453bff8807cc79d03170ce7d229a9d0836e253ff49b764b8aa811d. Canonical count projection SHA-256: 12ebf1d530d80407d91f9b7cf42a8de8e4a5c9fe5095657c0415c758bc5aec38. Existing request/query/response pins retain their bytes and provenance.
 
-The initial #508 comparison on 2026-10-18 reported count and model-query unchanged, with request/model-response drift recorded in [#509](https://github.com/Theorvane/OpenGranter/issues/509). That issue subsequently reviewed/refreshed those pins; #515's fresh five-subset comparison passes. The count pin bytes are unchanged. This contract closes only the selected count structural gap.
+The initial #508 comparison on 2026-10-18 reported count and model-query unchanged, with request/model-response drift recorded in [#509](https://github.com/Theorvane/IAMRouter/issues/509). That issue subsequently reviewed/refreshed those pins; #515's fresh five-subset comparison passes. The count pin bytes are unchanged. This contract closes only the selected count structural gap.

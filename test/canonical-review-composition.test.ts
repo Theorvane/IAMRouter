@@ -160,7 +160,7 @@ test('canonical review loopback serves catalog detail and scoped usage/audit JSO
 test('public shell has no authority; exact routes never expose writes/proxy or trust cookies', async () => {
   const f = await fixture();
   try {
-    assert.match(await text(await f.get('/management', false)), /OpenGranter management/u);
+    assert.match(await text(await f.get('/management', false)), /IAMRouter management/u);
     assert.equal(await text(await f.get('/management/app.js', false)), 'export {};');
     for (const path of ['/management/v1/models', '/management/v1/usage', '/management/v1/audit']) {
       await text(await f.get(path, false, { headers: { cookie: 'session=untrusted' } }), 401);

@@ -10,7 +10,7 @@ import {
 
 function fixture() {
   let calls = 0;
-  const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' } as const;
+  const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' } as const;
   const ports: SsoModelCatalogHttpPorts = {
     newRequestId: () => 'framing-1',
     catalog: {

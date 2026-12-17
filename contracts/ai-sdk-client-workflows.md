@@ -1,6 +1,6 @@
 # OpenRouter AI SDK Client Workflows
 
-Issue [#538](https://github.com/Theorvane/OpenGranter/issues/538). Plan: [538-ai-sdk-workflows](../docs/plans/538-ai-sdk-workflows.md).
+Issue [#538](https://github.com/Theorvane/IAMRouter/issues/538). Plan: [538-ai-sdk-workflows](../docs/plans/538-ai-sdk-workflows.md).
 
 ## Measured client surface
 

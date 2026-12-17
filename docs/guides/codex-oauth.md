@@ -1,6 +1,6 @@
 # Codex subscription OAuth: operator authentication
 
-This is an **authentication-only first slice** (#635), not a working OpenGranter GPT provider. The existing direct OpenAI registration still uses a Platform API key and Chat Completions; never insert Codex credentials there. No model discovery, entitlement, chat, streaming, tool-call, usage or restart acceptance has been established by signing in.
+This is an **authentication-only first slice** (#635), not a working IAMRouter GPT provider. The existing direct OpenAI registration still uses a Platform API key and Chat Completions; never insert Codex credentials there. No model discovery, entitlement, chat, streaming, tool-call, usage or restart acceptance has been established by signing in.
 
 ## Requirements and setup
 
@@ -10,10 +10,10 @@ This is an **authentication-only first slice** (#635), not a working OpenGranter
 
 ```sh
 # Create a private parent owned by the operator; use a real path, not a symlink.
-mkdir -p "$HOME/.local/share/opengranter"
-chmod 700 "$HOME/.local/share/opengranter"
-export OPENGRANTER_CODEX_BIN="$(command -v codex)"
-export OPENGRANTER_CODEX_HOME="$HOME/.local/share/opengranter/codex-subscription"
+mkdir -p "$HOME/.local/share/iamrouter"
+chmod 700 "$HOME/.local/share/iamrouter"
+export IAMROUTER_CODEX_BIN="$(command -v codex)"
+export IAMROUTER_CODEX_HOME="$HOME/.local/share/iamrouter/codex-subscription"
 npm run codex:auth -- login
 npm run codex:auth -- status
 npm run codex:auth -- logout
@@ -30,12 +30,12 @@ The wrapper runs the selected executable without a shell, in a separate process 
 - Keep **all directory contents and ancestor directories trusted**. A 0700 home is not a sandbox against its owner; the wrapper does not inspect every existing config/file/symlink within it. Start with a fresh dedicated directory and do not import personal Codex configuration, symlink credential files, or mount it read-write into unrelated services. The administrator-selected binary and its updates are trusted code.
 - Status/logout diagnostics are discarded. Wrapper failures are generic. A nonzero status can mean signed out, invalid credentials, CLI incompatibility or unavailable dependencies; it is not classified as a successful logout. Login diagnostics are visible only in the operator terminal and must not be collected as application logs.
 - Login is bounded to 16 minutes; status/logout to 15 seconds, plus a one-second termination grace period. Timeout or SIGINT/SIGTERM terminates the owned process group, including descendants, before lock release. This does not control daemonized processes escaping that group; use only the official CLI, not an untrusted launcher.
-- An exclusive `.opengranter-auth.lock` directory prevents concurrent wrapper operations. SIGKILL or host failure can leave a stale lock. Verify no matching official CLI/descendants remain using trusted host process tools before manually removing the empty lock directory. Never delete credentials or stop unrelated processes to recover a lock.
+- An exclusive `.iamrouter-auth.lock` directory prevents concurrent wrapper operations. SIGKILL or host failure can leave a stale lock. Verify no matching official CLI/descendants remain using trusted host process tools before manually removing the empty lock directory. Never delete credentials or stop unrelated processes to recover a lock.
 - Logout delegates local sign-out to Codex. Do not assume local logout globally revokes every previously issued token; use OpenAI account/workspace controls for incident response. Do not delete the home to represent logout success.
 
 ## Remaining inference gate
 
-A separate Codex app-server/Responses integration is needed before OpenGranter can serve subscription-backed requests. It must preserve IAM/deny precedence, route constraints, limits, audit, token-usage/missing-cost semantics, streaming and tool boundaries; it must not execute arbitrary local agent tools or silently fall back to paid API usage. Account-to-principal mapping, deployment secret mounts, model entitlement, refresh/revocation, and real client E2E remain unresolved/unimplemented. No VM/container or gateway configuration is changed here.
+A separate Codex app-server/Responses integration is needed before IAMRouter can serve subscription-backed requests. It must preserve IAM/deny precedence, route constraints, limits, audit, token-usage/missing-cost semantics, streaming and tool boundaries; it must not execute arbitrary local agent tools or silently fall back to paid API usage. Account-to-principal mapping, deployment secret mounts, model entitlement, refresh/revocation, and real client E2E remain unresolved/unimplemented. No VM/container or gateway configuration is changed here.
 
 ## Sources checked 2026-11-01
 

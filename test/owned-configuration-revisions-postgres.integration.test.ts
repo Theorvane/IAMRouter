@@ -7,7 +7,8 @@ import { createPostgresConnection } from '../src/storage/postgres-connection.ts'
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 
-const connectionString = process.env.OPENGRANTER_TEST_DATABASE_URL;
+const connectionString =
+  process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL;
 test('installed PostgreSQL revision HTTP boundary bounds pages, handles gaps and concurrent commits without reading private JSON', {
   skip: !connectionString,
 }, async () => {

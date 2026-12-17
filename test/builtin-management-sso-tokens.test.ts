@@ -14,8 +14,8 @@ async function createSyntheticPair() {
   assert.ok(typeof exported.n === 'string' && typeof exported.e === 'string');
   const nowSeconds = 2_000_000_000;
   const issuer = 'https://issuer.synthetic.test/realms/management';
-  const audience = 'urn:opengranter:management';
-  const clientId = 'opengranter-management-ui';
+  const audience = 'urn:iamrouter:management';
+  const clientId = 'iamrouter-management-ui';
   const subject = 'synthetic-sso-subject-1';
   const nonce = 'synthetic-one-use-nonce-1234567890';
   const startedAt = (nowSeconds - 5) * 1000;

@@ -9,13 +9,14 @@ import {
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 
-const connectionString = process.env.OPENGRANTER_TEST_DATABASE_URL;
+const connectionString =
+  process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL;
 
 test('real PostgreSQL migrations, binding, rollback, and shutdown', {
   skip: !connectionString,
 }, async () => {
   // Use only an isolated disposable database: migrations change its schema.
-  const schema = `opengranter_test_${randomUUID().replaceAll('-', '')}`;
+  const schema = `iamrouter_test_${randomUUID().replaceAll('-', '')}`;
   const admin = createPostgresConnection({ connectionString, connectionTimeoutMillis: 3000 });
   const connection = createPostgresConnection({
     connectionString,

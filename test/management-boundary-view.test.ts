@@ -15,7 +15,7 @@ for (const [state, heading, role] of cases) {
     const html = renderManagementBoundaryView(state);
     assert.ok(html.startsWith('<!doctype html>'));
     assert.ok(html.includes('<html lang="en">'));
-    assert.ok(html.includes('<title>OpenGranter management</title>'));
+    assert.ok(html.includes('<title>IAMRouter management</title>'));
     assert.ok(html.includes('name="viewport"'));
     assert.ok(html.includes('<main>'));
     assert.ok(html.includes(`<h1>${heading}</h1>`));

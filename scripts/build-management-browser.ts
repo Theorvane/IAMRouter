@@ -98,7 +98,7 @@ export async function buildManagementBrowser(
 
 /** Publish complete UTF-8 bytes beside the destination without overwriting it. */
 export async function publishManagementBrowserArtifact(javascript: string, destination: string) {
-  const staging = await mkdtemp(resolve(dirname(destination), '.opengranter-build-'));
+  const staging = await mkdtemp(resolve(dirname(destination), '.iamrouter-build-'));
   try {
     const artifact = resolve(staging, 'app.js');
     await writeFile(artifact, javascript, { encoding: 'utf8', flag: 'wx', mode: 0o600 });

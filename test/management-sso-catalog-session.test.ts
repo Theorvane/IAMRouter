@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSsoManagementCatalogSession } from '../src/management/catalog-session.ts';
 
-const row = { id: 'count', object: 'model', created: 0, owned_by: 'opengranter' };
+const row = { id: 'count', object: 'model', created: 0, owned_by: 'iamrouter' };
 
 test('SSO lifecycle loads list and reserved alias detail on management namespace', async () => {
   const paths: string[] = [];

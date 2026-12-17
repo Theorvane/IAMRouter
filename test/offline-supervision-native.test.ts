@@ -15,10 +15,10 @@ import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 
 const exec = promisify(execFile);
-const baseImage = process.env.OPENGRANTER_SYNTHETIC_DOCKER_BASE;
-const pgImage = process.env.OPENGRANTER_SYNTHETIC_PG_IMAGE;
-const owned = process.env.OPENGRANTER_SYNTHETIC_OWNED_CHAT === '1';
-const inner = process.env.OPENGRANTER_SYNTHETIC_INNER === '1';
+const baseImage = process.env.IAMROUTER_SYNTHETIC_DOCKER_BASE;
+const pgImage = process.env.IAMROUTER_SYNTHETIC_PG_IMAGE;
+const owned = process.env.IAMROUTER_SYNTHETIC_OWNED_CHAT === '1';
+const inner = process.env.IAMROUTER_SYNTHETIC_INNER === '1';
 
 test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
   skip: !baseImage || !pgImage,
@@ -109,7 +109,7 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
       await docker(['rm', `${prefix}-assembly`]);
       await docker(['network', 'create', '--internal', `${prefix}-net`]);
       await docker(['volume', 'create', `${prefix}-state`]);
-      const report = process.env.OPENGRANTER_SYNTHETIC_REPORT;
+      const report = process.env.IAMROUTER_SYNTHETIC_REPORT;
       if (report) await mkdir(report, { recursive: true, mode: 0o700 });
       const result = await docker([
         'run',
@@ -126,17 +126,17 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
         `type=volume,src=${prefix}-state,dst=/control`,
         ...(report ? ['--mount', `type=bind,src=${report},dst=/evidence`] : []),
         '--env',
-        'OPENGRANTER_SYNTHETIC_INNER=1',
+        'IAMROUTER_SYNTHETIC_INNER=1',
         '--env',
-        `OPENGRANTER_SYNTHETIC_DOCKER_BASE=${image}`,
+        `IAMROUTER_SYNTHETIC_DOCKER_BASE=${image}`,
         '--env',
-        `OPENGRANTER_SYNTHETIC_PG_IMAGE=${pgImage}`,
+        `IAMROUTER_SYNTHETIC_PG_IMAGE=${pgImage}`,
         '--env',
-        `OPENGRANTER_SYNTHETIC_OWNED_CHAT=${owned ? 1 : 0}`,
+        `IAMROUTER_SYNTHETIC_OWNED_CHAT=${owned ? 1 : 0}`,
         '--env',
-        `OPENGRANTER_SYNTHETIC_PREFIX=${prefix}`,
+        `IAMROUTER_SYNTHETIC_PREFIX=${prefix}`,
         '--env',
-        `OPENGRANTER_SYNTHETIC_REPORT=${report ? '/evidence' : ''}`,
+        `IAMROUTER_SYNTHETIC_REPORT=${report ? '/evidence' : ''}`,
         '--entrypoint',
         'node',
         image,
@@ -158,7 +158,7 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
     }
     return;
   }
-  const prefix = process.env.OPENGRANTER_SYNTHETIC_PREFIX ?? '';
+  const prefix = process.env.IAMROUTER_SYNTHETIC_PREFIX ?? '';
   assert.match(prefix, /^og1150-[a-f0-9]{12}$/);
   const network = `${prefix}-net`;
   const docker = offlineDockerControl('/var/run/docker.sock');
@@ -400,7 +400,7 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
           const state = await journal();
           const matches = (await docker(
             'GET',
-            `/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ label: [`org.opengranter.operation=${state.identity}`] }))}`,
+            `/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ label: [`org.iamrouter.operation=${state.identity}`] }))}`,
           )) as { Id: string }[];
           if (!matches[0]) return;
           const log = await new Promise<string>((resolve) => {
@@ -440,8 +440,8 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
     };
     if (!owned)
       assert.deepEqual(
-        admitted.Config.Env.filter((value) => value.startsWith('OPENGRANTER_MANAGEMENT_ORIGIN=')),
-        [`OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`],
+        admitted.Config.Env.filter((value) => value.startsWith('IAMROUTER_MANAGEMENT_ORIGIN=')),
+        [`IAMROUTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`],
       );
     if (owned) {
       assert.equal(admitted.Config.Cmd.at(-1), 'scripts/start-offline-owned-chat.ts');
@@ -537,7 +537,7 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
                   'sec-fetch-site': 'same-origin',
                   'sec-fetch-mode': 'same-origin',
                   'sec-fetch-dest': 'empty',
-                  'x-opengranter-management': '1',
+                  'x-iamrouter-management': '1',
                 },
               },
               (response) => {
@@ -704,8 +704,8 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
         'PGDATABASE=synthetic',
         'PGUSER=fixture_operator',
         'PGPASSWORD=synthetic-operator-only',
-        `OPENGRANTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
-        'OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE=/app/fixture.ts',
+        `IAMROUTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
+        'IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE=/app/fixture.ts',
       ],
       HostConfig: { NetworkMode: network, ReadonlyRootfs: true, CapDrop: ['ALL'] },
     })) as { Id: string };
@@ -741,13 +741,13 @@ test('fresh least-privilege Docker/PostgreSQL fencing and019 rollback', {
     for (const identity of identities) {
       const owned = (await docker(
         'GET',
-        `/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ name: [`^/ogop-${identity}$`], label: [`org.opengranter.operation=${identity}`] }))}`,
+        `/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ name: [`^/ogop-${identity}$`], label: [`org.iamrouter.operation=${identity}`] }))}`,
       )) as { Id: string }[];
       for (const container of owned)
         await docker('DELETE', `/containers/${container.Id}?force=true`);
     }
     if (databaseId) await docker('DELETE', `/containers/${databaseId}?force=true&v=true`);
-    if (process.env.OPENGRANTER_SYNTHETIC_REPORT)
+    if (process.env.IAMROUTER_SYNTHETIC_REPORT)
       await writeFile('/evidence/native.json', JSON.stringify(evidence, null, 2), { mode: 0o600 });
   }
 });

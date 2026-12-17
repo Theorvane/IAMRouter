@@ -25,7 +25,7 @@ async function fixture(run: (root: string, binary: string, home: string) => Prom
   const home = join(root, 'credentials');
   await writeFile(
     binary,
-    '#!/bin/sh\nprintf "%s\\n" "$@" > "$CODEX_HOME/args"\nprintf "%s" "$OPENAI_API_KEY$CODEX_CONFIG$OPENGRANTER_PROXY_TOKEN" > "$CODEX_HOME/leaked-env"\nprintf "%s" "$HOME" > "$CODEX_HOME/child-home"\necho fixture-private-diagnostic\necho fixture-private-diagnostic >&2\nexit 0\n',
+    '#!/bin/sh\nprintf "%s\\n" "$@" > "$CODEX_HOME/args"\nprintf "%s" "$OPENAI_API_KEY$CODEX_CONFIG$IAMROUTER_PROXY_TOKEN" > "$CODEX_HOME/leaked-env"\nprintf "%s" "$HOME" > "$CODEX_HOME/child-home"\necho fixture-private-diagnostic\necho fixture-private-diagnostic >&2\nexit 0\n',
     { mode: 0o700 },
   );
   try {
@@ -38,11 +38,11 @@ const parentEnv = {
   ...process.env,
   OPENAI_API_KEY: 'fixture-secret',
   CODEX_CONFIG: 'untrusted',
-  OPENGRANTER_PROXY_TOKEN: 'fixture-proxy',
+  IAMROUTER_PROXY_TOKEN: 'fixture-proxy',
 };
 function cli(binary: string, home: string, args: string[]) {
   return execute(process.execPath, ['--experimental-strip-types', entrypoint, ...args], {
-    env: { ...parentEnv, OPENGRANTER_CODEX_BIN: binary, OPENGRANTER_CODEX_HOME: home },
+    env: { ...parentEnv, IAMROUTER_CODEX_BIN: binary, IAMROUTER_CODEX_HOME: home },
   });
 }
 
@@ -118,9 +118,9 @@ test('insecure, symlink and default personal credential homes are rejected', () 
 test('concurrent operations are rejected without removing another lock', () =>
   fixture(async (_, binary, home) => {
     await mkdir(home, { mode: 0o700 });
-    await mkdir(join(home, '.opengranter-auth.lock'));
+    await mkdir(join(home, '.iamrouter-auth.lock'));
     await assert.rejects(cli(binary, home, ['login']));
-    assert.ok((await stat(join(home, '.opengranter-auth.lock'))).isDirectory());
+    assert.ok((await stat(join(home, '.iamrouter-auth.lock'))).isDirectory());
     await assert.rejects(stat(join(home, 'args')));
   }));
 
@@ -132,7 +132,7 @@ test('timeouts are bounded and release only the owned lock', () =>
     await assert.rejects(runCodexAuth({ action: 'status', binary, home, env: {}, timeoutMs: 50 }), {
       message: 'Codex authentication command failed',
     });
-    await assert.rejects(stat(join(home, '.opengranter-auth.lock')));
+    await assert.rejects(stat(join(home, '.iamrouter-auth.lock')));
   }));
 
 for (const publication of ['immediate', 'delayed'] as const)
@@ -176,7 +176,7 @@ for (const publication of ['immediate', 'delayed'] as const)
           assert.ok(pid > 0);
           if (reason === 'abort') controller.abort();
           await new Promise((resolve) => setTimeout(resolve, reason === 'timeout' ? 450 : 100));
-          assert.ok((await stat(join(home, '.opengranter-auth.lock'))).isDirectory());
+          assert.ok((await stat(join(home, '.iamrouter-auth.lock'))).isDirectory());
           await rejection;
           let running = true;
           for (let attempt = 0; attempt < 100; attempt++) {
@@ -194,7 +194,7 @@ for (const publication of ['immediate', 'delayed'] as const)
             } catch {}
           }
           assert.equal(running, false);
-          await assert.rejects(stat(join(home, '.opengranter-auth.lock')));
+          await assert.rejects(stat(join(home, '.iamrouter-auth.lock')));
         }),
     );
 
@@ -258,7 +258,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
         '#!/bin/sh\ntrap "" TERM\nprintf ready > "$CODEX_HOME/ready"\nwhile :; do :; done\n',
       );
       const child = spawn(process.execPath, ['--experimental-strip-types', entrypoint, 'status'], {
-        env: { ...parentEnv, OPENGRANTER_CODEX_BIN: binary, OPENGRANTER_CODEX_HOME: home },
+        env: { ...parentEnv, IAMROUTER_CODEX_BIN: binary, IAMROUTER_CODEX_HOME: home },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -288,7 +288,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
         assert.deepEqual(await closed, { code: 130, signal: null });
         assert.match(output, /Codex authentication command failed/);
         assert.doesNotMatch(output, /fixture-secret|fixture-proxy/);
-        await assert.rejects(stat(join(home, '.opengranter-auth.lock')), { code: 'ENOENT' });
+        await assert.rejects(stat(join(home, '.iamrouter-auth.lock')), { code: 'ENOENT' });
         await writeFile(binary, '#!/bin/sh\nexit 0\n');
         await cli(binary, home, ['status']);
       } finally {

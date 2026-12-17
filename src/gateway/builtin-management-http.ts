@@ -47,6 +47,14 @@ export type { BuiltinManagementSsoConfiguration } from './builtin-management-sso
 
 const cookieName = '__Host-og-management';
 const ssoLoginCookieName = '__Host-og-sso-login';
+
+function hasManagementHeader(headers: Headers): boolean {
+  const primary = headers.get('x-iamrouter-management');
+  const legacy = headers.get('x-opengranter-management');
+  if (primary !== null && primary !== '1') return false;
+  if (legacy !== null && legacy !== '1') return false;
+  return primary === '1' || legacy === '1';
+}
 const idleMs = 15 * 60 * 1000;
 const absoluteMs = 8 * 60 * 60 * 1000;
 const controlMs = 5 * 60 * 1000;
@@ -1024,7 +1032,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           request.headers.get('sec-fetch-mode') !== 'same-origin' ||
           request.headers.get('sec-fetch-dest') !== 'empty' ||
           request.headers.has('sec-fetch-user') ||
-          request.headers.get('x-opengranter-management') !== '1' ||
+          !hasManagementHeader(request.headers) ||
           request.headers.get('accept') !== 'application/json'
         ) {
           await audit('denied');
@@ -1148,7 +1156,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         request.headers.get('sec-fetch-mode') !== 'same-origin' ||
         request.headers.get('sec-fetch-dest') !== 'empty' ||
         request.headers.has('sec-fetch-user') ||
-        request.headers.get('x-opengranter-management') !== '1' ||
+        !hasManagementHeader(request.headers) ||
         request.headers.get('accept') !== 'application/json' ||
         (mutation
           ? suppliedOrigin !== origin
@@ -1580,7 +1588,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               id,
               object: 'model',
               created,
-              owned_by: 'opengranter',
+              owned_by: 'iamrouter',
             })),
           };
         }

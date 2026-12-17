@@ -74,7 +74,7 @@ export async function bootstrapFirstOwner(
   try {
     return await writer.transaction(async (tx) => {
       await tx.query(
-        "SELECT pg_advisory_xact_lock(hashtext('opengranter_builtin_first_owner_bootstrap'))",
+        "SELECT pg_advisory_xact_lock(hashtext('iamrouter_builtin_first_owner_bootstrap'))",
         [],
       );
       const state = await tx.query(

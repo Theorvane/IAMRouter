@@ -2377,10 +2377,10 @@ for (const base of ['/v1', '/api/v1'])
       'completion-audit',
     ] as const)
       test(`owned OpenCode ${mode} ${base} router=${router}`, {
-        skip: !process.env.OPENGRANTER_OPENCODE,
+        skip: !process.env.IAMROUTER_OPENCODE,
         timeout: 90000,
       }, async () => {
-        const executable = process.env.OPENGRANTER_OPENCODE;
+        const executable = process.env.IAMROUTER_OPENCODE;
         assert.ok(executable);
         const f = await fixture({ stream: true });
         const root = await realpath(await mkdtemp('/tmp/og-owned-opencode-'));
@@ -2430,8 +2430,8 @@ for (const base of ['/v1', '/api/v1'])
             join(root, 'opencode.json'),
             JSON.stringify(openCodeConfig(`${f.origin}${base}`)),
           );
-          const models = await runBoundedProcess(executable, ['models', 'opengranter'], root, env);
-          assert.ok(models.includes('opengranter/chat'));
+          const models = await runBoundedProcess(executable, ['models', 'iamrouter'], root, env);
+          assert.ok(models.includes('iamrouter/chat'));
           assert.deepEqual(
             paths,
             [],
@@ -2470,7 +2470,7 @@ for (const base of ['/v1', '/api/v1'])
               '--format',
               'json',
               '--model',
-              'opengranter/chat',
+              'iamrouter/chat',
               '--title',
               'Owned offline fixture',
               'Reply hello',

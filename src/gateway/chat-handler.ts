@@ -907,7 +907,7 @@ export function createChatHandler<T>(
           status: 200,
           headers: {
             'content-type': 'text/csv; charset=utf-8',
-            'content-disposition': 'attachment; filename="opengranter-audit.csv"',
+            'content-disposition': 'attachment; filename="iamrouter-audit.csv"',
             'cache-control': 'no-store',
             'x-request-id': requestId,
             'x-has-more': String(page.nextCursor !== null),
@@ -1041,7 +1041,7 @@ export function createChatHandler<T>(
           status: 200,
           headers: {
             'content-type': 'text/csv; charset=utf-8',
-            'content-disposition': 'attachment; filename="opengranter-usage.csv"',
+            'content-disposition': 'attachment; filename="iamrouter-usage.csv"',
             'cache-control': 'no-store',
             'x-request-id': requestId,
             'x-has-more': String(hasMore),
@@ -1197,7 +1197,7 @@ export function createChatHandler<T>(
         id: model.alias,
         object: 'model',
         created: model.created,
-        owned_by: 'opengranter',
+        owned_by: 'iamrouter',
       }));
       const nextOffset = query.offset + data.length;
       const next =

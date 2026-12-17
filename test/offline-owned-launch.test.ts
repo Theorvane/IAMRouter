@@ -13,12 +13,12 @@ const env = {
   PGDATABASE: 'synthetic',
   PGUSER: `ogop_${'a'.repeat(32)}`,
   PGPASSWORD: 'b'.repeat(64),
-  OPENGRANTER_OWNED_FACTORY: '/app/fixture.ts',
-  OPENGRANTER_OWNED_FACTORY_SHA256: createHash('sha256').update(source).digest('hex'),
-  OPENGRANTER_OFFLINE_BUNDLE_SHA256: 'c'.repeat(64),
-  OPENGRANTER_TARGET_SYSTEM: '123',
-  OPENGRANTER_TARGET_OID: '42',
-  OPENGRANTER_OWNED_FEATURE: 'enabled',
+  IAMROUTER_OWNED_FACTORY: '/app/fixture.ts',
+  IAMROUTER_OWNED_FACTORY_SHA256: createHash('sha256').update(source).digest('hex'),
+  IAMROUTER_OFFLINE_BUNDLE_SHA256: 'c'.repeat(64),
+  IAMROUTER_TARGET_SYSTEM: '123',
+  IAMROUTER_TARGET_OID: '42',
+  IAMROUTER_OWNED_FEATURE: 'enabled',
 };
 
 test('owned startup rejects missing pins, alternate credentials and unsupported authority before import', async () => {
@@ -31,10 +31,10 @@ test('owned startup rejects missing pins, alternate credentials and unsupported 
     { PGSERVICE: 'alternate' },
     { PGOPTIONS: '-c role=admin' },
     { PGSSLCERT: '/alternate' },
-    { OPENGRANTER_BOOTSTRAP_MODULE: '/other.ts' },
-    { OPENGRANTER_MANAGEMENT_AUTH_MODE: 'oidc' },
-    { OPENGRANTER_OWNED_FEATURE: 'unknown' },
-    { OPENGRANTER_TARGET_OID: '0' },
+    { IAMROUTER_BOOTSTRAP_MODULE: '/other.ts' },
+    { IAMROUTER_MANAGEMENT_AUTH_MODE: 'oidc' },
+    { IAMROUTER_OWNED_FEATURE: 'unknown' },
+    { IAMROUTER_TARGET_OID: '0' },
   ])
     assert.throws(() => parseOfflineOwnedEnvironment({ ...env, ...patch }));
   let imports = 0;

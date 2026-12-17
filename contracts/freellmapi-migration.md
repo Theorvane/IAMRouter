@@ -1,6 +1,6 @@
 # FreeLLMAPI migration metadata and bounded Google text
 
-Issue [#1040](https://github.com/Theorvane/OpenGranter/issues/1040), [plan](../docs/plans/1040-freellmapi-migration.md), THE-55 / parent THE-20.
+Issue [#1040](https://github.com/Theorvane/IAMRouter/issues/1040), [plan](../docs/plans/1040-freellmapi-migration.md), THE-55 / parent THE-20.
 
 ## Evidence and preservation
 
@@ -22,7 +22,7 @@ The adapter reuses the fixed Google direct transport: POST `https://generativela
 
 Allowed requests have an explicit exact destination alias, required positive max_tokens within the administrator ceiling, optional temperature (0–2), top_p (0–1), and one to four nonempty stops. Messages are nonempty strings with leading system messages and subsequent user/assistant turns. System strings join with double newline as in source; user/assistant become native user/model parts. Source model defaults, context-budget inference and environment timeout overrides are not imported. Empty messages, developer/tool roles, images, tools, streaming, reasoning controls, richer options, automatic aliases and profile/fallback/key selection are outside this bounded slice and rejected.
 
-Synthetic source-derived tests establish native request conversion, text-part concatenation, STOP/MAX_TOKENS/SAFETY handling, the exact destination alias in the normalized result and response-observed aggregate usage. Missing fields stay missing, partial usage stays partial, and missing usage never becomes zero. Provider response IDs, authoritative rates, free entitlement, region, liability, billed settlement and invoice correlation are not established by this evidence. OpenGranter retains safe constant errors rather than source raw body messages and retains stricter response validation. Unexpected tool/thought/unknown finish responses fail closed; this is deliberately narrower than the source adapter.
+Synthetic source-derived tests establish native request conversion, text-part concatenation, STOP/MAX_TOKENS/SAFETY handling, the exact destination alias in the normalized result and response-observed aggregate usage. Missing fields stay missing, partial usage stays partial, and missing usage never becomes zero. Provider response IDs, authoritative rates, free entitlement, region, liability, billed settlement and invoice correlation are not established by this evidence. IAMRouter retains safe constant errors rather than source raw body messages and retains stricter response validation. Unexpected tool/thought/unknown finish responses fail closed; this is deliberately narrower than the source adapter.
 
 The shared nonstream direct invoker now accepts optional cancellation and bounds body parsing with its transport deadline. Pre-cancellation accesses no secret; aborted/stalled body parsing fails with responseStarted and possiblyBilled true. Neither failure nor late completion can cause automatic retry. HTTP redirects, malformed replies and error bodies are never replayed or exposed. This also closes the previously unbounded direct response-body read for other direct adapters; their existing contracts and tests remain applicable.
 

@@ -117,7 +117,7 @@ test('operations shell supports Overview landing, per-card 403 resilience, and i
               id: 'chat/primary',
               object: 'model',
               created: 1735689600,
-              owned_by: 'opengranter',
+              owned_by: 'iamrouter',
               name: 'Primary Chat',
               description: '',
               context_length: null,
@@ -474,7 +474,7 @@ test('preview server emits accurate 405 Allow headers and 404 for unknown endpoi
 
 test('integrated Models retries the unavailable detail without returning to the list', async () => {
   const root = new Element('main');
-  const model = { id: 'demo', object: 'model', created: 1, owned_by: 'opengranter' };
+  const model = { id: 'demo', object: 'model', created: 1, owned_by: 'iamrouter' };
   const requests: string[] = [];
   let fail = true;
   const app = mountManagementOperations(

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readEnvAlias } from './env-alias.ts';
 import {
   type PostgresDualRouteGatewayRuntimePorts,
   type PostgresOwnedRoutingGatewayRuntimePorts,
@@ -28,10 +29,10 @@ interface ServiceConfig {
 
 /** Only deployment configuration, never request input. Validate before importing code. */
 export function parseGatewayServiceConfig(env: NodeJS.ProcessEnv): ServiceConfig {
-  const modulePath = env.OPENGRANTER_BOOTSTRAP_MODULE;
-  const host = env.OPENGRANTER_HOST ?? '127.0.0.1';
-  const portText = env.OPENGRANTER_PORT ?? '8080';
-  const shutdownText = env.OPENGRANTER_SHUTDOWN_MS ?? '30000';
+  const modulePath = readEnvAlias(env, 'BOOTSTRAP_MODULE');
+  const host = readEnvAlias(env, 'HOST') ?? '127.0.0.1';
+  const portText = readEnvAlias(env, 'PORT') ?? '8080';
+  const shutdownText = readEnvAlias(env, 'SHUTDOWN_MS') ?? '30000';
   const port = Number(portText);
   const shutdownMs = Number(shutdownText);
   if (
@@ -123,8 +124,8 @@ export interface OwnedGatewayProcessOptions<P extends object> {
 
 /** Existing proxy executable retains its own bootstrap contract. */
 export async function runGatewayService(options: ServiceOptions): Promise<void> {
-  const mode = options.env.OPENGRANTER_ROUTING_MODE;
-  const jevEnv = options.env.OPENGRANTER_JEV_ENVIRONMENT;
+  const mode = readEnvAlias(options.env, 'ROUTING_MODE');
+  const jevEnv = readEnvAlias(options.env, 'JEV_ENVIRONMENT');
   if (
     (mode !== undefined && mode !== 'legacy' && mode !== 'owned') ||
     (jevEnv !== undefined && jevEnv !== 'research' && jevEnv !== 'production')
@@ -133,7 +134,7 @@ export async function runGatewayService(options: ServiceOptions): Promise<void> 
     options.exit(1);
     return;
   }
-  if (options.env.OPENGRANTER_ROUTING_MODE === 'owned') {
+  if (mode === 'owned') {
     return runOwnedGatewayProcess({
       ...options,
       factoryName: 'createOwnedGatewayPorts',

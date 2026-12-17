@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
-<title id="title">OpenGranter — policy before inference</title>
+<title id="title">IAMRouter — policy before inference</title>
 <desc id="desc">Clients pass through identity, policy, and limits to approved OpenRouter-delegated or managed direct-provider routes. Audit and usage records accompany the gateway. Conceptual architecture, not a product screenshot.</desc>
 <defs>
   <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#0b1225"/><stop offset="1" stop-color="#172440"/></linearGradient>
@@ -23,7 +23,7 @@
   <text x="80" y="351" font-size="23" fill="#f8fafc" font-weight="700">Apps &amp; agents</text>
   <text x="80" y="384" font-size="15" fill="#b7c5db">Compatible chat paths</text>
   <rect x="354" y="256" width="380" height="172" rx="18" fill="#202d49" stroke="#818cf8" stroke-width="2"/>
-  <text x="382" y="293" font-size="13" fill="#b9bfff" letter-spacing="2">OPENGRANTER</text>
+  <text x="382" y="293" font-size="13" fill="#b9bfff" letter-spacing="2">IAMROUTER</text>
   <text x="382" y="332" font-size="26" fill="#f8fafc" font-weight="700">Identity → Policy → Limits</text>
   <text x="382" y="365" font-size="16" fill="#c4d2e7">Authorize model + final provider</text>
   <rect x="380" y="385" width="151" height="24" rx="12" fill="#31436b"/>

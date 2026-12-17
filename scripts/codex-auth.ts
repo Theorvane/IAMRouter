@@ -1,3 +1,4 @@
+import { readEnvAlias } from '../src/gateway/env-alias.ts';
 import { runCodexAuth } from '../src/identity/codex-auth.ts';
 
 const [action, ...extra] = process.argv.slice(2);
@@ -12,8 +13,8 @@ if ((action !== 'login' && action !== 'status' && action !== 'logout') || extra.
   try {
     await runCodexAuth({
       action,
-      binary: process.env.OPENGRANTER_CODEX_BIN ?? '',
-      home: process.env.OPENGRANTER_CODEX_HOME ?? '',
+      binary: readEnvAlias(process.env, 'CODEX_BIN') ?? '',
+      home: readEnvAlias(process.env, 'CODEX_HOME') ?? '',
       env: process.env,
       signal: controller.signal,
     });

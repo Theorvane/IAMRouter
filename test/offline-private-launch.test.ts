@@ -331,11 +331,11 @@ test('actual in-image entrypoint hands the preflight connection to the raw launc
     {
       env: {
         ...process.env,
-        OPENGRANTER_MANAGEMENT_AUTH_MODE: 'builtin',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: bootstrap,
-        OPENGRANTER_OFFLINE_BUNDLE_SHA256: digest,
-        OPENGRANTER_MANAGEMENT_HOST: '127.0.0.1',
-        OPENGRANTER_MANAGEMENT_PORT: String(port),
+        IAMROUTER_MANAGEMENT_AUTH_MODE: 'builtin',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: bootstrap,
+        IAMROUTER_OFFLINE_BUNDLE_SHA256: digest,
+        IAMROUTER_MANAGEMENT_HOST: '127.0.0.1',
+        IAMROUTER_MANAGEMENT_PORT: String(port),
       },
       stdio: ['ignore', 'ignore', 'pipe'],
     },

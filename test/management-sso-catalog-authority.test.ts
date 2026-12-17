@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSsoManagementCatalogAuthority } from '../src/management/catalog-authority.ts';
 
-const model = { id: 'team/model', object: 'model', created: 0, owned_by: 'opengranter' };
+const model = { id: 'team/model', object: 'model', created: 0, owned_by: 'iamrouter' };
 function fixture() {
   let time = 1000;
   const states: string[] = [];

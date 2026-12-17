@@ -17,8 +17,10 @@ import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const socket = process.env.OPENGRANTER_MIGRATION_TEST_SOCKET;
-const databaseUrl = process.env.OPENGRANTER_TEST_DATABASE_URL;
+const socket =
+  process.env.IAMROUTER_MIGRATION_TEST_SOCKET ?? process.env.OPENGRANTER_MIGRATION_TEST_SOCKET;
+const databaseUrl =
+  process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL;
 
 test('installed production-only entry point opts into owned routing without weakening defaults', {
   skip: !socket && !databaseUrl,
@@ -270,11 +272,11 @@ export function createGatewayPorts() { return { openConnection: () => createPost
         cwd: release,
         env: {
           PATH: process.env.PATH,
-          OPENGRANTER_BOOTSTRAP_MODULE: bootstrap,
-          OPENGRANTER_HOST: '127.0.0.1',
-          OPENGRANTER_PORT: String(port),
-          OPENGRANTER_SHUTDOWN_MS: '5000',
-          ...(mode ? { OPENGRANTER_ROUTING_MODE: mode } : {}),
+          IAMROUTER_BOOTSTRAP_MODULE: bootstrap,
+          IAMROUTER_HOST: '127.0.0.1',
+          IAMROUTER_PORT: String(port),
+          IAMROUTER_SHUTDOWN_MS: '5000',
+          ...(mode ? { IAMROUTER_ROUTING_MODE: mode } : {}),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

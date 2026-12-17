@@ -10,4 +10,4 @@ Startup reads the prepared handle exactly once and consumes that exact registry 
 
 This is a source seam, not a deployment fence or supervised workload. It supplies no production factory, credentials, resolver custody, supervisor integration, provider authority or inference cutover. History validation is a startup observation; operational serialization and revocation remain external requirements.
 
-Public-boundary cases: `test/owned-validation-startup.test.ts`; installed regression: `test/postgres-gateway-runtime.test.ts`; disposable native role denials: `OPENGRANTER_SYNTHETIC_NATIVE_OWNED=1 node --experimental-strip-types --test test/owned-validation-native.test.ts` (requires local `initdb` and `pg_ctl`, creates its own Unix-socket-only synthetic cluster).
+Public-boundary cases: `test/owned-validation-startup.test.ts`; installed regression: `test/postgres-gateway-runtime.test.ts`; disposable native role denials: `IAMROUTER_SYNTHETIC_NATIVE_OWNED=1 node --experimental-strip-types --test test/owned-validation-native.test.ts` (requires local `initdb` and `pg_ctl`, creates its own Unix-socket-only synthetic cluster).

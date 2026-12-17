@@ -9,7 +9,7 @@ import {
   createSsoManagementCatalogSession,
 } from '../src/management/catalog-session.ts';
 
-const row = (id: string) => ({ id, object: 'model', created: 0, owned_by: 'opengranter' });
+const row = (id: string) => ({ id, object: 'model', created: 0, owned_by: 'iamrouter' });
 for (const [kind, createClient, createSession] of [
   ['proxy', createManagementCatalogClient, createManagementCatalogSession],
   ['sso', createSsoManagementCatalogClient, createSsoManagementCatalogSession],

@@ -7,7 +7,7 @@ This optional image packages the existing [service executable](service.md). It i
 Use Docker with a Linux container engine from the repository root:
 
 ~~~sh
-docker build --pull --tag opengranter:local .
+docker build --pull --tag iamrouter:local .
 ~~~
 
 The official Node22 bookworm-slim base tag follows security updates and is mutable. Resolve and record the base and resulting image digests for each deployment; rebuild and scan on your release schedule. A package lock is not a complete reproducible/signed supply-chain guarantee. CI smoke-tests the native runner platform only; other architectures require their own validation.
@@ -16,23 +16,23 @@ Only package metadata, runtime source, bundled SQL migrations and the executable
 
 ## Required deployment bootstrap
 
-The same packaged entry point additionally supports explicit `OPENGRANTER_ROUTING_MODE=owned` with `createOwnedGatewayPorts` under the [service guide](service.md#explicit-owned-routing). Keep the image's default legacy mode unless an administrator explicitly opts in. Existing owned approvals, health, keys, reservations and settlement provisioning are required; no new bootstrap or live acceptance is implied. Supply the mode as an explicit container environment setting alongside the existing bootstrap path. No image-layout change is required because the reviewed runtime source is already included. Local service-artifact tests are not a built-image or base-digest certification.
+The same packaged entry point additionally supports explicit `IAMROUTER_ROUTING_MODE=owned` with `createOwnedGatewayPorts` under the [service guide](service.md#explicit-owned-routing). Keep the image's default legacy mode unless an administrator explicitly opts in. Existing owned approvals, health, keys, reservations and settlement provisioning are required; no new bootstrap or live acceptance is implied. Supply the mode as an explicit container environment setting alongside the existing bootstrap path. No image-layout change is required because the reviewed runtime source is already included. Local service-artifact tests are not a built-image or base-digest certification.
 
 Supply a trusted, administrator-owned ESM module exporting createGatewayPorts as described in the [service guide](service.md). Return explicit PostgreSQL connection, secret resolver and limits ports; no permissive implementation is bundled. In-container imports must use container paths, for example /app/src/storage/postgres-connection.ts for the connection helper. An externally mounted module does not resolve /app/node_modules through ordinary bare imports: use absolute imports or separately provision its dependencies. Mount any extra configuration/secrets read-only and make them readable only by the required runtime identity. Never bake raw credentials into an image or pass them on the command line.
 
-Example invocation assumes /etc/opengranter contains the deployment-owned module and any required read-only configuration, with appropriate traversal/read permissions for uid1000:
+Example invocation assumes /etc/iamrouter contains the deployment-owned module and any required read-only configuration, with appropriate traversal/read permissions for uid1000:
 
 ~~~sh
-docker run --name opengranter --read-only --cap-drop ALL \
+docker run --name iamrouter --read-only --cap-drop ALL \
   --security-opt no-new-privileges \
   --stop-timeout 40 \
   --publish 127.0.0.1:8080:8080 \
-  --mount type=bind,src=/etc/opengranter,dst=/bootstrap,readonly \
-  --env OPENGRANTER_BOOTSTRAP_MODULE=/bootstrap/bootstrap.mjs \
-  --env OPENGRANTER_HOST=0.0.0.0 \
-  --env OPENGRANTER_PORT=8080 \
-  --env OPENGRANTER_SHUTDOWN_MS=30000 \
-  opengranter:local
+  --mount type=bind,src=/etc/iamrouter,dst=/bootstrap,readonly \
+  --env IAMROUTER_BOOTSTRAP_MODULE=/bootstrap/bootstrap.mjs \
+  --env IAMROUTER_HOST=0.0.0.0 \
+  --env IAMROUTER_PORT=8080 \
+  --env IAMROUTER_SHUTDOWN_MS=30000 \
+  iamrouter:local
 ~~~
 
 The explicit wildcard bind is needed inside the container for bridge port publication. The image does not change the executable loopback default. The published port above is host-loopback only; ingress/TLS/firewall configuration is separate. Container localhost is not the host database: configure a reachable administrator-approved database hostname in your bootstrap. Do not use the CI test database trust configuration in production.

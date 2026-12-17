@@ -75,7 +75,7 @@ test('Node server accepts a socket request and returns the Jev-managed completio
     assert.equal(models.status, 200);
     assert.deepEqual(await models.json(), {
       object: 'list',
-      data: [{ id: 'chat', object: 'model', created: 100, owned_by: 'opengranter' }],
+      data: [{ id: 'chat', object: 'model', created: 100, owned_by: 'iamrouter' }],
     });
   } finally {
     await new Promise<void>((resolve, reject) =>

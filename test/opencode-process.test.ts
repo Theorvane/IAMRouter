@@ -11,20 +11,20 @@ import {
 
 test('OpenCode configuration registers one chat model and references only the proxy token', () => {
   const config = openCodeConfig('http://127.0.0.1:1234/api/v1');
-  assert.equal(config.model, 'opengranter/chat');
+  assert.equal(config.model, 'iamrouter/chat');
   assert.equal(config.small_model, config.model);
-  assert.deepEqual(config.enabled_providers, ['opengranter']);
-  assert.equal(config.provider.opengranter.npm, '@ai-sdk/openai-compatible');
-  assert.deepEqual(config.provider.opengranter.options, {
+  assert.deepEqual(config.enabled_providers, ['iamrouter']);
+  assert.equal(config.provider.iamrouter.npm, '@ai-sdk/openai-compatible');
+  assert.deepEqual(config.provider.iamrouter.options, {
     baseURL: 'http://127.0.0.1:1234/api/v1',
-    apiKey: '{env:OPENGRANTER_PROXY_TOKEN}',
+    apiKey: '{env:IAMROUTER_PROXY_TOKEN}',
   });
   assert.deepEqual(config.permission, { '*': 'deny' });
-  assert.deepEqual(Object.keys(config.provider.opengranter.models), ['chat']);
+  assert.deepEqual(Object.keys(config.provider.iamrouter.models), ['chat']);
 });
 test('isolated environment does not inherit provider credentials or custom configuration', () => {
   const env = openCodeEnvironment('/tmp/fixture', 'fixture-proxy-token');
-  assert.equal(env.OPENGRANTER_PROXY_TOKEN, 'fixture-proxy-token');
+  assert.equal(env.IAMROUTER_PROXY_TOKEN, 'fixture-proxy-token');
   for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'])
     assert.ok(env[key]?.startsWith('/tmp/fixture/'));
   assert.equal(env.OPENCODE_CONFIG, '/tmp/fixture/opencode.json');
@@ -110,12 +110,12 @@ test('read fixture configuration allows one project-relative file and denies eve
 test('image attachment configuration explicitly registers image input without changing authority', () => {
   const ordinary = openCodeConfig('http://127.0.0.1:1234/api/v1', true);
   const images = openCodeConfig('http://127.0.0.1:1234/api/v1', true, false, true);
-  assert.deepEqual(images.provider.opengranter.models.chat.modalities, {
+  assert.deepEqual(images.provider.iamrouter.models.chat.modalities, {
     input: ['text', 'image'],
     output: ['text'],
   });
-  assert.equal(Object.hasOwn(ordinary.provider.opengranter.models.chat, 'modalities'), false);
-  assert.deepEqual(images.provider.opengranter.options, ordinary.provider.opengranter.options);
+  assert.equal(Object.hasOwn(ordinary.provider.iamrouter.models.chat, 'modalities'), false);
+  assert.deepEqual(images.provider.iamrouter.options, ordinary.provider.iamrouter.options);
   assert.deepEqual(images.permission, ordinary.permission);
   assert.equal(images.model, ordinary.model);
   assert.deepEqual(images.enabled_providers, ordinary.enabled_providers);

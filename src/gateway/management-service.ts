@@ -1,3 +1,4 @@
+import { readEnvAlias } from './env-alias.ts';
 import { type OwnedGatewayProcessOptions, runOwnedGatewayProcess } from './gateway-service.ts';
 import {
   type PostgresSsoManagementRuntimePorts,
@@ -36,10 +37,10 @@ export function runManagementService(options: ManagementServiceOptions): Promise
   return runOwnedGatewayProcess({
     ...options,
     env: {
-      OPENGRANTER_BOOTSTRAP_MODULE: env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE,
-      OPENGRANTER_HOST: env.OPENGRANTER_MANAGEMENT_HOST,
-      OPENGRANTER_PORT: env.OPENGRANTER_MANAGEMENT_PORT ?? '8081',
-      OPENGRANTER_SHUTDOWN_MS: env.OPENGRANTER_MANAGEMENT_SHUTDOWN_MS,
+      IAMROUTER_BOOTSTRAP_MODULE: readEnvAlias(env, 'MANAGEMENT_BOOTSTRAP_MODULE'),
+      IAMROUTER_HOST: readEnvAlias(env, 'MANAGEMENT_HOST'),
+      IAMROUTER_PORT: readEnvAlias(env, 'MANAGEMENT_PORT') ?? '8081',
+      IAMROUTER_SHUTDOWN_MS: readEnvAlias(env, 'MANAGEMENT_SHUTDOWN_MS'),
     },
     factoryName: 'createManagementPorts',
     validatePorts: isManagementBootstrap,

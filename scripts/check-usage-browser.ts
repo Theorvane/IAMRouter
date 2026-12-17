@@ -308,7 +308,7 @@ try {
   assert.ok(!(await text()).includes('chat-old'));
   await click('Download current page CSV');
   const csv = await until(
-    () => readFile(join(downloads, 'opengranter-usage-page.csv'), 'utf8').catch(() => ''),
+    () => readFile(join(downloads, 'iamrouter-usage-page.csv'), 'utf8').catch(() => ''),
     (value) => value.includes('chat-new'),
   );
   assert.ok(!csv.includes('chat-old'));

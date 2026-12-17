@@ -1,0 +1,32 @@
+[Unit]
+Description=IAMRouter gateway (deployment-owned bootstrap required)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=iamrouter
+Group=iamrouter
+WorkingDirectory=/opt/iamrouter
+Environment=IAMROUTER_BOOTSTRAP_MODULE=/etc/iamrouter/bootstrap.mjs
+Environment=IAMROUTER_HOST=127.0.0.1
+Environment=IAMROUTER_PORT=8080
+Environment=IAMROUTER_SHUTDOWN_MS=30000
+EnvironmentFile=/etc/iamrouter/gateway.env
+ExecStart=/usr/bin/node --experimental-strip-types /opt/iamrouter/scripts/start-gateway.ts
+Restart=no
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=40s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

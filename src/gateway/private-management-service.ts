@@ -9,12 +9,13 @@ import {
   startBuiltinManagementRuntime,
 } from './builtin-management-runtime.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
+import { readEnvAlias } from './env-alias.ts';
 import type { OwnedGatewayProcessOptions } from './gateway-service.ts';
 import { runOwnedGatewayProcess } from './gateway-service.ts';
 import { runManagementService } from './management-service.ts';
 
 export function managementAuthMode(env: NodeJS.ProcessEnv): 'builtin' | 'oidc' {
-  const mode = env.OPENGRANTER_MANAGEMENT_AUTH_MODE ?? 'builtin';
+  const mode = readEnvAlias(env, 'MANAGEMENT_AUTH_MODE') ?? 'builtin';
   if (mode !== 'builtin' && mode !== 'oidc') throw new Error('Invalid management auth mode');
   return mode;
 }
@@ -74,10 +75,10 @@ export async function runPrivateManagementService(options: Options): Promise<voi
         runOwnedGatewayProcess({
           ...options,
           env: {
-            OPENGRANTER_BOOTSTRAP_MODULE: options.env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE,
-            OPENGRANTER_HOST: options.env.OPENGRANTER_MANAGEMENT_HOST ?? '127.0.0.1',
-            OPENGRANTER_PORT: options.env.OPENGRANTER_MANAGEMENT_PORT ?? '8082',
-            OPENGRANTER_SHUTDOWN_MS: options.env.OPENGRANTER_MANAGEMENT_SHUTDOWN_MS,
+            IAMROUTER_BOOTSTRAP_MODULE: readEnvAlias(options.env, 'MANAGEMENT_BOOTSTRAP_MODULE'),
+            IAMROUTER_HOST: readEnvAlias(options.env, 'MANAGEMENT_HOST') ?? '127.0.0.1',
+            IAMROUTER_PORT: readEnvAlias(options.env, 'MANAGEMENT_PORT') ?? '8082',
+            IAMROUTER_SHUTDOWN_MS: readEnvAlias(options.env, 'MANAGEMENT_SHUTDOWN_MS'),
           },
           factoryName: 'createBuiltinManagementPorts',
           validatePorts: validBuiltinManagementPorts,

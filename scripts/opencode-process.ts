@@ -12,16 +12,16 @@ export function openCodeConfig(
   // The explicit SDK metadata namespace preserves Google signatures without changing the gateway alias.
   return {
     $schema: 'https://opencode.ai/config.json',
-    model: 'opengranter/chat',
-    small_model: 'opengranter/chat',
-    enabled_providers: ['opengranter'],
+    model: 'iamrouter/chat',
+    small_model: 'iamrouter/chat',
+    enabled_providers: ['iamrouter'],
     provider: {
-      opengranter: {
+      iamrouter: {
         npm: '@ai-sdk/openai-compatible',
-        name: 'OpenGranter',
+        name: 'IAMRouter',
         options: {
           baseURL,
-          apiKey: '{env:OPENGRANTER_PROXY_TOKEN}',
+          apiKey: '{env:IAMROUTER_PROXY_TOKEN}',
           ...(googleSignatures ? { name: 'google' } : {}),
         },
         models: {
@@ -53,7 +53,7 @@ export function openCodeEnvironment(root: string, token: string): NodeJS.Process
     OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
     OPENCODE_DISABLE_CLAUDE_CODE: 'true',
     OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-    OPENGRANTER_PROXY_TOKEN: token,
+    IAMROUTER_PROXY_TOKEN: token,
   };
 }
 export async function runBoundedProcessResult(

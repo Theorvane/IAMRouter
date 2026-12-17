@@ -76,7 +76,7 @@ export function createCsvDownload<Anchor extends CsvDownloadAnchor>(
         return 'disposed';
       }
       anchor.setAttribute('href', lease.url);
-      anchor.setAttribute('download', `opengranter-${kind}-page.csv`);
+      anchor.setAttribute('download', `iamrouter-${kind}-page.csv`);
       anchor.setAttribute('hidden', '');
       anchor.setAttribute('rel', 'noopener');
       if (disposed) return 'disposed';

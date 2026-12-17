@@ -5,7 +5,7 @@ import {
   createSsoManagementCatalogClient,
 } from '../src/management/catalog-client.ts';
 
-const row = { id: 'team/모델🚀', object: 'model', created: 0, owned_by: 'opengranter' };
+const row = { id: 'team/모델🚀', object: 'model', created: 0, owned_by: 'iamrouter' };
 for (const [name, factory] of [
   ['proxy', createManagementCatalogClient],
   ['sso', createSsoManagementCatalogClient],

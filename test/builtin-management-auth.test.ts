@@ -14,9 +14,9 @@ import {
 
 test('targeted management mode defaults to builtin with no issuer configuration', () => {
   assert.equal(managementAuthMode({}), 'builtin');
-  assert.equal(managementAuthMode({ OPENGRANTER_MANAGEMENT_AUTH_MODE: 'oidc' }), 'oidc');
-  assert.throws(() => managementAuthMode({ OPENGRANTER_MANAGEMENT_AUTH_MODE: 'OIDC' }));
-  assert.throws(() => managementAuthMode({ OPENGRANTER_MANAGEMENT_AUTH_MODE: '' }));
+  assert.equal(managementAuthMode({ IAMROUTER_MANAGEMENT_AUTH_MODE: 'oidc' }), 'oidc');
+  assert.throws(() => managementAuthMode({ IAMROUTER_MANAGEMENT_AUTH_MODE: 'OIDC' }));
+  assert.throws(() => managementAuthMode({ IAMROUTER_MANAGEMENT_AUTH_MODE: '' }));
 });
 
 test('scrypt work has a fixed two-operation concurrency bound without a queue', async () => {
@@ -79,21 +79,21 @@ test('management password boundary enforces 12..1024 UTF-8 bytes without NUL or 
 test('bootstrap signup config is disabled by default and fails closed on invalid or partial env', async () => {
   assert.equal(parseBootstrapSignupConfig({}), undefined);
   assert.equal(
-    parseBootstrapSignupConfig({ OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '' }),
+    parseBootstrapSignupConfig({ IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '' }),
     undefined,
   );
 
   const validToken = 'synthetic-bootstrap-token-32-bytes-minimum-01';
   const baseDb = {
-    OPENGRANTER_MANAGEMENT_BOOTSTRAP_PGUSER: 'og_bootstrap_writer',
-    OPENGRANTER_MANAGEMENT_BOOTSTRAP_PGPASSWORD: 'synthetic-writer-password',
+    IAMROUTER_MANAGEMENT_BOOTSTRAP_PGUSER: 'og_bootstrap_writer',
+    IAMROUTER_MANAGEMENT_BOOTSTRAP_PGPASSWORD: 'synthetic-writer-password',
   };
 
   for (const invalidFlag of ['0', 'true', 'yes', ' 1', '2']) {
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: invalidFlag,
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: invalidFlag,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
         ...baseDb,
       }),
     );
@@ -101,65 +101,65 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
 
   // Missing token, weak token, whitespace token, oversized token, missing DB writer config
   assert.throws(() =>
-    parseBootstrapSignupConfig({ OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1', ...baseDb }),
+    parseBootstrapSignupConfig({ IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1', ...baseDb }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: 'too-short-token-31-bytes-012345',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: 'too-short-token-31-bytes-012345',
       ...baseDb,
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: ' '.repeat(40),
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: ' '.repeat(40),
       ...baseDb,
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: `${validToken} with space`,
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: `${validToken} with space`,
       ...baseDb,
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: 'a'.repeat(257),
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: 'a'.repeat(257),
       ...baseDb,
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_PGUSER: 'og_bootstrap_writer',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_PGUSER: 'og_bootstrap_writer',
     }),
   );
   assert.throws(() =>
     parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
       ...baseDb,
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_PGPORT: 'not-a-port',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_PGPORT: 'not-a-port',
     }),
   );
 
   const inline = parseBootstrapSignupConfig({
-    OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-    OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+    IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+    IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
     ...baseDb,
     PGHOST: '127.0.0.1',
     PGPORT: '5432',
-    PGDATABASE: 'opengranter_test',
+    PGDATABASE: 'iamrouter_test',
   });
   assert.ok(inline);
   assert.deepEqual(
@@ -170,7 +170,7 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
   assert.equal(inline.pgConfig.password, 'synthetic-writer-password');
   assert.equal(inline.pgConfig.host, '127.0.0.1');
   assert.equal(inline.pgConfig.port, 5432);
-  assert.equal(inline.pgConfig.database, 'opengranter_test');
+  assert.equal(inline.pgConfig.database, 'iamrouter_test');
   assert.doesNotMatch(JSON.stringify(inline), new RegExp(validToken, 'u'));
 
   // File-based token validation: missing, world-readable, whitespace-only, multi-line, mutually exclusive, and valid 0600
@@ -179,8 +179,8 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
     const missing = join(dir, 'missing-token');
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: missing,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: missing,
         ...baseDb,
       }),
     );
@@ -190,8 +190,8 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
     await chmod(tokenFile, 0o644);
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
         ...baseDb,
       }),
     );
@@ -200,16 +200,16 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
     // Mutually exclusive with inline token
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN: validToken,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
         ...baseDb,
       }),
     );
 
     const parsedFile = parseBootstrapSignupConfig({
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
       ...baseDb,
     });
     assert.ok(parsedFile);
@@ -222,16 +222,16 @@ test('bootstrap signup config is disabled by default and fails closed on invalid
     await writeFile(tokenFile, '   \n\t\n', { mode: 0o600 });
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
         ...baseDb,
       }),
     );
     await writeFile(tokenFile, `${validToken}\nsecond-line\n`, { mode: 0o600 });
     assert.throws(() =>
       parseBootstrapSignupConfig({
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
-        OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP: '1',
+        IAMROUTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE: tokenFile,
         ...baseDb,
       }),
     );

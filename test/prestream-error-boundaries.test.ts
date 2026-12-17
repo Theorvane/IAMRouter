@@ -120,7 +120,7 @@ for (const base of ['/v1', '/api/v1'] as const)
               ...(base === '/api/v1'
                 ? {
                     metadata: {
-                      opengranter_code: interruptionFails ? 'audit_unavailable' : 'upstream_failed',
+                      iamrouter_code: interruptionFails ? 'audit_unavailable' : 'upstream_failed',
                       error_type: interruptionFails ? 'server' : 'unmapped',
                     },
                   }

@@ -36,7 +36,7 @@ function text(root: Element): string {
     .map((node) => node.textContent ?? '')
     .join(' ');
 }
-const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('explicit SSO mount stays inert without a trusted grant', () => {

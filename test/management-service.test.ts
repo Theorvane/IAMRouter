@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { runManagementService } from '../src/gateway/management-service.ts';
 
-const env = { OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/management.ts' };
+const env = { IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/management.ts' };
 const ports = {
   openConnection() {},
   issuer: 'https://issuer.example',
@@ -83,9 +83,9 @@ test('management service starts independently and shuts down once', async () => 
 test('management config is required and validated before import', async () => {
   for (const bad of [
     {},
-    { OPENGRANTER_BOOTSTRAP_MODULE: '/inference.ts' },
-    { ...env, OPENGRANTER_MANAGEMENT_PORT: '0' },
-    { ...env, OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: './relative.ts' },
+    { IAMROUTER_BOOTSTRAP_MODULE: '/inference.ts' },
+    { ...env, IAMROUTER_MANAGEMENT_PORT: '0' },
+    { ...env, IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: './relative.ts' },
   ]) {
     const h = harness({ env: bad });
     await runManagementService(h.options);
@@ -118,9 +118,9 @@ test('management environment and process fields cannot inherit inference setting
   const h = harness({
     env: {
       ...env,
-      OPENGRANTER_PORT: '9999',
-      OPENGRANTER_HOST: 'bad host',
-      OPENGRANTER_MANAGEMENT_PORT: '8099',
+      IAMROUTER_PORT: '9999',
+      IAMROUTER_HOST: 'bad host',
+      IAMROUTER_MANAGEMENT_PORT: '8099',
     },
     loadModule: async () => ({
       createManagementPorts: () => ({
@@ -158,7 +158,7 @@ test('management environment and process fields cannot inherit inference setting
 
 test('management shutdown deadline bounds a stalled bootstrap with fixed diagnostics', async () => {
   const h = harness({
-    env: { ...env, OPENGRANTER_MANAGEMENT_SHUTDOWN_MS: '20' },
+    env: { ...env, IAMROUTER_MANAGEMENT_SHUTDOWN_MS: '20' },
     loadModule: () => new Promise(() => {}),
   });
   const done = runManagementService(h.options);

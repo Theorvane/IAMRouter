@@ -228,7 +228,7 @@ function createCatalogClient(request: CatalogRequest, sso: boolean) {
     (!sso ||
       (Number.isSafeInteger(value.created) &&
         value.created >= 0 &&
-        value.owned_by === 'opengranter' &&
+        value.owned_by === 'iamrouter' &&
         (!Object.hasOwn(value, 'top_provider') || providerBounds(value.top_provider))));
   // Explicit known-field projection of the reviewed SSO HTTP publication.
   // The proxy decoder retains its previous projection; neither grants authority.

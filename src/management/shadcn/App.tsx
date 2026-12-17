@@ -79,7 +79,7 @@ export function ManagementShadcnApp({
               />
               <div className="leading-tight min-w-0">
                 <p className="m-0 text-sm font-bold tracking-tight text-foreground truncate">
-                  OpenGranter
+                  IAMRouter
                 </p>
                 <p className="m-0 hidden text-xs text-muted-foreground sm:block">
                   Management console · shadcn/ui

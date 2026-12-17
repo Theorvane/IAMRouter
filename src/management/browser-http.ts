@@ -16,7 +16,7 @@ export interface ManagementBrowserHttpOptions {
 }
 
 const document =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OpenGranter management</title><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>OpenGranter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>';
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>';
 
 // Fixed public presentation only; no values from requests or model metadata.
 // Strict CSP style-src 'self': zero @import, zero external fonts/images/URLs, zero inline styles.

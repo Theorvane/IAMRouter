@@ -17,7 +17,7 @@ import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 
 const exec = promisify(execFile);
 test('native synthetic restricted role validates and starts without migration privileges', {
-  skip: process.env.OPENGRANTER_SYNTHETIC_NATIVE_OWNED !== '1',
+  skip: process.env.IAMROUTER_SYNTHETIC_NATIVE_OWNED !== '1',
   timeout: 60_000,
 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'og1153-'));

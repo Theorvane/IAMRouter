@@ -144,7 +144,7 @@ export async function runCodexAuth(options: CodexAuthOptions): Promise<void> {
     await access(options.binary, constants.X_OK);
     if (!(await lstat(await realpath(options.binary))).isFile()) throw failure();
     await prepareHome(options);
-    const lock = join(options.home, '.opengranter-auth.lock');
+    const lock = join(options.home, '.iamrouter-auth.lock');
     await mkdir(lock, { mode: 0o700 });
     ownedLock = lock;
     await runChild(options, timeoutMs);

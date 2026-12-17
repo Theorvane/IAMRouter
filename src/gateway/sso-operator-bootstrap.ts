@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createRfc9068SsoAccessTokenVerifier } from '../identity/rfc9068-sso-access-tokens.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
+import { readEnvAlias } from './env-alias.ts';
 import { validBrowserArtifactSha256 } from './postgres-sso-browser-bootstrap.ts';
 import type { SsoBrowserBootstrapPorts } from './sso-browser-service.ts';
 
@@ -13,14 +14,14 @@ export class SsoOperatorBootstrapUnavailable extends Error {
   }
 }
 
-function required(env: NodeJS.ProcessEnv, key: string): string {
-  const value = env[key];
+function required(env: NodeJS.ProcessEnv, suffix: string): string {
+  const value = readEnvAlias(env, suffix);
   if (!value || value.includes('\0')) throw new SsoOperatorBootstrapUnavailable();
   return value;
 }
 
-function path(env: NodeJS.ProcessEnv, key: string): string {
-  const value = required(env, key);
+function path(env: NodeJS.ProcessEnv, suffix: string): string {
+  const value = required(env, suffix);
   if (!isAbsolute(value)) throw new SsoOperatorBootstrapUnavailable();
   return value;
 }
@@ -55,13 +56,13 @@ export async function loadSsoBrowserBootstrap(
   openConnection: () => PostgresConnection | Promise<PostgresConnection>,
 ): Promise<SsoBrowserBootstrapPorts> {
   try {
-    const pin = env.OPENGRANTER_BROWSER_ARTIFACT_SHA256;
+    const pin = readEnvAlias(env, 'BROWSER_ARTIFACT_SHA256');
     if (pin !== undefined && !validBrowserArtifactSha256(pin))
       throw new SsoOperatorBootstrapUnavailable();
-    const issuer = required(env, 'OPENGRANTER_SSO_ISSUER');
-    const audience = required(env, 'OPENGRANTER_SSO_AUDIENCE');
-    const jwksPath = path(env, 'OPENGRANTER_SSO_JWKS_PATH');
-    const browserArtifactPath = path(env, 'OPENGRANTER_BROWSER_ARTIFACT_PATH');
+    const issuer = required(env, 'SSO_ISSUER');
+    const audience = required(env, 'SSO_AUDIENCE');
+    const jwksPath = path(env, 'SSO_JWKS_PATH');
+    const browserArtifactPath = path(env, 'BROWSER_ARTIFACT_PATH');
     const jwks = await publicJwks(jwksPath);
     // Reuse the existing complete public-key/issuer/audience rules before DB ownership.
     createRfc9068SsoAccessTokenVerifier({ issuer, audience, jwks, now: Date.now });

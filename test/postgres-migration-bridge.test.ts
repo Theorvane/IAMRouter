@@ -86,7 +86,7 @@ test('published015 fixture bytes remain immutable', () => {
   );
 });
 
-const reopenMode = process.env.OPENGRANTER_MIGRATION_TEST_SOCKET
+const reopenMode = process.env.IAMROUTER_MIGRATION_TEST_SOCKET
   ? 'installed PostgreSQL connection reopen'
   : 'embedded disk reopen';
 for (const lineage of ['fresh', '014', 'configuration015', 'reservations015'] as const) {

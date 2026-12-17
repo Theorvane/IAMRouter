@@ -121,7 +121,7 @@ for (const [code, status, message, errorType] of cases) {
       assert.equal(text.includes(privateMarker), false);
       assert.deepEqual(JSON.parse(text), {
         error: path.startsWith('/api/v1/')
-          ? { code: status, message, metadata: { opengranter_code: code, error_type: errorType } }
+          ? { code: status, message, metadata: { iamrouter_code: code, error_type: errorType } }
           : { code, message },
         request_id: 'request',
       });
@@ -156,7 +156,7 @@ test('Node pre-header fallback supplies a fixed internal message without excepti
           ? {
               code: 500,
               message: 'Internal server error.',
-              metadata: { opengranter_code: 'internal_error', error_type: 'server' },
+              metadata: { iamrouter_code: 'internal_error', error_type: 'server' },
             }
           : { code: 'internal_error', message: 'Internal server error.' },
       });
@@ -188,7 +188,7 @@ test('error format selection does not expand paths and ignores query text', asyn
     assert.equal(data.error.code, path.startsWith('/api/v1/') ? status : reason);
     assert.deepEqual(
       data.error.metadata,
-      path.startsWith('/api/v1/') ? { opengranter_code: reason, error_type: reason } : undefined,
+      path.startsWith('/api/v1/') ? { iamrouter_code: reason, error_type: reason } : undefined,
     );
   }
 });
@@ -199,14 +199,14 @@ test('public serializer classifies all local reasons without changing legacy env
     ['internal_error', 500, 'Internal server error.', 'server'],
   ];
   for (const [code, status, message, errorType] of complete) {
-    for (const format of ['opengranter', 'openrouter'] as const) {
+    for (const format of ['iamrouter', 'openrouter'] as const) {
       const response = createClientErrorResponse(status, code, 'request', format);
       assert.equal(response.status, status);
       assert.equal(response.headers.get('x-request-id'), 'request');
       assert.deepEqual(await response.json(), {
         error:
           format === 'openrouter'
-            ? { code: status, message, metadata: { opengranter_code: code, error_type: errorType } }
+            ? { code: status, message, metadata: { iamrouter_code: code, error_type: errorType } }
             : { code, message },
         request_id: 'request',
       });

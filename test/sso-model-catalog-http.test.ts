@@ -23,7 +23,7 @@ const model: SsoCatalogModel = {
   id: 'team/chat',
   object: 'model',
   created: 42,
-  owned_by: 'opengranter',
+  owned_by: 'iamrouter',
 };
 const request = (suffix = '', bearer: string | null = 'Bearer signed-access-token') =>
   new Request(`http://localhost${path}${suffix}`, {

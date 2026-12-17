@@ -1,6 +1,6 @@
 # Isolated NVIDIA single-function protocol (1055 / THE-86)
 
-This reusable codec is a provider-local offline increment, not an admitted endpoint adapter, active registry kind or runtime bridge. [PR1054](https://github.com/Theorvane/OpenGranter/pull/1054) remains frozen and separate. Backend's owned safety hold blocks integration: no replacement bridge, importer/migration017, registry/bootstrap or runtime-authority implementation is supplied here. All68 preserved migration destinations remain inactive and credential health UNKNOWN; original source-enabled flags are unchanged and complete THE-55 parity remains open.
+This reusable codec is a provider-local offline increment, not an admitted endpoint adapter, active registry kind or runtime bridge. [PR1054](https://github.com/Theorvane/IAMRouter/pull/1054) remains frozen and separate. Backend's owned safety hold blocks integration: no replacement bridge, importer/migration017, registry/bootstrap or runtime-authority implementation is supplied here. All68 preserved migration destinations remain inactive and credential health UNKNOWN; original source-enabled flags are unchanged and complete THE-55 parity remains open.
 
 ## Public data boundary
 

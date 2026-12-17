@@ -24,13 +24,13 @@ The signature profile pins exactly one public Ed25519 JWK and its kid, issuer,
 audience, maximum lifetime (1..300 seconds) and request size (1..1048576 bytes).
 There is no JWKS fetch, caller-selected key, key generation or signing API.
 JWT protected header contains only alg=EdDSA, kid and
-typ=opengranter-credential-admission+jwt. Payload contains exactly iss, aud, sub,
+typ=iamrouter-credential-admission+jwt. Payload contains exactly iss, aud, sub,
 jti, iat, nbf, exp and bindingDigest. Sub equals authenticated principal; times
 are integer Unix seconds, no tolerance, iat <= nbf < exp, issued/not-before <=
 current time < expiry. Max lifetime and byte size are explicit approved inputs,
 not production policy defaults.
 
-bindingDigest is SHA256 of UTF8 `opengranter-credential-admission-v1`, NUL,
+bindingDigest is SHA256 of UTF8 `iamrouter-credential-admission-v1`, NUL,
 existing canonical sorted-key JSON of the validated binding, NUL, then the exact
 request bytes. The exported digest helper only computes a commitment; it grants
 no authority. Token and request/context inputs are captured before awaiting.

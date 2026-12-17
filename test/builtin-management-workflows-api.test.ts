@@ -231,7 +231,7 @@ async function workflowFixture(
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           ...(method === 'POST' ? { 'content-type': 'application/json', origin } : {}),
           ...(init.cookie ? { cookie: init.cookie } : {}),

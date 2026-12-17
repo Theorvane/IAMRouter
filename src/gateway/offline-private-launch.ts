@@ -74,7 +74,7 @@ export async function runPinnedOfflineImage(
       '--env-file',
       options.envFile,
       '--env',
-      `OPENGRANTER_OFFLINE_BUNDLE_SHA256=${options.bundleDigest}`,
+      `IAMROUTER_OFFLINE_BUNDLE_SHA256=${options.bundleDigest}`,
       '--entrypoint',
       'node',
       options.imageId,

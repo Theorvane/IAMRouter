@@ -835,7 +835,7 @@ test('required interruption audit failure retains compatible chunk identity and 
   const failure = JSON.parse(text.trim().split('\n\n').at(-1)?.slice(6) ?? '{}');
   assert.equal(failure.id, 'gen-1');
   assert.equal(failure.error.code, 503);
-  assert.equal(failure.error.metadata.opengranter_code, 'audit_unavailable');
+  assert.equal(failure.error.metadata.iamrouter_code, 'audit_unavailable');
   assert.equal(failure.choices[0].finish_reason, 'error');
   assert.equal(JSON.stringify(failure).includes('private'), false);
   assert.equal(text.includes('[DONE]'), false);

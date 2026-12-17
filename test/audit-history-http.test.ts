@@ -272,7 +272,7 @@ test('authorized ranged audit CSV uses identical scope and exposes continuation'
   assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
   assert.equal(
     response.headers.get('content-disposition'),
-    'attachment; filename="opengranter-audit.csv"',
+    'attachment; filename="iamrouter-audit.csv"',
   );
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('x-has-more'), 'true');

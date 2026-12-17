@@ -18,6 +18,16 @@ import {
 } from './postgres-gateway-runtime.ts';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
+const ownedEnvSuffixes = [
+  'OWNED_FACTORY',
+  'OWNED_FACTORY_SHA256',
+  'OFFLINE_BUNDLE_SHA256',
+  'TARGET_SYSTEM',
+  'TARGET_OID',
+  'OWNED_FEATURE',
+  'SUPERVISED_FORWARD_PORT',
+] as const;
+
 const environmentSchema = z.object({
   PGHOST: z.string().regex(/^[a-zA-Z0-9_.-]+$/u),
   PGPORT: z
@@ -28,33 +38,46 @@ const environmentSchema = z.object({
   PGDATABASE: z.string().min(1),
   PGUSER: z.string().regex(/^ogop_[a-f0-9]{32}$/u),
   PGPASSWORD: hash,
-  OPENGRANTER_OWNED_FACTORY: z.string().regex(/^\/app\/[a-zA-Z0-9_/-]+\.ts$/u),
-  OPENGRANTER_OWNED_FACTORY_SHA256: hash,
-  OPENGRANTER_OFFLINE_BUNDLE_SHA256: hash,
-  OPENGRANTER_TARGET_SYSTEM: z.string().regex(/^[0-9]+$/u),
-  OPENGRANTER_TARGET_OID: z
+  IAMROUTER_OWNED_FACTORY: z.string().regex(/^\/app\/[a-zA-Z0-9_/-]+\.ts$/u),
+  IAMROUTER_OWNED_FACTORY_SHA256: hash,
+  IAMROUTER_OFFLINE_BUNDLE_SHA256: hash,
+  IAMROUTER_TARGET_SYSTEM: z.string().regex(/^[0-9]+$/u),
+  IAMROUTER_TARGET_OID: z
     .string()
     .regex(/^[0-9]+$/u)
     .transform(Number)
     .pipe(z.number().int().positive()),
-  OPENGRANTER_OWNED_FEATURE: z.enum(['enabled', 'disabled']),
+  IAMROUTER_OWNED_FEATURE: z.enum(['enabled', 'disabled']),
 });
 const supportedEnvironment = new Set([
-  ...Object.keys(environmentSchema.shape),
+  'PGHOST',
+  'PGPORT',
+  'PGDATABASE',
+  'PGUSER',
+  'PGPASSWORD',
   'PGAPPNAME',
-  'OPENGRANTER_SUPERVISED_FORWARD_PORT',
+  ...ownedEnvSuffixes.flatMap((suffix) => [`IAMROUTER_${suffix}`, `OPENGRANTER_${suffix}`]),
 ]);
 
 export function parseOfflineOwnedEnvironment(env: NodeJS.ProcessEnv) {
   for (const key of Object.keys(env)) {
     if (
-      ((key.startsWith('PG') || key.startsWith('OPENGRANTER_')) &&
+      ((key.startsWith('PG') || key.startsWith('IAMROUTER_') || key.startsWith('OPENGRANTER_')) &&
         !supportedEnvironment.has(key)) ||
       ['DATABASE_URL', 'NODE_OPTIONS', 'NODE_PATH'].includes(key)
     )
       throw new Error('Offline launch unavailable');
   }
-  const value = environmentSchema.parse(env);
+  const normalized: NodeJS.ProcessEnv = { ...env };
+  for (const suffix of ownedEnvSuffixes) {
+    const primaryKey = `IAMROUTER_${suffix}`;
+    const legacyKey = `OPENGRANTER_${suffix}`;
+    if (env[primaryKey] !== undefined && env[legacyKey] !== undefined)
+      throw new Error('Offline launch unavailable');
+    if (normalized[primaryKey] === undefined && env[legacyKey] !== undefined)
+      normalized[primaryKey] = env[legacyKey];
+  }
+  const value = environmentSchema.parse(normalized);
   return {
     database: {
       host: value.PGHOST,
@@ -68,14 +91,14 @@ export function parseOfflineOwnedEnvironment(env: NodeJS.ProcessEnv) {
       statement_timeout: 5000,
       max: 1,
     },
-    factoryModule: value.OPENGRANTER_OWNED_FACTORY,
-    factorySha256: value.OPENGRANTER_OWNED_FACTORY_SHA256,
-    expectedBundleDigest: value.OPENGRANTER_OFFLINE_BUNDLE_SHA256,
+    factoryModule: value.IAMROUTER_OWNED_FACTORY,
+    factorySha256: value.IAMROUTER_OWNED_FACTORY_SHA256,
+    expectedBundleDigest: value.IAMROUTER_OFFLINE_BUNDLE_SHA256,
     target: {
-      systemIdentifier: value.OPENGRANTER_TARGET_SYSTEM,
-      databaseOid: value.OPENGRANTER_TARGET_OID,
+      systemIdentifier: value.IAMROUTER_TARGET_SYSTEM,
+      databaseOid: value.IAMROUTER_TARGET_OID,
     },
-    feature: value.OPENGRANTER_OWNED_FEATURE,
+    feature: value.IAMROUTER_OWNED_FEATURE,
   };
 }
 type Config = ReturnType<typeof parseOfflineOwnedEnvironment>;
@@ -157,9 +180,9 @@ export async function runOfflineOwnedChat(env: NodeJS.ProcessEnv): Promise<void>
   initializing = false;
   await runOwnedGatewayProcess({
     env: {
-      OPENGRANTER_BOOTSTRAP_MODULE: config.factoryModule,
-      OPENGRANTER_HOST: '127.0.0.1',
-      OPENGRANTER_PORT: '8081',
+      IAMROUTER_BOOTSTRAP_MODULE: config.factoryModule,
+      IAMROUTER_HOST: '127.0.0.1',
+      IAMROUTER_PORT: '8081',
     },
     signals: process,
     report: (message) => process.stderr.write(`${message}\n`),

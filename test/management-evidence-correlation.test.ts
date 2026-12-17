@@ -90,7 +90,8 @@ test('correlation migration preserves legacy rows and atomic fail-closed audit',
   }
 });
 
-const connectionString = process.env.OPENGRANTER_TEST_DATABASE_URL;
+const connectionString =
+  process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL;
 test('disposable PostgreSQL correlation rollout and atomic audit contract', {
   skip: !connectionString,
 }, async () => {

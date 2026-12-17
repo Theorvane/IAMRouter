@@ -2,7 +2,7 @@
 
 ## Original overview
 
-`opengranter-overview.svg` is original artwork created for this documentation change. It summarizes the existing routing and authorization boundary; it is not a dashboard, deployment diagram, or exact persistence-timing specification. The layout uses local system fonts and does not load external images or scripts.
+`iamrouter-overview.svg` is original artwork created for this documentation change. It summarizes the existing routing and authorization boundary; it is not a dashboard, deployment diagram, or exact persistence-timing specification. The layout uses local system fonts and does not load external images or scripts.
 
 The documentation structure references [TypeMCP](https://github.com/Theorvane/TypeMCP) in the same organization. No TypeMCP artwork is copied.
 

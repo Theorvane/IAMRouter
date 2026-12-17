@@ -318,7 +318,7 @@ function databaseAdapter(
     const connectionModule = new URL('../src/storage/postgres-connection.ts', import.meta.url).href;
     return `import { createPostgresConnection } from ${JSON.stringify(connectionModule)};
 export function openOperator() {
-  const connection = createPostgresConnection(${JSON.stringify({ host: process.env.OPENGRANTER_MIGRATION_TEST_SOCKET, port: 55438, database: 'postgres', user: process.env.USER, options: `-c search_path=${target.schema}` })});
+  const connection = createPostgresConnection(${JSON.stringify({ host: process.env.IAMROUTER_MIGRATION_TEST_SOCKET, port: 55438, database: 'postgres', user: process.env.USER, options: `-c search_path=${target.schema}` })});
   const release = () => connection.close();
   return { ports: ${portsSource}, close: ${closeSource} };
 }`;
@@ -390,7 +390,7 @@ test('offline operator preserves exact apply, replay, rollback, IAM and literal 
     credentialResult = true;
     // Installed PostgreSQL additionally exercises the packaged child-process boundary
     // against this test's new disposable schema, never an existing account/database.
-    if (process.env.OPENGRANTER_MIGRATION_TEST_SOCKET) {
+    if (process.env.IAMROUTER_MIGRATION_TEST_SOCKET) {
       const adapterPath = join(dir, 'synthetic-adapter.mjs');
       await writeFile(adapterPath, databaseAdapter(fixture, { schema: await currentSchema(db) }), {
         mode: 0o600,
@@ -615,7 +615,7 @@ test('executable reports unavailable when cleanup fails after a committed apply'
   const { dir, input } = fixture;
   let open: MigrationTestDatabase | undefined = fixture.db;
   try {
-    const target = process.env.OPENGRANTER_MIGRATION_TEST_SOCKET
+    const target = process.env.IAMROUTER_MIGRATION_TEST_SOCKET
       ? { schema: await currentSchema(fixture.db) }
       : { pgliteDirectory: databaseDirectory };
     await open.close();

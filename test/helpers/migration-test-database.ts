@@ -30,7 +30,8 @@ after(async () => {
 export async function openMigrationTestDatabase(
   directory?: string,
 ): Promise<MigrationTestDatabase> {
-  const socket = process.env.OPENGRANTER_MIGRATION_TEST_SOCKET;
+  const socket =
+    process.env.IAMROUTER_MIGRATION_TEST_SOCKET ?? process.env.OPENGRANTER_MIGRATION_TEST_SOCKET;
   if (!socket) {
     const db = new PGlite(directory);
     return {

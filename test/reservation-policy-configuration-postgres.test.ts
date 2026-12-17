@@ -12,8 +12,10 @@ import {
   ReservationPolicyConfigurationUnavailable,
 } from '../src/usage/reservation-policy-configuration.ts';
 
-const socket = process.env.OPENGRANTER_RESERVATION_TEST_SOCKET;
-const databaseUrl = process.env.OPENGRANTER_TEST_DATABASE_URL;
+const socket =
+  process.env.IAMROUTER_RESERVATION_TEST_SOCKET ?? process.env.OPENGRANTER_RESERVATION_TEST_SOCKET;
+const databaseUrl =
+  process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL;
 test('validated explicit policies retain durable denial, expiry and unknown exposure on PostgreSQL', {
   skip: !socket && !databaseUrl,
 }, async () => {

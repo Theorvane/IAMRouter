@@ -39,10 +39,10 @@ test('operator-loaded public trust reaches migrated HTTP and fresh binding revoc
     await writeFile(artifact, 'export {};');
     const ports = await loadSsoBrowserBootstrap(
       {
-        OPENGRANTER_SSO_ISSUER: jwt.issuer,
-        OPENGRANTER_SSO_AUDIENCE: jwt.audience,
-        OPENGRANTER_SSO_JWKS_PATH: jwks,
-        OPENGRANTER_BROWSER_ARTIFACT_PATH: artifact,
+        IAMROUTER_SSO_ISSUER: jwt.issuer,
+        IAMROUTER_SSO_AUDIENCE: jwt.audience,
+        IAMROUTER_SSO_JWKS_PATH: jwks,
+        IAMROUTER_BROWSER_ARTIFACT_PATH: artifact,
       },
       () => connection,
     );
@@ -95,11 +95,11 @@ test('actual CLI selects shipped operator module and redacts invalid trust confi
     {
       env: {
         PATH: process.env.PATH,
-        OPENGRANTER_BOOTSTRAP_MODULE: resolve('scripts/sso-browser-bootstrap.ts'),
-        OPENGRANTER_SSO_ISSUER: 'http://private-configuration.example',
-        OPENGRANTER_SSO_AUDIENCE: 'private-audience',
-        OPENGRANTER_SSO_JWKS_PATH: '/private/unavailable-jwks.json',
-        OPENGRANTER_BROWSER_ARTIFACT_PATH: '/private/app.js',
+        IAMROUTER_BOOTSTRAP_MODULE: resolve('scripts/sso-browser-bootstrap.ts'),
+        IAMROUTER_SSO_ISSUER: 'http://private-configuration.example',
+        IAMROUTER_SSO_AUDIENCE: 'private-audience',
+        IAMROUTER_SSO_JWKS_PATH: '/private/unavailable-jwks.json',
+        IAMROUTER_BROWSER_ARTIFACT_PATH: '/private/app.js',
       },
       encoding: 'utf8',
       timeout: 10000,
@@ -130,10 +130,10 @@ test('shipped factory accepts public trust without opening a PostgreSQL socket',
         env: {
           PATH: process.env.PATH,
           PGHOST: '/definitely-not-an-installed-postgres-socket',
-          OPENGRANTER_SSO_ISSUER: jwt.issuer,
-          OPENGRANTER_SSO_AUDIENCE: jwt.audience,
-          OPENGRANTER_SSO_JWKS_PATH: path,
-          OPENGRANTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
+          IAMROUTER_SSO_ISSUER: jwt.issuer,
+          IAMROUTER_SSO_AUDIENCE: jwt.audience,
+          IAMROUTER_SSO_JWKS_PATH: path,
+          IAMROUTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
         },
         encoding: 'utf8',
         timeout: 10000,

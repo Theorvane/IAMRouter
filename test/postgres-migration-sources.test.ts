@@ -14,7 +14,7 @@ const unavailable = {
 };
 
 async function fixture(run: (path: string, url: URL) => Promise<void>) {
-  const root = await mkdtemp(join(tmpdir(), 'opengranter-migrations-'));
+  const root = await mkdtemp(join(tmpdir(), 'iamrouter-migrations-'));
   const path = join(root, 'bundle');
   try {
     await cp(directory, path, { recursive: true });

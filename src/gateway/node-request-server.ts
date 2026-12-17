@@ -29,7 +29,7 @@ export function createNodeRequestServer(
     };
     incoming.once('aborted', abort);
     outgoing.once('close', onClose);
-    let errorFormat: ClientErrorFormat = 'opengranter';
+    let errorFormat: ClientErrorFormat = 'iamrouter';
     let discoveryRequest = false;
     let managementRequest = false;
     let normalResponse: Response | undefined;

@@ -1,6 +1,6 @@
 # Operator Codex OAuth contract (#635)
 
-Public boundary: `npm run codex:auth -- login|status|logout` with administrator-provided absolute `OPENGRANTER_CODEX_BIN` and `OPENGRANTER_CODEX_HOME`.
+Public boundary: `npm run codex:auth -- login|status|logout` with administrator-provided absolute `IAMROUTER_CODEX_BIN` and `IAMROUTER_CODEX_HOME`.
 
 | Case | Expected outcome |
 | --- | --- |

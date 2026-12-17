@@ -1,4 +1,4 @@
-# Evaluate OpenGranter locally
+# Evaluate IAMRouter locally
 
 This guide evaluates the source checkout and its executable contracts. It does not deploy a service, provision provider credentials, or start a management UI.
 
@@ -10,8 +10,8 @@ Use Node.js **22.14 or later**, npm, Git, and Python **3.11 or later**. The repo
 node --version
 npm --version
 python3 --version
-git clone https://github.com/Theorvane/OpenGranter.git
-cd OpenGranter
+git clone https://github.com/Theorvane/IAMRouter.git
+cd IAMRouter
 npm ci
 ```
 
@@ -45,7 +45,7 @@ A real PostgreSQL integration test requires an explicit test URL. Without one, t
 CI uses PostgreSQL 17. Point this command only at a disposable local test database:
 
 ```sh
-OPENGRANTER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres npm run check
+IAMROUTER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres npm run check
 ```
 
 This example assumes a localhost test database configured without a password. **Do not use that authentication configuration for production.** Integration tests create uniquely named schemas, apply migrations, and remove them. They still require appropriate schema privileges; never point them at production or valuable shared data. Keep any real connection credentials out of Git, screenshots, and logs.

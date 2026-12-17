@@ -13,10 +13,10 @@ test('operator bootstrap validates local public trust and defers PostgreSQL owne
   const jwt = await createSsoAccessTokenFixture();
   const path = join(directory, 'jwks.json');
   const env = {
-    OPENGRANTER_SSO_ISSUER: jwt.issuer,
-    OPENGRANTER_SSO_AUDIENCE: jwt.audience,
-    OPENGRANTER_SSO_JWKS_PATH: path,
-    OPENGRANTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
+    IAMROUTER_SSO_ISSUER: jwt.issuer,
+    IAMROUTER_SSO_AUDIENCE: jwt.audience,
+    IAMROUTER_SSO_JWKS_PATH: path,
+    IAMROUTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
   };
   let opened = 0;
   const connection: PostgresConnection = {
@@ -37,7 +37,7 @@ test('operator bootstrap validates local public trust and defers PostgreSQL owne
     assert.equal(
       (
         await loadSsoBrowserBootstrap(
-          { ...env, OPENGRANTER_BROWSER_ARTIFACT_SHA256: pin },
+          { ...env, IAMROUTER_BROWSER_ARTIFACT_SHA256: pin },
           () => connection,
         )
       ).browserArtifactSha256,
@@ -46,7 +46,7 @@ test('operator bootstrap validates local public trust and defers PostgreSQL owne
     assert.equal(opened, 0);
     assert.equal(ports.issuer, jwt.issuer);
     assert.equal(ports.audience, jwt.audience);
-    assert.equal(ports.browserArtifactPath, env.OPENGRANTER_BROWSER_ARTIFACT_PATH);
+    assert.equal(ports.browserArtifactPath, env.IAMROUTER_BROWSER_ARTIFACT_PATH);
     assert.equal(await ports.openConnection(), connection);
     assert.equal(opened, 1);
     // File replacement cannot change a running process's trust snapshot.
@@ -66,10 +66,10 @@ test('operator bootstrap rejects missing configuration and unsafe trust with red
   const jwt = await createSsoAccessTokenFixture();
   const path = join(directory, 'jwks.json');
   const env = {
-    OPENGRANTER_SSO_ISSUER: jwt.issuer,
-    OPENGRANTER_SSO_AUDIENCE: jwt.audience,
-    OPENGRANTER_SSO_JWKS_PATH: path,
-    OPENGRANTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
+    IAMROUTER_SSO_ISSUER: jwt.issuer,
+    IAMROUTER_SSO_AUDIENCE: jwt.audience,
+    IAMROUTER_SSO_JWKS_PATH: path,
+    IAMROUTER_BROWSER_ARTIFACT_PATH: join(directory, 'app.js'),
   };
   let opened = 0;
   const open = (): PostgresConnection => {
@@ -94,7 +94,7 @@ test('operator bootstrap rejects missing configuration and unsafe trust with red
       'a'.repeat(65),
       `${'a'.repeat(64)}\n`,
     ]) {
-      await reject({ ...env, OPENGRANTER_BROWSER_ARTIFACT_SHA256: value });
+      await reject({ ...env, IAMROUTER_BROWSER_ARTIFACT_SHA256: value });
     }
     for (const name of Object.keys(env)) {
       const input: NodeJS.ProcessEnv = { ...env };
@@ -102,13 +102,13 @@ test('operator bootstrap rejects missing configuration and unsafe trust with red
       await reject(input);
       await reject({ ...env, [name]: '' });
     }
-    await reject({ ...env, OPENGRANTER_SSO_ISSUER: 'http://insecure.example' });
-    await reject({ ...env, OPENGRANTER_SSO_AUDIENCE: 'bad\0audience' });
-    await reject({ ...env, OPENGRANTER_SSO_JWKS_PATH: 'relative.json' });
-    await reject({ ...env, OPENGRANTER_BROWSER_ARTIFACT_PATH: 'relative.js' });
-    await reject({ ...env, OPENGRANTER_BROWSER_ARTIFACT_PATH: '/bad\0path' });
-    await reject({ ...env, OPENGRANTER_SSO_JWKS_PATH: '/bad\0path' });
-    await reject({ ...env, OPENGRANTER_SSO_JWKS_PATH: join(directory, 'missing.json') });
+    await reject({ ...env, IAMROUTER_SSO_ISSUER: 'http://insecure.example' });
+    await reject({ ...env, IAMROUTER_SSO_AUDIENCE: 'bad\0audience' });
+    await reject({ ...env, IAMROUTER_SSO_JWKS_PATH: 'relative.json' });
+    await reject({ ...env, IAMROUTER_BROWSER_ARTIFACT_PATH: 'relative.js' });
+    await reject({ ...env, IAMROUTER_BROWSER_ARTIFACT_PATH: '/bad\0path' });
+    await reject({ ...env, IAMROUTER_SSO_JWKS_PATH: '/bad\0path' });
+    await reject({ ...env, IAMROUTER_SSO_JWKS_PATH: join(directory, 'missing.json') });
     for (const contents of [
       '',
       ' ',

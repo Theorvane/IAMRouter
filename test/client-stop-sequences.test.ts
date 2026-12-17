@@ -222,10 +222,10 @@ test('invalid public stop returns numeric request denial before credential work'
     const response = await f.handler(httpRequest('/api/v1/chat/completions', stop));
     assert.equal(response.status, 400);
     const body = (await response.json()) as {
-      error: { code: number; metadata: { opengranter_code: string } };
+      error: { code: number; metadata: { iamrouter_code: string } };
     };
     assert.equal(body.error.code, 400);
-    assert.equal(body.error.metadata.opengranter_code, 'invalid_request');
+    assert.equal(body.error.metadata.iamrouter_code, 'invalid_request');
     assert.equal(f.secrets(), 0);
     assert.equal((f.audits[0] as { kind: string }).kind, 'request-denied');
   }

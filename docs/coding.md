@@ -1,6 +1,6 @@
 # TypeScript Coding Rules
 
-OpenGranter's service and future management UI use TypeScript. The repository currently implements only the first pure policy-evaluation slice; framework, database, and UI library choices remain open.
+IAMRouter's service and future management UI use TypeScript. The repository currently implements only the first pure policy-evaluation slice; framework, database, and UI library choices remain open.
 
 ## Toolchain
 

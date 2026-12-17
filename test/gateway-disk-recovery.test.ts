@@ -50,10 +50,10 @@ export function createGatewayPorts() {
     const child = spawn(process.execPath, ['--experimental-strip-types', script], {
       env: {
         PATH: process.env.PATH,
-        OPENGRANTER_BOOTSTRAP_MODULE: bootstrap,
-        OPENGRANTER_HOST: '127.0.0.1',
-        OPENGRANTER_PORT: String(port),
-        OPENGRANTER_SHUTDOWN_MS: '5000',
+        IAMROUTER_BOOTSTRAP_MODULE: bootstrap,
+        IAMROUTER_HOST: '127.0.0.1',
+        IAMROUTER_PORT: String(port),
+        IAMROUTER_SHUTDOWN_MS: '5000',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

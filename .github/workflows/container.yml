@@ -27,10 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build production image
-        run: docker build --tag opengranter:test .
+        run: docker build --tag iamrouter:test .
       - name: Check runtime files, dependencies and non-root identity
         run: |
-          docker run --rm --read-only --entrypoint node opengranter:test --input-type=module -e '
+          docker run --rm --read-only --entrypoint node iamrouter:test --input-type=module -e '
             import assert from "node:assert/strict";
             import { access, readdir } from "node:fs/promises";
             assert.notEqual(process.getuid(), 0);
@@ -44,7 +44,7 @@ jobs:
       - name: Refuse missing bootstrap
         run: |
           set +e
-          docker run --rm --read-only opengranter:test > missing.log 2>&1
+          docker run --rm --read-only iamrouter:test > missing.log 2>&1
           status=$?
           set -e
           test "$status" -eq 1
@@ -58,7 +58,7 @@ jobs:
           set -euo pipefail
           fixture=$(mktemp -d)
           chmod 755 "$fixture"
-          trap 'docker rm -f opengranter-smoke >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
+          trap 'docker rm -f iamrouter-smoke >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
           cat > "$fixture/bootstrap.mjs" <<'MODULE'
           import { createPostgresConnection } from "/app/src/storage/postgres-connection.ts";
           export function createGatewayPorts() {
@@ -77,21 +77,21 @@ jobs:
             pg_host=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$POSTGRES_CONTAINER")
             test -n "$network"
             test -n "$pg_host"
-            network_args=(--network "$network" --publish 127.0.0.1:18080:18080 -e OPENGRANTER_HOST=0.0.0.0)
+            network_args=(--network "$network" --publish 127.0.0.1:18080:18080 -e IAMROUTER_HOST=0.0.0.0)
           fi
           launch_gateway() {
-            docker run -d --name opengranter-smoke --read-only --cap-drop ALL \
+            docker run -d --name iamrouter-smoke --read-only --cap-drop ALL \
               --security-opt no-new-privileges "${network_args[@]}" -e PGHOST="$pg_host" \
               --mount "type=bind,src=$fixture,dst=/bootstrap,readonly" \
-              -e OPENGRANTER_BOOTSTRAP_MODULE=/bootstrap/bootstrap.mjs \
-              -e OPENGRANTER_PORT=18080 -e OPENGRANTER_SHUTDOWN_MS=30000 opengranter:test
+              -e IAMROUTER_BOOTSTRAP_MODULE=/bootstrap/bootstrap.mjs \
+              -e IAMROUTER_PORT=18080 -e IAMROUTER_SHUTDOWN_MS=30000 iamrouter:test
           }
           launch_gateway
           for attempt in $(seq 1 60); do
-            if docker logs opengranter-smoke 2>&1 | grep -q "Gateway listening"; then break; fi
+            if docker logs iamrouter-smoke 2>&1 | grep -q "Gateway listening"; then break; fi
             sleep 1
           done
-          docker logs opengranter-smoke 2>&1 | grep -q "Gateway listening"
+          docker logs iamrouter-smoke 2>&1 | grep -q "Gateway listening"
           # Seed only an inert application row; deny-all ports remain unchanged.
           docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c \
             "INSERT INTO catalog_models (alias, created_at_seconds, enabled) VALUES ('restart-probe', 0, false)"
@@ -101,7 +101,7 @@ jobs:
           for phase in initial restarted restored database_restarted recreated schema_restored database_restored; do
             if [[ "$phase" == restored ]]; then
               # Cold logical backup/restore of disposable CI data only.
-              test "$(docker inspect --format '{{.State.Running}}' opengranter-smoke)" = false
+              test "$(docker inspect --format '{{.State.Running}}' iamrouter-smoke)" = false
               (umask 077; docker exec "$POSTGRES_CONTAINER" pg_dump -U postgres --format=custom --no-owner --no-privileges postgres > "$fixture/recovery.dump")
               test -s "$fixture/recovery.dump"
               chmod 600 "$fixture/recovery.dump"
@@ -121,7 +121,7 @@ jobs:
             fi
             if [[ "$phase" == database_restarted ]]; then
               # Same disposable database container, not volume-loss recovery.
-              test "$(docker inspect --format '{{.State.Running}}' opengranter-smoke)" = false
+              test "$(docker inspect --format '{{.State.Running}}' iamrouter-smoke)" = false
               docker stop --time 40 "$POSTGRES_CONTAINER"
               test "$(docker inspect --format '{{.State.ExitCode}}' "$POSTGRES_CONTAINER")" = 0
               docker start "$POSTGRES_CONTAINER"
@@ -144,7 +144,7 @@ jobs:
             fi
             if [[ "$phase" == schema_restored ]]; then
               # Cold logical public-schema loss in this disposable database only.
-              test "$(docker inspect --format '{{.State.Running}}' opengranter-smoke)" = false
+              test "$(docker inspect --format '{{.State.Running}}' iamrouter-smoke)" = false
               (umask 077; docker exec "$POSTGRES_CONTAINER" pg_dump -U postgres --format=custom --no-owner --no-privileges postgres > "$fixture/schema-recovery.dump")
               test -s "$fixture/schema-recovery.dump"
               chmod 600 "$fixture/schema-recovery.dump"
@@ -167,7 +167,7 @@ jobs:
             fi
             if [[ "$phase" == database_restored ]]; then
               # Logical database loss in this disposable CI server only.
-              test "$(docker inspect --format '{{.State.Running}}' opengranter-smoke)" = false
+              test "$(docker inspect --format '{{.State.Running}}' iamrouter-smoke)" = false
               (umask 077; docker exec "$POSTGRES_CONTAINER" pg_dump -U postgres --format=custom --no-owner --no-privileges postgres > "$fixture/database-recovery.dump")
               test -s "$fixture/database-recovery.dump"
               chmod 600 "$fixture/database-recovery.dump"
@@ -192,10 +192,10 @@ jobs:
             fi
             if [[ "$phase" == recreated ]]; then
               # Replace only the stopped gateway; retain the same database and image.
-              test "$(docker inspect --format '{{.State.Running}}' opengranter-smoke)" = false
-              old_gateway_id=$(docker inspect --format '{{.Id}}' opengranter-smoke)
+              test "$(docker inspect --format '{{.State.Running}}' iamrouter-smoke)" = false
+              old_gateway_id=$(docker inspect --format '{{.Id}}' iamrouter-smoke)
               test -n "$old_gateway_id"
-              docker rm opengranter-smoke
+              docker rm iamrouter-smoke
               # Verify before replacement startup can migrate or seed anything.
               replacement_model=$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -At -v ON_ERROR_STOP=1 -c \
                 "SELECT alias, enabled FROM catalog_models WHERE alias = 'restart-probe'")
@@ -204,11 +204,11 @@ jobs:
                 "SELECT version, checksum, applied_at_ms FROM schema_migrations ORDER BY version")
               test "$migration_history_before" = "$replacement_history"
               launch_gateway
-              new_gateway_id=$(docker inspect --format '{{.Id}}' opengranter-smoke)
+              new_gateway_id=$(docker inspect --format '{{.Id}}' iamrouter-smoke)
               test -n "$new_gateway_id"
               test "$old_gateway_id" != "$new_gateway_id"
             elif test "$phase" != initial; then
-              docker start opengranter-smoke
+              docker start iamrouter-smoke
             fi
             # Poll HTTP, not the listening log retained from the previous process.
             status=000
@@ -224,6 +224,6 @@ jobs:
             migration_history_after=$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -At -v ON_ERROR_STOP=1 -c \
               "SELECT version, checksum, applied_at_ms FROM schema_migrations ORDER BY version")
             test "$migration_history_before" = "$migration_history_after"
-            docker stop --time 40 opengranter-smoke
-            test "$(docker inspect --format '{{.State.ExitCode}}' opengranter-smoke)" = 0
+            docker stop --time 40 iamrouter-smoke
+            test "$(docker inspect --format '{{.State.ExitCode}}' iamrouter-smoke)" = 0
           done

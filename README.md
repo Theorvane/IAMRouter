@@ -1,22 +1,22 @@
 <div align="center">
-  <img src="assets/opengranter-overview.svg" alt="OpenGranter routes client requests through identity, policy, and limits to approved OpenRouter or direct-provider destinations, with audit and usage records" width="100%" />
+  <img src="assets/iamrouter-overview.svg" alt="IAMRouter routes client requests through identity, policy, and limits to approved OpenRouter or direct-provider destinations, with audit and usage records" width="100%" />
 
-  <h1>OpenGranter</h1>
+  <h1>IAMRouter</h1>
 
   <p><strong>Control who can call which LLM — and account for every attempt.</strong></p>
 
-  <a href="https://github.com/Theorvane/OpenGranter/actions/workflows/check.yml"><img src="https://github.com/Theorvane/OpenGranter/actions/workflows/check.yml/badge.svg" alt="Repository checks" /></a>
+  <a href="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml"><img src="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml/badge.svg" alt="Repository checks" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.14-339933" alt="Node.js 22.14 or later" /></a>
   <a href="docs/roadmap.md"><img src="https://img.shields.io/badge/status-in%20development-6366f1" alt="In development" /></a>
 
   <p><a href="docs/guides/evaluate.md">Evaluate locally</a> · <a href="docs/README.md">Documentation</a> · <a href="docs/openrouter-compatibility.md">Compatibility</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 </div>
 
-OpenGranter is an LLM access-control gateway for a single organization. It combines user and role policies, approved model/provider routes, usage accounting, and audit records behind compatible chat boundaries. Use an **OpenRouter-delegated route** or a **managed route** to registered OpenAI, Anthropic, and Google Gemini providers without treating routing as an authorization bypass.
+IAMRouter is an LLM access-control gateway for a single organization. It combines user and role policies, approved model/provider routes, usage accounting, and audit records behind compatible chat boundaries. Use an **OpenRouter-delegated route** or a **managed route** to registered OpenAI, Anthropic, and Google Gemini providers without treating routing as an authorization bypass.
 
 > **Development status:** this repository contains tested gateway modules, HTTP boundaries, PostgreSQL adapters, and an engineering harness — not a packaged, production-ready service. Deployment startup and remaining management and operational release gates are still in progress. The images below show architecture and local verification, not a shipped management dashboard. See the [roadmap](docs/roadmap.md) and [acceptance scenarios](docs/acceptance.md).
 
-## Why OpenGranter?
+## Why IAMRouter?
 
 - **Authorize the destination, not just the API key.** Evaluate both the model and final inference provider. Default Deny and explicit Deny precedence remain in effect across supported paths.
 - **Keep routing inside policy.** Select only approved candidates; fallback stays within a route kind. Caller-supplied arbitrary upstream URLs are not a proxy feature.
@@ -57,8 +57,8 @@ Start with the [compatibility matrix](docs/openrouter-compatibility.md), [AI SDK
 Requires **Node.js 22.14 or later**, npm, and **Python 3.11 or later** for document checks. This is a source checkout, not an npm package installation.
 
 ```sh
-git clone https://github.com/Theorvane/OpenGranter.git
-cd OpenGranter
+git clone https://github.com/Theorvane/IAMRouter.git
+cd IAMRouter
 npm ci
 npm run check
 ```
