@@ -452,7 +452,7 @@ export function mountManagementOperations(
     dot.setAttribute('aria-hidden', 'true');
     const titleGroup = element('div');
     titleGroup.append(
-      element('p', 'OpenGranter', 'og-ops-title'),
+      element('p', 'IAMRouter', 'og-ops-title'),
       element('p', 'Management operations', 'og-ops-subtitle'),
     );
     brand.append(dot, titleGroup);

@@ -131,7 +131,7 @@ test('published description uses CSP-compatible class and literal multiline text
     root,
     {
       state: 'detail',
-      model: { id: 'demo', object: 'model', created: 1, owned_by: 'opengranter', description },
+      model: { id: 'demo', object: 'model', created: 1, owned_by: 'iamrouter', description },
     },
     actions,
   );

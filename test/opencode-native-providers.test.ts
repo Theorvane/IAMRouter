@@ -120,18 +120,18 @@ for (const provider of ['openai', 'anthropic', 'google'] as const)
       }));
 test('OpenCode Google signature namespace is explicit and preserves provider/model registration', () => {
   const standard = openCodeConfig('http://127.0.0.1/v1', true);
-  assert.equal(Object.hasOwn(standard.provider.opengranter.options, 'name'), false);
+  assert.equal(Object.hasOwn(standard.provider.iamrouter.options, 'name'), false);
   const signed = openCodeConfig('http://127.0.0.1/v1', true, true);
-  assert.equal(signed.provider.opengranter.options.name, 'google');
-  assert.equal(signed.model, 'opengranter/chat');
-  assert.deepEqual(signed.enabled_providers, ['opengranter']);
+  assert.equal(signed.provider.iamrouter.options.name, 'google');
+  assert.equal(signed.model, 'iamrouter/chat');
+  assert.deepEqual(signed.enabled_providers, ['iamrouter']);
   assert.equal(
-    signed.provider.opengranter.options.baseURL,
-    standard.provider.opengranter.options.baseURL,
+    signed.provider.iamrouter.options.baseURL,
+    standard.provider.iamrouter.options.baseURL,
   );
   assert.equal(
-    signed.provider.opengranter.options.apiKey,
-    standard.provider.opengranter.options.apiKey,
+    signed.provider.iamrouter.options.apiKey,
+    standard.provider.iamrouter.options.apiKey,
   );
   assert.deepEqual(signed.permission, standard.permission);
 });

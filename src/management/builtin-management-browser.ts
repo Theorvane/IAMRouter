@@ -67,7 +67,7 @@ const script = `(function () {
       credentials:'same-origin',
       cache:'no-store',
       headers:{
-        'x-opengranter-management':'1',
+        'x-iamrouter-management':'1',
         accept:'application/json',
         ...(body?{'content-type':'application/json'}:{}),
       },
@@ -289,7 +289,7 @@ const script = `(function () {
       credentials:'same-origin',
       cache:'no-store',
       headers:{
-        'x-opengranter-management':'1',
+        'x-iamrouter-management':'1',
         accept:'application/json',
         ...(post?{'content-type':'application/json','x-csrf-token':csrf}:{}),
       },
@@ -660,7 +660,7 @@ const document = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OpenGranter — Management Console</title>
+  <title>IAMRouter — Management Console</title>
   <link rel="stylesheet" href="/management.css">
 </head>
 <body>
@@ -680,7 +680,7 @@ const document = `<!DOCTYPE html>
               </g>
             </svg>
           </div>
-          <span class="wordmark">OpenGranter</span>
+          <span class="wordmark">IAMRouter</span>
         </div>
         <span class="route-pill">/management</span>
       </header>

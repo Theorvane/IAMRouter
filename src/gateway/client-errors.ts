@@ -19,7 +19,7 @@ const messages = {
 } as const;
 
 export type ClientErrorCode = keyof typeof messages;
-export type ClientErrorFormat = 'opengranter' | 'openrouter';
+export type ClientErrorFormat = 'iamrouter' | 'openrouter';
 
 type CompatibleErrorType =
   | 'not_found'
@@ -49,7 +49,7 @@ const errorTypes = {
 } as const satisfies Record<ClientErrorCode, CompatibleErrorType>;
 
 export function clientErrorFormat(pathname: string): ClientErrorFormat {
-  return pathname.startsWith('/api/v1/') ? 'openrouter' : 'opengranter';
+  return pathname.startsWith('/api/v1/') ? 'openrouter' : 'iamrouter';
 }
 
 /** Fixed messages only: never accept upstream or caller content as error text. */
@@ -57,7 +57,7 @@ export function createClientErrorResponse(
   status: number,
   code: ClientErrorCode,
   requestId?: string,
-  format: ClientErrorFormat = 'opengranter',
+  format: ClientErrorFormat = 'iamrouter',
   retryAfterSeconds?: number,
 ): Response {
   const response = Response.json(
@@ -67,7 +67,7 @@ export function createClientErrorResponse(
           ? {
               code: status,
               message: messages[code],
-              metadata: { opengranter_code: code, error_type: errorTypes[code] },
+              metadata: { iamrouter_code: code, error_type: errorTypes[code] },
             }
           : { code, message: messages[code] },
       ...(requestId === undefined ? {} : { request_id: requestId }),

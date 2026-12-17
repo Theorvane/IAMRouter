@@ -73,7 +73,7 @@ for (const kind of ['usage', 'audit'] as const) {
     assert.equal(f.blobs.length, 1);
     assert.equal(await f.blobs[0]?.text(), csv);
     assert.equal(f.blobs[0]?.type, 'text/csv;charset=utf-8');
-    assert.equal(f.anchors[0]?.attributes.get('download'), `opengranter-${kind}-page.csv`);
+    assert.equal(f.anchors[0]?.attributes.get('download'), `iamrouter-${kind}-page.csv`);
     assert.equal(f.anchors[0]?.attributes.get('href'), 'blob:fixture/1');
     assert.equal(f.anchors[0]?.clicks, 1);
     assert.equal(f.anchors[0]?.connected, false);

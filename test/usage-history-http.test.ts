@@ -363,7 +363,7 @@ test('authorized filtered CSV uses identical storage scope and exposes page cont
   assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
   assert.equal(
     response.headers.get('content-disposition'),
-    'attachment; filename="opengranter-usage.csv"',
+    'attachment; filename="iamrouter-usage.csv"',
   );
   assert.equal(response.headers.get('x-has-more'), 'true');
   assert.equal(

@@ -25,7 +25,10 @@ test('container keeps runtime root-owned, non-root and direct signal ownership',
   assert.ok(
     image.includes('ENTRYPOINT ["node", "--experimental-strip-types", "scripts/start-gateway.ts"]'),
   );
-  assert.doesNotMatch(image, /COPY \.|--chown|OPENGRANTER_HOST=|HEALTHCHECK|ARG .*SECRET/iu);
+  assert.doesNotMatch(
+    image,
+    /COPY \.|--chown|(?:IAMROUTER|OPENGRANTER)_HOST=|HEALTHCHECK|ARG .*SECRET/iu,
+  );
 });
 
 test('container context allows runtime files only and never local configuration', async () => {

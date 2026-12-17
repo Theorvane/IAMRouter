@@ -87,7 +87,7 @@ test('actual loopback HTTP exercises bootstrap/login/read/logout with isolated s
               'sec-fetch-site': 'same-origin',
               'sec-fetch-mode': 'same-origin',
               'sec-fetch-dest': 'empty',
-              'x-opengranter-management': '1',
+              'x-iamrouter-management': '1',
               accept: 'application/json',
               cookie,
               ...(text === undefined
@@ -186,7 +186,7 @@ async function fixture(auditHook?: (operation: unknown) => Promise<void>) {
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           ...(method === 'POST' ? { 'content-type': 'application/json', origin } : {}),
           ...(cookie ? { cookie } : {}),
@@ -288,7 +288,7 @@ test('model catalog re-evaluates model/provider IAM including explicit Deny with
     assert.equal(allowed.status, 200);
     assert.deepEqual(await allowed.json(), {
       object: 'list',
-      data: [{ id: 'synthetic-chat', object: 'model', created: 1, owned_by: 'opengranter' }],
+      data: [{ id: 'synthetic-chat', object: 'model', created: 1, owned_by: 'iamrouter' }],
     });
     await f.db.exec(
       `UPDATE iam_policies SET version='v2',statements=statements || '[{"effect":"Deny","actions":["llm:UseProvider"],"resources":["provider:openai"]}]'::jsonb;`,
@@ -333,7 +333,7 @@ test('absolute expiry remains bounded despite activity, and restart rejects all 
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           cookie: current.cookie,
         },
@@ -383,7 +383,7 @@ test('origin/provenance denial and one-use login prevent cross-origin authentica
       { 'sec-fetch-dest': 'document' },
       { 'sec-fetch-dest': 'Empty' },
       { 'sec-fetch-dest': 'empty, empty' },
-      { 'x-opengranter-management': '' },
+      { 'x-iamrouter-management': '' },
       { host: 'evil.synthetic.test' },
     ])
       assert.equal(
@@ -394,7 +394,7 @@ test('origin/provenance denial and one-use login prevent cross-origin authentica
       host: new URL(origin).host,
       'sec-fetch-site': 'same-origin',
       'sec-fetch-mode': 'same-origin',
-      'x-opengranter-management': '1',
+      'x-iamrouter-management': '1',
       accept: 'application/json',
     });
     assert.equal(
@@ -654,7 +654,7 @@ async function bootstrapFixture(options?: { readonly preEnroll?: boolean }) {
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           ...(method === 'POST' ? { 'content-type': 'application/json', origin } : {}),
           ...(cookie ? { cookie } : {}),
@@ -704,7 +704,7 @@ test('gated 0-account bootstrap signup enforces provenance, schema, CSRF, passwo
       { host: 'evil.synthetic.test' },
       { 'sec-fetch-site': 'cross-site' },
       { 'sec-fetch-dest': 'document' },
-      { 'x-opengranter-management': '0' },
+      { 'x-iamrouter-management': '0' },
     ]) {
       const bad = await f.request(
         '/management/auth/signup',

@@ -88,7 +88,7 @@ for (const prefix of ['/v1', '/api/v1']) {
       const body = await response.text();
       const error = JSON.parse(body).error;
       assert.equal(error.code, prefix === '/api/v1' ? status : code);
-      if (prefix === '/api/v1') assert.equal(error.metadata.opengranter_code, code);
+      if (prefix === '/api/v1') assert.equal(error.metadata.iamrouter_code, code);
       assert.ok(!body.includes('PRIVATE'));
       assert.equal(writes, 1);
     });

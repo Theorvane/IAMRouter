@@ -51,7 +51,7 @@ The unintegrated text codec changes no public chat/model discovery API or OpenRo
 
 ## Installed owned routing evidence (#1037 / THE-53)
 
-The supported gateway executable accepts explicit OPENGRANTER_ROUTING_MODE=owned and a separate createOwnedGatewayPorts factory using the reviewed versioned approval/health, binding-key, secret and settlement interfaces. Legacy remains the default; invalid modes/bootstrap fail startup and missing/invalid/stale request evidence fails closed without legacy fallback. Both compatible chat bases retain full model/transport/final-provider IAM, Default Deny, real reservations, durable audit/accounting and no uncertain replay. Production-only local artifact verification uses installed disposable PostgreSQL, synthetic loopback providers, authenticated success, denial/evidence failure and clean shutdown; this does not certify production provisioning, container/platform digests, live providers, all client cases or complete OpenRouter compatibility. See [plan](plans/1037-installed-owned-gateway.md), [service guide](guides/service.md#explicit-owned-routing) and [contract](../contracts/gateway-service.md).
+The supported gateway executable accepts explicit IAMROUTER_ROUTING_MODE=owned and a separate createOwnedGatewayPorts factory using the reviewed versioned approval/health, binding-key, secret and settlement interfaces. Legacy remains the default; invalid modes/bootstrap fail startup and missing/invalid/stale request evidence fails closed without legacy fallback. Both compatible chat bases retain full model/transport/final-provider IAM, Default Deny, real reservations, durable audit/accounting and no uncertain replay. Production-only local artifact verification uses installed disposable PostgreSQL, synthetic loopback providers, authenticated success, denial/evidence failure and clean shutdown; this does not certify production provisioning, container/platform digests, live providers, all client cases or complete OpenRouter compatibility. See [plan](plans/1037-installed-owned-gateway.md), [service guide](guides/service.md#explicit-owned-routing) and [contract](../contracts/gateway-service.md).
 
 
 ## Explicit owned text streaming (#1023 / THE-36)
@@ -133,7 +133,7 @@ The other five pins and all runtime API/model-metadata/IAM/limits/audit/usage co
 
 ## Observed model response source drift (2026-10-27)
 
-The live fixed-source comparison passes five selections and detects drift against model-response pin v3. Exactly seven nullable:true markers were removed from DefaultParameters and TopProviderInfo while their selected type arrays and other structures remain unchanged. Follow-up [#543](https://github.com/Theorvane/OpenGranter/issues/543) records the exact paths and independent review scope. No pin was rewritten by #542; the reviewed model-response-only reconciliation is recorded under #543 above. Offline integrity and runtime compatibility are separate checks, and full #116 remains open.
+The live fixed-source comparison passes five selections and detects drift against model-response pin v3. Exactly seven nullable:true markers were removed from DefaultParameters and TopProviderInfo while their selected type arrays and other structures remain unchanged. Follow-up [#543](https://github.com/Theorvane/IAMRouter/issues/543) records the exact paths and independent review scope. No pin was rewritten by #542; the reviewed model-response-only reconciliation is recorded under #543 above. Offline integrity and runtime compatibility are separate checks, and full #116 remains open.
 
 
 ## Both-base unknown nonstream fingerprints (#542)
@@ -205,7 +205,7 @@ Installed OpenAI7.23.0 models.retrieve(id) now uses one encoded model parameter 
 
 Legacy/compatible listing, compatible count and exact model lookup now consistently emit Cache-Control: no-store on recognized paths, including errors and Node pre-header fallback. Installed OpenRouter1.4.18/OpenAI7.23.0 socket tests retain payload compatibility, current model/provider IAM, required private audit and fresh continuations. This is a local privacy guarantee for compliant HTTP caches; previous copies, client-internal state and proxy configuration remain external. Schema pins, routing and accounting are unchanged; complete compatibility #116 and unresolved #7 remain open. See [plan](plans/518-discovery-no-store.md) and [contract](../contracts/model-discovery-cache.md).
 
-Tracking issue: [#116](https://github.com/Theorvane/OpenGranter/issues/116).
+Tracking issue: [#116](https://github.com/Theorvane/IAMRouter/issues/116).
 
 ## Single model source guard (#515)
 
@@ -225,7 +225,7 @@ Request pin v32 records new optional alignment/safeguard response references and
 
 ## Product requirement and release gate
 
-The contributor requires external tools to register and use OpenGranter with OpenRouter-compatible model APIs. Compatibility is a release requirement, covering client registration, discovery, request/response formats, streaming and tool-call workflows across approved delegated and managed destinations. Each supported operation must preserve authentication, IAM, limits, metadata audit and usage accounting. Never declare complete compatibility from a successful text-chat demo.
+The contributor requires external tools to register and use IAMRouter with OpenRouter-compatible model APIs. Compatibility is a release requirement, covering client registration, discovery, request/response formats, streaming and tool-call workflows across approved delegated and managed destinations. Each supported operation must preserve authentication, IAM, limits, metadata audit and usage accounting. Never declare complete compatibility from a successful text-chat demo.
 
 The current build is partial. The table is an implementation inventory, not a claim that missing capabilities are optional. Provider-specific native APIs remain a separate scope.
 
@@ -234,9 +234,9 @@ The current build is partial. The table is an implementation inventory, not a cl
 For tools supporting a configurable OpenRouter/OpenAI-compatible endpoint:
 
 - Base URL: `https://<gateway-host>/api/v1` (existing `/v1` also remains available).
-- API key: the user's OpenGranter proxy token; provider keys stay server held.
+- API key: the user's IAMRouter proxy token; provider keys stay server held.
 - Model: an administrator-published alias visible to that token. An OpenRouter-style alias such as `openai/example-model` must be explicitly published; arbitrary model IDs do not become eligible.
-- Optional upstream attribution: user is an exact string on managed OpenAI/delegated OpenRouter requests. Authenticated OpenGranter identity still controls permissions, limits and operational attribution; the field is not a login or credential. Native Anthropic/Gemini supplied values reject before secrets.
+- Optional upstream attribution: user is an exact string on managed OpenAI/delegated OpenRouter requests. Authenticated IAMRouter identity still controls permissions, limits and operational attribution; the field is not a login or credential. Native Anthropic/Gemini supplied values reject before secrets.
 - Current text-chat request: model plus string-content messages (exact text-part arrays on supported roles also normalize to strings), optional stream false (or true for delegated text/function streams and managed OpenAI text/refusal/function or Anthropic text/function or Gemini text/function streams when the corresponding trusted invoker is installed), optional n=1 and positive-integer max_tokens or max_completion_tokens and optional stop (string or up to four strings), optional top_p (finite number in 0..1), and optional temperature (finite number in 0..2; direct Anthropic 0..1). Discovery uses GET models; chat uses POST chat/completions relative to the base.
 
 Tools with a hardcoded openrouter.ai host need a configurable endpoint or an integration change. Path aliases alone do not make tools needing streaming, function calls or advanced parameters work.
@@ -255,7 +255,7 @@ Tools with a hardcoded openrouter.ai host need a configurable endpoint or an int
 | Errors | /api/v1 numeric status codes, fixed messages, safe local reason/typed metadata, request ID and compatible midstream error chunks; observed408/429/503/504 for nonstream/pre-stream JSON failures with bounded Retry-After only for429/503; legacy /v1 symbolic codes/generic upstream502 | Broader upstream error_type/status propagation, noncanonical HTTP-date forms, midstream retry hints and full provider streaming errors |
 | Other model-use endpoints | Not implemented | Inventory completions, responses, embeddings and generation lookup against external-tool requirements and authorization |
 | Usage reporting | Aggregate counters with missing/partial/invalid classifications; bounded nonstream categories on direct OpenAI/delegated OpenRouter and final delegated, managed OpenAI and bounded Anthropic/Gemini aggregate stream usage and Gemini informational cached/reasoning categories and Anthropic cache-aware aggregates/read-write categories on nonstream and text/function streams | Other native categories, category ledger reporting, provider-billed cost/BYOK/server-tool projection and complete usage certification |
-| Operational OpenGranter APIs | Usage/audit extensions on /v1 | Keep their authorization and contracts explicit during compatibility expansion |
+| Operational IAMRouter APIs | Usage/audit extensions on /v1 | Keep their authorization and contracts explicit during compatibility expansion |
 
 ## Compatible models count endpoint (#506)
 
@@ -317,7 +317,7 @@ The current adapters support max_tokens through both client paths, including dir
 
 ## Error display conformance
 
-Fixed error.message is available for all gateway failures and the Node bridge fallback. Legacy /v1 symbolic codes remain unchanged; /api/v1 uses numeric HTTP status, metadata.opengranter_code and allowlisted metadata.error_type. Pre-frame JSON and sanitized compatible midstream error chunks are implemented. Precise upstream error_type propagation, retry hints and broader provider stream mappings remain open. See [contract](../contracts/safe-client-errors.md).
+Fixed error.message is available for all gateway failures and the Node bridge fallback. Legacy /v1 symbolic codes remain unchanged; /api/v1 uses numeric HTTP status, metadata.iamrouter_code and allowlisted metadata.error_type. Pre-frame JSON and sanitized compatible midstream error chunks are implemented. Precise upstream error_type propagation, retry hints and broader provider stream mappings remain open. See [contract](../contracts/safe-client-errors.md).
 
 Numeric error envelope conformance is tracked in [plan](plans/122-openrouter-error-schema.md) and [contract](../contracts/openrouter-error-schema.md).
 
@@ -970,7 +970,7 @@ See [plan](plans/412-gemini-signature-streams.md) and [contract](../contracts/ge
 
 For #414, extend the pinned OpenCode 1.18.5 conformance harness to administrator-registered managed Anthropic/Gemini fixtures on both API bases, retaining delegated/OpenAI probes. Verify explicit custom-provider/model registration, rendered text, real fixture-only read execution, native correlated result continuation, administrator output caps, fresh per-request IAM/limits, initial model/provider Deny, follow-up provider Deny, cancellation with possibly-billed missing usage and private operational metadata. Fixed mocked hosts, secret references, environment allowlist, isolated temporary Git/config/data, exact read permission, disabled plugins/external config, bounded process output/time and cleanup remain enforced.
 
-The pinned OpenCode OpenAI-compatible SDK loses signed Google call metadata with the default custom-provider namespace. Explicit provider.opengranter.options.name="google" preserves complete same-part signatures while keeping model="opengranter/chat", the gateway baseURL and proxy token. This selects the SDK metadata namespace only; it grants no model/provider IAM authority, changes no registered destination and is not a universal client default. Probe both safe failed native default continuation and configured successful signed replay. OpenCode's outer session policy retries 5xx without a cap; deliberately terminate the default negative probe at the existing five-second process deadline and verify unsigned result replay plus failed possibly-billed missing accounting, without claiming immediate terminal client error or normal completion. Later signature-only chunks, thinking-model eligibility, automatic discovery, other clients/versions and live-provider certification remain outside this subset. Installed OpenRouter 1.4.18 signature stripping remains an independent gap.
+The pinned OpenCode OpenAI-compatible SDK loses signed Google call metadata with the default custom-provider namespace. Explicit provider.iamrouter.options.name="google" preserves complete same-part signatures while keeping model="iamrouter/chat", the gateway baseURL and proxy token. This selects the SDK metadata namespace only; it grants no model/provider IAM authority, changes no registered destination and is not a universal client default. Probe both safe failed native default continuation and configured successful signed replay. OpenCode's outer session policy retries 5xx without a cap; deliberately terminate the default negative probe at the existing five-second process deadline and verify unsigned result replay plus failed possibly-billed missing accounting, without claiming immediate terminal client error or normal completion. Later signature-only chunks, thinking-model eligibility, automatic discovery, other clients/versions and live-provider certification remain outside this subset. Installed OpenRouter 1.4.18 signature stripping remains an independent gap.
 
 See [plan](plans/414-opencode-native-providers.md) and [contract](../contracts/opencode-native-providers.md). Full #116, unresolved #7 and pin v19 remain unchanged.
 
@@ -980,14 +980,14 @@ Use this option only for a known administrator-published native Google route req
 
 ```json
 {
-  "model": "opengranter/chat",
+  "model": "iamrouter/chat",
   "provider": {
-    "opengranter": {
+    "iamrouter": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "name": "google",
         "baseURL": "https://<gateway-host>/api/v1",
-        "apiKey": "{env:OPENGRANTER_PROXY_TOKEN}"
+        "apiKey": "{env:IAMROUTER_PROXY_TOKEN}"
       },
       "models": {
         "chat": { "name": "Published Google alias" }
@@ -1436,11 +1436,11 @@ The operator command adds isolated official-CLI device login, status and logout 
 
 ## Required common audit acknowledgement (#780)
 
-Both `/v1/chat/completions` and `/api/v1/chat/completions` now reject malformed required SQL authentication-denial acknowledgements with503 before model, route, limits, usage or upstream work. Valid pg/PGlite identities preserve401. Existing native string codes and OpenRouter numeric codes plus `metadata.opengranter_code` remain unchanged and private. This shared fail-closed control is covered in `test/gateway-audit-acknowledgement.test.ts`; it does not add model/provider support, retries, live-provider certification or a complete compatibility claim. See the [contract](../contracts/gateway-audit-acknowledgement.md).
+Both `/v1/chat/completions` and `/api/v1/chat/completions` now reject malformed required SQL authentication-denial acknowledgements with503 before model, route, limits, usage or upstream work. Valid pg/PGlite identities preserve401. Existing native string codes and OpenRouter numeric codes plus `metadata.iamrouter_code` remain unchanged and private. This shared fail-closed control is covered in `test/gateway-audit-acknowledgement.test.ts`; it does not add model/provider support, retries, live-provider certification or a complete compatibility claim. See the [contract](../contracts/gateway-audit-acknowledgement.md).
 
 ## Durable reservation recovery metadata (#1016)
 
-The opt-in reservation infrastructure retains the existing complete model/transport/final-provider IAM, audit, usage and no-response-start-replay controls. It does not activate owned routing or change OpenRouter chat/model request, completion or stream schemas. Authorized OpenGranter usage-history projections can additionally contain a fenced crash-recovery record with outcome unknown and latencyMs null; actual provider, numeric usage, estimated cost and provider-reported cost remain absent/unknown rather than fabricated. JSON/CSV/detail boundary regressions preserve these values and existing known-outcome records, alongside the full offline SDK/conformance suite and all six unchanged schema pins. This management accounting extension is not an OpenRouter billing response, provider invoice or claim of complete external-client compatibility. See [contract](../contracts/durable-reservations.md); full #116 and gateway composition THE-20 remain open.
+The opt-in reservation infrastructure retains the existing complete model/transport/final-provider IAM, audit, usage and no-response-start-replay controls. It does not activate owned routing or change OpenRouter chat/model request, completion or stream schemas. Authorized IAMRouter usage-history projections can additionally contain a fenced crash-recovery record with outcome unknown and latencyMs null; actual provider, numeric usage, estimated cost and provider-reported cost remain absent/unknown rather than fabricated. JSON/CSV/detail boundary regressions preserve these values and existing known-outcome records, alongside the full offline SDK/conformance suite and all six unchanged schema pins. This management accounting extension is not an OpenRouter billing response, provider invoice or claim of complete external-client compatibility. See [contract](../contracts/durable-reservations.md); full #116 and gateway composition THE-20 remain open.
 
 ## Administrative approved-registry discovery (#1026 / THE-40)
 

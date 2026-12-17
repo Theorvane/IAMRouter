@@ -6,7 +6,7 @@ Status: Accepted for product direction on 2026-09-27. Selection controls and fal
 
 ## Context
 
-An OpenRouter user may need an added IAM and audit layer while keeping OpenRouter's routing and billing. Another organization may want OpenGranter to route directly among its own provider subscriptions. A product limited to the first case would make direct-provider use a separate architecture; a product limited to the second would require an existing OpenRouter user to abandon its routing setup.
+An OpenRouter user may need an added IAM and audit layer while keeping OpenRouter's routing and billing. Another organization may want IAMRouter to route directly among its own provider subscriptions. A product limited to the first case would make direct-provider use a separate architecture; a product limited to the second would require an existing OpenRouter user to abandon its routing setup.
 
 ## Decision
 

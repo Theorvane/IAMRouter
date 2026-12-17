@@ -5,7 +5,7 @@ import {
   createSsoManagementCatalogAuthority,
 } from '../src/management/catalog-authority.ts';
 
-const model = { id: 'private/model', object: 'model', created: 0, owned_by: 'opengranter' };
+const model = { id: 'private/model', object: 'model', created: 0, owned_by: 'iamrouter' };
 for (const [name, create] of [
   ['proxy', createManagementCatalogAuthority],
   ['SSO', createSsoManagementCatalogAuthority],

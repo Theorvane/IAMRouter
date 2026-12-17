@@ -22,7 +22,7 @@ class Page extends EventTarget {
     this.dispatchEvent(event);
   }
 }
-const model = { id: 'private-model', object: 'model', created: 0, owned_by: 'opengranter' };
+const model = { id: 'private-model', object: 'model', created: 0, owned_by: 'iamrouter' };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 for (const [kind, mount] of [
   ['proxy', mountManagementCatalog],

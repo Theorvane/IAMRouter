@@ -212,10 +212,10 @@ test('handler failure before headers preserves safe compatible JSON fallback', {
     const response = await fetch(`http://127.0.0.1:${port}/api/v1/chat/completions`);
     assert.equal(response.status, 500);
     const body = (await response.json()) as {
-      error: { code: number; metadata: { opengranter_code: string } };
+      error: { code: number; metadata: { iamrouter_code: string } };
     };
     assert.equal(body.error.code, 500);
-    assert.equal(body.error.metadata.opengranter_code, 'internal_error');
+    assert.equal(body.error.metadata.iamrouter_code, 'internal_error');
     assert.equal(JSON.stringify(body).includes('private'), false);
   } finally {
     await close(server);

@@ -181,7 +181,7 @@ test('new binding crosses canonical session authorization, audit and expiry boun
             'sec-fetch-site': 'same-origin',
             'sec-fetch-mode': 'same-origin',
             'sec-fetch-dest': 'empty',
-            'x-opengranter-management': '1',
+            'x-iamrouter-management': '1',
             accept: 'application/json',
             ...(cookie ? { cookie } : {}),
             ...(body === undefined ? {} : { origin, 'content-type': 'application/json' }),

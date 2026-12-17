@@ -44,7 +44,7 @@ const pinNames = [
 ];
 const safeFailure = 'FAIL OpenRouter schema check unavailable or invalid; no pin changed\n';
 async function controlledLive(mode: string) {
-  const directory = await mkdtemp(join(tmpdir(), 'opengranter-model-drift-'));
+  const directory = await mkdtemp(join(tmpdir(), 'iamrouter-model-drift-'));
   try {
     await mkdir(join(directory, 'scripts'));
     await mkdir(join(directory, 'contracts'));

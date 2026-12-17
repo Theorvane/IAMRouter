@@ -193,7 +193,7 @@ export async function runDockerOfflineOperation(
         State: z.object({ Running: z.boolean() }),
       })
       .parse(metadata);
-    if (parsed.Config.Labels['org.opengranter.operation'] !== identity) throw new Error();
+    if (parsed.Config.Labels['org.iamrouter.operation'] !== identity) throw new Error();
     return { id: ids, running: parsed.State.Running };
   };
   try {
@@ -322,26 +322,26 @@ export async function runDockerOfflineOperation(
           `PGUSER=${role}`,
           `PGPASSWORD=${password}`,
           `PGAPPNAME=${role}`,
-          `OPENGRANTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
-          `OPENGRANTER_SUPERVISED_FORWARD_PORT=${config.containerPort}`,
+          `IAMROUTER_OFFLINE_BUNDLE_SHA256=${release.bundleDigest}`,
+          `IAMROUTER_SUPERVISED_FORWARD_PORT=${config.containerPort}`,
           ...(operation === 'migrate'
-            ? [`OPENGRANTER_MIGRATION_ROLE=${config.migrationRole}`]
+            ? [`IAMROUTER_MIGRATION_ROLE=${config.migrationRole}`]
             : release.kind === 'owned-chat'
               ? [
-                  `OPENGRANTER_OWNED_FACTORY=${release.factoryModule}`,
-                  `OPENGRANTER_OWNED_FACTORY_SHA256=${release.factorySha256}`,
-                  `OPENGRANTER_OWNED_FEATURE=${release.feature}`,
-                  `OPENGRANTER_TARGET_SYSTEM=${config.database.systemIdentifier}`,
-                  `OPENGRANTER_TARGET_OID=${config.database.databaseOid}`,
+                  `IAMROUTER_OWNED_FACTORY=${release.factoryModule}`,
+                  `IAMROUTER_OWNED_FACTORY_SHA256=${release.factorySha256}`,
+                  `IAMROUTER_OWNED_FEATURE=${release.feature}`,
+                  `IAMROUTER_TARGET_SYSTEM=${config.database.systemIdentifier}`,
+                  `IAMROUTER_TARGET_OID=${config.database.databaseOid}`,
                 ]
               : []),
           ...(release.kind !== 'owned-chat'
             ? [
-                `OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE=${release.factoryModule}`,
-                'OPENGRANTER_MANAGEMENT_AUTH_MODE=builtin',
-                `OPENGRANTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`,
-                'OPENGRANTER_MANAGEMENT_HOST=127.0.0.1',
-                'OPENGRANTER_MANAGEMENT_PORT=8082',
+                `IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE=${release.factoryModule}`,
+                'IAMROUTER_MANAGEMENT_AUTH_MODE=builtin',
+                `IAMROUTER_MANAGEMENT_ORIGIN=${config.managementOrigin}`,
+                'IAMROUTER_MANAGEMENT_HOST=127.0.0.1',
+                'IAMROUTER_MANAGEMENT_PORT=8082',
               ]
             : []),
         ];
@@ -358,7 +358,7 @@ export async function runDockerOfflineOperation(
                   : 'scripts/start-offline-private-management.ts',
             ],
             Env: environment,
-            Labels: { 'org.opengranter.operation': identity },
+            Labels: { 'org.iamrouter.operation': identity },
             HostConfig: {
               NetworkMode: config.network,
               ReadonlyRootfs: true,

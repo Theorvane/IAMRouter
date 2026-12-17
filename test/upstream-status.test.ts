@@ -34,7 +34,7 @@ for (const base of ['/v1', '/api/v1'] as const)
           if (base === '/api/v1') {
             assert.ok('metadata' in error);
             assert.deepEqual(error.metadata, {
-              opengranter_code: 'upstream_failed',
+              iamrouter_code: 'upstream_failed',
               error_type: 'unmapped',
             });
           }

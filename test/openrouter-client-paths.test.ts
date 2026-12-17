@@ -152,7 +152,7 @@ for (const denied of [false, true]) {
       links: { next: null },
       data: denied
         ? []
-        : [{ id: 'published/model', object: 'model', created: 1, owned_by: 'opengranter' }],
+        : [{ id: 'published/model', object: 'model', created: 1, owned_by: 'iamrouter' }],
     });
     assert.deepEqual(f.activity, ['authenticate', 'catalog']);
   });
@@ -174,7 +174,7 @@ for (const [options, status, code, message, errorType] of [
     const response = await createChatHandler(f.ports)(clientRequest('/api/v1/chat/completions'));
     assert.equal(response.status, status);
     assert.deepEqual(await response.json(), {
-      error: { code: status, message, metadata: { opengranter_code: code, error_type: errorType } },
+      error: { code: status, message, metadata: { iamrouter_code: code, error_type: errorType } },
       request_id: 'request',
     });
     assert.equal(f.activity.includes('direct'), false);

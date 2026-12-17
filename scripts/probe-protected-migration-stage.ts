@@ -120,7 +120,9 @@ async function probe(): Promise<void> {
   let admin: PostgresConnection | undefined;
   let connection: PostgresConnection | undefined;
   let schema: string | undefined;
-  const connectionString = disposableCiTarget(process.env.OPENGRANTER_TEST_DATABASE_URL);
+  const connectionString = disposableCiTarget(
+    process.env.IAMROUTER_TEST_DATABASE_URL ?? process.env.OPENGRANTER_TEST_DATABASE_URL,
+  );
   if (!connectionString) {
     stage = 'target-rejected';
     report(stage, check, rollback, relations, finalization, version);

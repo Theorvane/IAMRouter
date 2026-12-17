@@ -1,6 +1,6 @@
-# OpenGranter documentation
+# IAMRouter documentation
 
-OpenGranter controls LLM access through current identity, model/provider policy, approved routing, limits, and auditable usage. The source tree contains tested modules and integration boundaries; it is not yet a packaged production service.
+IAMRouter controls LLM access through current identity, model/provider policy, approved routing, limits, and auditable usage. The source tree contains tested modules and integration boundaries; it is not yet a packaged production service.
 
 ## Start with a goal
 

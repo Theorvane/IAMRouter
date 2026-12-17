@@ -31,7 +31,7 @@ export function renderManagementBoundaryView(state: unknown): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenGranter management</title>
+<title>IAMRouter management</title>
 </head>
 <body>
 <main>

@@ -96,7 +96,7 @@ for (const base of ['/v1', '/api/v1'] as const) {
       assert.doesNotMatch(JSON.stringify([f.records, f.audits]), /retry.?after/iu);
     });
 }
-for (const format of ['opengranter', 'openrouter'] as const)
+for (const format of ['iamrouter', 'openrouter'] as const)
   test(`retry hint serializer ${format}: unrelated local reasons cannot receive hints`, () => {
     for (const [status, code] of [
       [429, 'limit_exceeded'],

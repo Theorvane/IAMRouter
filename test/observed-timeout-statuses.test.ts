@@ -39,7 +39,7 @@ for (const base of ['/v1', '/api/v1'] as const)
                 code: base === '/api/v1' ? status : 'upstream_failed',
                 message: 'Upstream model request failed.',
                 ...(base === '/api/v1'
-                  ? { metadata: { opengranter_code: 'upstream_failed', error_type: 'unmapped' } }
+                  ? { metadata: { iamrouter_code: 'upstream_failed', error_type: 'unmapped' } }
                   : {}),
               },
               request_id: 'req-probabilities',

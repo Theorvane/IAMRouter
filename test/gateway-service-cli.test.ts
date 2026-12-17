@@ -16,10 +16,10 @@ async function fixture(source: string, overrides: NodeJS.ProcessEnv = {}) {
   const child = spawn(process.execPath, ['--experimental-strip-types', script], {
     env: {
       ...process.env,
-      OPENGRANTER_HOST: '127.0.0.1',
-      OPENGRANTER_PORT: '8080',
-      OPENGRANTER_SHUTDOWN_MS: '30000',
-      OPENGRANTER_BOOTSTRAP_MODULE: modulePath,
+      IAMROUTER_HOST: '127.0.0.1',
+      IAMROUTER_PORT: '8080',
+      IAMROUTER_SHUTDOWN_MS: '30000',
+      IAMROUTER_BOOTSTRAP_MODULE: modulePath,
       ...overrides,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -56,7 +56,7 @@ async function waitFor(output: () => string, text: string) {
 }
 
 test('actual executable hides bootstrap exceptions and refuses relative paths', async () => {
-  for (const overrides of [{}, { OPENGRANTER_BOOTSTRAP_MODULE: './private-secret.mjs' }]) {
+  for (const overrides of [{}, { IAMROUTER_BOOTSTRAP_MODULE: './private-secret.mjs' }]) {
     const f = await fixture("throw new Error('private-secret-prompt');", overrides);
     try {
       assert.equal((await f.exited)[0], 1);
@@ -73,7 +73,7 @@ test('actual executable terminates hung bootstrap on signal within deadline', as
     `export async function createGatewayPorts() {
     console.error('fixture ready'); await new Promise(() => {});
   }`,
-    { OPENGRANTER_SHUTDOWN_MS: '50' },
+    { IAMROUTER_SHUTDOWN_MS: '50' },
   );
   try {
     await waitFor(f.output, 'fixture ready');
@@ -110,7 +110,7 @@ test('actual dual-route service listens, authenticates and closes database on si
       }), checkLimit: async () => false,
       resolveSecret: async () => { throw new Error('must not resolve'); } };
     }`,
-    { OPENGRANTER_PORT: String(port) },
+    { IAMROUTER_PORT: String(port) },
   );
   try {
     await waitFor(f.output, 'Gateway listening');

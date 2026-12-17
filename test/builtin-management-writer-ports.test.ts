@@ -10,8 +10,8 @@ import { runPrivateManagementService } from '../src/gateway/private-management-s
 
 const origin = 'https://management.synthetic.test';
 const writer = {
-  OPENGRANTER_MANAGEMENT_WRITER_PGUSER: 'og_management_writer',
-  OPENGRANTER_MANAGEMENT_WRITER_PGPASSWORD: 'synthetic-writer-password',
+  IAMROUTER_MANAGEMENT_WRITER_PGUSER: 'og_management_writer',
+  IAMROUTER_MANAGEMENT_WRITER_PGPASSWORD: 'synthetic-writer-password',
 };
 
 function connection(counter: { opened: number; closed: number; queries: string[] }) {
@@ -32,30 +32,30 @@ function connection(counter: { opened: number; closed: number; queries: string[]
 
 test('token writer configuration is disabled by default and fails closed when partial', () => {
   assert.equal(parseTokenWriterConfig({}), undefined);
-  assert.equal(parseTokenWriterConfig({ OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '' }), undefined);
+  assert.equal(parseTokenWriterConfig({ IAMROUTER_MANAGEMENT_TOKEN_WRITES: '' }), undefined);
   for (const flag of ['0', 'true', ' 1'])
     assert.throws(() =>
-      parseTokenWriterConfig({ OPENGRANTER_MANAGEMENT_TOKEN_WRITES: flag, ...writer }),
+      parseTokenWriterConfig({ IAMROUTER_MANAGEMENT_TOKEN_WRITES: flag, ...writer }),
     );
-  assert.throws(() => parseTokenWriterConfig({ OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '1' }));
+  assert.throws(() => parseTokenWriterConfig({ IAMROUTER_MANAGEMENT_TOKEN_WRITES: '1' }));
   assert.throws(() =>
     parseTokenWriterConfig({
-      OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '1',
-      OPENGRANTER_MANAGEMENT_WRITER_PGUSER: 'og_management_writer',
+      IAMROUTER_MANAGEMENT_TOKEN_WRITES: '1',
+      IAMROUTER_MANAGEMENT_WRITER_PGUSER: 'og_management_writer',
     }),
   );
   assert.throws(() =>
     parseTokenWriterConfig({
-      OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '1',
+      IAMROUTER_MANAGEMENT_TOKEN_WRITES: '1',
       ...writer,
-      OPENGRANTER_MANAGEMENT_WRITER_PGPORT: 'not-a-port',
+      IAMROUTER_MANAGEMENT_WRITER_PGPORT: 'not-a-port',
     }),
   );
   const parsed = parseTokenWriterConfig({
-    OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '1',
+    IAMROUTER_MANAGEMENT_TOKEN_WRITES: '1',
     ...writer,
-    OPENGRANTER_MANAGEMENT_WRITER_PGHOST: '/run/postgresql',
-    OPENGRANTER_MANAGEMENT_WRITER_PGPORT: '5432',
+    IAMROUTER_MANAGEMENT_WRITER_PGHOST: '/run/postgresql',
+    IAMROUTER_MANAGEMENT_WRITER_PGPORT: '5432',
   });
   assert.deepEqual(parsed, {
     user: 'og_management_writer',
@@ -65,14 +65,14 @@ test('token writer configuration is disabled by default and fails closed when pa
     port: 5432,
   });
   const ports = createBuiltinManagementPortsFromEnv({
-    OPENGRANTER_MANAGEMENT_ORIGIN: origin,
-    OPENGRANTER_MANAGEMENT_TOKEN_WRITES: '1',
+    IAMROUTER_MANAGEMENT_ORIGIN: origin,
+    IAMROUTER_MANAGEMENT_TOKEN_WRITES: '1',
     ...writer,
   });
   assert.equal(typeof ports.tokenWrites?.openConnection, 'function');
   assert.equal(
     Object.hasOwn(
-      createBuiltinManagementPortsFromEnv({ OPENGRANTER_MANAGEMENT_ORIGIN: origin }),
+      createBuiltinManagementPortsFromEnv({ IAMROUTER_MANAGEMENT_ORIGIN: origin }),
       'tokenWrites',
     ),
     false,
@@ -124,8 +124,8 @@ test('private launcher rejects malformed writer ports before opening any connect
   const exits: number[] = [];
   await runPrivateManagementService({
     env: {
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
-      OPENGRANTER_MANAGEMENT_PORT: '49182',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
+      IAMROUTER_MANAGEMENT_PORT: '49182',
     },
     signals: new EventEmitter(),
     report: () => {},

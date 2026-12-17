@@ -1,16 +1,17 @@
 import { isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readEnvAlias } from '../src/gateway/env-alias.ts';
 import { launchOfflinePrivateManagement } from '../src/gateway/offline-private-launch.ts';
 import { validBuiltinManagementPorts } from '../src/gateway/private-management-service.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { prepareOfflineManagementPorts } from './offline-management-bootstrap.ts';
 
 try {
-  const modulePath = process.env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE;
+  const modulePath = readEnvAlias(process.env, 'MANAGEMENT_BOOTSTRAP_MODULE');
   if (
     !modulePath ||
     !isAbsolute(modulePath) ||
-    (process.env.OPENGRANTER_MANAGEMENT_AUTH_MODE ?? 'builtin') !== 'builtin'
+    (readEnvAlias(process.env, 'MANAGEMENT_AUTH_MODE') ?? 'builtin') !== 'builtin'
   )
     throw new Error();
   const module: unknown = await import(pathToFileURL(modulePath).href);
@@ -24,12 +25,12 @@ try {
   const ports: unknown = await module.createBuiltinManagementPorts();
   if (!validBuiltinManagementPorts(ports)) throw new Error();
   await launchOfflinePrivateManagement({
-    expectedBundleDigest: process.env.OPENGRANTER_OFFLINE_BUNDLE_SHA256 ?? '',
+    expectedBundleDigest: readEnvAlias(process.env, 'OFFLINE_BUNDLE_SHA256') ?? '',
     loadSources: loadPostgresMigrationSources,
     openConnection: async () => ports.openConnection(),
     start: async (connection) => {
       prepareOfflineManagementPorts({ ...ports, openConnection: () => connection });
-      process.env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE = fileURLToPath(
+      process.env.IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE = fileURLToPath(
         new URL('./offline-management-bootstrap.ts', import.meta.url),
       );
       await import('./start-private-management.ts');

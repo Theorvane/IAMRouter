@@ -4,7 +4,7 @@ This execution adapter starts the persisted direct/OpenRouter chat runtime by de
 
 ## Explicit owned routing
 
-Set `OPENGRANTER_ROUTING_MODE=owned` to select the reviewed owned composition at the same installed entry point. Absent mode or `legacy` retains the existing factory and routing; any other value fails before bootstrap import. Owned mode requires a separate named `createOwnedGatewayPorts` factory returning `OwnedRoutingGatewayBootstrapPorts` from `src/gateway/gateway-service.ts`:
+Set `IAMROUTER_ROUTING_MODE=owned` to select the reviewed owned composition at the same installed entry point. Absent mode or `legacy` retains the existing factory and routing; any other value fails before bootstrap import. Owned mode requires a separate named `createOwnedGatewayPorts` factory returning `OwnedRoutingGatewayBootstrapPorts` from `src/gateway/gateway-service.ts`:
 
 - `openConnection`: a fresh owned PostgreSQL connection, as below; migrations run before listening.
 - `loadRuntimeApproval`, `readHealth`, `bindingKey`, `resolveSecret`, `resolveEvidence`: the existing [owned-runtime bootstrap contract](../../contracts/owned-runtime-gateway.md#bootstrap-and-discovery), with its administrator-approved versioned evidence, matching health collector, server-held binding key and authoritative settlement resolver. Optional `fetcher` retains the reviewed adapter/test-fixture contract.
@@ -12,7 +12,7 @@ Set `OPENGRANTER_ROUTING_MODE=owned` to select the reviewed owned composition at
 The executable supplies host, port, clock and fresh request IDs. It does not accept bootstrap overrides for those fields or an injected connection/handler. Owned mode uses real PostgreSQL reservations and mandatory durable audit/accounting; legacy `checkLimit` is not an alternative admission authority. Missing ports fail startup. Missing, invalid, stale or revoked evidence fails closed under the existing request contract, with no legacy fallback. A listening message does not establish routing readiness or valid approvals.
 
 ```sh
-OPENGRANTER_ROUTING_MODE=owned OPENGRANTER_BOOTSTRAP_MODULE=/etc/opengranter/bootstrap.mjs npm start
+IAMROUTER_ROUTING_MODE=owned IAMROUTER_BOOTSTRAP_MODULE=/etc/iamrouter/bootstrap.mjs npm start
 ```
 
 The deployment remains responsible for existing approval/registry/health sources, principal policies, binding-key distribution, secrets and settlement evidence. No production defaults, permissive bootstrap or provisioning implementation is supplied. Imported module resources other than the returned connection remain deployment-owned; do not acquire extra resources in the factory without an explicit lifecycle owner. To stop owned admission, remove the opt-in at the next supervised start while retaining all migration history, usage/audit records and uncertain holds; do not replay uncertain requests or revert to an incomplete migration bundle. Installed synthetic local evidence is separate from container, production and live-provider certification. See [plan](../plans/1037-installed-owned-gateway.md).
@@ -30,16 +30,16 @@ Create an absolute, deployment-owned ESM module exporting `createGatewayPorts`. 
 Optional runtime ports (such as upstream timeout/fetcher or migration directory) retain their existing contracts. Do not acquire resources inside the factory: return factories/resolvers; the gateway owns only the connection returned by `openConnection` and its HTTP server. Extra resources, logging and any code executed by imports remain the module author's responsibility. The module and its parent directories must not be writable by untrusted users. This is trusted executable code, not a sandbox or client-uploadable configuration.
 
 ```sh
-OPENGRANTER_BOOTSTRAP_MODULE=/etc/opengranter/bootstrap.mjs npm start
+IAMROUTER_BOOTSTRAP_MODULE=/etc/iamrouter/bootstrap.mjs npm start
 ```
 
 | Variable | Default | Validation |
 | --- | --- | --- |
-| `OPENGRANTER_BOOTSTRAP_MODULE` | required | Absolute filesystem path, not a URL; named factory required |
-| `OPENGRANTER_ROUTING_MODE` | `legacy` | Exact `legacy` or `owned`; separate factory for owned routing |
-| `OPENGRANTER_HOST` | `127.0.0.1` | Nonempty, <=253 characters, no whitespace/NUL; OS validates bind address |
-| `OPENGRANTER_PORT` | `8080` | Decimal integer 1..65535 |
-| `OPENGRANTER_SHUTDOWN_MS` | `30000` | Decimal integer 1..2147483647 |
+| `IAMROUTER_BOOTSTRAP_MODULE` | required | Absolute filesystem path, not a URL; named factory required |
+| `IAMROUTER_ROUTING_MODE` | `legacy` | Exact `legacy` or `owned`; separate factory for owned routing |
+| `IAMROUTER_HOST` | `127.0.0.1` | Nonempty, <=253 characters, no whitespace/NUL; OS validates bind address |
+| `IAMROUTER_PORT` | `8080` | Decimal integer 1..65535 |
+| `IAMROUTER_SHUTDOWN_MS` | `30000` | Decimal integer 1..2147483647 |
 
 Configuration is checked before importing the module. The executable overrides any module-supplied host, port, clock or request-ID generator. Invalid bootstrap ports stop startup rather than silently disabling secrets/limits. Existing IAM, audit and usage behavior is unchanged. No provider requests are made just to start the process.
 

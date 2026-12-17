@@ -10,7 +10,7 @@ export async function createSsoAccessTokenFixture() {
   const publicJwk = { kty: 'RSA', kid: 'current', n: exported.n, e: exported.e };
   const nowSeconds = 2_000_000_000;
   const issuer = 'https://sso.example/private-issuer-fixture';
-  const audience = 'urn:opengranter:management';
+  const audience = 'urn:iamrouter:management';
   const subject = 'private-subject-fixture';
   const claims = {
     iss: issuer,

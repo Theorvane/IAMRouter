@@ -408,16 +408,16 @@ test('owned gateway sends sanitized redacted messages when sharePrompt is true a
   }
 });
 
-test('gateway-service rejects invalid OPENGRANTER_JEV_ENVIRONMENT before loading bootstrap module', async () => {
+test('gateway-service rejects invalid IAMROUTER_JEV_ENVIRONMENT before loading bootstrap module', async () => {
   const signals = new EventEmitter();
   const messages: string[] = [];
   const exits: number[] = [];
   let imported = 0;
   await runGatewayService({
     env: {
-      OPENGRANTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts',
-      OPENGRANTER_ROUTING_MODE: 'owned',
-      OPENGRANTER_JEV_ENVIRONMENT: 'staging',
+      IAMROUTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts',
+      IAMROUTER_ROUTING_MODE: 'owned',
+      IAMROUTER_JEV_ENVIRONMENT: 'staging',
     },
     signals,
     report: (m) => messages.push(m),

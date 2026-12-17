@@ -62,7 +62,7 @@ export function digestSignedCredentialRequest(binding: unknown, request: Uint8Ar
   try {
     const captured = bindingSchema.parse(binding);
     return createHash('sha256')
-      .update('opengranter-credential-admission-v1\0')
+      .update('iamrouter-credential-admission-v1\0')
       .update(canonical(captured))
       .update('\0')
       .update(request)
@@ -129,7 +129,7 @@ export function createSignedCredentialAdmission<T>(options: {
           issuer: profile.issuer,
           audience: profile.audience,
           algorithms: ['EdDSA'],
-          typ: 'opengranter-credential-admission+jwt',
+          typ: 'iamrouter-credential-admission+jwt',
           currentDate: new Date(clock() * 1000),
           clockTolerance: 0,
         });
@@ -142,7 +142,7 @@ export function createSignedCredentialAdmission<T>(options: {
         };
         if (
           header.kid !== profile.publicKey.kid ||
-          header.typ !== 'opengranter-credential-admission+jwt' ||
+          header.typ !== 'iamrouter-credential-admission+jwt' ||
           Object.keys(header).some((name) => !['alg', 'typ', 'kid'].includes(name)) ||
           claims.sub !== binding.principalId ||
           claims.bindingDigest !== bindingDigest ||

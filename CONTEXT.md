@@ -1,4 +1,4 @@
-# OpenGranter
+# IAMRouter
 
 **Provider credential envelope**:
 An authenticated encrypted provider credential whose decryption authority is held separately from its stored representation.
@@ -28,7 +28,7 @@ An unsaved complete configuration prepared for a new immutable revision, includi
 **Configuration publication**:
 The explicit administrative selection of a saved configuration revision for future use; publication alone does not activate inference routing.
 
-**OpenGranter**:
+**IAMRouter**:
 The product that evaluates access to approved LLM services through a unified API and records their use.
 _Avoid_: OpenIAM
 
@@ -36,16 +36,16 @@ _Avoid_: OpenIAM
 An external company or internal platform that supplies model inference to the organization.
 
 **Upstream**:
-A service OpenGranter calls to fulfill a model request. An upstream may be OpenRouter or a direct provider.
+A service IAMRouter calls to fulfill a model request. An upstream may be OpenRouter or a direct provider.
 
 **OpenRouter client compatibility**:
-The ability of an external model client to use OpenGranter with OpenRouter request and response conventions while organizational access controls remain enforced.
+The ability of an external model client to use IAMRouter with OpenRouter request and response conventions while organizational access controls remain enforced.
 
 **Proxy gateway**:
-The OpenGranter API boundary that authenticates a proxy token and routes an authorized model request to an approved upstream.
+The IAMRouter API boundary that authenticates a proxy token and routes an authorized model request to an approved upstream.
 
 **Route**:
-An administrator-approved path from an OpenGranter model alias to an upstream and upstream model.
+An administrator-approved path from an IAMRouter model alias to an upstream and upstream model.
 
 **Route policy**:
 The administrator-defined candidate restrictions, selection preference, and fallback boundary for a model alias.
@@ -57,16 +57,16 @@ The service that actually runs a model request. On a delegated route, OpenRouter
 A route that sends an authorized request to OpenRouter, which selects the eventual inference provider.
 
 **Managed route**:
-A route for which OpenGranter selects a registered direct provider and model before making the upstream call.
+A route for which IAMRouter selects a registered direct provider and model before making the upstream call.
 
 **Route decision service**:
-An optional service that recommends one candidate from already eligible destinations. OpenGranter remains responsible for selection and the inference call.
+An optional service that recommends one candidate from already eligible destinations. IAMRouter remains responsible for selection and the inference call.
 
 **Jev-assisted selection**:
 A routing strategy that asks Jev to recommend one eligible destination.
 
 **Owned route**:
-A route for which OpenGranter selects and retries registered destinations, including OpenRouter and direct providers.
+A route for which IAMRouter selects and retries registered destinations, including OpenRouter and direct providers.
 
 **Routing strategy**:
 A recommendation rule over the eligible destinations of an owned route.
@@ -75,7 +75,7 @@ A recommendation rule over the eligible destinations of an owned route.
 An admission commitment that holds sufficient quota or budget for the bounded attempts of a request until their usage is reconciled.
 
 **Model alias**:
-A model name exposed by OpenGranter that resolves to one or more approved routes.
+A model name exposed by IAMRouter that resolves to one or more approved routes.
 
 **Human user**:
 An employee who signs in through company SSO to use models or the management interface.
@@ -87,14 +87,14 @@ An identity used by an internal application to call models without a human sessi
 A human user or service account whose permissions are evaluated.
 
 **Proxy token**:
-An OpenGranter-issued credential that a principal presents when calling the LLM proxy.
+An IAMRouter-issued credential that a principal presents when calling the LLM proxy.
 
 **Provider credential**:
 A credential issued by an LLM provider to the organization for accessing its service.
 _Avoid_: Proxy token
 
 **Upstream credential**:
-A server-held credential used by OpenGranter to call an upstream, including an OpenRouter API key or a direct provider key.
+A server-held credential used by IAMRouter to call an upstream, including an OpenRouter API key or a direct provider key.
 
 **Role**:
 A named collection of permissions that can be assigned to multiple principals.
@@ -118,10 +118,10 @@ Optional retention of LLM prompts and responses linked to audit events.
 Per-attempt records of token usage and cost attribution, linked to the client request they served.
 
 **SSO identity binding**:
-An administrator-approved association between a company SSO issuer and subject identity and an OpenGranter principal.
+An administrator-approved association between a company SSO issuer and subject identity and an IAMRouter principal.
 
 **SSO management access token**:
-A company SSO token intended to identify a human caller of the OpenGranter management API before policy evaluation.
+A company SSO token intended to identify a human caller of the IAMRouter management API before policy evaluation.
 _Avoid_: Proxy API token
 
 

@@ -22,8 +22,8 @@ const issuerOrigin = 'https://issuer.synthetic.test';
 const issuer = `${issuerOrigin}/realms/management`;
 const authorizationEndpoint = `${issuer}/protocol/openid-connect/auth`;
 const tokenEndpoint = `${issuer}/protocol/openid-connect/token`;
-const audience = 'urn:opengranter:management';
-const clientId = 'opengranter-management-ui';
+const audience = 'urn:iamrouter:management';
+const clientId = 'iamrouter-management-ui';
 const clientSecretValue = 'synthetic-sso-client-secret-never-leak';
 const ssoSubject = 'synthetic-sso-subject-human';
 const standardPassword = 'isolated synthetic standard password';
@@ -230,7 +230,7 @@ async function createSsoFixture(options?: {
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           ...(method === 'POST' && body !== undefined
             ? { 'content-type': 'application/json', origin: appOrigin }
@@ -570,11 +570,11 @@ test('full OIDC/PKCE/form_post happy path over real socket preserves dual Set-Co
       'sec-fetch-site': 'same-origin',
       'sec-fetch-mode': 'same-origin',
       'sec-fetch-dest': 'empty',
-      'x-opengranter-management': '1',
+      'x-iamrouter-management': '1',
       accept: 'application/json',
     });
     assert.equal(boot.status, 200);
-    assert.doesNotMatch(boot.body, /issuer\.synthetic|opengranter-management-ui|secret/iu);
+    assert.doesNotMatch(boot.body, /issuer\.synthetic|iamrouter-management-ui|secret/iu);
     const bootJson = JSON.parse(boot.body) as {
       csrf: string;
       methods: { standard: { enabled: boolean }; sso: { enabled: boolean; label: string } };
@@ -732,7 +732,7 @@ test('full OIDC/PKCE/form_post happy path over real socket preserves dual Set-Co
       'sec-fetch-site': 'same-origin',
       'sec-fetch-mode': 'same-origin',
       'sec-fetch-dest': 'empty',
-      'x-opengranter-management': '1',
+      'x-iamrouter-management': '1',
       accept: 'application/json',
     });
     const bootJson = JSON.parse(boot.body) as { csrf: string };
@@ -790,7 +790,7 @@ test('full OIDC/PKCE/form_post happy path over real socket preserves dual Set-Co
       'sec-fetch-site': 'same-origin',
       'sec-fetch-mode': 'same-origin',
       'sec-fetch-dest': 'empty',
-      'x-opengranter-management': '1',
+      'x-iamrouter-management': '1',
       accept: 'application/json',
       cookie: sessionCookie,
     });
@@ -808,14 +808,14 @@ test('full OIDC/PKCE/form_post happy path over real socket preserves dual Set-Co
       'sec-fetch-site': 'same-origin',
       'sec-fetch-mode': 'same-origin',
       'sec-fetch-dest': 'empty',
-      'x-opengranter-management': '1',
+      'x-iamrouter-management': '1',
       accept: 'application/json',
       cookie: sessionCookie,
     });
     assert.equal(models.status, 200);
     assert.deepEqual(JSON.parse(models.body), {
       object: 'list',
-      data: [{ id: 'synthetic-chat', object: 'model', created: 1, owned_by: 'opengranter' }],
+      data: [{ id: 'synthetic-chat', object: 'model', created: 1, owned_by: 'iamrouter' }],
     });
 
     // Logout clears BOTH __Host-og-management and __Host-og-sso-login.
@@ -827,7 +827,7 @@ test('full OIDC/PKCE/form_post happy path over real socket preserves dual Set-Co
         'sec-fetch-site': 'same-origin',
         'sec-fetch-mode': 'same-origin',
         'sec-fetch-dest': 'empty',
-        'x-opengranter-management': '1',
+        'x-iamrouter-management': '1',
         accept: 'application/json',
         'content-type': 'application/json',
         cookie: sessionCookie,
@@ -1388,7 +1388,7 @@ test('socket enforces per-route content-type and body bounds (32 KiB callback, 4
     const exits: number[] = [];
     const reports: string[] = [];
     await runPrivateManagementService({
-      env: { OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/malformed-sso.ts' },
+      env: { IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/malformed-sso.ts' },
       signals: new EventEmitter(),
       report: (m) => {
         reports.push(m);
@@ -1597,7 +1597,7 @@ test('readClientSecret failure audits unavailable with clear cookie, and malform
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
         },
       }),
@@ -1616,7 +1616,7 @@ test('readClientSecret failure audits unavailable with clear cookie, and malform
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           'content-type': 'application/json',
           'content-length': '9',

@@ -87,7 +87,7 @@ function fixture() {
   return { input, audit, usage, calls: () => calls, callbacks: () => callbacks };
 }
 test('function HTTP response preserves safe frames and accounts before final success', async () => {
-  for (const format of ['opengranter', 'openrouter'] as const) {
+  for (const format of ['iamrouter', 'openrouter'] as const) {
     const f = fixture(),
       response = await createDelegatedFunctionHttpStreamResponse({ ...f.input, format });
     assert.equal(response.status, 200);
@@ -145,7 +145,7 @@ test('Deny and limit return JSON before upstream function invocation', async () 
 });
 test('partial output and persistence failures send safe errors without DONE', async () => {
   for (const variant of ['upstream', 'usage', 'audit'] as const) {
-    for (const format of ['opengranter', 'openrouter'] as const) {
+    for (const format of ['iamrouter', 'openrouter'] as const) {
       const f = fixture(),
         original = f.input.ports.invokeOpenRouterFunctionStream;
       assert.ok(original);

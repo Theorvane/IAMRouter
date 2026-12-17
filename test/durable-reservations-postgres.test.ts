@@ -8,7 +8,8 @@ import {
   type ReservationInput,
 } from '../src/usage/durable-reservations.ts';
 
-const socket = process.env.OPENGRANTER_RESERVATION_TEST_SOCKET;
+const socket =
+  process.env.IAMROUTER_RESERVATION_TEST_SOCKET ?? process.env.OPENGRANTER_RESERVATION_TEST_SOCKET;
 test('installed PostgreSQL independent pools serialize monetary admission and crash recovery', {
   skip: !socket,
 }, async () => {

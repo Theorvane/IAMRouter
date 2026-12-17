@@ -12,7 +12,7 @@ OpenRouter, OpenAI and Anthropic send top_p unchanged. Gemini sends generationCo
 
 The option never grants destination access or bypasses request limits, audit, or per-attempt accounting. Upstream rejection remains a safe provider failure and is recorded through existing usage semantics. Neither raw provider errors nor prompt/response content can enter operational records.
 
-This is parameter mapping, not proof that every model accepts top_p. Current Anthropic documentation restricts some newer models to backward-compatible values at least 0.99. Model-dependent parameter capabilities, paired sampling restrictions and reasoning-model support remain compatibility work. OpenGranter does not silently clamp or discard the caller's value. Full compatibility remains blocked by #116.
+This is parameter mapping, not proof that every model accepts top_p. Current Anthropic documentation restricts some newer models to backward-compatible values at least 0.99. Model-dependent parameter capabilities, paired sampling restrictions and reasoning-model support remain compatibility work. IAMRouter does not silently clamp or discard the caller's value. Full compatibility remains blocked by #116.
 
 ## Sources checked 2026-09-29
 

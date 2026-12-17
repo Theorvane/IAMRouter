@@ -1,7 +1,8 @@
 import { connect, createServer } from 'node:net';
+import { readEnvAlias } from '../src/gateway/env-alias.ts';
 
 // Container-local transport. Only supervisor-owned ingress is admitted.
-const port = Number(process.env.OPENGRANTER_SUPERVISED_FORWARD_PORT);
+const port = Number(readEnvAlias(process.env, 'SUPERVISED_FORWARD_PORT'));
 if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 8081) process.exit(1);
 createServer((incoming) => {
   const upstream = connect(8081, '127.0.0.1');

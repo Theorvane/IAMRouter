@@ -17,7 +17,7 @@ import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { generateText, stepCountIs, streamText, tool } from 'ai';
 import { z } from 'zod';
 
-const proxyToken = process.env.OPENGRANTER_PROXY_TOKEN;
+const proxyToken = process.env.IAMROUTER_PROXY_TOKEN;
 if (!proxyToken) throw new Error('Proxy token configuration required');
 const provider = createOpenRouter({
   baseURL: 'https://gateway.example.com/api/v1',

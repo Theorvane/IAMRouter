@@ -130,7 +130,7 @@ test('rich discovery preserves legacy/basic catalogs and captured metadata durin
   const old = await legacy.handler(legacy.request('/v1'));
   assert.deepEqual(await old.json(), {
     object: 'list',
-    data: [{ id: 'chat', object: 'model', created: 42, owned_by: 'opengranter' }],
+    data: [{ id: 'chat', object: 'model', created: 42, owned_by: 'iamrouter' }],
   });
   // Explicitly remove configuration; the optional snapshot has no invented defaults.
   const noMetadata = { ...model() } as PublishedModel & { openRouterMetadata?: unknown };

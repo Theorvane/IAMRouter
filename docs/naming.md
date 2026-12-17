@@ -1,7 +1,5 @@
 # Name decision
 
-The user selected **OpenGranter**. The name combines “Open” and “Grant” to convey authorized access to LLM resources. Use this spelling consistently in product documentation.
+The project is named **IAMRouter** (renamed from the earlier name **OpenGranter**, repository `https://github.com/Theorvane/IAMRouter`). Use `IAMRouter` in product documentation and UI copy, `iamrouter` in package/service/identifier names, and `IAMROUTER_*` for primary configuration environment variables (with backward-compatible fallback to `OPENGRANTER_*` where supported during migration).
 
-Avoid `OpenIAM` because an [existing IAM product](https://www.openiam.com/) uses that name. A quick web and GitHub search found no software with the exact name `OpenGranter`, but trademark, domain, and package-name availability still need separate checks before launch.
-
-The current workspace path remains `openiam`. Use `opengranter` for product code and deployment names when implementation starts.
+Avoid `OpenIAM` because an [existing IAM product](https://www.openiam.com/) uses that name. Trademark, domain, and package-name availability still need separate checks before a public launch.

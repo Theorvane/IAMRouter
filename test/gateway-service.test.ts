@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { parseGatewayServiceConfig, runGatewayService } from '../src/gateway/gateway-service.ts';
 
-const env = { OPENGRANTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts' };
+const env = { IAMROUTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts' };
 const ports = { openConnection() {}, resolveSecret() {}, checkLimit() {} };
 function harness(overrides = {}) {
   const signals = new EventEmitter();
@@ -54,7 +54,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test('unknown routing mode fails before loading deployment code', async () => {
   for (const mode of ['', 'OWNED', 'unexpected']) {
-    const h = harness({ env: { ...env, OPENGRANTER_ROUTING_MODE: mode } });
+    const h = harness({ env: { ...env, IAMROUTER_ROUTING_MODE: mode } });
     setImmediate(() => h.signals.emit('SIGTERM'));
     await runGatewayService(h.options);
     assert.equal(h.imported, 0);
@@ -67,7 +67,7 @@ test('unknown routing mode fails before loading deployment code', async () => {
 test('explicit owned mode never invokes legacy bootstrap or falls back', async () => {
   let legacyFactories = 0;
   const h = harness({
-    env: { ...env, OPENGRANTER_ROUTING_MODE: 'owned' },
+    env: { ...env, IAMROUTER_ROUTING_MODE: 'owned' },
     loadModule: async () => ({
       createGatewayPorts: () => {
         legacyFactories++;
@@ -96,7 +96,7 @@ test('owned bootstrap requires every reviewed infrastructure port before opening
   };
   for (const key of Object.keys(owned)) {
     const h = harness({
-      env: { ...env, OPENGRANTER_ROUTING_MODE: 'owned' },
+      env: { ...env, IAMROUTER_ROUTING_MODE: 'owned' },
       loadModule: async () => ({ createOwnedGatewayPorts: () => ({ ...owned, [key]: undefined }) }),
     });
     await runGatewayService(h.options);
@@ -115,13 +115,13 @@ test('service validates configuration before loading trusted code', async () => 
   });
   for (const bad of [
     {},
-    { ...env, OPENGRANTER_BOOTSTRAP_MODULE: './relative.ts' },
-    { ...env, OPENGRANTER_HOST: 'bad host' },
-    { ...env, OPENGRANTER_PORT: '0' },
-    { ...env, OPENGRANTER_PORT: '8080x' },
-    { ...env, OPENGRANTER_PORT: '65536' },
-    { ...env, OPENGRANTER_SHUTDOWN_MS: '0' },
-    { ...env, OPENGRANTER_SHUTDOWN_MS: '2147483648' },
+    { ...env, IAMROUTER_BOOTSTRAP_MODULE: './relative.ts' },
+    { ...env, IAMROUTER_HOST: 'bad host' },
+    { ...env, IAMROUTER_PORT: '0' },
+    { ...env, IAMROUTER_PORT: '8080x' },
+    { ...env, IAMROUTER_PORT: '65536' },
+    { ...env, IAMROUTER_SHUTDOWN_MS: '0' },
+    { ...env, IAMROUTER_SHUTDOWN_MS: '2147483648' },
   ]) {
     const h = harness({ env: bad });
     await runGatewayService(h.options);
@@ -263,7 +263,7 @@ test('deadline bounds hung startup and hung shutdown without signal reset', asyn
     { loadModule: () => new Promise(() => {}) },
     { start: async () => ({ close: () => new Promise(() => {}) }) },
   ]) {
-    const h = harness({ ...override, env: { ...env, OPENGRANTER_SHUTDOWN_MS: '20' } });
+    const h = harness({ ...override, env: { ...env, IAMROUTER_SHUTDOWN_MS: '20' } });
     const done = runGatewayService(h.options);
     await tick();
     h.signals.emit('SIGTERM');

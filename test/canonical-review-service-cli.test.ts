@@ -11,7 +11,7 @@ test('explicit canonical review executable exits safely on invalid config and mi
       process.execPath,
       ['--experimental-strip-types', 'scripts/start-canonical-review.ts'],
       {
-        env: { PATH: process.env.PATH, OPENGRANTER_BOOTSTRAP_MODULE: module },
+        env: { PATH: process.env.PATH, IAMROUTER_BOOTSTRAP_MODULE: module },
         encoding: 'utf8',
         timeout: 10000,
       },

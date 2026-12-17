@@ -70,7 +70,7 @@ test('new launcher builtin never invokes OIDC and explicit OIDC is Bearer API wi
   for (const mode of [undefined, 'builtin', 'oidc', 'invalid']) {
     const calls: string[] = [];
     await runManagementService({
-      env: { ...(mode === undefined ? {} : { OPENGRANTER_MANAGEMENT_AUTH_MODE: mode }) },
+      env: { ...(mode === undefined ? {} : { IAMROUTER_MANAGEMENT_AUTH_MODE: mode }) },
       signals: new EventEmitter(),
       report: (x) => {
         calls.push(x);
@@ -104,10 +104,10 @@ test('actual builtin process starts without issuer/Keycloak and owns clean shutd
   let closed = 0;
   const queries: string[] = [];
   const env: NodeJS.ProcessEnv = {
-    OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
-    OPENGRANTER_MANAGEMENT_PORT: '49179',
+    IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
+    IAMROUTER_MANAGEMENT_PORT: '49179',
   };
-  Object.defineProperty(env, 'OPENGRANTER_SSO_ISSUER', {
+  Object.defineProperty(env, 'IAMROUTER_SSO_ISSUER', {
     get() {
       throw new Error('Issuer must not be read');
     },
@@ -159,8 +159,8 @@ test('actual builtin process rejects malformed bootstrapSignup ports before open
   let opened = 0;
   await runManagementService({
     env: {
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
-      OPENGRANTER_MANAGEMENT_PORT: '49181',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
+      IAMROUTER_MANAGEMENT_PORT: '49181',
     },
     signals,
     report: (message) => {
@@ -331,7 +331,7 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(js?.status, 200);
   const source = (await js?.text()) ?? '';
   assert.match(source, /mode:'same-origin'/u);
-  assert.match(source, /'x-opengranter-management':'1'/u);
+  assert.match(source, /'x-iamrouter-management':'1'/u);
   assert.match(source, /\/management\/auth\/bootstrap/u);
   assert.match(source, /\/management\/auth\/signup/u);
   assert.match(source, /\/management\/v1\/me/u);

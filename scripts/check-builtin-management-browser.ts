@@ -370,9 +370,9 @@ try {
       },
     ],
   };
-  const ssoClientId = 'opengranter-native-sso-client';
+  const ssoClientId = 'iamrouter-native-sso-client';
   const ssoClientSecret = 'synthetic-native-sso-client-secret';
-  const ssoAudience = 'urn:opengranter:management';
+  const ssoAudience = 'urn:iamrouter:management';
   const ssoSubject = 'synthetic-native-sso-sub';
   const issuedCodes = new Map<
     string,
@@ -650,7 +650,7 @@ try {
   cdp.allowExpected404 = true;
   assert.equal(
     await cdp.evaluate(
-      "fetch('/management/auth/signup',{method:'POST',mode:'same-origin',credentials:'same-origin',headers:{'x-opengranter-management':'1',accept:'application/json','content-type':'application/json'},body:JSON.stringify({account:'owner.nope',password:'synthetic disabled password',bootstrapToken:'synthetic-token-0123456789012345678901',csrf:'x'})}).then(r=>r.status)",
+      "fetch('/management/auth/signup',{method:'POST',mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json','content-type':'application/json'},body:JSON.stringify({account:'owner.nope',password:'synthetic disabled password',bootstrapToken:'synthetic-token-0123456789012345678901',csrf:'x'})}).then(r=>r.status)",
     ),
     404,
   );
@@ -679,7 +679,7 @@ try {
   ]) {
     assert.equal(
       await cdp.evaluate(
-        `fetch(${JSON.stringify(ssoPath)},{mode:'same-origin',credentials:'same-origin',headers:{'x-opengranter-management':'1',accept:'application/json'}}).then(r=>r.status)`,
+        `fetch(${JSON.stringify(ssoPath)},{mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json'}}).then(r=>r.status)`,
       ),
       403,
     );
@@ -774,13 +774,13 @@ try {
   assert.equal(await cdp.evaluate("document.querySelector('#password-input').value"), '');
   assert.equal(
     await cdp.evaluate(
-      "fetch('/management/auth/bootstrap',{mode:'same-origin',credentials:'same-origin',headers:{'x-opengranter-management':'1',accept:'application/json'}}).then(r=>r.json()).then(d=>d.signup.enabled)",
+      "fetch('/management/auth/bootstrap',{mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json'}}).then(r=>r.json()).then(d=>d.signup.enabled)",
     ),
     false,
   );
   assert.equal(
     await cdp.evaluate(
-      "fetch('/management/auth/signup',{method:'POST',mode:'same-origin',credentials:'same-origin',headers:{'x-opengranter-management':'1',accept:'application/json','content-type':'application/json'},body:JSON.stringify({account:'owner.second',password:'another synthetic password 123',bootstrapToken:'synthetic-token-0123456789012345678901',csrf:'x'})}).then(r=>r.status)",
+      "fetch('/management/auth/signup',{method:'POST',mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json','content-type':'application/json'},body:JSON.stringify({account:'owner.second',password:'another synthetic password 123',bootstrapToken:'synthetic-token-0123456789012345678901',csrf:'x'})}).then(r=>r.status)",
     ),
     403,
   );
@@ -940,7 +940,7 @@ try {
   );
   assert.equal(
     await cdp.evaluate(
-      "fetch('/management/auth/session',{mode:'same-origin',credentials:'same-origin',headers:{'x-opengranter-management':'1',accept:'application/json'}}).then(r=>r.status)",
+      "fetch('/management/auth/session',{mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json'}}).then(r=>r.status)",
     ),
     401,
   );

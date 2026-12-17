@@ -18,7 +18,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      OPENGRANTER_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      IAMROUTER_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,7 +34,7 @@ jobs:
           if [ ! -e /usr/bin/node ]; then
             command -v node | xargs -I{} sudo ln -s {} /usr/bin/node
           fi
-          systemd-analyze verify deploy/systemd/opengranter.service
+          systemd-analyze verify deploy/systemd/iamrouter.service
       - run: npm ci
       - run: npm run check
       - name: Diagnose protected migration stage

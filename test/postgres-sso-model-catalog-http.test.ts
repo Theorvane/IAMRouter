@@ -73,7 +73,7 @@ test('composed Node HTTP performs fresh IAM and durable SSO audit without callba
         headers: authenticated ? { authorization: `Bearer ${f.token}` } : {},
         redirect: 'error',
       });
-    const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+    const model = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
     assert.deepEqual(await safe(await get(), 200), { object: 'list', data: [model] });
     assert.deepEqual(await safe(await get('/team%2Fchat'), 200), model);
     await f.db.exec(`UPDATE iam_policies SET version = 'v2', statements =
@@ -184,7 +184,7 @@ test('loopback detail remains authorized and durably audited beyond the collecti
       id: 'team/chat',
       object: 'model',
       created: 42,
-      owned_by: 'opengranter',
+      owned_by: 'iamrouter',
     });
     await f.db.exec(`UPDATE iam_policies SET version = 'v2', statements =
       '[{"effect":"Deny","actions":["llm:InvokeModel"],"resources":["model:*"]}]' WHERE policy_id = 'allow'`);
@@ -226,7 +226,7 @@ test('SSO UI transport consumes real signed-JWT HTTP with fresh IAM and durable 
       headers.set('authorization', `Bearer ${f.token}`);
       return fetch(`http://127.0.0.1:${address.port}${path}`, { ...init, headers });
     });
-    const row = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+    const row = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
     assert.deepEqual(await client.list(), { state: 'ready', data: [row] });
     assert.deepEqual(await client.detail('team/chat'), { state: 'ready', data: row });
     const publication = discoveryModel('team/chat', {
@@ -333,7 +333,7 @@ test('SSO observer authority reflects fresh HTTP IAM, audit failure and revoked 
         return fetch('http://127.0.0.1:' + address.port + path, { ...init, headers });
       },
     };
-    const row = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+    const row = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
     authority.authorize(grant);
     await authority.list();
     assert.deepEqual(authority.snapshot(), { state: 'list', models: [row] });
@@ -503,7 +503,7 @@ test('published SSO display fields survive persisted catalog, HTTP and UI transp
       id: 'team/chat',
       object: 'model',
       created: 42,
-      owned_by: 'opengranter',
+      owned_by: 'iamrouter',
       name: metadata.name,
       description: metadata.description,
       context_length: null,

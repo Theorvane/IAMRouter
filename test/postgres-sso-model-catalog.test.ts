@@ -70,7 +70,7 @@ const model = (id: string, created: number) => ({
   id,
   object: 'model',
   created,
-  owned_by: 'opengranter',
+  owned_by: 'iamrouter',
 });
 
 test('signed SSO + persisted role IAM/catalog yields safe managed/delegated list and exact detail', async () => {

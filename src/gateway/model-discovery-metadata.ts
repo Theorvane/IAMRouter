@@ -378,7 +378,7 @@ export function snapshotOpenRouterMetadata(value: unknown): OpenRouterModelMetad
     const links = object(source.links, ['details']);
     const details = text(links.details, 2048);
     const relative = details.startsWith('/');
-    const linkOrigin = 'https://metadata.opengranter.invalid';
+    const linkOrigin = 'https://metadata.iamrouter.invalid';
     if (
       relative &&
       (details.startsWith('//') ||

@@ -184,10 +184,7 @@ test('missing backends render not-available states and never call their routes',
     ['/management/v1/models'],
   );
   nav(h.root, 'tokens').fire('click');
-  assert.match(
-    content(h.root),
-    /Token issue and revoke need OPENGRANTER_MANAGEMENT_TOKEN_WRITES=1/,
-  );
+  assert.match(content(h.root), /Token issue and revoke need IAMROUTER_MANAGEMENT_TOKEN_WRITES=1/);
   assert.equal(
     all(h.root).some((node) => node.textContent === 'Review issuance'),
     false,

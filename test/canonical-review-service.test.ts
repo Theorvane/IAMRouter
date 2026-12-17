@@ -27,7 +27,7 @@ function harness(module: unknown = { createCanonicalReviewPorts: () => ports }) 
     starts,
     closes: () => closes,
     options: {
-      env: { OPENGRANTER_BOOTSTRAP_MODULE: '/trusted/sso.ts', OPENGRANTER_PORT: '18081' },
+      env: { IAMROUTER_BOOTSTRAP_MODULE: '/trusted/sso.ts', IAMROUTER_PORT: '18081' },
       signals,
       report: (message: string) => messages.push(message),
       exit: (code: number) => exits.push(code),

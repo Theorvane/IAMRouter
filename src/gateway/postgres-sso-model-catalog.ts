@@ -19,7 +19,7 @@ export interface SsoCatalogModel {
   readonly id: string;
   readonly object: 'model';
   readonly created: number;
-  readonly owned_by: 'opengranter';
+  readonly owned_by: 'iamrouter';
   /** Explicit administrator-published information, never routing authority. */
   readonly name?: string;
   readonly description?: string;
@@ -44,7 +44,7 @@ export function projectSsoCatalogModel(model: PublishedModel): SsoCatalogModel {
     id: model.alias,
     object: 'model',
     created: model.created,
-    owned_by: 'opengranter',
+    owned_by: 'iamrouter',
     ...(model.openRouterMetadata === undefined
       ? {}
       : {

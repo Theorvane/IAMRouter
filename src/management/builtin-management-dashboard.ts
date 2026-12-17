@@ -710,7 +710,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     'div',
     'console-brand',
     el('div', 'emblem', emblem),
-    text('span', 'wordmark', 'OpenGranter'),
+    text('span', 'wordmark', 'IAMRouter'),
   );
   const shell = el(
     'div',
@@ -2679,7 +2679,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           policy,
           emptyState(
             'Not configured',
-            'Token issue and revoke need OPENGRANTER_MANAGEMENT_TOKEN_WRITES=1 and a separate writer role. No write controls are shown.',
+            'Token issue and revoke need IAMROUTER_MANAGEMENT_TOKEN_WRITES=1 and a separate writer role. No write controls are shown.',
           ),
         ),
         inventory,

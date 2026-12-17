@@ -42,7 +42,7 @@ const javascript = await buildManagementBrowser({
 const built = (await import(
   `data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`
 )) as { renderCatalogView: typeof renderCatalogView };
-const basic = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+const basic = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
 const actions = { list() {}, detail() {} };
 for (const [label, render] of [
   ['source', renderCatalogView],

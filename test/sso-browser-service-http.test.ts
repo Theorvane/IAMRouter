@@ -49,8 +49,8 @@ test('default SSO service starts migrated HTTP, enforces signed bearer and fresh
   });
   const done = runSsoBrowserService({
     env: {
-      OPENGRANTER_BOOTSTRAP_MODULE: '/trusted/sso-service.ts',
-      OPENGRANTER_PORT: String(port),
+      IAMROUTER_BOOTSTRAP_MODULE: '/trusted/sso-service.ts',
+      IAMROUTER_PORT: String(port),
     },
     signals,
     report: (message) => {
@@ -111,7 +111,7 @@ test('default SSO service starts migrated HTTP, enforces signed bearer and fresh
     `);
     const listed = await fetch(`${base}/management/v1/models`, { headers });
     assert.equal(listed.status, 200);
-    const publication = { id: 'team/chat', object: 'model', created: 42, owned_by: 'opengranter' };
+    const publication = { id: 'team/chat', object: 'model', created: 42, owned_by: 'iamrouter' };
     assert.deepEqual(await listed.json(), { object: 'list', data: [publication] });
     const detail = await fetch(`${base}/management/v1/models/team%2Fchat`, { headers });
     assert.equal(detail.status, 200);

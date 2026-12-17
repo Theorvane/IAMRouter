@@ -18,7 +18,7 @@ function fixture() {
   const interruption = deferred();
   const input: Parameters<typeof createManagedFunctionHttpStreamResponse>[0] = {
     signal: new AbortController().signal,
-    format: 'opengranter',
+    format: 'iamrouter',
     principalId: 'p',
     credentialId: 'c',
     policyVersions: [],
@@ -66,7 +66,7 @@ function fixture() {
   };
   return { input, audits, records, interruption, callbacks: () => callbacks };
 }
-for (const format of ['opengranter', 'openrouter'] as const)
+for (const format of ['iamrouter', 'openrouter'] as const)
   test(`managed HTTP success and bounded demand ${format}`, async () => {
     const f = fixture();
     const response = await createManagedFunctionHttpStreamResponse({ ...f.input, format });
@@ -111,7 +111,7 @@ for (const reason of ['deny', 'limit', 'provider', 'secret', 'audit'] as const)
     );
     assert.ok(!(await response.text()).includes('private'));
   });
-for (const format of ['opengranter', 'openrouter'] as const)
+for (const format of ['iamrouter', 'openrouter'] as const)
   for (const reason of ['provider', 'usage', 'audit'] as const)
     test(`managed HTTP safe midstream ${format}/${reason}`, async () => {
       const f = fixture();

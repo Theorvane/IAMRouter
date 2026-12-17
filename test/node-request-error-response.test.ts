@@ -24,7 +24,7 @@ for (const prefix of ['/v1/', '/api/v1/']) {
               error: {
                 code: 500,
                 message: 'Internal server error.',
-                metadata: { opengranter_code: 'internal_error', error_type: 'server' },
+                metadata: { iamrouter_code: 'internal_error', error_type: 'server' },
               },
             }
           : { error: { code: 'internal_error', message: 'Internal server error.' } },

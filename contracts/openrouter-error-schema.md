@@ -1,6 +1,6 @@
 # OpenRouter numeric error envelopes
 
-Requests whose pathname starts /api/v1/ receive JSON failures with numeric error.code equal to HTTP status, fixed error.message and metadata.opengranter_code containing only the existing allowlisted symbolic reason. The gateway retains request_id and x-request-id. The Node pre-header internal fallback has the same format without inventing a request ID.
+Requests whose pathname starts /api/v1/ receive JSON failures with numeric error.code equal to HTTP status, fixed error.message and metadata.iamrouter_code containing only the existing allowlisted symbolic reason. The gateway retains request_id and x-request-id. The Node pre-header internal fallback has the same format without inventing a request ID.
 
 Legacy /v1 errors retain symbolic code and fixed message. Success payloads and every IAM, audit, limit and usage behavior remain unchanged. Choosing an error format does not change endpoint eligibility: unknown endpoints, wrong methods and near misses remain 404, and history extensions stay on /v1.
 
@@ -8,7 +8,7 @@ Only allowlisted metadata is produced. Raw exception/provider bodies, prompts an
 
 ## Safe local typed errors
 
-On /api/v1 paths, metadata.error_type uses a fixed allowlist alongside opengranter_code:
+On /api/v1 paths, metadata.error_type uses a fixed allowlist alongside iamrouter_code:
 
 | Local reason | error_type |
 | --- | --- |
@@ -38,7 +38,7 @@ Actual pinned OpenAI 7.23.0/OpenRouter 1.4.18 and OpenRouter AI SDK provider 3.1
 
 ## Compatible observed upstream statuses (#554)
 
-For nonstream POST /api/v1/chat/completions, terminal observed upstream 429/503 now retains that exact HTTP status after required failed-attempt usage and outcome audit succeed. Compatible numeric error.code equals the selected status; error.message remains fixed, metadata.opengranter_code remains upstream_failed and metadata.error_type remains unmapped. Request identifiers are preserved. This supersedes the compatible generic 502 projection in #548 only for these two statuses. Legacy /v1 keeps 502/symbolic upstream_failed, including its bounded Retry-After behavior.
+For nonstream POST /api/v1/chat/completions, terminal observed upstream 429/503 now retains that exact HTTP status after required failed-attempt usage and outcome audit succeed. Compatible numeric error.code equals the selected status; error.message remains fixed, metadata.iamrouter_code remains upstream_failed and metadata.error_type remains unmapped. Request identifiers are preserved. This supersedes the compatible generic 502 projection in #548 only for these two statuses. Legacy /v1 keeps 502/symbolic upstream_failed, including its bounded Retry-After behavior.
 
 Only known direct/delegated failure classes may carry optional upstreamStatus:429|503. Capture it at the nonstream registered-adapter boundary, require responseStarted===true and agreement with rate-limit429/server-error503, then revalidate in terminal route projection. Do not infer a status from failure category alone, arbitrary error.status fields, unclassified exceptions, upstream JSON/text or mismatched/malformed metadata. Other upstream statuses, missing status and timeouts retain generic 502. Compatible429/503 remains available when Retry-After is absent or invalid; hint validity is a separate bounded check.
 

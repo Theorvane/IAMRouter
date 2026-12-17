@@ -154,8 +154,8 @@ test('GET models lists only aliases with an IAM-authorized final provider', asyn
   assert.deepEqual(await response.json(), {
     object: 'list',
     data: [
-      { id: 'managed-chat', object: 'model', created: 100, owned_by: 'opengranter' },
-      { id: 'delegated-chat', object: 'model', created: 200, owned_by: 'opengranter' },
+      { id: 'managed-chat', object: 'model', created: 100, owned_by: 'iamrouter' },
+      { id: 'delegated-chat', object: 'model', created: 200, owned_by: 'iamrouter' },
     ],
   });
   assert.equal(externalCalls, 0);

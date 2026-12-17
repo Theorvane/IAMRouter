@@ -17,7 +17,7 @@ const COPY: Record<
   unauthenticated: {
     title: 'Sign-in required',
     description:
-      'Sign in through the trusted host boundary to view authorized OpenGranter management data.',
+      'Sign in through the trusted host boundary to view authorized IAMRouter management data.',
     tone: 'info',
   },
   denied: {

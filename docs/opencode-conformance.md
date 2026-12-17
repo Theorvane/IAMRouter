@@ -15,7 +15,7 @@ With Node22 dependencies installed, reproduce with an independently installed
 exact-version binary:
 
 ```sh
-OPENGRANTER_OPENCODE=/absolute/path/to/opencode-1.18.5 \
+IAMROUTER_OPENCODE=/absolute/path/to/opencode-1.18.5 \
   node --experimental-strip-types --test --test-name-pattern='owned OpenCode' \
   test/postgres-owned-gateway.test.ts
 ```
@@ -26,7 +26,7 @@ config/data/cache/state, disabled updates/model fetch/plugins/external skills,
 denied tools, 30-second process deadline and one-MiB output bound. `--pure` and a
 fixed `--title` suppress unrelated configuration and title inference; temporary
 state and loopback sockets are cleaned up. Default CI skips this explicit gate
-unless `OPENGRANTER_OPENCODE` is supplied; hosted ordinary checks are not evidence
+unless `IAMROUTER_OPENCODE` is supplied; hosted ordinary checks are not evidence
 of installed OpenCode execution.
 
 This targeted24-case command selects tests in test/postgres-owned-gateway.test.ts.
@@ -46,7 +46,7 @@ failure emits an error without a successful stop, retains usage and unresolved
 liability, and makes exactly one upstream attempt. Operational records exclude
 the synthetic prompt/response and credentials.
 
-Model discovery has a specific limitation: actual `opencode models opengranter`
+Model discovery has a specific limitation: actual `opencode models iamrouter`
 lists the locally configured alias and makes **zero HTTP requests**. A separate
 authenticated harness `GET /v1/models` or `GET /api/v1/models` verifies the exact
 visible alias without inference, usage or reservations. This is gateway discovery
@@ -77,16 +77,16 @@ claim that OpenCode automatically fetches `GET models` from the gateway.
 
 ```json
 {
-  "model": "opengranter/chat",
-  "small_model": "opengranter/chat",
-  "enabled_providers": ["opengranter"],
+  "model": "iamrouter/chat",
+  "small_model": "iamrouter/chat",
+  "enabled_providers": ["iamrouter"],
   "provider": {
-    "opengranter": {
+    "iamrouter": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "OpenGranter",
+      "name": "IAMRouter",
       "options": {
         "baseURL": "https://gateway.example/api/v1",
-        "apiKey": "{env:OPENGRANTER_PROXY_TOKEN}"
+        "apiKey": "{env:IAMROUTER_PROXY_TOKEN}"
       },
       "models": {
         "chat": { "name": "Approved alias", "limit": { "context": 32000, "output": 1000 } }
@@ -177,10 +177,10 @@ Reproduce only the image subset with:
 npm run compatibility:opencode -- /absolute/path/to/opencode --images-only
 ```
 
-The runner uses run --pure --format json --model opengranter/chat followed by the positional prompt and then --file with the absolute temporary fixture.png path. Put the prompt before --file because the file option accepts multiple values. The client decodes the valid one-pixel PNG locally and sends a data:image/png;base64 URL with detail omitted; no remote media is fetched. OpenAI/delegated bodies retain that URL, Anthropic receives a base64 PNG source and Gemini receives inlineData. Image probes supply --title with a fixed fixture title, suppress automatic title generation, and require exactly one image on every captured request and tool-result continuation; an auxiliary call cannot satisfy image evidence.
+The runner uses run --pure --format json --model iamrouter/chat followed by the positional prompt and then --file with the absolute temporary fixture.png path. Put the prompt before --file because the file option accepts multiple values. The client decodes the valid one-pixel PNG locally and sends a data:image/png;base64 URL with detail omitted; no remote media is fetched. OpenAI/delegated bodies retain that URL, Anthropic receives a base64 PNG source and Gemini receives inlineData. Image probes supply --title with a fixed fixture title, suppress automatic title generation, and require exactly one image on every captured request and tool-result continuation; an auxiliary call cannot satisfy image evidence.
 
 Image text/function probes render the fixed response and execute only the separately allowed fixture.txt read. Explicit attachment preprocessing is performed by the client independently of model tool permissions; it does not allow model-invoked reads of fixture.png. Initial model/provider and fresh follow-up Deny plus five-second process-disconnect accounting retain the existing controls. Image bytes, file paths and request content remain outside operational records. The two configured/default signed-Google measurements remain separate; signed-image combinations are not covered.
 
 The exact image payload/MIME is measured through mocked transports, not live vision inference. Other image formats/sizes/versions, remote input, supplied native detail, image caching/output and complete #116 remain open. See [plan](plans/470-opencode-inline-images.md) and [contract](../contracts/opencode-inline-images.md). Versioned behavior sources: [CLI](https://github.com/anomalyco/opencode/blob/v1.18.5/packages/opencode/src/cli/cmd/run.ts), [model modalities](https://github.com/anomalyco/opencode/blob/v1.18.5/packages/opencode/src/provider/provider.ts) and [image decoder](https://github.com/anomalyco/opencode/blob/v1.18.5/packages/opencode/src/image/image.ts).
 
-OpenCode 1.18.5 automatically sends X-Session-Id for this custom provider; there is no supported JSON setting to remove it under --pure. OpenGranter validates the selected identifier early but applies header-only fallback exclusively to delegated OpenRouter. Managed native bodies omit header-derived session_id, while supplied body values remain unsupported. The actual client configuration is unchanged; no plugin or provider-ID workaround is needed. See [versioned request headers](https://github.com/anomalyco/opencode/blob/v1.18.5/packages/opencode/src/session/llm/request.ts#L173).
+OpenCode 1.18.5 automatically sends X-Session-Id for this custom provider; there is no supported JSON setting to remove it under --pure. IAMRouter validates the selected identifier early but applies header-only fallback exclusively to delegated OpenRouter. Managed native bodies omit header-derived session_id, while supplied body values remain unsupported. The actual client configuration is unchanged; no plugin or provider-ID workaround is needed. See [versioned request headers](https://github.com/anomalyco/opencode/blob/v1.18.5/packages/opencode/src/session/llm/request.ts#L173).

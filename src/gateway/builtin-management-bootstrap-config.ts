@@ -9,6 +9,7 @@ import {
 import { managementOrigin } from './builtin-management-http.ts';
 import { isValidProviderAccountsPort } from './builtin-management-provider-accounts.ts';
 import { loadProtectedApprovedRegistryFile } from './builtin-management-routing-registry.ts';
+import { readEnvAlias } from './env-alias.ts';
 
 export interface BuiltinManagementBootstrapSignupPort {
   readonly tokenSha256: Uint8Array;
@@ -37,8 +38,8 @@ function validNonEmptyIdentifier(value: string | undefined, maxLength = 256): va
 }
 
 function readBootstrapToken(env: NodeJS.ProcessEnv): Buffer {
-  const tokenFile = env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN_FILE;
-  const inlineToken = env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_TOKEN;
+  const tokenFile = readEnvAlias(env, 'MANAGEMENT_BOOTSTRAP_TOKEN_FILE');
+  const inlineToken = readEnvAlias(env, 'MANAGEMENT_BOOTSTRAP_TOKEN');
   if (
     (tokenFile !== undefined && inlineToken !== undefined) ||
     (tokenFile === undefined && inlineToken === undefined)
@@ -75,14 +76,14 @@ function readBootstrapToken(env: NodeJS.ProcessEnv): Buffer {
 function readWriterPgConfig(
   env: NodeJS.ProcessEnv,
   prefix:
-    | 'OPENGRANTER_MANAGEMENT_BOOTSTRAP'
-    | 'OPENGRANTER_MANAGEMENT_WRITER'
-    | 'OPENGRANTER_MANAGEMENT_ROUTING_WRITER'
-    | 'OPENGRANTER_MANAGEMENT_PROVIDER_WRITER',
+    | 'MANAGEMENT_BOOTSTRAP'
+    | 'MANAGEMENT_WRITER'
+    | 'MANAGEMENT_ROUTING_WRITER'
+    | 'MANAGEMENT_PROVIDER_WRITER',
   max: number,
 ): PoolConfig {
-  const user = env[`${prefix}_PGUSER`];
-  const password = env[`${prefix}_PGPASSWORD`];
+  const user = readEnvAlias(env, `${prefix}_PGUSER`);
+  const password = readEnvAlias(env, `${prefix}_PGPASSWORD`);
   if (
     !validNonEmptyIdentifier(user, 128) ||
     typeof password !== 'string' ||
@@ -91,12 +92,12 @@ function readWriterPgConfig(
   ) {
     throw invalidConfig();
   }
-  const host = env[`${prefix}_PGHOST`] ?? env.PGHOST;
+  const host = readEnvAlias(env, `${prefix}_PGHOST`) ?? env.PGHOST;
   if (host !== undefined && (host.length === 0 || host.includes('\0'))) throw invalidConfig();
-  const database = env[`${prefix}_PGDATABASE`] ?? env.PGDATABASE;
+  const database = readEnvAlias(env, `${prefix}_PGDATABASE`) ?? env.PGDATABASE;
   if (database !== undefined && (database.length === 0 || database.includes('\0')))
     throw invalidConfig();
-  const portRaw = env[`${prefix}_PGPORT`] ?? env.PGPORT;
+  const portRaw = readEnvAlias(env, `${prefix}_PGPORT`) ?? env.PGPORT;
   let port: number | undefined;
   if (portRaw !== undefined) {
     if (!/^[0-9]+$/u.test(portRaw)) throw invalidConfig();
@@ -114,18 +115,19 @@ function readWriterPgConfig(
 }
 
 function readBootstrapPgConfig(env: NodeJS.ProcessEnv): PoolConfig {
-  return readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_BOOTSTRAP', 1);
+  return readWriterPgConfig(env, 'MANAGEMENT_BOOTSTRAP', 1);
 }
 
 /**
  * Opt-in proxy-token issue/revoke from /management. Disabled when
- * OPENGRANTER_MANAGEMENT_TOKEN_WRITES is unset or empty; requires a separate writer role.
+ * IAMROUTER_MANAGEMENT_TOKEN_WRITES (or legacy OPENGRANTER_MANAGEMENT_TOKEN_WRITES) is unset or empty;
+ * requires a separate writer role.
  */
 export function parseTokenWriterConfig(env: NodeJS.ProcessEnv): PoolConfig | undefined {
-  const flag = env.OPENGRANTER_MANAGEMENT_TOKEN_WRITES;
+  const flag = readEnvAlias(env, 'MANAGEMENT_TOKEN_WRITES');
   if (flag === undefined || flag === '') return undefined;
   if (flag !== '1') throw invalidConfig();
-  return readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_WRITER', 2);
+  return readWriterPgConfig(env, 'MANAGEMENT_WRITER', 2);
 }
 
 export interface ParsedRoutingWriterConfig {
@@ -153,36 +155,36 @@ function readRequiredAbsoluteFilePath(value: string | undefined): string {
 
 /**
  * Opt-in routing configuration create/publish from /management. Disabled when
- * OPENGRANTER_MANAGEMENT_ROUTING_WRITES is unset or empty; requires a separate writer role
- * and a protected approved-registry JSON file.
+ * IAMROUTER_MANAGEMENT_ROUTING_WRITES (or legacy OPENGRANTER_MANAGEMENT_ROUTING_WRITES) is unset or empty;
+ * requires a separate writer role and a protected approved-registry JSON file.
  */
 export function parseRoutingWriterConfig(
   env: NodeJS.ProcessEnv,
 ): ParsedRoutingWriterConfig | undefined {
-  const flag = env.OPENGRANTER_MANAGEMENT_ROUTING_WRITES;
+  const flag = readEnvAlias(env, 'MANAGEMENT_ROUTING_WRITES');
   if (flag === undefined || flag === '') return undefined;
   if (flag !== '1') throw invalidConfig();
-  const pgConfig = readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_ROUTING_WRITER', 2);
+  const pgConfig = readWriterPgConfig(env, 'MANAGEMENT_ROUTING_WRITER', 2);
   const approvedRegistryFile = readRequiredAbsoluteFilePath(
-    env.OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE,
+    readEnvAlias(env, 'MANAGEMENT_APPROVED_REGISTRY_FILE'),
   );
   return { pgConfig, approvedRegistryFile };
 }
 
 /**
  * Opt-in encrypted provider accounts & write-only key custody from /management. Disabled when
- * OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS is unset or empty; requires a separate writer role
- * and a protected external wrapping-key file.
+ * IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS (or legacy OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS) is unset or empty;
+ * requires a separate writer role and a protected external wrapping-key file.
  */
 export function parseProviderAccountsWriterConfig(
   env: NodeJS.ProcessEnv,
 ): ParsedProviderAccountsWriterConfig | undefined {
-  const flag = env.OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS;
+  const flag = readEnvAlias(env, 'MANAGEMENT_PROVIDER_ACCOUNTS');
   if (flag === undefined || flag === '') return undefined;
   if (flag !== '1') throw invalidConfig();
-  const pgConfig = readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_PROVIDER_WRITER', 2);
+  const pgConfig = readWriterPgConfig(env, 'MANAGEMENT_PROVIDER_WRITER', 2);
   const wrappingKeyFile = readRequiredAbsoluteFilePath(
-    env.OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE,
+    readEnvAlias(env, 'MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE'),
   );
   return { pgConfig, wrappingKeyFile };
 }
@@ -227,13 +229,14 @@ export function isValidBootstrapSignupPort(
 }
 
 /**
- * Disabled by default when OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP is unset or empty.
+ * Disabled by default when IAMROUTER_MANAGEMENT_BOOTSTRAP_SIGNUP (or legacy
+ * OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP) is unset or empty.
  * Fails closed on any invalid, weak, world-readable, or partial configuration.
  */
 export function parseBootstrapSignupConfig(
   env: NodeJS.ProcessEnv,
 ): ParsedBootstrapSignupConfig | undefined {
-  const flag = env.OPENGRANTER_MANAGEMENT_BOOTSTRAP_SIGNUP;
+  const flag = readEnvAlias(env, 'MANAGEMENT_BOOTSTRAP_SIGNUP');
   if (flag === undefined || flag === '') return undefined;
   if (flag !== '1') throw invalidConfig();
   const tokenSha256 = readBootstrapToken(env);
@@ -242,7 +245,7 @@ export function parseBootstrapSignupConfig(
 }
 
 export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
-  const origin = managementOrigin(env.OPENGRANTER_MANAGEMENT_ORIGIN ?? '');
+  const origin = managementOrigin(readEnvAlias(env, 'MANAGEMENT_ORIGIN') ?? '');
   const bootstrapConfig = parseBootstrapSignupConfig(env);
   const tokenWriter = parseTokenWriterConfig(env);
   const routingWriter = parseRoutingWriterConfig(env);

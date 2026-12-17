@@ -154,7 +154,7 @@ for (const source of ['usage', 'audit'] as const) {
       const blobResponse = await saved[0];
       assert.equal(await blobResponse?.text(), exported.csv);
       assert.equal(blobResponse?.headers.get('content-type'), 'text/csv;charset=utf-8');
-      assert.deepEqual(filenames, [`opengranter-${source}-page.csv`]);
+      assert.deepEqual(filenames, [`iamrouter-${source}-page.csv`]);
       const action = source === 'usage' ? 'usage:ReadSelf' : 'audit:Read';
       await db.query('UPDATE iam_policies SET version=$1, statements=$2::jsonb', [
         'v2',

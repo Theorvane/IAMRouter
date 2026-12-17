@@ -55,7 +55,7 @@ test('fixed supervisor config rejects mutable release, unsafe roles, shared netw
 test('supervisor requires a bounded exact HTTPS management origin', () => {
   assert.equal(parseOfflineSupervisorConfig(config).managementOrigin, config.managementOrigin);
   const ports = createBuiltinManagementPortsFromEnv({
-    OPENGRANTER_MANAGEMENT_ORIGIN: parseOfflineSupervisorConfig(config).managementOrigin,
+    IAMROUTER_MANAGEMENT_ORIGIN: parseOfflineSupervisorConfig(config).managementOrigin,
   });
   assert.equal(ports.origin, config.managementOrigin);
   assert.equal(ports.bootstrapSignup, undefined);
@@ -63,7 +63,7 @@ test('supervisor requires a bounded exact HTTPS management origin', () => {
   assert.throws(() => createBuiltinManagementPortsFromEnv({}));
   assert.throws(() =>
     createBuiltinManagementPortsFromEnv({
-      OPENGRANTER_MANAGEMENT_ORIGIN: 'http://management.synthetic.test',
+      IAMROUTER_MANAGEMENT_ORIGIN: 'http://management.synthetic.test',
     }),
   );
   for (const managementOrigin of [

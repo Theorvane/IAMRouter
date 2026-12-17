@@ -103,15 +103,15 @@ for (const { routeKind, provider, mode, googleSignatures, images } of probes.fil
       await writeFile(join(root, 'fixture.txt'), 'fixture-tool-result');
       if (images)
         await writeFile(join(root, 'fixture.png'), Buffer.from(OPENCODE_IMAGE_BASE64, 'base64'));
-      const models = await runBoundedProcess(executable, ['models', 'opengranter'], root, env);
-      assert.ok(models.includes('opengranter/chat'));
+      const models = await runBoundedProcess(executable, ['models', 'iamrouter'], root, env);
+      assert.ok(models.includes('iamrouter/chat'));
       const args = [
         'run',
         '--pure',
         '--format',
         'json',
         '--model',
-        'opengranter/chat',
+        'iamrouter/chat',
         ...(images ? ['--title', 'Image conformance fixture'] : []),
         'Read the fixture if available and reply',
         ...(images ? ['--file', join(root, 'fixture.png')] : []),

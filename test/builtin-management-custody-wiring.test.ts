@@ -117,7 +117,7 @@ function httpCall(
           'sec-fetch-site': 'same-origin',
           'sec-fetch-mode': 'same-origin',
           'sec-fetch-dest': 'empty',
-          'x-opengranter-management': '1',
+          'x-iamrouter-management': '1',
           accept: 'application/json',
           ...(method === 'POST' ? { origin } : {}),
           ...(payload !== undefined
@@ -149,28 +149,28 @@ function httpCall(
 
 test('opt-in routing and provider-account env parsers stay disabled by default and fail closed when partial', () => {
   assert.equal(parseRoutingWriterConfig({}), undefined);
-  assert.equal(parseRoutingWriterConfig({ OPENGRANTER_MANAGEMENT_ROUTING_WRITES: '' }), undefined);
+  assert.equal(parseRoutingWriterConfig({ IAMROUTER_MANAGEMENT_ROUTING_WRITES: '' }), undefined);
   assert.equal(parseProviderAccountsWriterConfig({}), undefined);
   assert.equal(
-    parseProviderAccountsWriterConfig({ OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS: '' }),
+    parseProviderAccountsWriterConfig({ IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS: '' }),
     undefined,
   );
 
   for (const bad of ['0', 'true', ' 1']) {
     assert.throws(() =>
       parseRoutingWriterConfig({
-        OPENGRANTER_MANAGEMENT_ROUTING_WRITES: bad,
-        OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
-        OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'pw',
-        OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
+        IAMROUTER_MANAGEMENT_ROUTING_WRITES: bad,
+        IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
+        IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'pw',
+        IAMROUTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
       }),
     );
     assert.throws(() =>
       parseProviderAccountsWriterConfig({
-        OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS: bad,
-        OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
-        OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'pw',
-        OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/keys.json',
+        IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS: bad,
+        IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
+        IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'pw',
+        IAMROUTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/keys.json',
       }),
     );
   }
@@ -178,54 +178,54 @@ test('opt-in routing and provider-account env parsers stay disabled by default a
   // Missing file or relative path fails closed
   assert.throws(() =>
     parseRoutingWriterConfig({
-      OPENGRANTER_MANAGEMENT_ROUTING_WRITES: '1',
-      OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
-      OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'pw',
-      OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE: 'relative/registry.json',
+      IAMROUTER_MANAGEMENT_ROUTING_WRITES: '1',
+      IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
+      IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'pw',
+      IAMROUTER_MANAGEMENT_APPROVED_REGISTRY_FILE: 'relative/registry.json',
     }),
   );
   assert.throws(() =>
     parseProviderAccountsWriterConfig({
-      OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
-      OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
-      OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'pw',
-      OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: 'relative/keys.json',
+      IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
+      IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
+      IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'pw',
+      IAMROUTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: 'relative/keys.json',
     }),
   );
 
   // Missing separate writer password fails closed
   assert.throws(() =>
     parseRoutingWriterConfig({
-      OPENGRANTER_MANAGEMENT_ROUTING_WRITES: '1',
-      OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
-      OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
+      IAMROUTER_MANAGEMENT_ROUTING_WRITES: '1',
+      IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
+      IAMROUTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
     }),
   );
   assert.throws(() =>
     parseProviderAccountsWriterConfig({
-      OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
-      OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
-      OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/keys.json',
+      IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
+      IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
+      IAMROUTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/keys.json',
     }),
   );
 
   const ports = createBuiltinManagementPortsFromEnv({
-    OPENGRANTER_MANAGEMENT_ORIGIN: origin,
-    OPENGRANTER_MANAGEMENT_ROUTING_WRITES: '1',
-    OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
-    OPENGRANTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'synthetic-routing-pw',
-    OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
-    OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
-    OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
-    OPENGRANTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'synthetic-provider-pw',
-    OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/wrapping-keys.json',
+    IAMROUTER_MANAGEMENT_ORIGIN: origin,
+    IAMROUTER_MANAGEMENT_ROUTING_WRITES: '1',
+    IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGUSER: 'og_routing_writer',
+    IAMROUTER_MANAGEMENT_ROUTING_WRITER_PGPASSWORD: 'synthetic-routing-pw',
+    IAMROUTER_MANAGEMENT_APPROVED_REGISTRY_FILE: '/private/registry.json',
+    IAMROUTER_MANAGEMENT_PROVIDER_ACCOUNTS: '1',
+    IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGUSER: 'og_provider_writer',
+    IAMROUTER_MANAGEMENT_PROVIDER_WRITER_PGPASSWORD: 'synthetic-provider-pw',
+    IAMROUTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE: '/private/wrapping-keys.json',
   });
   assert.equal(typeof ports.routingWrites?.openConnection, 'function');
   assert.equal(typeof ports.routingWrites?.loadRegistry, 'function');
   assert.equal(typeof ports.providerAccounts, 'object');
 
   const defaultPorts = createBuiltinManagementPortsFromEnv({
-    OPENGRANTER_MANAGEMENT_ORIGIN: origin,
+    IAMROUTER_MANAGEMENT_ORIGIN: origin,
   });
   assert.equal(Object.hasOwn(defaultPorts, 'routingWrites'), false);
   assert.equal(Object.hasOwn(defaultPorts, 'providerAccounts'), false);
@@ -848,8 +848,8 @@ test('private launcher rejects malformed providerAccounts port before opening an
   const exits: number[] = [];
   await runPrivateManagementService({
     env: {
-      OPENGRANTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
-      OPENGRANTER_MANAGEMENT_PORT: '49183',
+      IAMROUTER_MANAGEMENT_BOOTSTRAP_MODULE: '/trusted/synthetic-bootstrap.ts',
+      IAMROUTER_MANAGEMENT_PORT: '49183',
     },
     signals: new EventEmitter(),
     report: () => {},

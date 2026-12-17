@@ -1,4 +1,4 @@
-# Contributing to OpenGranter
+# Contributing to IAMRouter
 
 All repository documents and contribution discussions in issues and pull requests are written in English.
 
@@ -34,7 +34,7 @@ Keep the topic short, lowercase, and specific. The issue number is mandatory. Br
 
 Use the form `<scope>: <imperative summary>`, for example `routing: restrict fallback providers`. Scope names should identify the changed subsystem, such as `policy`, `routing`, `gateway`, `audit`, `docs`, or `build`. Keep the subject at or below 72 characters; prefer 50 or fewer. Use lowercase except for proper names, acronyms, and code identifiers. Add a blank line and a body explaining why when the subject is insufficient. Wrap body lines at 72 columns, except URLs.
 
-Every contribution must include a `Signed-off-by: Name <email>` trailer for the human contributor who certifies the [Developer Certificate of Origin 1.1](https://developercertificate.org/). Contributors can add it with `git commit -s` or explicitly authorize an agent to apply their trailer to work prepared for them. OpenGranter's contributor `sjungwon03` has given that standing authorization for `Signed-off-by: sjungwon03 <sjungwon03@gmail.com>` on their requested work. Match the author and committer identity to that account. Never invent another contributor's authorization or sign off as an agent. Resolve uncertain ownership or third-party provenance before signing. A sign-off is a rights and provenance certification, not a cryptographic GPG/SSH commit signature.
+Every contribution must include a `Signed-off-by: Name <email>` trailer for the human contributor who certifies the [Developer Certificate of Origin 1.1](https://developercertificate.org/). Contributors can add it with `git commit -s` or explicitly authorize an agent to apply their trailer to work prepared for them. IAMRouter's contributor `sjungwon03` has given that standing authorization for `Signed-off-by: sjungwon03 <sjungwon03@gmail.com>` on their requested work. Match the author and committer identity to that account. Never invent another contributor's authorization or sign off as an agent. Resolve uncertain ownership or third-party provenance before signing. A sign-off is a rights and provenance certification, not a cryptographic GPG/SSH commit signature.
 
 Without a contributor's explicit authorization, an agent may push a provisional unsigned commit to a draft pull request for review. Before merge, a human contributor must review and sign it or explicitly authorize the agent to apply their sign-off. An authorized sign-off does not replace human code review.
 
@@ -58,4 +58,4 @@ The example identity is illustrative. Contributors must use their own verified n
 
 Require the repository checks and at least one approval before merging to `main`. The trusted triage workflow requests `sjungwon03-ai` on every pull request, including drafts, and assigns the pull request author; a reviewer cannot review their own pull request. The request label is informational and is not an approval. Use squash merge by default, preserving the issue reference, `Assisted-by` trailer when applicable, and a human `Signed-off-by` trailer in the resulting commit. Neither the presence of an `Assisted-by` trailer nor passing CI substitutes for review.
 
-These conventions take inspiration from [Node.js commit guidelines](https://github.com/nodejs/node/blob/main/doc/contributing/pull-requests.md) and its [agent disclosure guidance](https://github.com/nodejs/node/blob/main/AGENTS.md). OpenGranter's workflow and enforcement are defined by this document.
+These conventions take inspiration from [Node.js commit guidelines](https://github.com/nodejs/node/blob/main/doc/contributing/pull-requests.md) and its [agent disclosure guidance](https://github.com/nodejs/node/blob/main/AGENTS.md). IAMRouter's workflow and enforcement are defined by this document.

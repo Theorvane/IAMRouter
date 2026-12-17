@@ -7,7 +7,7 @@ import {
 
 test('SSO exact list/detail including proxy-only reserved names', async () => {
   const paths: string[] = [];
-  const row = (id: string) => ({ id, object: 'model', created: 0, owned_by: 'opengranter' });
+  const row = (id: string) => ({ id, object: 'model', created: 0, owned_by: 'iamrouter' });
   const client = createSsoManagementCatalogClient(async (path, init) => {
     paths.push(path);
     assert.equal(init.cache, 'no-store');
@@ -50,7 +50,7 @@ test('SSO preserves safe states', async () => {
 });
 
 test('SSO rejects invalid contract rows without changing proxy decoding', async () => {
-  const valid = { id: 'team/chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const valid = { id: 'team/chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   for (const patch of [
     { created: -1 },
     { created: 0.5 },
@@ -83,7 +83,7 @@ test('SSO list exposes only aliases navigable by the detail contract', async () 
     'a'.repeat(513),
     '\ud800',
   ]) {
-    const row = { id, object: 'model', created: 0, owned_by: 'opengranter' };
+    const row = { id, object: 'model', created: 0, owned_by: 'iamrouter' };
     const sso = createSsoManagementCatalogClient(async () => Response.json({ data: [row] }));
     assert.deepEqual(await sso.list(), { state: 'unavailable' }, JSON.stringify(id));
     const proxy = createManagementCatalogClient(async () => Response.json({ data: [row] }));
@@ -92,7 +92,7 @@ test('SSO list exposes only aliases navigable by the detail contract', async () 
 });
 
 test('SSO integrates the approved publication without retaining private metadata', async () => {
-  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   const display = {
     ...base,
     name: 'Published model',
@@ -119,7 +119,7 @@ test('SSO integrates the approved publication without retaining private metadata
 });
 
 test('SSO provider publication preserves omission/null/zero and strips private nested fields', async () => {
-  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   for (const bounds of [
     {},
     { context_length: null },
@@ -152,7 +152,7 @@ test('SSO provider publication preserves omission/null/zero and strips private n
 });
 
 test('SSO malformed provider bounds fail complete lists and detail without changing proxy projection', async () => {
-  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const base = { id: 'team/chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   for (const top_provider of [
     null,
     [],
@@ -180,7 +180,7 @@ test('SSO malformed provider bounds fail complete lists and detail without chang
 });
 
 test('SSO rejects non-JSON publications before consuming list or detail bodies', async () => {
-  const row = { id: 'chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const row = { id: 'chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   for (const contentType of [
     null,
     'text/plain',
@@ -220,7 +220,7 @@ test('SSO rejects non-JSON publications before consuming list or detail bodies',
 });
 
 test('SSO JSON and UTF-8 media types remain compatible for list and detail', async () => {
-  const row = { id: 'chat', object: 'model', created: 0, owned_by: 'opengranter' };
+  const row = { id: 'chat', object: 'model', created: 0, owned_by: 'iamrouter' };
   for (const contentType of [
     'application/json',
     'application/json; charset=utf-8',

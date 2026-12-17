@@ -82,7 +82,7 @@ async function fixture() {
     })
       .setIssuer(issuer)
       .setAudience(audience)
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'opengranter-credential-admission+jwt', kid })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'iamrouter-credential-admission+jwt', kid })
       .sign(keys.privateKey);
   }
   return {

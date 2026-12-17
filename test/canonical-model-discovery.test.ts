@@ -190,7 +190,7 @@ import { mountSsoManagementCatalog } from '../src/management/catalog-app.ts';
 test('mounted SSO discovery preserves request boundaries across filtering, detail and terminal denial', async () => {
   const root = new Element();
   const app = mountSsoManagementCatalog(root);
-  const published = models.map((model) => ({ ...model, owned_by: 'opengranter' }));
+  const published = models.map((model) => ({ ...model, owned_by: 'iamrouter' }));
   const paths: string[] = [];
   let deny = false;
   try {
