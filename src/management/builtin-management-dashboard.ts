@@ -5819,10 +5819,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           const cloneDetailBtn = canWrite
             ? (() => {
-                const b = button('Clone as Custom Policy', 'inline-switch-btn', () =>
-                  clonePolicyAsCustom(pid, polDesc, iamEditorDoc ?? obj(selPol.document) ?? {}),
-                );
+                const b = button('Clone as Custom Policy', 'inline-switch-btn', () => {
+                  if (iamEditorErrors.length > 0) return;
+                  clonePolicyAsCustom(pid, polDesc, iamEditorDoc ?? obj(selPol.document) ?? {});
+                });
                 b.setAttribute('data-clone-policy', pid);
+                b.disabled = iamEditorErrors.length > 0;
                 return b;
               })()
             : null;
@@ -5898,6 +5900,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 `badge badge-${iamEditorErrors.length === 0 ? 'pass' : 'error'}`,
               );
               saveBtnEl.disabled = iamEditorErrors.length > 0;
+              if (cloneDetailBtn) cloneDetailBtn.disabled = iamEditorErrors.length > 0;
               syncErrorSlot();
             });
             editorBody.push(ta);
@@ -5944,7 +5947,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   wasArray?: boolean;
                   edited?: boolean;
                 }[],
-              ) => {
+              ): boolean => {
+                const seenPairs = new Set<string>();
+                for (const row of rows) {
+                  const pairKey = `${row.op}\u0000${row.key}`;
+                  if (seenPairs.has(pairKey)) {
+                    iamNotice = {
+                      tone: 'error',
+                      text: `Condition "${row.op}" for "${row.key}" already exists on this statement. Edit the existing clause or choose a different operator.`,
+                    };
+                    return false;
+                  }
+                  seenPairs.add(pairKey);
+                }
                 if (rows.length === 0) {
                   delete st.Condition;
                 } else {
@@ -5983,6 +5998,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   st.Condition = nextCond;
                 }
                 syncDocToText();
+                return true;
               };
 
               const effSeg = el('div', 'v4-seg');
@@ -6290,15 +6306,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   render();
                 };
                 keySel.addEventListener('change', () => {
-                  const keyMeta = catalogConditionKeys.find((k) => k.id === keySel.value);
-                  const matchingOp = catalogOperators.find(
-                    (o) => o.valueType === keyMeta?.valueType,
+                  const nextKeyId = keySel.value;
+                  const keyMeta = catalogConditionKeys.find((k) => k.id === nextKeyId);
+                  const usedOpsForKey = new Set(
+                    condEntries
+                      .filter((r, i) => i !== cIdx && r.key === nextKeyId)
+                      .map((r) => r.op),
                   );
+                  const targetType = keyMeta?.valueType ?? 'string';
+                  const matchingOp = catalogOperators.find(
+                    (o) => o.valueType === targetType && !usedOpsForKey.has(o.id),
+                  );
+                  if (!matchingOp) {
+                    iamNotice = {
+                      tone: 'error',
+                      text: `Condition for "${nextKeyId}" already exists with all matching operators on this statement.`,
+                    };
+                    render();
+                    return;
+                  }
                   const nextRows = condEntries.map((row, i) =>
                     i === cIdx
                       ? {
-                          key: keySel.value,
-                          op: matchingOp ? matchingOp.id : row.op,
+                          key: nextKeyId,
+                          op: matchingOp.id,
                           val: keyMeta?.placeholder ?? row.val,
                           edited: true,
                         }
@@ -6333,19 +6364,42 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     'div',
                     'dash-actions',
                     button('+ Add condition', 'inline-switch-btn', () => {
-                      const nextKey =
-                        catalogConditionKeys.find(
-                          (k) => !condEntries.some((c) => c.key === k.id),
-                        ) ?? catalogConditionKeys[0];
-                      const nextOp =
-                        catalogOperators.find((o) => o.valueType === nextKey?.valueType) ??
-                        catalogOperators[0];
+                      const usedPairs = new Set(condEntries.map((c) => `${c.op}\u0000${c.key}`));
+                      let chosenKey = catalogConditionKeys.find(
+                        (k) => !condEntries.some((c) => c.key === k.id),
+                      );
+                      let chosenOp = chosenKey
+                        ? catalogOperators.find((o) => o.valueType === chosenKey?.valueType)
+                        : undefined;
+                      if (!chosenKey || !chosenOp) {
+                        for (const keyMeta of catalogConditionKeys) {
+                          const opMeta = catalogOperators.find(
+                            (o) =>
+                              o.valueType === keyMeta.valueType &&
+                              !usedPairs.has(`${o.id}\u0000${keyMeta.id}`),
+                          );
+                          if (opMeta) {
+                            chosenKey = keyMeta;
+                            chosenOp = opMeta;
+                            break;
+                          }
+                        }
+                      }
+                      if (!chosenKey || !chosenOp) {
+                        iamNotice = {
+                          tone: 'error',
+                          text: 'All catalog condition (operator, key) combinations already exist on this statement.',
+                        };
+                        render();
+                        return;
+                      }
                       const nextRows = [
                         ...condEntries,
                         {
-                          op: nextOp?.id ?? 'NumericGreaterThanEquals',
-                          key: nextKey?.id ?? 'iam:SpendTodayUsd',
-                          val: nextKey?.placeholder ?? '5',
+                          op: chosenOp.id,
+                          key: chosenKey.id,
+                          val: chosenKey.placeholder,
+                          edited: true,
                         },
                       ];
                       writeConditionEntries(nextRows);

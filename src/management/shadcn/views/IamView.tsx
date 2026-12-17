@@ -53,10 +53,12 @@ import {
 } from '../components/ui/table.tsx';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.tsx';
 import {
-  buildConditionBlock,
+  buildConditionBlockChecked,
   flattenConditions,
   isPartialConditionDraft,
   type MutableConditionRow,
+  pickNextUnusedConditionRow,
+  pickUnusedOperatorForKey,
 } from '../lib/iam-builder.ts';
 import { cn } from '../lib/utils.ts';
 
@@ -1534,14 +1536,15 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                         variant="outline"
                         size="sm"
                         className="h-7 text-xs"
-                        disabled={busy}
-                        onClick={() =>
+                        disabled={busy || editorErrors.length > 0}
+                        onClick={() => {
+                          if (editorErrors.length > 0) return;
                           void handleClonePolicy(
                             selectedPolicy.policyId,
                             selectedPolicy.description,
                             editorDoc,
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Copy className="size-3.5" />
                         Clone as Custom
@@ -2064,10 +2067,15 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                       const nextRows = condRows.map((r, i) =>
                                         i === cIdx ? { ...next, edited: true } : r,
                                       );
-                                      const cond = buildConditionBlock(nextRows);
+                                      const built = buildConditionBlockChecked(nextRows);
+                                      if (!built.ok) {
+                                        setNotice({ tone: 'err', text: built.error });
+                                        return;
+                                      }
                                       const base = { ...stmt };
-                                      if (cond) patchStmt({ ...base, Condition: cond });
-                                      else {
+                                      if (built.condition) {
+                                        patchStmt({ ...base, Condition: built.condition });
+                                      } else {
                                         const { Condition: _drop, ...rest } = base;
                                         patchStmt(rest);
                                       }
@@ -2098,15 +2106,27 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                           disabled={readonlyPolicy}
                                           value={row.key}
                                           onChange={(e) => {
+                                            const nextKeyId = e.target.value;
                                             const km = IAM_CONDITION_KEYS.find(
-                                              (k) => k.id === e.target.value,
+                                              (k) => k.id === nextKeyId,
                                             );
-                                            const matchedOp = IAM_CONDITION_OPERATORS.find(
-                                              (o) => o.valueType === km?.valueType,
+                                            const targetType = km?.valueType ?? 'string';
+                                            const unusedOp = pickUnusedOperatorForKey(
+                                              condRows,
+                                              nextKeyId,
+                                              targetType,
+                                              cIdx,
                                             );
+                                            if (!unusedOp) {
+                                              setNotice({
+                                                tone: 'err',
+                                                text: `Condition for "${nextKeyId}" already exists with all matching operators on this statement.`,
+                                              });
+                                              return;
+                                            }
                                             updateRow({
-                                              key: e.target.value,
-                                              op: matchedOp?.id ?? row.op,
+                                              key: nextKeyId,
+                                              op: unusedOp,
                                               val: km?.placeholder ?? row.val,
                                             });
                                           }}
@@ -2151,10 +2171,15 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                               const nextRows = condRows.filter(
                                                 (_, i) => i !== cIdx,
                                               );
-                                              const cond = buildConditionBlock(nextRows);
+                                              const built = buildConditionBlockChecked(nextRows);
+                                              if (!built.ok) {
+                                                setNotice({ tone: 'err', text: built.error });
+                                                return;
+                                              }
                                               const base = { ...stmt };
-                                              if (cond) patchStmt({ ...base, Condition: cond });
-                                              else {
+                                              if (built.condition) {
+                                                patchStmt({ ...base, Condition: built.condition });
+                                              } else {
                                                 const { Condition: _drop, ...rest } = base;
                                                 patchStmt(rest);
                                               }
@@ -2173,25 +2198,25 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                                     size="sm"
                                     className="h-7 w-fit text-xs"
                                     onClick={() => {
-                                      const nextKey =
-                                        IAM_CONDITION_KEYS.find(
-                                          (k) => !condRows.some((r) => r.key === k.id),
-                                        ) ?? IAM_CONDITION_KEYS[0];
-                                      const nextOp =
-                                        IAM_CONDITION_OPERATORS.find(
-                                          (o) => o.valueType === nextKey?.valueType,
-                                        ) ?? IAM_CONDITION_OPERATORS[0];
-                                      const nextRows: MutableConditionRow[] = [
+                                      const nextRow = pickNextUnusedConditionRow(condRows);
+                                      if (!nextRow) {
+                                        setNotice({
+                                          tone: 'err',
+                                          text: 'All catalog condition (operator, key) combinations already exist on this statement.',
+                                        });
+                                        return;
+                                      }
+                                      const built = buildConditionBlockChecked([
                                         ...condRows,
-                                        {
-                                          op: nextOp?.id ?? 'NumericGreaterThanEquals',
-                                          key: nextKey?.id ?? 'iam:SpendTodayUsd',
-                                          val: nextKey?.placeholder ?? '5',
-                                          edited: true,
-                                        },
-                                      ];
-                                      const cond = buildConditionBlock(nextRows);
-                                      if (cond) patchStmt({ ...stmt, Condition: cond });
+                                        nextRow,
+                                      ]);
+                                      if (!built.ok) {
+                                        setNotice({ tone: 'err', text: built.error });
+                                        return;
+                                      }
+                                      if (built.condition) {
+                                        patchStmt({ ...stmt, Condition: built.condition });
+                                      }
                                     }}
                                   >
                                     + Add condition

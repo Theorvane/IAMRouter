@@ -19,9 +19,12 @@ import {
 } from '../src/management/builtin-management-dashboard.ts';
 import {
   buildConditionBlock,
+  buildConditionBlockChecked,
   canViewShadcnNavItem,
   flattenConditions,
   isPartialConditionDraft,
+  pickNextUnusedConditionRow,
+  pickUnusedOperatorForKey,
 } from '../src/management/shadcn/lib/iam-builder.ts';
 import { SUPPORTED_CONDITION_OPERATORS } from '../src/policy/conditions.ts';
 import { evaluate } from '../src/policy/evaluate.ts';
@@ -1328,4 +1331,235 @@ test('P2 #2 & P3 shadcn regressions: stable statement keys, loadAll deps, Policy
   // Fail-closed default hides both /routing and /iam
   assert.equal(canViewShadcnNavItem('routing', {}), false);
   assert.equal(canViewShadcnNavItem('iam', {}), false);
+});
+
+test('review 6392490295 regressions: colliding (op, key) conditions never overwrite/delete and Clone is disabled when editorErrors > 0', async () => {
+  // 1) Built-in dashboard DOM test for condition collision protection & Clone button disabled state
+  const root = new FakeNode('div');
+  const policyDoc = {
+    Version: '2026-12-17',
+    Statement: [
+      {
+        Sid: 'RangeGuard',
+        Effect: 'Deny',
+        Action: ['route:Invoke'],
+        Resource: ['arn:iamrouter::route/*'],
+        Condition: {
+          NumericEquals: { 'iam:SpendTodayUsd': 5 },
+          NumericLessThan: { 'iam:SpendTodayUsd': 10 },
+        },
+      },
+    ],
+  };
+
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    root,
+    async request(path) {
+      if (path === '/management/v1/iam/catalog') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => getPolicyCatalog(),
+          text: async () => JSON.stringify(getPolicyCatalog()),
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/iam/policies') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            object: 'list',
+            data: [
+              {
+                policyId: 'CollisionTestPolicy',
+                kind: 'custom',
+                description: 'Condition collision regression policy',
+                version: 'v1',
+                defaultVersion: 1,
+                document: policyDoc,
+                versions: [
+                  {
+                    versionNumber: 1,
+                    versionLabel: 'v1',
+                    createdBy: 'human:owner',
+                    createdAtMs: 1000,
+                    document: policyDoc,
+                  },
+                ],
+                attachedTo: { users: [], groups: [], roles: [] },
+              },
+            ],
+          }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [] }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    },
+    now: () => Date.UTC(2026, 11, 17),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+  };
+
+  const session: DashboardSession = {
+    principalId: 'human:owner',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: true,
+      routingWrites: false,
+      iam: true,
+      iamWrites: true,
+      overview: true,
+    },
+    permissions: {
+      isAdmin: true,
+      iamRead: true,
+      iamWrite: true,
+      usageReadAll: true,
+      usageReadSelf: true,
+      tokenManage: true,
+      tokenManageSelf: true,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: true,
+    },
+  };
+
+  const dashboard = mountManagementDashboard(env);
+  dashboard.open(session);
+  await flush();
+
+  all(root)
+    .find((n) => n.attributes['data-view'] === 'iam')
+    ?.click();
+  await flush();
+  all(root)
+    .find((n) => n.attributes['data-iam-tab'] === 'policies')
+    ?.click();
+  await flush();
+  all(root)
+    .find((n) => n.tag === 'button' && n.textContent === 'CollisionTestPolicy')
+    ?.click();
+  await flush();
+
+  // Attempt to change the second condition row's operator (NumericLessThan -> NumericEquals) to collide with row 0
+  const lessThanSelect = all(root).find((n) => n.tag === 'select' && n.value === 'NumericLessThan');
+  assert.ok(lessThanSelect, 'missing NumericLessThan operator select');
+  lessThanSelect.value = 'NumericEquals';
+  lessThanSelect.fire('change');
+  await flush();
+
+  // Must show collision feedback and preserve BOTH original clauses without overwriting/deleting!
+  assert.match(content(root), /already exists/i);
+  all(root)
+    .find((n) => n.tag === 'button' && n.textContent === 'JSON Editor')
+    ?.click();
+  await flush();
+  const ta = all(root).find(
+    (n) => n.tag === 'textarea' && n.attributes['aria-label'] === 'Policy JSON editor',
+  );
+  assert.ok(ta);
+  const parsedDoc = JSON.parse(ta.value) as {
+    Statement: [{ Condition: Record<string, Record<string, unknown>> }];
+  };
+  assert.deepEqual(parsedDoc.Statement[0].Condition, {
+    NumericEquals: { 'iam:SpendTodayUsd': 5 },
+    NumericLessThan: { 'iam:SpendTodayUsd': 10 },
+  });
+
+  // P3 regression: invalid JSON disables Clone as Custom Policy in built-in dashboard, valid JSON re-enables it
+  const cloneBtn = all(root).find(
+    (n) => n.tag === 'button' && n.attributes['data-clone-policy'] === 'CollisionTestPolicy',
+  );
+  assert.ok(cloneBtn, 'missing Clone as Custom Policy button');
+  assert.equal(cloneBtn.disabled, false);
+  ta.value = '{ broken json';
+  ta.fire('input');
+  assert.equal(cloneBtn.disabled, true, 'Clone button must be disabled when JSON has errors');
+  ta.value = JSON.stringify(policyDoc, null, 2);
+  ta.fire('input');
+  assert.equal(cloneBtn.disabled, false, 'Clone button must re-enable when JSON becomes valid');
+
+  // 2) Shadcn iam-builder & IamView collision + Clone-disabled checks
+  const checkedCollision = buildConditionBlockChecked([
+    { op: 'NumericEquals', key: 'iam:SpendTodayUsd', val: '5', edited: true },
+    { op: 'NumericEquals', key: 'iam:SpendTodayUsd', val: '10', edited: true },
+  ]);
+  assert.equal(checkedCollision.ok, false);
+  if (!checkedCollision.ok) {
+    assert.deepEqual(checkedCollision.collision, {
+      op: 'NumericEquals',
+      key: 'iam:SpendTodayUsd',
+    });
+    assert.match(checkedCollision.error, /already exists/i);
+  }
+  assert.throws(
+    () =>
+      buildConditionBlock([
+        { op: 'NumericEquals', key: 'iam:SpendTodayUsd', val: '5', edited: true },
+        { op: 'NumericEquals', key: 'iam:SpendTodayUsd', val: '10', edited: true },
+      ]),
+    /already exists/i,
+  );
+
+  // pickUnusedOperatorForKey picks a non-colliding operator for numeric range, and returns undefined for exhausted Bool
+  assert.equal(
+    pickUnusedOperatorForKey(
+      [{ op: 'NumericEquals', key: 'iam:SpendTodayUsd', val: '5' }],
+      'iam:SpendTodayUsd',
+      'number',
+    ),
+    'NumericNotEquals',
+  );
+  assert.equal(
+    pickUnusedOperatorForKey(
+      [{ op: 'Bool', key: 'jev:PromptShared', val: 'true' }],
+      'jev:PromptShared',
+      'boolean',
+    ),
+    undefined,
+  );
+
+  // pickNextUnusedConditionRow picks a 9th non-colliding (op, key) even when all 8 catalog keys are already used
+  const allEightRows = getPolicyCatalog().conditionKeys.map((k) => {
+    const op = getPolicyCatalog().conditionOperators.find((o) => o.valueType === k.valueType);
+    return {
+      op: op?.id ?? ('StringEquals' as const),
+      key: k.id,
+      val: k.placeholder,
+    };
+  });
+  const ninth = pickNextUnusedConditionRow(allEightRows);
+  assert.ok(ninth, 'expected non-colliding 9th condition row');
+  const builtNine = buildConditionBlockChecked([...allEightRows, ninth]);
+  assert.equal(builtNine.ok, true);
+
+  const iamViewSrc = await readFile(
+    new URL('../src/management/shadcn/views/IamView.tsx', import.meta.url),
+    'utf8',
+  );
+  const cloneIdx = iamViewSrc.indexOf('Clone as Custom');
+  assert.ok(cloneIdx > 0, 'missing Clone as Custom button in shadcn IamView');
+  assert.match(
+    iamViewSrc.slice(Math.max(0, cloneIdx - 700), cloneIdx),
+    /disabled=\{busy \|\| editorErrors\.length > 0\}/,
+    'shadcn Clone as Custom button must be disabled when editorErrors.length > 0',
+  );
 });
