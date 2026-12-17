@@ -4,11 +4,16 @@ import {
   type ConfigurationOperation,
   createOwnedConfigurationExecutor,
 } from '../configuration/owned-configuration-service.ts';
-import type { Statement } from '../policy/evaluate.ts';
+import { evaluate, type Statement } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
+import {
+  type BuiltinManagementProviderAccountsPort,
+  parseProviderAccountWriteAction,
+  projectRedactedProviderAccount,
+} from './builtin-management-provider-accounts.ts';
 import { createPostgresAuditHistoryAccess } from './postgres-sso-audit-history.ts';
 import { createPostgresUsageHistoryAccess } from './postgres-sso-usage-history.ts';
 import { createPostgresTokenManagementService } from './postgres-token-management-service.ts';
@@ -33,6 +38,8 @@ export interface BuiltinManagementWritePorts {
     readonly connection: MigrationConnection;
     readonly loadRegistry: (tx: MigrationTransaction) => Promise<unknown>;
   };
+  /** Optional pluggable write-only provider accounts & encrypted credential custody port. */
+  readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
 }
 
 export type OperationResult =
@@ -167,6 +174,7 @@ export function createBuiltinManagementOperations(
         ]),
         now: ports.now,
         loadRegistry: ports.routingWrites.loadRegistry,
+        hydrateProviderCredentialsFromRegistry: true,
       })
     : undefined;
   const tokens = ports.tokenWrites
@@ -193,11 +201,16 @@ export function createBuiltinManagementOperations(
       approvedRegistry: configurationReader !== undefined && ports.routingWrites !== undefined,
       tokenWrites: tokens !== undefined,
       routingWrites: configurationWriter !== undefined,
+      providerAccounts: ports.providerAccounts !== undefined,
     }),
-    wired(domain: 'usage' | 'audit' | 'configuration' | 'tokens', operation?: string): boolean {
+    wired(
+      domain: 'usage' | 'audit' | 'configuration' | 'tokens' | 'provider-accounts',
+      operation?: string,
+    ): boolean {
       if (domain === 'usage') return usage !== undefined;
       if (domain === 'audit') return history !== undefined;
       if (domain === 'tokens') return tokens !== undefined;
+      if (domain === 'provider-accounts') return ports.providerAccounts !== undefined;
       return routingWriteOperations.has(operation as ConfigurationOperation)
         ? configurationWriter !== undefined
         : configurationReader !== undefined;
@@ -277,6 +290,68 @@ export function createBuiltinManagementOperations(
       } catch (error) {
         if (error instanceof TokenManagementDenied) return { kind: 'error', status: 403 };
         if (error instanceof InvalidTokenManagementInput) return { kind: 'error', status: 400 };
+        return { kind: 'error', status: 503 };
+      }
+    },
+    async listProviderAccounts(
+      actor: BuiltinManagementActor,
+      requestId: string,
+    ): Promise<OperationResult> {
+      if (!ports.providerAccounts) return { kind: 'error', status: 404 };
+      const decision = evaluate({
+        principalActive: true,
+        statements: actor.statements,
+        action: 'routing:ReadConfiguration',
+        resource: 'routing-configuration:organization',
+      });
+      if (decision.effect !== 'Allow') return { kind: 'error', status: 403 };
+      try {
+        const rows = await ports.providerAccounts.list({
+          actorId: actor.id,
+          requestId,
+          policyVersions: actor.policyVersions,
+        });
+        if (!Array.isArray(rows) || rows.length > 256) return { kind: 'error', status: 503 };
+        return {
+          kind: 'json',
+          status: 200,
+          body: { object: 'list', data: rows.map(projectRedactedProviderAccount) },
+        };
+      } catch {
+        return { kind: 'error', status: 503 };
+      }
+    },
+    async writeProviderAccount(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      input: unknown,
+    ): Promise<OperationResult> {
+      if (!ports.providerAccounts) return { kind: 'error', status: 404 };
+      const decision = evaluate({
+        principalActive: true,
+        statements: actor.statements,
+        action: 'routing:WriteConfiguration',
+        resource: 'routing-configuration:organization',
+      });
+      if (decision.effect !== 'Allow') return { kind: 'error', status: 403 };
+      const mutation = parseProviderAccountWriteAction(input);
+      if (!mutation) return { kind: 'error', status: 400 };
+      try {
+        const result = await ports.providerAccounts.write(
+          { actorId: actor.id, requestId, policyVersions: actor.policyVersions },
+          mutation,
+        );
+        if (result.status === 'ok') {
+          return {
+            kind: 'json',
+            status: mutation.action === 'create' ? 201 : 200,
+            body: { account: projectRedactedProviderAccount(result.account) },
+          };
+        }
+        if (result.status === 'conflict') return { kind: 'error', status: 409 };
+        if (result.status === 'not_found') return { kind: 'error', status: 404 };
+        return { kind: 'error', status: 400 };
+      } catch {
         return { kind: 'error', status: 503 };
       }
     },

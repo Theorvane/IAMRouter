@@ -214,6 +214,34 @@ export function discoverApprovedConfigurationRegistry(
 }
 
 /** Registry is trusted deployment input, never a request-body attestation. */
+export function hydrateOwnedConfigurationProviders(
+  configuration: unknown,
+  registryInput: unknown,
+): unknown {
+  const registry = parseApprovedRegistry(registryInput);
+  if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration))
+    return configuration;
+  const record = configuration as Record<string, unknown>;
+  if (!Array.isArray(record.providers)) return configuration;
+  const providers = record.providers.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
+    const candidate = item as Record<string, unknown>;
+    if (Object.hasOwn(candidate, 'credentialRef') && candidate.credentialRef !== undefined) {
+      return candidate;
+    }
+    const approved = registry.providers.find(
+      (provider) =>
+        provider.id === candidate.id &&
+        provider.kind === candidate.kind &&
+        provider.origin === candidate.origin,
+    );
+    if (!approved) throw new InvalidOwnedConfiguration();
+    return { ...candidate, credentialRef: approved.credentialRef };
+  });
+  return { ...record, providers };
+}
+
+/** Registry is trusted deployment input, never a request-body attestation. */
 export function attestOwnedConfiguration(
   configuration: OwnedConfiguration,
   input: unknown,

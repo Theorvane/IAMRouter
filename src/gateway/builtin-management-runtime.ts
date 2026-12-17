@@ -12,6 +12,10 @@ import {
   createBuiltinManagementHandler,
   managementOrigin,
 } from './builtin-management-http.ts';
+import {
+  type BuiltinManagementProviderAccountsPort,
+  isValidProviderAccountsPort,
+} from './builtin-management-provider-accounts.ts';
 import { createBuiltinManagementServer } from './builtin-management-server.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 import type { ManagementHealthPort } from './management-readback.ts';
@@ -30,6 +34,8 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
     readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
     readonly loadRegistry: (tx: MigrationTransaction) => Promise<unknown>;
   };
+  /** Opt-in pluggable write-only provider accounts & encrypted credential custody port. */
+  readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
 }
 
 export async function startBuiltinManagementRuntime(
@@ -48,6 +54,8 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management token writer configuration');
   if (ports.routingWrites !== undefined && !isValidWriterPort(ports.routingWrites, true))
     throw new Error('Invalid management routing writer configuration');
+  if (ports.providerAccounts !== undefined && !isValidProviderAccountsPort(ports.providerAccounts))
+    throw new Error('Invalid management provider accounts configuration');
   if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
     throw new Error('Invalid management health reader');
   // Validate optional OIDC/SSO configuration strictly BEFORE opening DB or listening.
@@ -90,6 +98,7 @@ export async function startBuiltinManagementRuntime(
       : {}),
     ...(ports.bootstrapSignup ? { bootstrapSignup: ports.bootstrapSignup } : {}),
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
+    ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
   });
   const server = createBuiltinManagementServer(
     origin,
