@@ -5,6 +5,7 @@ import type { MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
   type BuiltinManagementBootstrapSignupPort,
   isValidBootstrapSignupPort,
+  isValidProviderAccountsBootstrapPort,
   isValidWriterPort,
 } from './builtin-management-bootstrap-config.ts';
 import {
@@ -18,7 +19,9 @@ import {
 } from './builtin-management-provider-accounts.ts';
 import { createBuiltinManagementServer } from './builtin-management-server.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
+import { readProtectedWrappingKeyCustody } from './builtin-management-wrapping-key-custody.ts';
 import type { ManagementHealthPort } from './management-readback.ts';
+import { createPostgresBuiltinProviderAccountsPort } from './postgres-builtin-provider-accounts.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
@@ -33,9 +36,15 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly routingWrites?: {
     readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
     readonly loadRegistry: (tx: MigrationTransaction) => Promise<unknown>;
+    readonly validateStartup?: () => Promise<void>;
   };
   /** Opt-in pluggable write-only provider accounts & encrypted credential custody port. */
-  readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
+  readonly providerAccounts?:
+    | BuiltinManagementProviderAccountsPort
+    | {
+        readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
+        readonly wrappingKeyFile: string;
+      };
 }
 
 export async function startBuiltinManagementRuntime(
@@ -54,7 +63,10 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management token writer configuration');
   if (ports.routingWrites !== undefined && !isValidWriterPort(ports.routingWrites, true))
     throw new Error('Invalid management routing writer configuration');
-  if (ports.providerAccounts !== undefined && !isValidProviderAccountsPort(ports.providerAccounts))
+  if (
+    ports.providerAccounts !== undefined &&
+    !isValidProviderAccountsBootstrapPort(ports.providerAccounts)
+  )
     throw new Error('Invalid management provider accounts configuration');
   if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
     throw new Error('Invalid management health reader');
@@ -68,6 +80,9 @@ export async function startBuiltinManagementRuntime(
   const writers: PostgresConnection[] = [];
   let tokenWriter: PostgresConnection | undefined;
   let routingWriter: PostgresConnection | undefined;
+  let providerWriter: PostgresConnection | undefined;
+  let providerAccountsPort: BuiltinManagementProviderAccountsPort | undefined;
+  let providerWrappingKeyFile: string | undefined;
   try {
     if (ports.tokenWrites) {
       tokenWriter = await ports.tokenWrites.openConnection();
@@ -76,6 +91,20 @@ export async function startBuiltinManagementRuntime(
     if (ports.routingWrites) {
       routingWriter = await ports.routingWrites.openConnection();
       writers.push(routingWriter);
+    }
+    if (ports.providerAccounts) {
+      if (isValidProviderAccountsPort(ports.providerAccounts)) {
+        providerAccountsPort = ports.providerAccounts;
+      } else {
+        providerWrappingKeyFile = ports.providerAccounts.wrappingKeyFile;
+        providerWriter = await ports.providerAccounts.openConnection();
+        writers.push(providerWriter);
+        providerAccountsPort = createPostgresBuiltinProviderAccountsPort({
+          connection: providerWriter,
+          wrappingKeyFile: providerWrappingKeyFile,
+          now: ports.now,
+        });
+      }
     }
   } catch {
     await Promise.allSettled([client.close(), ...writers.map((writer) => writer.close())]);
@@ -98,7 +127,7 @@ export async function startBuiltinManagementRuntime(
       : {}),
     ...(ports.bootstrapSignup ? { bootstrapSignup: ports.bootstrapSignup } : {}),
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
-    ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
+    ...(providerAccountsPort ? { providerAccounts: providerAccountsPort } : {}),
   });
   const server = createBuiltinManagementServer(
     origin,
@@ -153,6 +182,24 @@ export async function startBuiltinManagementRuntime(
         [],
       );
       await routingWriter.query('SELECT event_id FROM owned_configuration_audit WHERE false', []);
+      if (ports.routingWrites?.validateStartup) {
+        await ports.routingWrites.validateStartup();
+      }
+    }
+    if (providerWriter && providerWrappingKeyFile) {
+      await readProtectedWrappingKeyCustody(providerWrappingKeyFile);
+      await providerWriter.query(
+        'SELECT account_id FROM management_provider_accounts WHERE false',
+        [],
+      );
+      await providerWriter.query(
+        'SELECT event_id FROM management_provider_account_audit WHERE false',
+        [],
+      );
+      await providerWriter.query(
+        'SELECT credential_ref FROM provider_credential_envelopes WHERE false',
+        [],
+      );
     }
     server.listen(ports.port, ports.host);
     await once(server, 'listening');

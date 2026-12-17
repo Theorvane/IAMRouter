@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { PoolConfig } from 'pg';
 import {
   createPostgresConnection,
   type PostgresConnection,
 } from '../storage/postgres-connection.ts';
 import { managementOrigin } from './builtin-management-http.ts';
+import { isValidProviderAccountsPort } from './builtin-management-provider-accounts.ts';
+import { loadProtectedApprovedRegistryFile } from './builtin-management-routing-registry.ts';
 
 export interface BuiltinManagementBootstrapSignupPort {
   readonly tokenSha256: Uint8Array;
@@ -71,7 +74,11 @@ function readBootstrapToken(env: NodeJS.ProcessEnv): Buffer {
 
 function readWriterPgConfig(
   env: NodeJS.ProcessEnv,
-  prefix: 'OPENGRANTER_MANAGEMENT_BOOTSTRAP' | 'OPENGRANTER_MANAGEMENT_WRITER',
+  prefix:
+    | 'OPENGRANTER_MANAGEMENT_BOOTSTRAP'
+    | 'OPENGRANTER_MANAGEMENT_WRITER'
+    | 'OPENGRANTER_MANAGEMENT_ROUTING_WRITER'
+    | 'OPENGRANTER_MANAGEMENT_PROVIDER_WRITER',
   max: number,
 ): PoolConfig {
   const user = env[`${prefix}_PGUSER`];
@@ -121,13 +128,88 @@ export function parseTokenWriterConfig(env: NodeJS.ProcessEnv): PoolConfig | und
   return readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_WRITER', 2);
 }
 
+export interface ParsedRoutingWriterConfig {
+  readonly pgConfig: PoolConfig;
+  readonly approvedRegistryFile: string;
+}
+
+export interface ParsedProviderAccountsWriterConfig {
+  readonly pgConfig: PoolConfig;
+  readonly wrappingKeyFile: string;
+}
+
+function readRequiredAbsoluteFilePath(value: string | undefined): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 4096 ||
+    value.includes('\0') ||
+    !isAbsolute(value)
+  ) {
+    throw invalidConfig();
+  }
+  return value;
+}
+
+/**
+ * Opt-in routing configuration create/publish from /management. Disabled when
+ * OPENGRANTER_MANAGEMENT_ROUTING_WRITES is unset or empty; requires a separate writer role
+ * and a protected approved-registry JSON file.
+ */
+export function parseRoutingWriterConfig(
+  env: NodeJS.ProcessEnv,
+): ParsedRoutingWriterConfig | undefined {
+  const flag = env.OPENGRANTER_MANAGEMENT_ROUTING_WRITES;
+  if (flag === undefined || flag === '') return undefined;
+  if (flag !== '1') throw invalidConfig();
+  const pgConfig = readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_ROUTING_WRITER', 2);
+  const approvedRegistryFile = readRequiredAbsoluteFilePath(
+    env.OPENGRANTER_MANAGEMENT_APPROVED_REGISTRY_FILE,
+  );
+  return { pgConfig, approvedRegistryFile };
+}
+
+/**
+ * Opt-in encrypted provider accounts & write-only key custody from /management. Disabled when
+ * OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS is unset or empty; requires a separate writer role
+ * and a protected external wrapping-key file.
+ */
+export function parseProviderAccountsWriterConfig(
+  env: NodeJS.ProcessEnv,
+): ParsedProviderAccountsWriterConfig | undefined {
+  const flag = env.OPENGRANTER_MANAGEMENT_PROVIDER_ACCOUNTS;
+  if (flag === undefined || flag === '') return undefined;
+  if (flag !== '1') throw invalidConfig();
+  const pgConfig = readWriterPgConfig(env, 'OPENGRANTER_MANAGEMENT_PROVIDER_WRITER', 2);
+  const wrappingKeyFile = readRequiredAbsoluteFilePath(
+    env.OPENGRANTER_MANAGEMENT_PROVIDER_WRAPPING_KEY_FILE,
+  );
+  return { pgConfig, wrappingKeyFile };
+}
+
+/** Accepts either an injected providerAccounts port or a managed PostgreSQL + wrapping-key config. */
+export function isValidProviderAccountsBootstrapPort(value: unknown): boolean {
+  if (isValidProviderAccountsPort(value)) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.openConnection === 'function' &&
+    typeof row.wrappingKeyFile === 'string' &&
+    row.wrappingKeyFile.length > 0 &&
+    row.wrappingKeyFile.length <= 4096 &&
+    !row.wrappingKeyFile.includes('\0') &&
+    isAbsolute(row.wrappingKeyFile)
+  );
+}
+
 /** Writer ports are optional objects with an explicit connection factory. */
 export function isValidWriterPort(value: unknown, requireRegistry = false): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   return (
     typeof row.openConnection === 'function' &&
-    (!requireRegistry || typeof row.loadRegistry === 'function')
+    (!requireRegistry || typeof row.loadRegistry === 'function') &&
+    (row.validateStartup === undefined || typeof row.validateStartup === 'function')
   );
 }
 
@@ -163,11 +245,33 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
   const origin = managementOrigin(env.OPENGRANTER_MANAGEMENT_ORIGIN ?? '');
   const bootstrapConfig = parseBootstrapSignupConfig(env);
   const tokenWriter = parseTokenWriterConfig(env);
+  const routingWriter = parseRoutingWriterConfig(env);
+  const providerAccountsWriter = parseProviderAccountsWriterConfig(env);
   return {
     origin,
     openConnection: () => createPostgresConnection({}),
     ...(tokenWriter
       ? { tokenWrites: { openConnection: () => createPostgresConnection(tokenWriter) } }
+      : {}),
+    ...(routingWriter
+      ? {
+          routingWrites: {
+            openConnection: () => createPostgresConnection(routingWriter.pgConfig),
+            loadRegistry: async () =>
+              loadProtectedApprovedRegistryFile(routingWriter.approvedRegistryFile),
+            validateStartup: async () => {
+              await loadProtectedApprovedRegistryFile(routingWriter.approvedRegistryFile);
+            },
+          },
+        }
+      : {}),
+    ...(providerAccountsWriter
+      ? {
+          providerAccounts: {
+            openConnection: () => createPostgresConnection(providerAccountsWriter.pgConfig),
+            wrappingKeyFile: providerAccountsWriter.wrappingKeyFile,
+          },
+        }
       : {}),
     ...(bootstrapConfig
       ? {

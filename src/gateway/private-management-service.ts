@@ -1,5 +1,6 @@
 import {
   isValidBootstrapSignupPort,
+  isValidProviderAccountsBootstrapPort,
   isValidWriterPort,
 } from './builtin-management-bootstrap-config.ts';
 import { managementOrigin } from './builtin-management-http.ts';
@@ -38,7 +39,9 @@ export function validBuiltinManagementPorts(
       managementOrigin(row.origin) !== row.origin ||
       (row.bootstrapSignup !== undefined && !isValidBootstrapSignupPort(row.bootstrapSignup)) ||
       (row.tokenWrites !== undefined && !isValidWriterPort(row.tokenWrites)) ||
-      (row.routingWrites !== undefined && !isValidWriterPort(row.routingWrites, true))
+      (row.routingWrites !== undefined && !isValidWriterPort(row.routingWrites, true)) ||
+      (row.providerAccounts !== undefined &&
+        !isValidProviderAccountsBootstrapPort(row.providerAccounts))
     )
       return false;
     if (row.sso !== undefined) {
