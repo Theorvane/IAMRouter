@@ -34,11 +34,11 @@ While `management_credentials` has zero rows and the in-process gate is open, `G
 
 Apply the existing migration workflow through migration `018_builtin_management.sql` explicitly before enabling this executable. Preserve prior migration checksums. Runtime checks required tables before listening and denies login/private data if required audit cannot be appended.
 
-## Unified admin dashboard (#1135 / THE-183)
+## Unified admin dashboard & native management workflows (#1135 / #1167)
 
-After sign-in, `/management` renders a six-section dashboard (Overview, Models, Providers & Routing, Proxy Tokens, Usage & Audit, Account). It ships inside the same three static assets; there is no new static path, and every asset stays far below the 1 MiB socket cap. The dashboard builds DOM with `createElement`/`textContent` only, under the unchanged strict CSP.
+After sign-in, `/management` renders a seven-section console (`Overview`, `Models`, `Routing & Fallbacks`, `Providers & Keys`, `Analytics & Logs`, `Proxy Tokens`, `Account`). It ships inside the same three static assets (`/management`, `/management.js`, `/management.css`); there is no new static path, and every asset stays far below the 1 MiB socket cap. Hash fragments preserve bookmarked sections without mutating `location.pathname` or issuing redirects when public `/` is mapped internally to `/management` in Nginx Proxy Manager (public `/v1` remains unchanged). The dashboard builds DOM with `createElement`/`textContent` only, under the unchanged strict CSP.
 
-Reverse proxies with an explicit path allowlist add these eight API paths to the 13-path allowlist above. The static delta is zero:
+Reverse proxies with an explicit path allowlist add these eight API paths to the 13-path allowlist above (and the two opt-in `provider-accounts` paths below only when a reviewed encrypted custody port is wired). The static delta is zero:
 
 - `GET /management/v1/models/<one encoded alias segment>` (no query)
 - `GET /management/v1/usage` (query <= 2 KiB, printable ASCII; existing usage parameter allowlist)
@@ -46,12 +46,14 @@ Reverse proxies with an explicit path allowlist add these eight API paths to the
 - `POST /management/v1/routing-configurations/read` (JSON <= 4 KiB)
 - `POST /management/v1/proxy-tokens` (JSON <= 4 KiB; opt-in writer)
 - `POST /management/v1/proxy-tokens/revoke` (JSON <= 4 KiB; opt-in writer)
-- `POST /management/v1/routing-configurations/create` (JSON <= 256 KiB; opt-in writer)
+- `POST /management/v1/routing-configurations/create` (JSON <= 256 KiB; opt-in writer; binds omitted provider `credentialRef` server-side from trusted `loadRegistry`)
 - `POST /management/v1/routing-configurations/publish` (JSON <= 4 KiB; opt-in writer)
+- `GET /management/v1/provider-accounts` (no query; opt-in pluggable custody port; redacted metadata only)
+- `POST /management/v1/provider-accounts/write` (JSON <= 16 KiB; opt-in pluggable custody port; write-only credential entry/rotation)
 
 Every new route requires the built-in session cookie, exact Host, same-origin Fetch Metadata, `X-OpenGranter-Management: 1` and `Accept: application/json`. Each `POST` also requires exact `Origin`, `Content-Type: application/json` and the session CSRF token in `X-CSRF-Token`. IAM is evaluated per request with the existing actions: `usage:ReadSelf`/`usage:ReadAll`, `audit:Read`, model and final-provider authorization, `routing:ReadConfiguration`/`WriteConfiguration`/`PublishConfiguration` and `iam:Manage`. Signing in grants none of them.
 
-`GET /management/auth/session` returns `capabilities` (`usage`, `audit`, `routingConfiguration`, `approvedRegistry`, `tokenWrites`, `routingWrites`). An unwired route returns `404` before authentication, and the dashboard shows that section as not configured. Features without a backend (quota/plan limits, provider health, proxy-token inventory, session inventory, owned-routing activation, offline import status) are shown as not available and never simulated.
+`GET /management/auth/session` returns `capabilities` (`usage`, `audit`, `routingConfiguration`, `approvedRegistry`, `tokenWrites`, `routingWrites`, `providerAccounts`). An unwired route returns `404` before authentication, and the dashboard shows that section as not configured. Features without a backend (quota/plan limits, provider health, proxy-token inventory, session inventory, owned-routing activation, offline import status, and provider key custody when unwired) are shown as not available and never simulated.
 
 Database privileges: the runtime role additionally needs read access to the usage ledger, gateway audit and owned-configuration tables it serves, plus INSERT on the dedicated decision tables `sso_usage_audit_events`, `sso_audit_history_access_events` and `owned_configuration_audit`. Without them, the affected card shows `Unavailable` while sign-in keeps working. Durable appends fail closed unless `synchronous_commit` is not `off` and the audit relation is a logged ordinary table. Proving exact column grants on native PostgreSQL remains an operator acceptance step.
 

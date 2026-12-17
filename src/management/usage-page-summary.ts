@@ -12,6 +12,165 @@ export function summarizeUsageOutcomes(records: readonly UsageRecord[]) {
   return { requests: requestIds.size, ...outcomes };
 }
 
+export interface UsageLatencySummary {
+  readonly count: number;
+  readonly minMs: number;
+  readonly avgMs: number;
+  readonly maxMs: number;
+}
+
+export interface UsageModelBreakdownRow {
+  readonly modelAlias: string;
+  readonly requests: number;
+  readonly attempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly unknown: number;
+  readonly totalTokens: number;
+  readonly avgLatencyMs: number | null;
+  readonly estimatedCost: string;
+  readonly reportedCost: string;
+}
+
+export interface UsageProviderBreakdownRow {
+  readonly providerId: string;
+  readonly attempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly unknown: number;
+  readonly totalTokens: number;
+  readonly estimatedCost: string;
+  readonly reportedCost: string;
+}
+
+export interface UsagePageAnalytics {
+  readonly outcomes: ReturnType<typeof summarizeUsageOutcomes>;
+  readonly tokens: {
+    readonly totalTokens: number;
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly reported: number;
+    readonly partial: number;
+    readonly missing: number;
+    readonly invalid: number;
+  };
+  readonly latency: UsageLatencySummary | null;
+  readonly estimatedCost: string;
+  readonly reportedCost: string;
+  readonly byModel: readonly UsageModelBreakdownRow[];
+  readonly byProvider: readonly UsageProviderBreakdownRow[];
+}
+
+function summarizeLatency(records: readonly UsageRecord[]): UsageLatencySummary | null {
+  let count = 0;
+  let sum = 0;
+  let minMs = Number.POSITIVE_INFINITY;
+  let maxMs = Number.NEGATIVE_INFINITY;
+  for (const record of records) {
+    if (
+      typeof record.latencyMs === 'number' &&
+      Number.isFinite(record.latencyMs) &&
+      record.latencyMs >= 0
+    ) {
+      count += 1;
+      sum += record.latencyMs;
+      if (record.latencyMs < minMs) minMs = record.latencyMs;
+      if (record.latencyMs > maxMs) maxMs = record.latencyMs;
+    }
+  }
+  return count === 0 ? null : { count, minMs, avgMs: Math.round(sum / count), maxMs };
+}
+
+/** Structured current-page analytics from durable validated usage rows; never fabricates zeros. */
+export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsagePageAnalytics {
+  const outcomes = summarizeUsageOutcomes(records);
+  const tokens = {
+    totalTokens: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    reported: 0,
+    partial: 0,
+    missing: 0,
+    invalid: 0,
+  };
+  const modelGroups = new Map<string, UsageRecord[]>();
+  const providerGroups = new Map<string, UsageRecord[]>();
+
+  for (const record of records) {
+    tokens[record.usage.status] += 1;
+    if (record.usage.status === 'reported' || record.usage.status === 'partial') {
+      tokens.totalTokens += record.usage.totalTokens ?? 0;
+      tokens.promptTokens += record.usage.promptTokens ?? 0;
+      tokens.completionTokens += record.usage.completionTokens ?? 0;
+    }
+    const modelBucket = modelGroups.get(record.modelAlias);
+    if (modelBucket) modelBucket.push(record);
+    else modelGroups.set(record.modelAlias, [record]);
+
+    const providerKey = record.actualInferenceProviderId ?? 'unattributed';
+    const providerBucket = providerGroups.get(providerKey);
+    if (providerBucket) providerBucket.push(record);
+    else providerGroups.set(providerKey, [record]);
+  }
+
+  const byModel: UsageModelBreakdownRow[] = [...modelGroups.entries()]
+    .map(([modelAlias, rows]) => {
+      const modelOutcomes = summarizeUsageOutcomes(rows);
+      const modelLatency = summarizeLatency(rows);
+      let modelTokens = 0;
+      for (const row of rows) {
+        if (row.usage.status === 'reported' || row.usage.status === 'partial') {
+          modelTokens += row.usage.totalTokens ?? 0;
+        }
+      }
+      return {
+        modelAlias,
+        requests: modelOutcomes.requests,
+        attempts: rows.length,
+        succeeded: modelOutcomes.succeeded,
+        failed: modelOutcomes.failed,
+        unknown: modelOutcomes.unknown,
+        totalTokens: modelTokens,
+        avgLatencyMs: modelLatency ? modelLatency.avgMs : null,
+        estimatedCost: totals(rows, 'estimatedCost'),
+        reportedCost: totals(rows, 'upstreamBilledCost'),
+      };
+    })
+    .sort((a, b) => b.attempts - a.attempts || a.modelAlias.localeCompare(b.modelAlias));
+
+  const byProvider: UsageProviderBreakdownRow[] = [...providerGroups.entries()]
+    .map(([providerId, rows]) => {
+      const providerOutcomes = summarizeUsageOutcomes(rows);
+      let providerTokens = 0;
+      for (const row of rows) {
+        if (row.usage.status === 'reported' || row.usage.status === 'partial') {
+          providerTokens += row.usage.totalTokens ?? 0;
+        }
+      }
+      return {
+        providerId,
+        attempts: rows.length,
+        succeeded: providerOutcomes.succeeded,
+        failed: providerOutcomes.failed,
+        unknown: providerOutcomes.unknown,
+        totalTokens: providerTokens,
+        estimatedCost: totals(rows, 'estimatedCost'),
+        reportedCost: totals(rows, 'upstreamBilledCost'),
+      };
+    })
+    .sort((a, b) => b.totalTokens - a.totalTokens || a.providerId.localeCompare(b.providerId));
+
+  return {
+    outcomes,
+    tokens,
+    latency: summarizeLatency(records),
+    estimatedCost: totals(records, 'estimatedCost'),
+    reportedCost: totals(records, 'upstreamBilledCost'),
+    byModel,
+    byProvider,
+  };
+}
+
 type Amount = { units: bigint; scale: number };
 
 // Inputs are validated ledger decimal strings. Never round money through Number.

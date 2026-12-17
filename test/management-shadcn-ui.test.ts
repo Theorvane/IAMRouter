@@ -455,3 +455,92 @@ test('usage page outcomes count attempts and distinct requests separately', asyn
     unknown: 0,
   });
 });
+
+test('summarizeUsageAnalytics computes measured outcomes, latency, tokens, and model/provider breakdowns without fabricating zeros', async () => {
+  const { summarizeUsageAnalytics } = await import('../src/management/usage-page-summary.ts');
+  const analytics = summarizeUsageAnalytics([
+    makeUsageRecord({
+      requestId: 'req-1',
+      attemptId: 'a1',
+      modelAlias: 'chat/primary',
+      actualInferenceProviderId: 'openai',
+      outcome: 'failed',
+      latencyMs: 300,
+      usage: { status: 'missing', promptTokens: null, completionTokens: null, totalTokens: null },
+      estimatedCost: null,
+      upstreamBilledCost: null,
+    }),
+    makeUsageRecord({
+      requestId: 'req-1',
+      attemptId: 'a2',
+      modelAlias: 'chat/primary',
+      actualInferenceProviderId: 'anthropic',
+      outcome: 'succeeded',
+      latencyMs: 900,
+      usage: { status: 'reported', promptTokens: 200, completionTokens: 100, totalTokens: 300 },
+      estimatedCost: { amountDecimal: '0.02', currency: 'USD', priceVersion: 'v1' },
+      upstreamBilledCost: {
+        amountDecimal: '0.025',
+        currency: 'USD',
+        source: 'direct-provider',
+      },
+    }),
+    makeUsageRecord({
+      requestId: 'req-2',
+      attemptId: 'a3',
+      modelAlias: 'code/fast',
+      actualInferenceProviderId: 'openai',
+      outcome: 'succeeded',
+      latencyMs: 150,
+      usage: { status: 'reported', promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+      estimatedCost: { amountDecimal: '0.01', currency: 'USD', priceVersion: 'v1' },
+      upstreamBilledCost: null,
+    }),
+  ]);
+
+  assert.deepEqual(analytics.outcomes, { requests: 2, succeeded: 2, failed: 1, unknown: 0 });
+  assert.deepEqual(analytics.tokens, {
+    totalTokens: 400,
+    promptTokens: 250,
+    completionTokens: 150,
+    reported: 2,
+    partial: 0,
+    missing: 1,
+    invalid: 0,
+  });
+  assert.deepEqual(analytics.latency, { count: 3, minMs: 150, avgMs: 450, maxMs: 900 });
+  assert.equal(analytics.estimatedCost, '0.03 USD');
+  assert.equal(analytics.reportedCost, '0.025 USD');
+  assert.equal(analytics.byModel.length, 2);
+  assert.deepEqual(analytics.byModel[0], {
+    modelAlias: 'chat/primary',
+    requests: 1,
+    attempts: 2,
+    succeeded: 1,
+    failed: 1,
+    unknown: 0,
+    totalTokens: 300,
+    avgLatencyMs: 600,
+    estimatedCost: '0.02 USD',
+    reportedCost: '0.025 USD',
+  });
+  assert.deepEqual(
+    analytics.byProvider.map((p) => ({
+      id: p.providerId,
+      tokens: p.totalTokens,
+      attempts: p.attempts,
+    })),
+    [
+      { id: 'anthropic', tokens: 300, attempts: 1 },
+      { id: 'openai', tokens: 100, attempts: 2 },
+    ],
+  );
+
+  const empty = summarizeUsageAnalytics([]);
+  assert.deepEqual(empty.outcomes, { requests: 0, succeeded: 0, failed: 0, unknown: 0 });
+  assert.equal(empty.latency, null);
+  assert.equal(empty.estimatedCost, 'Unknown');
+  assert.equal(empty.reportedCost, 'Unknown');
+  assert.deepEqual(empty.byModel, []);
+  assert.deepEqual(empty.byProvider, []);
+});

@@ -309,6 +309,11 @@ const script = `(function () {
     setTimeout(function () { URL.revokeObjectURL(url); }, 0);
   }
 
+  const initialHashView =
+    typeof window !== 'undefined' && window.location && typeof window.location.hash === 'string'
+      ? window.location.hash.replace(/^#/, '')
+      : '';
+
   const dashboard = mountManagementDashboard({
     document: document,
     root: dashboardRoot,
@@ -323,6 +328,19 @@ const script = `(function () {
     download: downloadText,
     copy: function (text) {
       return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error());
+    },
+    initialView: initialHashView,
+    onNavigate: function (viewId) {
+      if (
+        typeof window !== 'undefined' &&
+        window.history &&
+        typeof window.history.replaceState === 'function'
+      ) {
+        const hash = viewId === 'history' ? '#analytics' : '#' + viewId;
+        try {
+          window.history.replaceState(null, '', hash);
+        } catch {}
+      }
     },
   });
 
@@ -377,6 +395,7 @@ const script = `(function () {
         approvedRegistry: caps.approvedRegistry === true,
         tokenWrites: caps.tokenWrites === true,
         routingWrites: caps.routingWrites === true,
+        providerAccounts: caps.providerAccounts === true,
       },
     });
   }

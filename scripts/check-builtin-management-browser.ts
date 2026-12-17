@@ -807,14 +807,21 @@ try {
     "!document.querySelector('#session-view').classList.contains('is-hidden') && document.querySelector('#principal-name').textContent === 'human:owner.bootstrap' && document.querySelector('#console-content')?.textContent.includes('synthetic-owner-chat')",
   );
   await delay(500);
-  // Unified dashboard: six sections; runtimes without usage/routing ports state that honestly.
-  assert.equal(await cdp.evaluate("document.querySelectorAll('.console-nav-btn').length"), 6);
+  // Unified dashboard: seven sections; runtimes without usage/routing/provider custody ports state that honestly.
+  assert.equal(await cdp.evaluate("document.querySelectorAll('.console-nav-btn').length"), 7);
   assert.equal(
     await cdp.evaluate(
       "document.querySelector('#console-content').textContent.includes('not configured on this runtime')",
     ),
     true,
   );
+  // Navigate to Providers & Keys in real Chrome and verify honest unwired custody state + hash preservation.
+  await cdp.evaluate('document.querySelector(\'.console-nav-btn[data-view="providers"]\').click()');
+  await waitCondition(
+    "document.querySelector('#console-content').textContent.includes('Encrypted credential custody is not wired')",
+  );
+  assert.equal(await cdp.evaluate('window.location.hash'), '#providers');
+  assert.equal(await cdp.evaluate('window.location.pathname'), '/management');
 
   if (screenshotDir) {
     await cdp.screenshot(join(screenshotDir, '04-signed-in-owner-session.png'));
