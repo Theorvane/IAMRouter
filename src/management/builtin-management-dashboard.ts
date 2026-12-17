@@ -48,6 +48,8 @@ export interface DashboardSession {
     readonly iam?: boolean;
     readonly iamWrites?: boolean;
     readonly overview?: boolean;
+    readonly accountSessions?: boolean;
+    readonly passwordChange?: boolean;
   };
   readonly permissions?: {
     readonly isAdmin: boolean;
@@ -73,6 +75,8 @@ export interface DashboardEnv {
   readonly now: () => number;
   readonly unauthorized: () => void;
   readonly signOut: () => void;
+  /** Invoked when a password change rotates the session CSRF token seamlessly. */
+  readonly onSessionRotated?: (csrf: string) => void;
   readonly download: (filename: string, text: string) => void;
   readonly copy: (text: string) => Promise<void>;
   /** Optional initial section restored from a bookmarked hash fragment. */
@@ -121,7 +125,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   type Settled =
     | { readonly state: 'idle' }
     | { readonly state: 'ready'; readonly data: unknown }
-    | { readonly state: 'error'; readonly status: number };
+    | {
+        readonly state: 'error';
+        readonly status: number;
+        readonly errorCode?: string;
+        readonly message?: string;
+      };
 
   const views: readonly { id: ViewId; label: string; route: string; subtitle: string }[] = [
     {
@@ -254,6 +263,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let issuedSecret: { credentialId: string; token: string } | undefined;
   let tokenNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let routingNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
+  let accountSessions: Load<Json[]> = { state: 'idle' };
+  let accountSessionsNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
+  let accountPasswordNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let pendingIssue: { principalId: string; expiresAt: number } | undefined;
   let pendingRevoke: string | undefined;
   let pendingPublish:
@@ -492,7 +504,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         env.unauthorized();
         return { state: 'idle' };
       }
-      if (!response.ok) return { state: 'error', status: response.status };
+      if (!response.ok) {
+        let errorCode: string | undefined;
+        let message: string | undefined;
+        try {
+          const payload = obj(await response.json());
+          errorCode = str(payload?.error);
+          message = str(payload?.message);
+          if (!message && Array.isArray(payload?.details)) {
+            const firstDetail = payload.details.find(
+              (item): item is string => typeof item === 'string',
+            );
+            if (firstDetail) message = firstDetail;
+          }
+        } catch {
+          // Non-JSON or empty error response.
+        }
+        return started === epoch
+          ? {
+              state: 'error',
+              status: response.status,
+              ...(errorCode ? { errorCode } : {}),
+              ...(message ? { message } : {}),
+            }
+          : { state: 'idle' };
+      }
       const data = await response.json();
       return started === epoch ? { state: 'ready', data } : { state: 'idle' };
     } catch {
@@ -776,6 +812,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const result = await read('/management/v1/proxy-tokens/list');
     if (!current(started) || result.state === 'idle') return;
     tokenList =
+      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
+    render();
+  }
+  async function loadAccountSessions() {
+    const started = epoch;
+    if (!session?.capabilities.accountSessions) {
+      accountSessions = { state: 'error', status: 404 };
+      render();
+      return;
+    }
+    accountSessions = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/account/sessions');
+    if (!current(started) || result.state === 'idle') return;
+    accountSessions =
       result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
     render();
   }
@@ -1216,6 +1267,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (view === 'tokens') tokenNotice = undefined;
       routingNotice = undefined;
       providerNotice = undefined;
+      accountPasswordNotice = undefined;
+      accountSessionsNotice = undefined;
     }
     view = next;
     if (env.onNavigate) env.onNavigate(next);
@@ -1233,6 +1286,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (next === 'tokens' && session?.capabilities.overview && tokenList.state === 'idle')
       void loadTokenList();
     if (next === 'iam' && iamUsers.state === 'idle') void loadIamAll();
+    if (
+      next === 'account' &&
+      session?.capabilities.accountSessions &&
+      accountSessions.state === 'idle'
+    )
+      void loadAccountSessions();
     render();
     navButtons.get(next)?.focus();
   }
@@ -3963,7 +4022,227 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     return [card('Analytics & Logs', 'LIVE READ', tabs, panel('dash-filters', form), ...body)];
   }
 
+  function utf8ByteLength(value: string): number {
+    return new TextEncoder().encode(value).length;
+  }
+
   function renderAccount(): DashboardNode[] {
+    const isSso = session?.authMethod === 'sso';
+    const canChangePassword = !isSso && session?.capabilities.passwordChange === true;
+    const hasSessionsApi = session?.capabilities.accountSessions === true;
+
+    let passwordCard: DashboardNode;
+    if (isSso) {
+      passwordCard = card(
+        'Change password',
+        'SSO ACCOUNT',
+        emptyState(
+          'Managed by SSO',
+          'You signed in with SSO. Local password changes are only available for built-in standard accounts.',
+        ),
+      );
+    } else if (!canChangePassword) {
+      passwordCard = card(
+        'Change password',
+        'NOT AVAILABLE',
+        emptyState(
+          'Not available',
+          'Self-service password change requires IAM write support (IAMROUTER_MANAGEMENT_IAM_WRITES=1) on this runtime.',
+        ),
+      );
+    } else {
+      const currentPwInput = input('', 'Current password', 'password');
+      currentPwInput.setAttribute('data-field', 'account-current-password');
+      currentPwInput.setAttribute('autocomplete', 'current-password');
+      const newPwInput = input('', 'New password (12+ UTF-8 bytes)', 'password');
+      newPwInput.setAttribute('data-field', 'account-new-password');
+      newPwInput.setAttribute('autocomplete', 'new-password');
+      const confirmPwInput = input('', 'Confirm new password', 'password');
+      confirmPwInput.setAttribute('data-field', 'account-confirm-password');
+      confirmPwInput.setAttribute('autocomplete', 'new-password');
+      const pwSubmitBtn = text('button', 'btn-primary btn-compact', 'Update password');
+      pwSubmitBtn.setAttribute('type', 'submit');
+      pwSubmitBtn.disabled = busy;
+      const pwForm = el(
+        'form',
+        'dash-form',
+        field('Current password', currentPwInput),
+        field(
+          'New password',
+          newPwInput,
+          'Must be 12 to 1024 UTF-8 bytes, without NUL characters, and different from your current password.',
+        ),
+        field('Confirm new password', confirmPwInput),
+        el('div', 'dash-actions', pwSubmitBtn),
+      );
+      pwForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (busy) return;
+        const cur = currentPwInput.value;
+        const nextPw = newPwInput.value;
+        const confirmPw = confirmPwInput.value;
+        if (!cur) {
+          accountPasswordNotice = { tone: 'error', text: 'Enter your current password.' };
+          render();
+          return;
+        }
+        const nextBytes = utf8ByteLength(nextPw);
+        if (nextBytes < 12 || nextBytes > 1024 || nextPw.includes('\0')) {
+          accountPasswordNotice = {
+            tone: 'error',
+            text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+          };
+          render();
+          return;
+        }
+        if (nextPw !== confirmPw) {
+          accountPasswordNotice = {
+            tone: 'error',
+            text: 'New password confirmation does not match.',
+          };
+          render();
+          return;
+        }
+        if (nextPw === cur) {
+          accountPasswordNotice = {
+            tone: 'error',
+            text: 'New password must be different from your current password.',
+          };
+          render();
+          return;
+        }
+        currentPwInput.value = '';
+        newPwInput.value = '';
+        confirmPwInput.value = '';
+        void (async () => {
+          const res = await mutate('/management/v1/account/password', {
+            currentPassword: cur,
+            newPassword: nextPw,
+          });
+          if (res.state === 'idle') return;
+          if (res.state === 'ready') {
+            const payload = obj(res.data);
+            const nextCsrf = str(payload?.csrf);
+            if (nextCsrf && env.onSessionRotated) env.onSessionRotated(nextCsrf);
+            const revokedOther = num(payload?.revokedOtherSessions) ?? 0;
+            accountPasswordNotice = {
+              tone: 'pass',
+              text:
+                revokedOther > 0
+                  ? `Password updated. Current session rotated and ${integer(revokedOther)} other session(s) signed out.`
+                  : 'Password updated and current session rotated.',
+            };
+            if (hasSessionsApi) await loadAccountSessions();
+            else render();
+          } else {
+            accountPasswordNotice = {
+              tone: 'error',
+              text: res.message ?? statusMessage(res.status, 'password change').detail,
+            };
+            render();
+          }
+        })();
+      });
+      passwordCard = card(
+        'Change password',
+        'CSRF · ROTATES SESSION',
+        notice(accountPasswordNotice),
+        pwForm,
+      );
+    }
+
+    let sessionsCard: DashboardNode;
+    const loadedSessions = accountSessions;
+    if (!hasSessionsApi) {
+      sessionsCard = card(
+        'Sessions',
+        'NOT AVAILABLE',
+        emptyState(
+          'Not available',
+          'No session inventory or remote sign-out API exists. Sessions are process-local and end on sign-out, expiry or restart.',
+        ),
+      );
+    } else if (loadedSessions.state === 'loading' || loadedSessions.state === 'idle') {
+      sessionsCard = card('Active sessions', 'LOADING', loadingState());
+    } else if (loadedSessions.state === 'error') {
+      sessionsCard = card(
+        'Active sessions',
+        'ERROR',
+        notice(accountSessionsNotice),
+        errorState(loadedSessions.status, 'active sessions'),
+      );
+    } else if (loadedSessions.state === 'ready') {
+      const items = loadedSessions.data;
+      const otherCount = items.filter((item) => item.isCurrent !== true).length;
+      const revokeOther = (scope: 'single' | 'others', sessionId?: string) => {
+        if (busy) return;
+        void (async () => {
+          const res = await mutate(
+            '/management/v1/account/sessions/revoke',
+            scope === 'others' ? { scope: 'others' } : { scope: 'single', sessionId },
+          );
+          if (res.state === 'idle') return;
+          if (res.state === 'ready') {
+            const count = num(obj(res.data)?.revokedCount) ?? 0;
+            accountSessionsNotice = {
+              tone: 'pass',
+              text:
+                scope === 'others'
+                  ? `Signed out ${integer(count)} other active session(s).`
+                  : 'Revoked selected session.',
+            };
+            await loadAccountSessions();
+          } else {
+            accountSessionsNotice = {
+              tone: 'error',
+              text: res.message ?? statusMessage(res.status, 'session revocation').detail,
+            };
+            render();
+          }
+        })();
+      };
+      const sessionRows = items.map((item) => {
+        const sid = str(item.sessionId) ?? '';
+        const masked = str(item.maskedId) ?? sid;
+        const method = str(item.authMethod) === 'sso' ? 'SSO' : 'Standard';
+        const isCurrent = item.isCurrent === true;
+        const revokeBtn = button('Revoke', 'inline-switch-btn', () => revokeOther('single', sid));
+        revokeBtn.setAttribute('data-action', `revoke-session:${sid}`);
+        revokeBtn.disabled = busy;
+        return [
+          mono(masked),
+          badge(method, method === 'SSO' ? 'secure' : 'muted'),
+          text('span', 'mono', utc(item.createdAt)),
+          text('span', 'mono', utc(item.lastSeenAt)),
+          text('span', 'mono', utc(item.expiresAt)),
+          isCurrent ? badge('Current', 'pass') : revokeBtn,
+        ];
+      });
+      const signOutOthersBtn = button(
+        'Sign out all other sessions',
+        'btn-secondary btn-compact',
+        () => revokeOther('others'),
+      );
+      signOutOthersBtn.setAttribute('data-action', 'revoke-other-sessions');
+      signOutOthersBtn.disabled = busy || otherCount === 0;
+      sessionsCard = card(
+        'Active sessions',
+        `${integer(items.length)} LIVE`,
+        notice(accountSessionsNotice),
+        el(
+          'div',
+          'dash-actions',
+          button('Refresh sessions', 'inline-switch-btn', () => void loadAccountSessions()),
+          signOutOthersBtn,
+        ),
+        items.length === 0
+          ? emptyState('No active sessions', 'No live management sessions were returned.')
+          : table(['Session', 'Method', 'Created', 'Last seen', 'Expires', 'Action'], sessionRows),
+      );
+    } else {
+      sessionsCard = card('Active sessions', 'LOADING', loadingState());
+    }
+
     return [
       el(
         'div',
@@ -3974,16 +4253,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           definitions([
             ['Principal ID', mono(session?.principalId ?? '')],
             ['Kind', mono('human')],
-            [
-              'Auth method',
-              badge(session?.authMethod === 'sso' ? 'AUTH: SSO' : 'AUTH: STANDARD', 'secure'),
-            ],
+            ['Auth method', badge(isSso ? 'AUTH: SSO' : 'AUTH: STANDARD', 'secure')],
             [
               'Session policy',
               text(
                 'span',
                 undefined,
-                session?.authMethod === 'sso'
+                isSso
                   ? 'Absolute lifetime ≤ 300 s from the identity token; no sliding refresh.'
                   : '15 minutes idle, 8 hours absolute; restart invalidates every session.',
               ),
@@ -4003,15 +4279,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             button('Sign out', 'btn-secondary btn-compact', () => env.signOut()),
           ),
         ),
-        card(
-          'Sessions',
-          'NOT AVAILABLE',
-          emptyState(
-            'Not available',
-            'No session inventory or remote sign-out API exists. Sessions are process-local and end on sign-out, expiry or restart.',
-          ),
-        ),
+        passwordCard,
       ),
+      sessionsCard,
       card(
         'Offline provider account import (#1125)',
         'HONEST BOUNDARY',
@@ -4909,7 +5179,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const selUser = usersList.find((u) => str(u.principalId) === iamSelectedUser);
         if (selUser) {
           const pid = str(selUser.principalId) ?? '';
+          const userKind = str(selUser.kind) ?? 'human';
           const active = selUser.active === true;
+          const hasLocalPassword = selUser.hasLocalPassword === true;
           const grps = strings(selUser.groups);
           const directPols = strings(selUser.directPolicyIds);
           const inlPols = list(selUser.inlinePolicies);
@@ -5069,6 +5341,99 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   ),
             ),
           );
+          if (canWrite && userKind === 'human') {
+            if (!hasLocalPassword) {
+              rightCol.append(
+                card(
+                  'Reset local password',
+                  'NO LOCAL PASSWORD',
+                  text(
+                    'p',
+                    'dash-muted',
+                    'This user has no enabled local management credential (SSO-only or not enrolled).',
+                  ),
+                ),
+              );
+            } else {
+              const resetPwInput = input('', 'New password (12+ UTF-8 bytes)', 'password');
+              resetPwInput.setAttribute('data-field', 'iam-reset-password');
+              resetPwInput.setAttribute('autocomplete', 'new-password');
+              const resetConfirmInput = input('', 'Confirm new password', 'password');
+              resetConfirmInput.setAttribute('data-field', 'iam-reset-password-confirm');
+              resetConfirmInput.setAttribute('autocomplete', 'new-password');
+              const resetSubmitBtn = text('button', 'btn-primary btn-compact', 'Reset password');
+              resetSubmitBtn.setAttribute('type', 'submit');
+              resetSubmitBtn.disabled = busy;
+              const resetForm = el(
+                'form',
+                'dash-form',
+                el(
+                  'div',
+                  'dash-filter-row',
+                  field('New password', resetPwInput),
+                  field('Confirm new password', resetConfirmInput),
+                ),
+                text(
+                  'p',
+                  'field-hint',
+                  'Resets the local password and immediately revokes all active management sessions for this user.',
+                ),
+                el('div', 'dash-actions', resetSubmitBtn),
+              );
+              resetForm.addEventListener('submit', (event) => {
+                event.preventDefault();
+                if (busy) return;
+                const nextPw = resetPwInput.value;
+                const confirmPw = resetConfirmInput.value;
+                const nextBytes = utf8ByteLength(nextPw);
+                if (nextBytes < 12 || nextBytes > 1024 || nextPw.includes('\0')) {
+                  iamNotice = {
+                    tone: 'error',
+                    text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+                  };
+                  render();
+                  return;
+                }
+                if (nextPw !== confirmPw) {
+                  iamNotice = {
+                    tone: 'error',
+                    text: 'Password confirmation does not match.',
+                  };
+                  render();
+                  return;
+                }
+                resetPwInput.value = '';
+                resetConfirmInput.value = '';
+                void (async () => {
+                  const res = await mutate('/management/v1/iam/users/write', {
+                    action: 'reset-password',
+                    principalId: pid,
+                    newPassword: nextPw,
+                  });
+                  if (res.state === 'idle') return;
+                  if (res.state === 'ready') {
+                    const revoked = num(obj(res.data)?.revokedSessions) ?? 0;
+                    iamNotice = {
+                      tone: 'pass',
+                      text: `Reset local password for ${pid} and revoked ${integer(revoked)} active session(s).`,
+                    };
+                    if (pid === session?.principalId) {
+                      env.unauthorized();
+                      return;
+                    }
+                    await loadIamAll();
+                  } else {
+                    iamNotice = {
+                      tone: 'error',
+                      text: res.message ?? statusMessage(res.status, 'password reset').detail,
+                    };
+                    render();
+                  }
+                })();
+              });
+              rightCol.append(card('Reset local password', 'CSRF · REVOKES SESSIONS', resetForm));
+            }
+          }
 
           bodyCards.push(el('div', 'v4-g21', leftCol, rightCol));
         }
@@ -7094,6 +7459,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     issuedSecret = undefined;
     tokenNotice = undefined;
     routingNotice = undefined;
+    accountSessions = { state: 'idle' };
+    accountSessionsNotice = undefined;
+    accountPasswordNotice = undefined;
     pendingIssue = undefined;
     pendingRevoke = undefined;
     pendingPublish = undefined;
@@ -7132,6 +7500,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (next.capabilities.overview) void loadTokenList();
       } else if (view === 'iam') {
         void loadIamAll();
+      } else if (view === 'account' && next.capabilities.accountSessions) {
+        void loadAccountSessions();
       }
     },
     close() {

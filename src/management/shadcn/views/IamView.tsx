@@ -4,6 +4,7 @@ import {
   Copy,
   FileText,
   FlaskConical,
+  KeyRound,
   Layers,
   Plus,
   Search,
@@ -14,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConditionOperator } from '../../../policy/conditions.ts';
 import {
   IAM_ACTION_CATALOG,
@@ -64,6 +65,8 @@ import { cn } from '../lib/utils.ts';
 
 export interface IamViewProps {
   readonly request: CatalogRequest;
+  readonly canWrite?: boolean;
+  readonly currentPrincipalId?: string;
   readonly onUnauthenticated: () => void;
 }
 
@@ -74,6 +77,7 @@ interface IamUserRow {
   readonly groups: readonly string[];
   readonly directPolicyIds: readonly string[];
   readonly inlinePolicies?: readonly { readonly name: string; readonly document: PolicyDocument }[];
+  readonly hasLocalPassword?: boolean;
   readonly isAdmin: boolean;
 }
 
@@ -205,7 +209,12 @@ function summarizeStatement(stmt: PolicyStatementDocument): string {
   return `${actText || '—'} → ${resText || '*'}${condKeys.length > 0 ? ` · if ${condKeys.join(', ')}` : ''}`;
 }
 
-export function IamView({ request, onUnauthenticated }: IamViewProps) {
+export function IamView({
+  request,
+  canWrite = false,
+  currentPrincipalId,
+  onUnauthenticated,
+}: IamViewProps) {
   const [activeTab, setActiveTab] = useState('users');
   const [users, setUsers] = useState<readonly IamUserRow[]>([]);
   const [groups, setGroups] = useState<readonly IamGroupRow[]>([]);
@@ -226,6 +235,15 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
   const [newPolicyName, setNewPolicyName] = useState('');
   const [newPolicyDesc, setNewPolicyDesc] = useState('');
   const [newPolicyTemplateId, setNewPolicyTemplateId] = useState('__blank__');
+
+  const [resetTarget, setResetTarget] = useState<string | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetNotice, setResetNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [selectedPolicyId, setSelectedPolicyId] = useState('');
   const selectedPolicyIdRef = useRef('');
@@ -463,6 +481,77 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
     if (created) {
       setSelectedPolicyId(nextId);
       syncEditorToDocument(tpl.document);
+    }
+  };
+
+  const handleAdminPasswordReset = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!resetTarget || resetBusy) return;
+    setResetNotice(null);
+    const bytes = new TextEncoder().encode(resetPassword).length;
+    if (bytes < 12 || bytes > 1024 || resetPassword.includes('\0')) {
+      setResetNotice({
+        kind: 'error',
+        text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+      });
+      return;
+    }
+    if (resetPassword !== resetConfirm) {
+      setResetNotice({ kind: 'error', text: 'Password confirmation does not match.' });
+      return;
+    }
+    const target = resetTarget;
+    const nextPassword = resetPassword;
+    setResetPassword('');
+    setResetConfirm('');
+    setResetBusy(true);
+    try {
+      const res = await request('/management/v1/iam/users/write', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reset-password',
+          principalId: target,
+          newPassword: nextPassword,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthenticated();
+        return;
+      }
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = (await res.json()) as Record<string, unknown>;
+      } catch {
+        // Non-JSON response
+      }
+      if (!res.ok) {
+        const detail =
+          Array.isArray(payload.details) && typeof payload.details[0] === 'string'
+            ? payload.details[0]
+            : typeof payload.message === 'string'
+              ? payload.message
+              : res.status === 403
+                ? 'Forbidden: insufficient IAM privileges to reset this user password.'
+                : `Password reset failed (HTTP ${res.status}).`;
+        setResetNotice({ kind: 'error', text: detail });
+        return;
+      }
+      const revoked = typeof payload.revokedSessions === 'number' ? payload.revokedSessions : 0;
+      if (currentPrincipalId && target === currentPrincipalId) {
+        onUnauthenticated();
+        return;
+      }
+      setResetNotice({
+        kind: 'success',
+        text: `Reset local password for ${target} and revoked ${revoked} active session(s).`,
+      });
+      setResetTarget(null);
+    } catch {
+      setResetNotice({ kind: 'error', text: 'Password reset request failed.' });
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -827,11 +916,16 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                   Users &amp; Service Accounts
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Select a principal to attach pre-built or custom policies and inspect composed
-                  rules.
+                  Select a principal to attach pre-built or custom policies, inspect composed rules,
+                  or reset local management passwords.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="flex flex-col gap-4">
+                {resetNotice ? (
+                  <Alert variant={resetNotice.kind === 'error' ? 'destructive' : 'default'}>
+                    <AlertDescription>{resetNotice.text}</AlertDescription>
+                  </Alert>
+                ) : null}
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -840,6 +934,7 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                       <TableHead>Groups</TableHead>
                       <TableHead>Direct Policies</TableHead>
                       <TableHead>Status</TableHead>
+                      {canWrite ? <TableHead>Local Password</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -876,10 +971,93 @@ export function IamView({ request, onUnauthenticated }: IamViewProps) {
                             {u.active ? (u.isAdmin ? 'Active · Admin' : 'Active') : 'Disabled'}
                           </span>
                         </TableCell>
+                        {canWrite ? (
+                          <TableCell>
+                            {u.kind === 'human' && u.hasLocalPassword ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setResetTarget(u.principalId);
+                                  setResetPassword('');
+                                  setResetConfirm('');
+                                  setResetNotice(null);
+                                }}
+                              >
+                                <KeyRound className="size-3.5" aria-hidden="true" />
+                                Reset password
+                              </Button>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                {u.kind === 'service' ? 'Service' : 'No local password'}
+                              </span>
+                            )}
+                          </TableCell>
+                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
+
+                {canWrite && resetTarget ? (
+                  <form
+                    className="flex flex-col gap-3 rounded-lg border border-border p-4"
+                    onSubmit={(e) => void handleAdminPasswordReset(e)}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold">
+                          Reset local password for{' '}
+                          <code className="font-mono text-xs">{resetTarget}</code>
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          Updates the scrypt password hash and immediately revokes all active
+                          sessions for this user.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setResetTarget(null);
+                          setResetPassword('');
+                          setResetConfirm('');
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="iam-reset-pw">New password</Label>
+                        <Input
+                          id="iam-reset-pw"
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder="At least 12 UTF-8 bytes"
+                          value={resetPassword}
+                          onChange={(e) => setResetPassword(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="iam-reset-pw-confirm">Confirm new password</Label>
+                        <Input
+                          id="iam-reset-pw-confirm"
+                          type="password"
+                          autoComplete="new-password"
+                          value={resetConfirm}
+                          onChange={(e) => setResetConfirm(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <Button type="submit" disabled={resetBusy} size="sm">
+                        {resetBusy ? 'Resetting…' : 'Reset user password'}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
               </CardContent>
             </Card>
 
