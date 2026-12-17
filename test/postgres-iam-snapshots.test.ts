@@ -10,10 +10,15 @@ const migration = await readFile(
   new URL('../migrations/004_iam_snapshots.sql', import.meta.url),
   'utf8',
 );
+const migration020 = await readFile(
+  new URL('../migrations/020_iam_management.sql', import.meta.url),
+  'utf8',
+);
 
 async function fixture() {
   const db = new PGlite();
   await db.exec(migration);
+  await db.exec(migration020);
   const calls: { sql: string; params: readonly unknown[] }[] = [];
   const store = createPostgresIdentitySnapshotStore({
     query: (sql, params) => {
@@ -206,6 +211,11 @@ test('database errors and unexpected JSONB fields do not leak sensitive content'
       ],
     }),
   });
-  const snapshot = await extra.loadSnapshot('service-1');
-  assert.equal(JSON.stringify(snapshot).includes('private'), false);
+  await assert.rejects(extra.loadSnapshot('service-1'), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.name, 'IdentitySnapshotUnavailable');
+    assert.equal(error.message, 'Identity attachment snapshot unavailable');
+    assert.equal(error.message.includes('private'), false);
+    return true;
+  });
 });

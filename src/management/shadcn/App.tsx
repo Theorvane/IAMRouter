@@ -1,11 +1,13 @@
-import { Cpu, History, KeyRound, LayoutDashboard, Route, User } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { Cpu, History, KeyRound, LayoutDashboard, Route, Shield, User } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
+import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { cn } from './lib/utils.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { BoundaryCard } from './views/BoundaryCard.tsx';
 import { HistoryView } from './views/HistoryView.tsx';
+import { IamView } from './views/IamView.tsx';
 import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
@@ -32,6 +34,7 @@ const NAV_ITEMS: readonly {
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'history', label: 'History', icon: History },
   { id: 'tokens', label: 'Proxy tokens', icon: KeyRound },
+  { id: 'iam', label: 'IAM', icon: Shield },
   { id: 'account', label: 'Account', icon: User },
   { id: 'routing', label: 'Routing configuration', icon: Route },
 ];
@@ -44,6 +47,30 @@ export function ManagementShadcnApp({
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
+  // Default fail-closed until /management/auth/session confirms admin/IAM read permissions.
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    void request('/management/auth/session', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as {
+          permissions?: { isAdmin?: boolean; iamRead?: boolean };
+        };
+        if (active && data.permissions) {
+          setIsAdmin(Boolean(data.permissions.isAdmin || data.permissions.iamRead));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [request]);
+
+  const visibleNavItems = isAdmin
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.id !== 'iam' && item.id !== 'routing');
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
@@ -73,10 +100,7 @@ export function ManagementShadcnApp({
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-3.5 pt-2.5 pb-2 md:min-h-14 md:flex-row md:items-center md:justify-between md:gap-3 md:px-6 md:py-0">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                className="inline-block size-2.5 rounded-full bg-foreground shrink-0"
-              />
+              <IamRouterIcon size={26} className="shrink-0" />
               <div className="leading-tight min-w-0">
                 <p className="m-0 text-sm font-bold tracking-tight text-foreground truncate">
                   IAMRouter
@@ -97,7 +121,7 @@ export function ManagementShadcnApp({
             aria-label="Management operations"
             className="og-no-scrollbar -mx-3.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-3.5 md:mx-0 md:overflow-visible md:px-0 md:gap-1"
           >
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const active = view === item.id;
               const Icon = item.icon;
               return (
@@ -152,6 +176,8 @@ export function ManagementShadcnApp({
             initialPrincipalId={scopedPrincipal}
             onUnauthenticated={handleUnauthenticated}
           />
+        ) : view === 'iam' ? (
+          <IamView request={request} onUnauthenticated={handleUnauthenticated} />
         ) : (
           <AccountView
             request={request}

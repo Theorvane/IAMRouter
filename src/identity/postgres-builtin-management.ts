@@ -4,6 +4,7 @@ import {
   evidenceCorrelationSchema,
 } from '../audit/evidence-correlation.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
+import { MANAGED_POLICIES } from '../policy/managed-policies.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
 import { validManagementPasswordRecord } from './builtin-management-password.ts';
 import type { IdentitySnapshotSqlClient } from './postgres-snapshots.ts';
@@ -99,6 +100,66 @@ export async function bootstrapFirstOwner(
       await tx.query(
         "INSERT INTO iam_principals(principal_id, kind, active) VALUES ($1, 'human', true)",
         [principalId],
+      );
+      const hasIamV2 = await tx.query(
+        "SELECT to_regclass('public.iam_groups') IS NOT NULL AS has_v2",
+        [],
+      );
+      const v2Ready = (hasIamV2.rows[0] as { has_v2?: unknown } | undefined)?.has_v2 === true;
+      const adminPolicy = MANAGED_POLICIES[0];
+      if (!adminPolicy) throw storeUnavailable();
+      if (v2Ready) {
+        const nowMs = Date.now();
+        for (const policy of MANAGED_POLICIES) {
+          await tx.query(
+            `INSERT INTO iam_policies(policy_id, version, statements, kind, description, default_version)
+             VALUES ($1, $2, $3::jsonb, 'managed', $4, 1)
+             ON CONFLICT (policy_id) DO NOTHING`,
+            [
+              policy.id,
+              policy.version,
+              JSON.stringify(policy.document.Statement),
+              policy.description,
+            ],
+          );
+          await tx.query(
+            `INSERT INTO iam_policy_versions(policy_id, version_number, version_label, document, created_by, created_at_ms)
+             VALUES ($1, 1, $2, $3::jsonb, 'system:bootstrap', $4)
+             ON CONFLICT (policy_id, version_number) DO NOTHING`,
+            [policy.id, policy.version, JSON.stringify(policy.document), nowMs],
+          );
+        }
+        await tx.query(
+          `INSERT INTO iam_groups(group_id, description)
+           VALUES ('admins', 'Full organization administrators')
+           ON CONFLICT (group_id) DO NOTHING`,
+          [],
+        );
+        await tx.query(
+          `INSERT INTO iam_group_policies(group_id, policy_id)
+           VALUES ('admins', $1)
+           ON CONFLICT (group_id, policy_id) DO NOTHING`,
+          [adminPolicy.id],
+        );
+        await tx.query(
+          `INSERT INTO iam_group_members(group_id, principal_id)
+           VALUES ('admins', $1)
+           ON CONFLICT (group_id, principal_id) DO NOTHING`,
+          [principalId],
+        );
+      } else {
+        await tx.query(
+          `INSERT INTO iam_policies(policy_id, version, statements)
+           VALUES ($1, $2, $3::jsonb)
+           ON CONFLICT (policy_id) DO NOTHING`,
+          [adminPolicy.id, adminPolicy.version, JSON.stringify(adminPolicy.document.Statement)],
+        );
+      }
+      await tx.query(
+        `INSERT INTO iam_principal_policies(principal_id, policy_id)
+         VALUES ($1, $2)
+         ON CONFLICT (principal_id, policy_id) DO NOTHING`,
+        [principalId, adminPolicy.id],
       );
       await tx.query(
         'INSERT INTO management_credentials(account_name, principal_id, password_record, revision) VALUES ($1, $2, $3, $4)',

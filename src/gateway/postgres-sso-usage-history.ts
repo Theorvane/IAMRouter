@@ -93,6 +93,7 @@ export function createPostgresUsageHistoryAccess(ports: {
         mode = parsed.requestedPrincipalId === null ? 'self' : 'all';
         const decision = evaluate({
           principalActive: context.active,
+          principalId: context.id,
           action: mode === 'self' ? 'usage:ReadSelf' : 'usage:ReadAll',
           resource: `principal:${targetPrincipalId}`,
           statements: context.statements,

@@ -28,6 +28,7 @@ const migrationFiles = [
   '017_protected_source_inventory.sql',
   '018_builtin_management.sql',
   '019_management_evidence_correlation.sql',
+  '020_iam_management.sql',
 ] as const;
 
 export class MigrationSourceUnavailable extends Error {

@@ -45,6 +45,10 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
         readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
         readonly wrappingKeyFile: string;
       };
+  /** Opt-in AWS IAM administration writes through a separate writer role. */
+  readonly iamWrites?: {
+    readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
+  };
 }
 
 export async function startBuiltinManagementRuntime(
@@ -61,6 +65,8 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management bootstrap signup configuration');
   if (ports.tokenWrites !== undefined && !isValidWriterPort(ports.tokenWrites))
     throw new Error('Invalid management token writer configuration');
+  if (ports.iamWrites !== undefined && !isValidWriterPort(ports.iamWrites))
+    throw new Error('Invalid management IAM writer configuration');
   if (ports.routingWrites !== undefined && !isValidWriterPort(ports.routingWrites, true))
     throw new Error('Invalid management routing writer configuration');
   if (
@@ -79,6 +85,7 @@ export async function startBuiltinManagementRuntime(
   const client = await ports.openConnection();
   const writers: PostgresConnection[] = [];
   let tokenWriter: PostgresConnection | undefined;
+  let iamWriter: PostgresConnection | undefined;
   let routingWriter: PostgresConnection | undefined;
   let providerWriter: PostgresConnection | undefined;
   let providerAccountsPort: BuiltinManagementProviderAccountsPort | undefined;
@@ -87,6 +94,10 @@ export async function startBuiltinManagementRuntime(
     if (ports.tokenWrites) {
       tokenWriter = await ports.tokenWrites.openConnection();
       writers.push(tokenWriter);
+    }
+    if (ports.iamWrites) {
+      iamWriter = await ports.iamWrites.openConnection();
+      writers.push(iamWriter);
     }
     if (ports.routingWrites) {
       routingWriter = await ports.routingWrites.openConnection();
@@ -117,6 +128,7 @@ export async function startBuiltinManagementRuntime(
     now: ports.now,
     ...(ports.readHealth ? { readHealth: ports.readHealth } : {}),
     ...(tokenWriter ? { tokenWrites: { connection: tokenWriter } } : {}),
+    ...(iamWriter ? { iamWrites: { connection: iamWriter } } : {}),
     ...(routingWriter && ports.routingWrites
       ? {
           routingWrites: {
@@ -175,6 +187,10 @@ export async function startBuiltinManagementRuntime(
     if (tokenWriter) {
       await tokenWriter.query('SELECT credential_id FROM proxy_credentials WHERE false', []);
       await tokenWriter.query('SELECT event_id FROM token_management_decisions WHERE false', []);
+    }
+    if (iamWriter) {
+      await iamWriter.query('SELECT group_id FROM iam_groups WHERE false', []);
+      await iamWriter.query('SELECT event_id FROM iam_management_audit WHERE false', []);
     }
     if (routingWriter) {
       await routingWriter.query(

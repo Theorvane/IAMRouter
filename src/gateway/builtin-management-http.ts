@@ -22,6 +22,7 @@ import {
   createPostgresSsoIdentityBindingReader,
   SsoIdentityBindingUnavailable,
 } from '../identity/postgres-sso-identity-bindings.ts';
+import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { authorizeCandidates } from '../routing/authorize-candidates.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -76,28 +77,52 @@ const unconfiguredBootstrapMethods = Object.freeze({
 type DomainRoute =
   | 'health'
   | 'reservations'
+  | 'overview'
   | 'usage'
   | 'audit'
   | 'model-detail'
   | 'routing-read'
   | 'routing-create'
   | 'routing-publish'
+  | 'token-list'
   | 'token-issue'
   | 'token-revoke'
   | 'provider-accounts-list'
-  | 'provider-accounts-write';
+  | 'provider-accounts-write'
+  | 'iam-users-list'
+  | 'iam-users-write'
+  | 'iam-groups-list'
+  | 'iam-groups-write'
+  | 'iam-roles-list'
+  | 'iam-roles-write'
+  | 'iam-roles-assume'
+  | 'iam-policies-list'
+  | 'iam-policies-write'
+  | 'iam-simulate';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/health': 'health',
   '/management/v1/reservations': 'reservations',
+  '/management/v1/overview': 'overview',
   '/management/v1/usage': 'usage',
   '/management/v1/audit': 'audit',
   '/management/v1/routing-configurations/read': 'routing-read',
   '/management/v1/routing-configurations/create': 'routing-create',
   '/management/v1/routing-configurations/publish': 'routing-publish',
+  '/management/v1/proxy-tokens/list': 'token-list',
   '/management/v1/proxy-tokens': 'token-issue',
   '/management/v1/proxy-tokens/revoke': 'token-revoke',
   '/management/v1/provider-accounts': 'provider-accounts-list',
   '/management/v1/provider-accounts/write': 'provider-accounts-write',
+  '/management/v1/iam/users': 'iam-users-list',
+  '/management/v1/iam/users/write': 'iam-users-write',
+  '/management/v1/iam/groups': 'iam-groups-list',
+  '/management/v1/iam/groups/write': 'iam-groups-write',
+  '/management/v1/iam/roles': 'iam-roles-list',
+  '/management/v1/iam/roles/write': 'iam-roles-write',
+  '/management/v1/iam/roles/assume': 'iam-roles-assume',
+  '/management/v1/iam/policies': 'iam-policies-list',
+  '/management/v1/iam/policies/write': 'iam-policies-write',
+  '/management/v1/iam/simulate': 'iam-simulate',
 };
 const modelDetailPrefix = '/management/v1/models/';
 const catalogAlias = /^[A-Za-z0-9][A-Za-z0-9._+:/@-]*$/u;
@@ -348,6 +373,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.tokenWrites ? { tokenWrites: ports.tokenWrites } : {}),
     ...(ports.routingWrites ? { routingWrites: ports.routingWrites } : {}),
     ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
+    ...(ports.iamWrites ? { iamWrites: ports.iamWrites } : {}),
   });
   const sessions = new Map<string, Session>();
   const ssoTransactions = new Map<string, SsoTransaction>();
@@ -1116,9 +1142,23 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       if (
         (domain === 'usage' && !operations.wired('usage')) ||
         (domain === 'audit' && !operations.wired('audit')) ||
+        (domain === 'overview' && !operations.wired('overview')) ||
+        (domain === 'token-list' && !operations.wired('overview')) ||
         ((domain === 'token-issue' || domain === 'token-revoke') && !operations.wired('tokens')) ||
         ((domain === 'provider-accounts-list' || domain === 'provider-accounts-write') &&
           !operations.wired('provider-accounts')) ||
+        ((domain === 'iam-users-list' ||
+          domain === 'iam-groups-list' ||
+          domain === 'iam-roles-list' ||
+          domain === 'iam-policies-list' ||
+          domain === 'iam-simulate') &&
+          !operations.wired('iam')) ||
+        ((domain === 'iam-users-write' ||
+          domain === 'iam-groups-write' ||
+          domain === 'iam-roles-write' ||
+          domain === 'iam-roles-assume' ||
+          domain === 'iam-policies-write') &&
+          !operations.wired('iam-writes')) ||
         (domain?.startsWith('routing-') &&
           !operations.wired('configuration', domain.slice('routing-'.length)))
       )
@@ -1134,8 +1174,14 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'audit' &&
           domain !== 'health' &&
           domain !== 'reservations' &&
+          domain !== 'overview' &&
+          domain !== 'token-list' &&
           domain !== 'model-detail' &&
-          domain !== 'provider-accounts-list');
+          domain !== 'provider-accounts-list' &&
+          domain !== 'iam-users-list' &&
+          domain !== 'iam-groups-list' &&
+          domain !== 'iam-roles-list' &&
+          domain !== 'iam-policies-list');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
@@ -1498,12 +1544,83 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             return commit(error(providerAuditOk ? 403 : 503));
           }
         }
+        if (domain === 'overview' && !operations.authorizeOverview(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'overview:read',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
+        if (domain === 'token-list' && !operations.authorizeListTokens(actor).allowed) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(actor, requestId, 'token:list');
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
         // Durable admission evidence on the built-in audit table, then the domain decision.
         await audit('allowed', principalId, policy.policyVersions);
         let result: OperationResult;
         if (domain === 'usage') result = await operations.usage(actor, requestId, url.search);
         else if (domain === 'audit') result = await operations.audit(actor, requestId, url.search);
-        else if (domain === 'provider-accounts-list')
+        else if (domain === 'overview') result = await operations.overview(actor, requestId);
+        else if (domain === 'token-list') result = await operations.listTokens(actor, requestId);
+        else if (domain === 'iam-users-list')
+          result = await operations.iamList('users', actor, requestId);
+        else if (domain === 'iam-groups-list')
+          result = await operations.iamList('groups', actor, requestId);
+        else if (domain === 'iam-roles-list')
+          result = await operations.iamList('roles', actor, requestId);
+        else if (domain === 'iam-policies-list')
+          result = await operations.iamList('policies', actor, requestId);
+        else if (
+          domain === 'iam-users-write' ||
+          domain === 'iam-groups-write' ||
+          domain === 'iam-roles-write' ||
+          domain === 'iam-roles-assume' ||
+          domain === 'iam-policies-write' ||
+          domain === 'iam-simulate'
+        ) {
+          const maxBytes =
+            domain === 'iam-policies-write'
+              ? 131072
+              : domain === 'iam-simulate'
+                ? 16384
+                : domain === 'iam-roles-assume'
+                  ? 8192
+                  : 65536;
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, maxBytes);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          result =
+            body === undefined
+              ? { kind: 'error', status: 400 }
+              : domain === 'iam-simulate'
+                ? await operations.iamSimulate(actor, requestId, body)
+                : domain === 'iam-roles-assume'
+                  ? await operations.iamAssumeRole(
+                      actor,
+                      found.session.authMethod === 'sso' ? 'sso' : 'standard',
+                      requestId,
+                      body,
+                    )
+                  : await operations.iamWrite(
+                      domain === 'iam-users-write'
+                        ? 'users'
+                        : domain === 'iam-groups-write'
+                          ? 'groups'
+                          : domain === 'iam-roles-write'
+                            ? 'roles'
+                            : 'policies',
+                      actor,
+                      requestId,
+                      body,
+                    );
+        } else if (domain === 'provider-accounts-list')
           result = await operations.listProviderAccounts(actor, requestId);
         else if (domain === 'provider-accounts-write') {
           let body: Record<string, unknown> | undefined;
@@ -1545,6 +1662,69 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         return commit(operationResponse(result));
       }
+      const anyAllowed = (
+        checks: readonly { readonly action: string; readonly resource: string }[],
+      ) =>
+        evaluateAnyAllowed({
+          principalActive: true,
+          principalId,
+          statements: policy.statements,
+          checks,
+        });
+      const iamWriteDecision = anyAllowed([
+        { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+        { action: 'iam:Manage', resource: 'principal:*' },
+      ]);
+      const iamWrite = iamWriteDecision.effect === 'Allow';
+      const iamRead =
+        anyAllowed([
+          { action: 'iam:Read', resource: 'arn:iamrouter::iam/settings' },
+          { action: 'iam:Write', resource: 'arn:iamrouter::iam/settings' },
+          { action: 'iam:Manage', resource: 'arn:iamrouter::iam/settings' },
+        ]).effect === 'Allow';
+      const usageReadAllDecision = anyAllowed([
+        { action: 'usage:ReadAll', resource: 'principal:*' },
+        { action: 'usage:ReadAll', resource: 'arn:iamrouter::user/*' },
+      ]);
+      const usageReadAll = usageReadAllDecision.effect === 'Allow';
+      const usageReadSelfDecision = anyAllowed([
+        { action: 'usage:ReadSelf', resource: `principal:${principalId}` },
+        { action: 'usage:ReadSelf', resource: `arn:iamrouter::user/${principalId}` },
+      ]);
+      const usageReadSelf =
+        usageReadSelfDecision.reason !== 'explicit-deny' &&
+        (usageReadAll || usageReadSelfDecision.effect === 'Allow');
+      const tokenManageDecision = evaluate({
+        principalActive: true,
+        principalId,
+        statements: policy.statements,
+        action: 'iam:Manage',
+        resource: 'principal:*',
+      });
+      const tokenManage = tokenManageDecision.effect === 'Allow';
+      const tokenManageSelf =
+        tokenManageDecision.reason !== 'explicit-deny' &&
+        (tokenManage ||
+          anyAllowed([
+            { action: 'token:ManageSelf', resource: `arn:iamrouter::user/${principalId}` },
+            { action: 'token:ManageSelf', resource: `principal:${principalId}` },
+          ]).effect === 'Allow');
+      const routingRead =
+        anyAllowed([
+          { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+          { action: 'route:Read', resource: 'arn:iamrouter::route/*' },
+        ]).effect === 'Allow';
+      const routingWrite =
+        anyAllowed([
+          { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
+          { action: 'route:Write', resource: 'arn:iamrouter::route/*' },
+        ]).effect === 'Allow';
+      const auditRead =
+        anyAllowed([
+          { action: 'audit:Read', resource: 'principal:*' },
+          { action: 'audit:Read', resource: `principal:${principalId}` },
+        ]).effect === 'Allow';
       let data: unknown = {
         principalId: found.session.principalId,
         ...(operation === 'session'
@@ -1552,6 +1732,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               csrf: found.session.csrf,
               authMethod: found.session.authMethod,
               capabilities: operations.capabilities,
+              permissions: {
+                isAdmin: iamWrite,
+                iamRead,
+                iamWrite,
+                usageReadAll,
+                usageReadSelf,
+                tokenManage,
+                tokenManageSelf,
+                routingRead,
+                routingWrite,
+                auditRead,
+              },
             }
           : {}),
       };

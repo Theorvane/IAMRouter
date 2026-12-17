@@ -79,6 +79,7 @@ export function createManagementReadback(
       if (
         evaluate({
           principalActive: true,
+          principalId: actor.id,
           statements: actor.statements,
           action: domain === 'health' ? 'health:Read' : 'reservations:ReadSelf',
           resource: domain === 'health' ? `health-destination:${target}` : `principal:${actor.id}`,

@@ -130,6 +130,7 @@ function permitted(principal: AuthenticatedPrincipal, action: string, resource: 
   return (
     evaluate({
       principalActive: principal.active,
+      principalId: principal.id,
       statements: principal.statements,
       action,
       resource,

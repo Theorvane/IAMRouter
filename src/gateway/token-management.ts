@@ -1,3 +1,4 @@
+import { validateConditionBlock } from '../policy/conditions.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 
@@ -74,7 +75,10 @@ function validActor(value: unknown): value is TokenManagementActor {
         'actions' in statement &&
         completeArray(statement.actions, (action: unknown) => typeof action === 'string') &&
         'resources' in statement &&
-        completeArray(statement.resources, (resource: unknown) => typeof resource === 'string'),
+        completeArray(statement.resources, (resource: unknown) => typeof resource === 'string') &&
+        (!('condition' in statement) ||
+          statement.condition === undefined ||
+          validateConditionBlock(statement.condition).errors.length === 0),
     ) &&
     completeArray(
       actor.policyVersions,
@@ -94,13 +98,19 @@ function snapshotActor(actor: TokenManagementActor): TokenManagementActor {
     id: actor.id,
     active: actor.active,
     statements: Object.freeze(
-      actor.statements.map((statement) =>
-        Object.freeze({
+      actor.statements.map((statement) => {
+        const validatedCondition =
+          statement.condition === undefined
+            ? undefined
+            : validateConditionBlock(statement.condition).block;
+        return Object.freeze({
+          ...(statement.sid === undefined ? {} : { sid: statement.sid }),
           effect: statement.effect,
           actions: Object.freeze([...statement.actions]),
           resources: Object.freeze([...statement.resources]),
-        }),
-      ),
+          ...(validatedCondition === undefined ? {} : { condition: validatedCondition }),
+        });
+      }),
     ),
     policyVersions: Object.freeze(
       actor.policyVersions.map((policy) =>
@@ -144,14 +154,38 @@ export function createTokenManagementCoordinator(ports: {
     targetPrincipalId: string | null,
     credentialId?: string,
   ): Promise<void> {
-    const allowed =
-      targetPrincipalId !== null &&
-      evaluate({
+    let allowed = false;
+    if (targetPrincipalId !== null) {
+      const adminDecision = evaluate({
         principalActive: actor.active,
+        principalId: actor.id,
         action: 'iam:Manage',
         resource: `principal:${targetPrincipalId}`,
         statements: actor.statements,
-      }).effect === 'Allow';
+      });
+      if (adminDecision.effect === 'Allow') {
+        allowed = true;
+      } else if (adminDecision.reason !== 'explicit-deny' && targetPrincipalId === actor.id) {
+        const selfArn = evaluate({
+          principalActive: actor.active,
+          principalId: actor.id,
+          action: 'token:ManageSelf',
+          resource: `arn:iamrouter::user/${actor.id}`,
+          statements: actor.statements,
+        });
+        const selfLegacy = evaluate({
+          principalActive: actor.active,
+          principalId: actor.id,
+          action: 'token:ManageSelf',
+          resource: `principal:${actor.id}`,
+          statements: actor.statements,
+        });
+        allowed =
+          selfArn.reason !== 'explicit-deny' &&
+          selfLegacy.reason !== 'explicit-deny' &&
+          (selfArn.effect === 'Allow' || selfLegacy.effect === 'Allow');
+      }
+    }
     await audit({
       kind: allowed ? 'token-management-allowed' : 'token-management-denied',
       operation,

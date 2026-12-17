@@ -823,6 +823,9 @@ test('write routes are absent without writer ports and routing read is absent wi
       tokenWrites: false,
       routingWrites: false,
       providerAccounts: false,
+      iam: false,
+      iamWrites: false,
+      overview: false,
     });
   } finally {
     await f.db.close();

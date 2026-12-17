@@ -2,6 +2,7 @@ import { type AuditAttribution, validAuditAttribution } from '../audit/attributi
 import { serializeAuditCsv } from '../audit/csv.ts';
 import { parseAuditHistoryQuery, projectAuditHistoryPage } from '../audit/history-http.ts';
 import type { AuditHistoryPage, AuditHistoryQuery } from '../audit/postgres-audit-history.ts';
+import { validateConditionBlock } from '../policy/conditions.ts';
 import type { Statement } from '../policy/evaluate.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
@@ -359,11 +360,22 @@ function snapshotPrincipal(value: unknown): AuthenticatedPrincipal | undefined {
       if (typeof resource !== 'string') throw new Error('Invalid authenticated policy');
       resources.push(resource);
     }
+    let condition: Statement['condition'];
+    if ('condition' in statement && statement.condition !== undefined) {
+      const validated = validateConditionBlock(statement.condition);
+      if (validated.errors.length > 0 || !validated.block) {
+        throw new Error('Invalid authenticated policy');
+      }
+      condition = validated.block;
+    }
+    const sid = typeof statement.sid === 'string' ? statement.sid : undefined;
     statements.push(
       Object.freeze({
+        ...(sid === undefined ? {} : { sid }),
         effect: statement.effect,
         actions: Object.freeze(actions),
         resources: Object.freeze(resources),
+        ...(condition === undefined ? {} : { condition }),
       }),
     );
   }
@@ -841,6 +853,7 @@ export function createChatHandler<T>(
       const targetPrincipalId = parsed.requestedPrincipalId ?? principal.id;
       const decision = evaluate({
         principalActive: principal.active,
+        principalId: principal.id,
         action: 'audit:Read',
         resource: `principal:${targetPrincipalId}`,
         statements: principal.statements,
@@ -947,6 +960,7 @@ export function createChatHandler<T>(
       const targetPrincipalId = parsed.requestedPrincipalId ?? principal.id;
       const decision = evaluate({
         principalActive: principal.active,
+        principalId: principal.id,
         action: mode === 'self' ? 'usage:ReadSelf' : 'usage:ReadAll',
         resource: `principal:${targetPrincipalId}`,
         statements: principal.statements,

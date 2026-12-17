@@ -79,7 +79,8 @@ function readWriterPgConfig(
     | 'MANAGEMENT_BOOTSTRAP'
     | 'MANAGEMENT_WRITER'
     | 'MANAGEMENT_ROUTING_WRITER'
-    | 'MANAGEMENT_PROVIDER_WRITER',
+    | 'MANAGEMENT_PROVIDER_WRITER'
+    | 'MANAGEMENT_IAM_WRITER',
   max: number,
 ): PoolConfig {
   const user = readEnvAlias(env, `${prefix}_PGUSER`);
@@ -189,6 +190,14 @@ export function parseProviderAccountsWriterConfig(
   return { pgConfig, wrappingKeyFile };
 }
 
+/** Opt-in AWS IAM administration writes from /management; requires a separate writer role. */
+export function parseIamWriterConfig(env: NodeJS.ProcessEnv): PoolConfig | undefined {
+  const flag = readEnvAlias(env, 'MANAGEMENT_IAM_WRITES');
+  if (flag === undefined || flag === '') return undefined;
+  if (flag !== '1') throw invalidConfig();
+  return readWriterPgConfig(env, 'MANAGEMENT_IAM_WRITER', 2);
+}
+
 /** Accepts either an injected providerAccounts port or a managed PostgreSQL + wrapping-key config. */
 export function isValidProviderAccountsBootstrapPort(value: unknown): boolean {
   if (isValidProviderAccountsPort(value)) return true;
@@ -250,11 +259,15 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
   const tokenWriter = parseTokenWriterConfig(env);
   const routingWriter = parseRoutingWriterConfig(env);
   const providerAccountsWriter = parseProviderAccountsWriterConfig(env);
+  const iamWriter = parseIamWriterConfig(env);
   return {
     origin,
     openConnection: () => createPostgresConnection({}),
     ...(tokenWriter
       ? { tokenWrites: { openConnection: () => createPostgresConnection(tokenWriter) } }
+      : {}),
+    ...(iamWriter
+      ? { iamWrites: { openConnection: () => createPostgresConnection(iamWriter) } }
       : {}),
     ...(routingWriter
       ? {
