@@ -9,6 +9,7 @@ import type { ConditionContext } from '../policy/conditions.ts';
 import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { evaluateAttachments } from '../policy/evaluate-attachments.ts';
 import { MANAGED_POLICIES, MANAGED_POLICY_IDS } from '../policy/managed-policies.ts';
+import { getPolicyCatalog } from '../policy/policy-catalog.ts';
 import {
   evaluateTrustPolicy,
   InvalidPolicyDocumentError,
@@ -1612,6 +1613,14 @@ export function createIamManagementStore(ports: {
       targetId = actor.id,
     ): Promise<boolean> {
       return recordDenial(actor, requestId, operation, 'user', targetId, 'denied');
+    },
+
+    async getCatalog(actor: BuiltinManagementActor, requestId: string): Promise<IamStoreResult> {
+      if (!canReadIam(actor)) {
+        const ok = await recordDenial(actor, requestId, 'iam.catalog.read', 'policy', '*');
+        return ok ? { status: 'denied' } : { status: 'unavailable' };
+      }
+      return { status: 'ok', httpStatus: 200, body: getPolicyCatalog() };
     },
 
     async recordAccountAudit(

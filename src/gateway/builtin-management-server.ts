@@ -45,6 +45,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/iam/roles/assume', { method: 'POST', maxBytes: 8192 }],
   ['/management/v1/iam/policies', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/iam/policies/write', { method: 'POST', maxBytes: 131072 }],
+  ['/management/v1/iam/catalog', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/iam/simulate', { method: 'POST', maxBytes: 16384 }],
   ['/management/v1/account/password', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/account/sessions', { method: 'GET', maxBytes: 0 }],
