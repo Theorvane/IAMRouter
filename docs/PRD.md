@@ -188,7 +188,7 @@ A PostgreSQL audit reader returns bounded, sanitized metadata history for one pr
 
 ## 6. Nonfunctional requirements
 
-- Keep provider keys in a secret manager; keep only references in the application database. Retrieve secrets only for authorized calls.
+- Keep production provider keys in a secret manager; keep only references in the application database. Retrieve secrets only for authorized calls. The owner-approved #1160 exception permits isolated opt-in authenticated provider ciphertext storage with wrapping keys outside PostgreSQL through trusted bootstrap. Inference activation remains disabled pending independent authorization and production key-custody decisions; see [contract](../contracts/encrypted-provider-storage.md).
 - Include least privilege, credential rotation and immediate revocation, TLS, encryption at rest, and operator access control in release validation.
 - Support export of audit events to tamper-resistant storage. A database row alone does not establish tamper resistance. Protect retained content under separate access and retention rules.
 - Identify duplicate requests and disclose possible double billing on provider retries.

@@ -75,7 +75,9 @@ type DomainRoute =
   | 'routing-create'
   | 'routing-publish'
   | 'token-issue'
-  | 'token-revoke';
+  | 'token-revoke'
+  | 'provider-accounts-list'
+  | 'provider-accounts-write';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/health': 'health',
   '/management/v1/reservations': 'reservations',
@@ -86,6 +88,8 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/routing-configurations/publish': 'routing-publish',
   '/management/v1/proxy-tokens': 'token-issue',
   '/management/v1/proxy-tokens/revoke': 'token-revoke',
+  '/management/v1/provider-accounts': 'provider-accounts-list',
+  '/management/v1/provider-accounts/write': 'provider-accounts-write',
 };
 const modelDetailPrefix = '/management/v1/models/';
 const catalogAlias = /^[A-Za-z0-9][A-Za-z0-9._+:/@-]*$/u;
@@ -335,6 +339,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.connection ? { connection: ports.connection } : {}),
     ...(ports.tokenWrites ? { tokenWrites: ports.tokenWrites } : {}),
     ...(ports.routingWrites ? { routingWrites: ports.routingWrites } : {}),
+    ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
   });
   const sessions = new Map<string, Session>();
   const ssoTransactions = new Map<string, SsoTransaction>();
@@ -1104,6 +1109,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         (domain === 'usage' && !operations.wired('usage')) ||
         (domain === 'audit' && !operations.wired('audit')) ||
         ((domain === 'token-issue' || domain === 'token-revoke') && !operations.wired('tokens')) ||
+        ((domain === 'provider-accounts-list' || domain === 'provider-accounts-write') &&
+          !operations.wired('provider-accounts')) ||
         (domain?.startsWith('routing-') &&
           !operations.wired('configuration', domain.slice('routing-'.length)))
       )
@@ -1119,7 +1126,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'audit' &&
           domain !== 'health' &&
           domain !== 'reservations' &&
-          domain !== 'model-detail');
+          domain !== 'model-detail' &&
+          domain !== 'provider-accounts-list');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
@@ -1465,17 +1473,43 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               (now() >= result.observedAt && now() < result.releaseBefore),
           );
         }
-        // Durable admission evidence on the built-in audit table, then the domain decision.
-        await audit('allowed', principalId, policy.policyVersions);
         const actor = {
           id: principalId,
           statements: policy.statements,
           policyVersions: policy.policyVersions,
         };
+        if (domain === 'provider-accounts-list' || domain === 'provider-accounts-write') {
+          const providerOperation = domain === 'provider-accounts-list' ? 'list' : 'write';
+          if (!operations.authorizeProviderAccounts(actor, providerOperation)) {
+            await audit('denied', principalId, policy.policyVersions);
+            const providerAuditOk = await operations.auditProviderAccountDenied(
+              actor,
+              requestId,
+              providerOperation,
+            );
+            return commit(error(providerAuditOk ? 403 : 503));
+          }
+        }
+        // Durable admission evidence on the built-in audit table, then the domain decision.
+        await audit('allowed', principalId, policy.policyVersions);
         let result: OperationResult;
         if (domain === 'usage') result = await operations.usage(actor, requestId, url.search);
         else if (domain === 'audit') result = await operations.audit(actor, requestId, url.search);
-        else if (domain === 'token-issue' || domain === 'token-revoke') {
+        else if (domain === 'provider-accounts-list')
+          result = await operations.listProviderAccounts(actor, requestId);
+        else if (domain === 'provider-accounts-write') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, 16384);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          result =
+            body === undefined
+              ? { kind: 'error', status: 400 }
+              : await operations.writeProviderAccount(actor, requestId, body);
+        } else if (domain === 'token-issue' || domain === 'token-revoke') {
           let body: Record<string, unknown> | undefined;
           try {
             body = await json(request);

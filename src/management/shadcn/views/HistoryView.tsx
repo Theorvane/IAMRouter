@@ -5,6 +5,7 @@ import type { UsageRecord } from '../../../usage/record-usage.ts';
 import { createSsoAuditClient } from '../../audit-client.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
+import { summarizeUsageOutcomes } from '../../usage-page-summary.ts';
 import { Alert, AlertDescription } from '../components/ui/alert.tsx';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -141,6 +142,7 @@ export function HistoryView({
 
   if (status === 'denied') return <BoundaryCard kind="denied" />;
 
+  const outcomes = summarizeUsageOutcomes(usageRows);
   const estimatedCoverage = usageRows.filter((r) => r.estimatedCost !== null).length;
   const reportedCoverage = usageRows.filter((r) => r.upstreamBilledCost !== null).length;
 
@@ -313,6 +315,16 @@ export function HistoryView({
                 <p className="text-xs text-muted-foreground tabular-nums">
                   Missing: {usageRows.filter((r) => r.usage.status === 'missing').length} · Invalid:{' '}
                   {usageRows.filter((r) => r.usage.status === 'invalid').length}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+                <p className="text-xs font-medium text-muted-foreground">Recorded outcomes</p>
+                <p className="text-xs text-foreground tabular-nums">
+                  Distinct requests: {outcomes.requests}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Attempts succeeded: {outcomes.succeeded} · Failed: {outcomes.failed} · Unknown:{' '}
+                  {outcomes.unknown}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
