@@ -1671,6 +1671,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               { scope: 'others', revokedCount: otherKeys.length },
             );
             if (!iamOk) return commit(error(503));
+            // Re-verify caller session liveness immediately before mutating sessions (prevents TOCTOU).
+            if (
+              request.signal.aborted ||
+              sessions.get(found.key) !== found.session ||
+              !alive(found.session)
+            )
+              return error(401);
             let revokedCount = 0;
             for (const targetKey of otherKeys) {
               const target = sessions.get(targetKey);
@@ -1704,11 +1711,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           }
           if (!matchedKey || !matchedSession) {
             await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'denied',
+              { scope: 'single', reason: 'not_found' },
+            );
             return commit(
-              response(404, {
-                error: 'session_not_found',
-                message: 'Session not found or already expired.',
-              }),
+              iamOk
+                ? response(404, {
+                    error: 'session_not_found',
+                    message: 'Session not found or already expired.',
+                  })
+                : error(503),
             );
           }
           if (matchedSession.principalId !== principalId) {
@@ -1720,14 +1736,32 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               'denied',
               { scope: 'single', reason: 'cross_user' },
             );
-            return commit(error(iamOk ? 403 : 503));
+            // Return the exact same 404 body as missing/expired sessions so cross-user session existence/liveness cannot be probed.
+            return commit(
+              iamOk
+                ? response(404, {
+                    error: 'session_not_found',
+                    message: 'Session not found or already expired.',
+                  })
+                : error(503),
+            );
           }
           if (matchedKey === found.key) {
+            await store.audit('logout', 'denied', principalId, requestId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:session-revoke',
+              'invalid',
+              { scope: 'single', reason: 'cannot_revoke_current_session' },
+            );
             return commit(
-              response(400, {
-                error: 'cannot_revoke_current_session',
-                message: 'Use Sign out to end your current session.',
-              }),
+              iamOk
+                ? response(400, {
+                    error: 'cannot_revoke_current_session',
+                    message: 'Use Sign out to end your current session.',
+                  })
+                : error(503),
             );
           }
           await store.audit('logout', 'allowed', principalId, requestId, policy.policyVersions);
@@ -1739,8 +1773,21 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             { scope: 'single', revokedCount: 1 },
           );
           if (!iamOk) return commit(error(503));
-          cancelControlTransactions(matchedKey);
-          sessions.delete(matchedKey);
+          // Re-verify caller session liveness immediately before mutating sessions (prevents TOCTOU).
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
+          if (
+            sessions.get(matchedKey) === matchedSession &&
+            matchedKey !== found.key &&
+            matchedSession.principalId === principalId
+          ) {
+            cancelControlTransactions(matchedKey);
+            sessions.delete(matchedKey);
+          }
           return commit(
             response(200, { scope: 'single', sessionId: targetSessionId, revokedCount: 1 }),
           );
@@ -1779,11 +1826,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             typeof body.newPassword !== 'string'
           ) {
             await audit('denied', principalId, policy.policyVersions);
+            const iamOk = await operations.auditAccountEvent(
+              actor,
+              requestId,
+              'account:password-change',
+              'invalid',
+              { reason: 'invalid_request' },
+            );
             return commit(
-              response(400, {
-                error: 'invalid_request',
-                message: 'Current password and new password are required.',
-              }),
+              iamOk
+                ? response(400, {
+                    error: 'invalid_request',
+                    message: 'Current password and new password are required.',
+                  })
+                : error(503),
             );
           }
           const currentPassword = body.currentPassword;
@@ -1791,7 +1847,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           const currentBytes = Buffer.byteLength(currentPassword, 'utf8');
           if (currentBytes === 0 || currentBytes > 1024 || currentPassword.includes('\0')) {
             await audit('denied', principalId, policy.policyVersions);
-            await operations.auditAccountEvent(
+            const iamOk = await operations.auditAccountEvent(
               actor,
               requestId,
               'account:password-change',
@@ -1799,15 +1855,17 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               { reason: 'invalid_current_password' },
             );
             return commit(
-              response(400, {
-                error: 'invalid_request',
-                message: 'Current password is required and must be valid UTF-8.',
-              }),
+              iamOk
+                ? response(400, {
+                    error: 'invalid_request',
+                    message: 'Current password is required and must be valid UTF-8.',
+                  })
+                : error(503),
             );
           }
           if (!validManagementPassword(newPassword)) {
             await audit('denied', principalId, policy.policyVersions);
-            await operations.auditAccountEvent(
+            const iamOk = await operations.auditAccountEvent(
               actor,
               requestId,
               'account:password-change',
@@ -1815,16 +1873,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               { reason: 'password_policy_violation' },
             );
             return commit(
-              response(400, {
-                error: 'password_policy_violation',
-                message:
-                  'New password must be 12 to 1024 UTF-8 bytes and cannot contain NUL characters.',
-              }),
+              iamOk
+                ? response(400, {
+                    error: 'password_policy_violation',
+                    message:
+                      'New password must be 12 to 1024 UTF-8 bytes and cannot contain NUL characters.',
+                  })
+                : error(503),
             );
           }
           if (safeEqual(newPassword, currentPassword)) {
             await audit('denied', principalId, policy.policyVersions);
-            await operations.auditAccountEvent(
+            const iamOk = await operations.auditAccountEvent(
               actor,
               requestId,
               'account:password-change',
@@ -1832,10 +1892,12 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               { reason: 'password_unchanged' },
             );
             return commit(
-              response(400, {
-                error: 'password_unchanged',
-                message: 'New password must be different from your current password.',
-              }),
+              iamOk
+                ? response(400, {
+                    error: 'password_unchanged',
+                    message: 'New password must be different from your current password.',
+                  })
+                : error(503),
             );
           }
           if (!throttlePasswordChange(principalId)) {
@@ -1902,11 +1964,31 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           if (changeResult.status !== 'ok') {
             return commit(error(changeResult.status === 'not_found' ? 404 : 503));
           }
+          // Re-verify caller session liveness and finite clocks AFTER DB commit so a concurrently
+          // logged-out, revoked, expired, or aborted session can never be resurrected.
+          const wallNow = now();
+          const monoNow = monotonic();
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session) ||
+            !Number.isFinite(wallNow) ||
+            !Number.isFinite(monoNow)
+          ) {
+            revokePrincipalSessions(principalId);
+            const res = error(401);
+            res.headers.set('set-cookie', cookie('', 0));
+            return res;
+          }
           const revokedOtherSessions = revokePrincipalSessions(principalId, found.key);
           cancelControlTransactions(found.key);
           sessions.delete(found.key);
-          const wallNow = now();
-          const monoNow = monotonic();
+          sweep();
+          if (sessions.size >= capacity) {
+            const res = error(503);
+            res.headers.set('set-cookie', cookie('', 0));
+            return res;
+          }
           const newRaw = token();
           const newKey = digest(newRaw);
           const newCsrf = token();

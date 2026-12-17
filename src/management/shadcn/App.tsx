@@ -50,6 +50,7 @@ export function ManagementShadcnApp({
   // Default fail-closed until /management/auth/session confirms admin/IAM read permissions.
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
+  const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
@@ -80,6 +81,7 @@ export function ManagementShadcnApp({
       .then(async (res) => {
         if (!active || !res.ok) return;
         const data = (await res.json()) as {
+          principalId?: string;
           csrf?: string;
           authMethod?: 'standard' | 'sso';
           capabilities?: {
@@ -90,6 +92,7 @@ export function ManagementShadcnApp({
           permissions?: { isAdmin?: boolean; iamRead?: boolean; iamWrite?: boolean };
         };
         if (!active) return;
+        if (typeof data.principalId === 'string') setCurrentPrincipalId(data.principalId);
         if (typeof data.csrf === 'string') csrfRef.current = data.csrf;
         if (data.authMethod === 'sso' || data.authMethod === 'standard') {
           setAuthMethod(data.authMethod);
@@ -226,6 +229,7 @@ export function ManagementShadcnApp({
           <IamView
             request={sessionRequest}
             canWrite={canWriteIam}
+            currentPrincipalId={currentPrincipalId}
             onUnauthenticated={handleUnauthenticated}
           />
         ) : (

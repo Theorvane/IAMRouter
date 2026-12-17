@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { request as nodeRequest } from 'node:http';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
@@ -22,6 +23,7 @@ import {
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
+import { createIamManagementStore } from '../src/management/iam-store.ts';
 import { POLICY_DOCUMENT_VERSION } from '../src/policy/policy-document.ts';
 import { applyPgliteTestMigrations } from './helpers/apply-test-migrations.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
@@ -40,7 +42,10 @@ const alicePassword = 'synthetic-alice-password-12345';
 const bobPassword = 'synthetic-bob-password-1234567';
 const delegatePassword = 'synthetic-delegate-pw-12345678';
 
-async function createFixture(options?: { readonly wireIamWrites?: boolean }) {
+async function createFixture(options?: {
+  readonly wireIamWrites?: boolean;
+  readonly onTransactionCommit?: (sqlSeen: readonly string[]) => Promise<void>;
+}) {
   const db = new PGlite();
   await applyPgliteTestMigrations(db);
   let clock = 1_750_000_000_000;
@@ -48,18 +53,28 @@ async function createFixture(options?: { readonly wireIamWrites?: boolean }) {
 
   const conn = {
     query: (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
-    transaction: <T>(
+    transaction: async <T>(
       callback: (tx: {
         exec: (sql: string) => Promise<unknown>;
         query: (sql: string, params: readonly unknown[]) => Promise<{ rows: readonly unknown[] }>;
       }) => Promise<T>,
-    ) =>
-      db.transaction((tx) =>
+    ) => {
+      const seen: string[] = [];
+      const result = await db.transaction((tx) =>
         callback({
-          exec: (sql) => tx.exec(sql),
-          query: (sql, params) => tx.query(sql, [...params]),
+          exec: (sql) => {
+            seen.push(sql);
+            return tx.exec(sql);
+          },
+          query: (sql, params) => {
+            seen.push(sql);
+            return tx.query(sql, [...params]);
+          },
         }),
-      ),
+      );
+      if (options?.onTransactionCommit) await options.onTransactionCommit(seen);
+      return result;
+    },
   };
 
   // Bootstrap initial owner (AdministratorAccess + admins group)
@@ -520,14 +535,25 @@ test('active sessions listing and revocation enforce self-scoping, cross-user de
     const bobSessionId = bobList.data[0]?.sessionId ?? '';
     assert.ok(bobSessionId);
 
-    // Cross-user session revocation is denied (403) and leaves Bob's session active
+    // Cross-user session revocation returns uniform 404 (no existence/liveness oracle)
+    // identical to a nonexistent session ID, leaves Bob's session active, and audits cross_user internally.
+    const missingRes = await f.request('/management/v1/account/sessions/revoke', {
+      method: 'POST',
+      cookie: alice1.cookie,
+      csrf: alice1.csrf,
+      body: { scope: 'single', sessionId: 'sess_deadbeefdeadbeefdeadbeef' },
+    });
+    const missingBody = await missingRes.json();
     const crossRes = await f.request('/management/v1/account/sessions/revoke', {
       method: 'POST',
       cookie: alice1.cookie,
       csrf: alice1.csrf,
       body: { scope: 'single', sessionId: bobSessionId },
     });
-    assert.equal(crossRes.status, 403);
+    const crossBody = await crossRes.json();
+    assert.equal(missingRes.status, 404);
+    assert.equal(crossRes.status, 404);
+    assert.deepEqual(crossBody, missingBody);
     assert.equal(
       (await f.request('/management/auth/session', { cookie: bob1.cookie })).status,
       200,
@@ -604,14 +630,51 @@ test('active sessions listing and revocation enforce self-scoping, cross-user de
       200,
     );
 
-    // Durable audit rows written for cross-user denial and allowed revocations
-    const auditRows = await f.db.query<{ operation: string; outcome: string }>(
-      `SELECT operation, outcome FROM iam_management_audit
+    // Durable audit rows written for cross-user denial, current-session invalid attempt, and allowed revocations
+    const auditRows = await f.db.query<{
+      operation: string;
+      outcome: string;
+      summary: Record<string, unknown>;
+    }>(
+      `SELECT operation, outcome, summary FROM iam_management_audit
        WHERE actor_id = 'human:alice' AND operation = 'account:session-revoke'
        ORDER BY event_id`,
     );
-    assert.ok(auditRows.rows.some((r) => r.outcome === 'denied'));
+    assert.ok(
+      auditRows.rows.some((r) => r.outcome === 'denied' && r.summary?.reason === 'cross_user'),
+    );
+    assert.ok(
+      auditRows.rows.some(
+        (r) => r.outcome === 'invalid' && r.summary?.reason === 'cannot_revoke_current_session',
+      ),
+    );
     assert.equal(auditRows.rows.filter((r) => r.outcome === 'allowed').length, 2);
+
+    // P3 #1: cannot_revoke_current_session and password validation 400 branches fail closed under synchronous_commit=off
+    await f.db.exec('SET synchronous_commit = off');
+    assert.equal(
+      (
+        await f.request('/management/v1/account/sessions/revoke', {
+          method: 'POST',
+          cookie: alice1.cookie,
+          csrf: alice1.csrf,
+          body: { scope: 'single', sessionId: currentSession.sessionId },
+        })
+      ).status,
+      503,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/account/password', {
+          method: 'POST',
+          cookie: alice1.cookie,
+          csrf: alice1.csrf,
+          body: { currentPassword: alicePassword, newPassword: 'short' },
+        })
+      ).status,
+      503,
+    );
+    await f.db.exec('SET synchronous_commit = on');
   } finally {
     await f.db.close();
   }
@@ -837,20 +900,114 @@ test('admin password reset enforces iam:Write, blocks delegated non-admin escala
     assert.equal((await f.login('alice', 'admin-rollback-password-12345')).status, 401);
     assert.equal((await f.login('alice', resetPassword)).status, 200);
 
-    // Delegated non-admin writer CAN reset a non-admin regular user (human:bob),
-    // but STILL cannot reset an admin (human:owner) even if that admin were inactive.
-    const delegateResetBob = await f.request('/management/v1/iam/users/write', {
-      method: 'POST',
-      cookie: delegate.cookie,
-      csrf: delegate.csrf,
-      body: {
-        action: 'reset-password',
-        principalId: 'human:bob',
-        newPassword: 'delegated-bob-new-password-123',
+    // P1: Delegated non-admin writer with iam:Write on arn:iamrouter::user/* (without arn:iamrouter::iam/settings)
+    // MUST be denied (403) from resetting ANY password — including conditional admins, group/policy/role writers,
+    // iam:AssumeRole holders, routing/audit/usage-all operators, and regular users.
+    const store = createBuiltinManagementStore(f.conn);
+    await f.db.exec(`
+      INSERT INTO iam_principals (principal_id, kind, active) VALUES
+        ('human:condadmin', 'human', true),
+        ('human:groupwriter', 'human', true),
+        ('human:roleassumer', 'human', true),
+        ('human:routingop', 'human', true);
+    `);
+    for (const [acct, pid] of [
+      ['condadmin', 'human:condadmin'],
+      ['groupwriter', 'human:groupwriter'],
+      ['roleassumer', 'human:roleassumer'],
+      ['routingop', 'human:routingop'],
+    ] as const) {
+      await store.enroll(
+        acct,
+        pid,
+        await hashManagementPassword(`pw-${acct}-1234567890`),
+        `en-${acct}`,
+      );
+    }
+    const privilegedTargets: readonly {
+      readonly pid: string;
+      readonly name: string;
+      readonly statement: Record<string, unknown>;
+    }[] = [
+      {
+        pid: 'human:condadmin',
+        name: 'conditional-admin',
+        statement: {
+          Sid: 'CondAdmin',
+          Effect: 'Allow',
+          Action: '*',
+          Resource: '*',
+          Condition: { IpAddress: { 'iam:SourceIp': '10.0.0.0/8' } },
+        },
       },
-    });
-    assert.equal(delegateResetBob.status, 200);
-    assert.equal((await f.login('bob', 'delegated-bob-new-password-123')).status, 200);
+      {
+        pid: 'human:groupwriter',
+        name: 'group-writer',
+        statement: {
+          Sid: 'WriteGroups',
+          Effect: 'Allow',
+          Action: 'iam:Write',
+          Resource: 'arn:iamrouter::group/*',
+        },
+      },
+      {
+        pid: 'human:roleassumer',
+        name: 'role-assumer',
+        statement: {
+          Sid: 'AssumeAdmin',
+          Effect: 'Allow',
+          Action: 'iam:AssumeRole',
+          Resource: 'arn:iamrouter::role/*',
+        },
+      },
+      {
+        pid: 'human:routingop',
+        name: 'routing-operator',
+        statement: {
+          Sid: 'RoutingAndAudit',
+          Effect: 'Allow',
+          Action: ['routing:WriteConfiguration', 'audit:Read', 'usage:ReadAll'],
+          Resource: '*',
+        },
+      },
+    ];
+    for (const target of privilegedTargets) {
+      assert.equal(
+        (
+          await f.request('/management/v1/iam/users/write', {
+            method: 'POST',
+            cookie: admin.cookie,
+            csrf: admin.csrf,
+            body: {
+              action: 'put-inline-policy',
+              principalId: target.pid,
+              name: target.name,
+              document: { Version: POLICY_DOCUMENT_VERSION, Statement: [target.statement] },
+            },
+          })
+        ).status,
+        200,
+      );
+    }
+    for (const targetPid of [
+      'human:condadmin',
+      'human:groupwriter',
+      'human:roleassumer',
+      'human:routingop',
+      'human:bob',
+    ]) {
+      const deniedReset = await f.request('/management/v1/iam/users/write', {
+        method: 'POST',
+        cookie: delegate.cookie,
+        csrf: delegate.csrf,
+        body: {
+          action: 'reset-password',
+          principalId: targetPid,
+          newPassword: 'delegated-escalation-attempt-123',
+        },
+      });
+      assert.equal(deniedReset.status, 403, `Delegated writer must not reset ${targetPid}`);
+    }
 
     // Admin resetting own password via /iam succeeds (200), clears cookie, and invalidates own session
     const selfReset = await f.request('/management/v1/iam/users/write', {
@@ -1239,7 +1396,16 @@ test('shadcn bundle builds Account password/session and IAM reset UI cleanly and
   assert.match(assets.javascript, /Active sessions/);
   assert.match(assets.javascript, /Sign out all other sessions/);
   assert.match(assets.javascript, /Reset local password for/);
+  assert.match(assets.javascript, /currentPrincipalId/);
   assert.doesNotMatch(assets.javascript, /localStorage|sessionStorage|process\.env|['"]node:/);
+  const iamViewSrc = await readFile(
+    new URL('../src/management/shadcn/views/IamView.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    iamViewSrc,
+    /if \(currentPrincipalId && target === currentPrincipalId\) \{\s*onUnauthenticated\(\);/u,
+  );
 
   const preview = await startShadcnManagementPreview(0);
   try {
@@ -1257,5 +1423,136 @@ test('shadcn bundle builds Account password/session and IAM reset UI cleanly and
     }
   } finally {
     await preview.close();
+  }
+});
+
+test('P2 regressions: password change cannot resurrect a concurrently logged-out session or update an inactive principal, and revoke rejects TOCTOU logout', async () => {
+  // 1. Session resurrection race on POST /management/v1/account/password
+  let triggerLogoutDuringPwChange: (() => Promise<void>) | undefined;
+  let logoutFired = false;
+  const f1 = await createFixture({
+    onTransactionCommit: async (sqlSeen) => {
+      if (
+        !logoutFired &&
+        triggerLogoutDuringPwChange &&
+        sqlSeen.some((s) => s.includes('UPDATE management_credentials'))
+      ) {
+        logoutFired = true;
+        await triggerLogoutDuringPwChange();
+      }
+    },
+  });
+  try {
+    const alice1 = await f1.login('alice', alicePassword);
+    const alice2 = await f1.login('alice', alicePassword);
+    assert.equal(alice1.status, 200);
+    assert.equal(alice2.status, 200);
+
+    triggerLogoutDuringPwChange = async () => {
+      const out = await f1.request('/management/auth/logout', {
+        method: 'POST',
+        cookie: alice1.cookie,
+        body: { csrf: alice1.csrf },
+      });
+      assert.equal(out.status, 200);
+    };
+
+    const raceRes = await f1.request('/management/v1/account/password', {
+      method: 'POST',
+      cookie: alice1.cookie,
+      csrf: alice1.csrf,
+      body: {
+        currentPassword: alicePassword,
+        newPassword: 'raced-password-change-123456',
+      },
+    });
+    // Caller logged out concurrently -> MUST NOT resurrect session; returns 401 + cleared cookie and revokes all sessions
+    assert.equal(raceRes.status, 401);
+    assert.match(raceRes.headers.get('set-cookie') ?? '', /Max-Age=0/);
+    assert.equal(
+      (await f1.request('/management/auth/session', { cookie: alice1.cookie })).status,
+      401,
+    );
+    assert.equal(
+      (await f1.request('/management/auth/session', { cookie: alice2.cookie })).status,
+      401,
+    );
+  } finally {
+    await f1.db.close();
+  }
+
+  // 2. Inactive principal cannot update management_credentials in changeOwnPassword (direct store check)
+  const f2 = await createFixture();
+  try {
+    const store = createBuiltinManagementStore(f2.conn);
+    const credBefore = await store.credential('alice');
+    assert.ok(credBefore);
+    await f2.db.exec("UPDATE iam_principals SET active = false WHERE principal_id = 'human:alice'");
+    const iamStore = createIamManagementStore({
+      reader: f2.conn,
+      writer: f2.conn,
+      now: () => 1_750_000_000_000,
+    });
+    const inactiveResult = await iamStore.changeOwnPassword({
+      actor: { id: 'human:alice', statements: [], policyVersions: [] },
+      requestId: 'req-inactive-pw',
+      account: 'alice',
+      expectedPasswordRecord: credBefore.passwordRecord,
+      expectedRevision: credBefore.revision,
+      nextPasswordRecord: await hashManagementPassword('inactive-should-fail-123456'),
+      nextRevision: 'rev-should-not-apply',
+      revokedOtherSessions: 0,
+    });
+    assert.notEqual(inactiveResult.status, 'ok');
+    const credAfter = await store.credential('alice');
+    assert.equal(credAfter?.revision, credBefore.revision);
+  } finally {
+    await f2.db.close();
+  }
+
+  // 3. Caller-session TOCTOU on POST /management/v1/account/sessions/revoke
+  let triggerLogoutDuringRevoke: (() => Promise<void>) | undefined;
+  let revokeLogoutFired = false;
+  const f3 = await createFixture({
+    onTransactionCommit: async (sqlSeen) => {
+      if (
+        !revokeLogoutFired &&
+        triggerLogoutDuringRevoke &&
+        sqlSeen.some((s) => s.includes('INSERT INTO iam_management_audit'))
+      ) {
+        revokeLogoutFired = true;
+        await triggerLogoutDuringRevoke();
+      }
+    },
+  });
+  try {
+    const alice1 = await f3.login('alice', alicePassword);
+    const alice2 = await f3.login('alice', alicePassword);
+    assert.equal(alice1.status, 200);
+    assert.equal(alice2.status, 200);
+
+    triggerLogoutDuringRevoke = async () => {
+      const out = await f3.request('/management/auth/logout', {
+        method: 'POST',
+        cookie: alice1.cookie,
+        body: { csrf: alice1.csrf },
+      });
+      assert.equal(out.status, 200);
+    };
+
+    const toctouRes = await f3.request('/management/v1/account/sessions/revoke', {
+      method: 'POST',
+      cookie: alice1.cookie,
+      csrf: alice1.csrf,
+      body: { scope: 'others' },
+    });
+    assert.equal(toctouRes.status, 401);
+    // Because caller logged out before revoke could mutate sessions, alice2 MUST remain active
+    assert.equal(
+      (await f3.request('/management/auth/session', { cookie: alice2.cookie })).status,
+      200,
+    );
+  } finally {
+    await f3.db.close();
   }
 });

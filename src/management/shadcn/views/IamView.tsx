@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.
 export interface IamViewProps {
   readonly request: CatalogRequest;
   readonly canWrite?: boolean;
+  readonly currentPrincipalId?: string;
   readonly onUnauthenticated: () => void;
 }
 
@@ -84,7 +85,12 @@ interface SimulationOutcome {
   }[];
 }
 
-export function IamView({ request, canWrite = false, onUnauthenticated }: IamViewProps) {
+export function IamView({
+  request,
+  canWrite = false,
+  currentPrincipalId,
+  onUnauthenticated,
+}: IamViewProps) {
   const [users, setUsers] = useState<readonly IamUserRow[]>([]);
   const [groups, setGroups] = useState<readonly IamGroupRow[]>([]);
   const [roles, setRoles] = useState<readonly IamRoleRow[]>([]);
@@ -231,6 +237,10 @@ export function IamView({ request, canWrite = false, onUnauthenticated }: IamVie
         return;
       }
       const revoked = typeof payload.revokedSessions === 'number' ? payload.revokedSessions : 0;
+      if (currentPrincipalId && target === currentPrincipalId) {
+        onUnauthenticated();
+        return;
+      }
       setResetNotice({
         kind: 'success',
         text: `Reset local password for ${target} and revoked ${revoked} active session(s).`,

@@ -211,40 +211,6 @@ async function assertAtLeastOneHumanAdmin(tx: MigrationTransaction): Promise<voi
   }
 }
 
-async function targetHasPrivilegedIamAccess(
-  client: Pick<MigrationTransaction, 'query'>,
-  principalId: string,
-): Promise<boolean> {
-  const snapshots = createPostgresIdentitySnapshotStore(client);
-  let snap: Awaited<ReturnType<typeof snapshots.loadSnapshot>>;
-  try {
-    snap = await snapshots.loadSnapshot(principalId);
-  } catch {
-    return true;
-  }
-  if (!snap) return true;
-  const activePrincipal = { ...snap.principal, active: true };
-  const checks: readonly [string, string][] = [
-    ['iam:Write', 'arn:iamrouter::iam/settings'],
-    ['iam:Manage', 'arn:iamrouter::iam/settings'],
-    ['iam:Manage', 'principal:*'],
-    ['iam:Write', 'arn:iamrouter::user/*'],
-    ['iam:Manage', 'arn:iamrouter::user/*'],
-  ];
-  for (const [action, resource] of checks) {
-    const decision = evaluateAttachments({
-      principal: activePrincipal,
-      ...(snap.groups === undefined ? {} : { groups: snap.groups }),
-      roles: snap.roles,
-      policies: snap.policies,
-      action,
-      resource,
-    });
-    if (decision.effect === 'Allow') return true;
-  }
-  return false;
-}
-
 async function computePolicyImpacts(
   client: Pick<MigrationTransaction, 'query'>,
   policyId: string,
@@ -593,6 +559,9 @@ export function createIamManagementStore(ports: {
       const now = ports.now();
       try {
         if (action === 'reset-password') {
+          // Password reset grants complete identity takeover; require full IAM administrator
+          // authority (arn:iamrouter::iam/settings) in addition to target user write permission.
+          assertWritePermission(actor, 'arn:iamrouter::iam/settings');
           if (
             Object.keys(input).some((k) => !['action', 'principalId', 'newPassword'].includes(k)) ||
             typeof input.newPassword !== 'string' ||
@@ -602,7 +571,6 @@ export function createIamManagementStore(ports: {
               'New password must be 12 to 1024 UTF-8 bytes without NUL characters',
             ]);
           }
-          const isFullAdmin = canWriteIam(actor, 'arn:iamrouter::iam/settings');
           await ports.reader.transaction(async (tx) => {
             const targetRes = await tx.query(
               'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
@@ -610,9 +578,6 @@ export function createIamManagementStore(ports: {
             );
             const target = targetRes.rows[0] as { principal_id: string; kind: string } | undefined;
             if (!target) throw new NotFoundError();
-            if (!isFullAdmin && (await targetHasPrivilegedIamAccess(tx, principalId))) {
-              throw new DeniedError();
-            }
             if (target.kind !== 'human') {
               throw new InvalidPolicyDocumentError([
                 'Service accounts do not have local management passwords',
@@ -638,9 +603,6 @@ export function createIamManagementStore(ports: {
             );
             const target = targetRes.rows[0] as { principal_id: string; kind: string } | undefined;
             if (!target) throw new NotFoundError();
-            if (!isFullAdmin && (await targetHasPrivilegedIamAccess(tx, principalId))) {
-              throw new DeniedError();
-            }
             if (target.kind !== 'human') {
               throw new InvalidPolicyDocumentError([
                 'Service accounts do not have local management passwords',
@@ -1700,6 +1662,10 @@ export function createIamManagementStore(ports: {
                AND enabled = true
                AND password_record = $5
                AND revision = $6
+               AND EXISTS (
+                 SELECT 1 FROM iam_principals
+                 WHERE principal_id = $4 AND kind = 'human' AND active = true
+               )
              RETURNING account_name`,
             [
               input.nextPasswordRecord,
