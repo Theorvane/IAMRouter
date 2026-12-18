@@ -804,6 +804,7 @@ export const en = {
   'providers.rotateConfirmCopy':
     'Rotate write-only encrypted credential for {{accountId}}. The submitted key is encrypted server-side and never displayed again.',
   'providers.rotateFieldLabel': 'New provider API key (write-only)',
+  'providers.rotateAccountIdentifierLabel': 'Provider Account ID (required for rotation)',
   'providers.confirmKeyRotation': 'Confirm key rotation',
   'providers.errEmptyKey': 'Enter a non-empty provider key.',
   'providers.rotatedNotice':
@@ -813,6 +814,8 @@ export const en = {
   'providers.updateLabelFor': 'Update label for {{accountId}}',
   'providers.saveLabel': 'Save label',
   'providers.errEmptyLabel': 'Enter a non-empty label.',
+  'providers.errInvalidQuotaLimit':
+    'Quota limit must be a positive whole number or left blank for unlimited.',
   'providers.updatedMetadataNotice': 'Updated metadata for {{accountId}}.',
   'providers.accountIdPlaceholder': 'e.g. openai-prod',
   'providers.labelPlaceholder': 'e.g. OpenAI Production',
@@ -1715,6 +1718,111 @@ export const en = {
   'playground.jevOpt.timeout': 'Timeout (fallback)',
   'playground.jevOpt.error': 'Jev error (fallback)',
   'playground.jevOpt.disabled': 'Disabled (fallback)',
+
+  // Overview Usage & Remaining Quota (v6 final spec)
+  'overview.usageBar.title': 'Token Usage by Provider',
+  'overview.usageBar.subAll': 'Share of actual usage recorded across all providers',
+  'overview.usageBar.subFree': 'Used volume against total available free-tier capacity',
+  'overview.usageBar.modeAll': 'All usage',
+  'overview.usageBar.modeFree': 'Free only',
+  'overview.usageBar.modeAria': 'Usage view filter',
+  'overview.usageBar.summaryAllLabel': 'Total recorded usage',
+  'overview.usageBar.summaryAllValue': '{{tokens}} tokens · {{requests}} reqs',
+  'overview.usageBar.summaryFreeLabel': 'Used vs. free capacity',
+  'overview.usageBar.summaryFreeValue': '{{used}} / {{capacity}} {{unit}} ({{pct}}%)',
+  'overview.usageBar.badgeFree': 'Free',
+  'overview.usageBar.badgePayg': 'Pay-as-you-go',
+  'overview.usageBar.badgeAccount': 'Account',
+  'overview.usageBar.badgeCapped': 'Capped',
+  'overview.usageBar.freeEmpty': 'No quota-limited free-tier provider accounts configured yet.',
+  'overview.usageBar.otherUnitsNote':
+    '{{count}} additional free-tier account(s) with other quota units (TPD/RPM/neurons) are listed in Remaining Quota below.',
+  'overview.usageBar.freeBarAria': 'Free-tier usage {{used}} of {{capacity}} {{unit}} ({{pct}}%)',
+  'overview.usageBar.freeTooltip': '{{provider}}: {{used}} {{unit}} ({{pct}}% of free pool)',
+  'overview.remainingQuota.title': 'Remaining Quota (Quota-Limited Providers)',
+  'overview.remainingQuota.subtitle':
+    'Remaining limit and reset schedule per free-tier or capped account',
+  'overview.remainingQuota.filterAria': 'Quota filter',
+  'overview.remainingQuota.filterAll': 'All limited ({{count}})',
+  'overview.remainingQuota.filterFree': 'Free & Account only ({{count}})',
+  'overview.remainingQuota.sortAria': 'Quota sort',
+  'overview.remainingQuota.sortLow': 'Lowest remaining',
+  'overview.remainingQuota.sortHigh': 'Most remaining',
+  'overview.remainingQuota.statusOk': 'Available',
+  'overview.remainingQuota.statusWarn': 'Low',
+  'overview.remainingQuota.statusOut': 'Cooldown',
+  'overview.remainingQuota.statusExhausted': 'Exhausted',
+  'overview.remainingQuota.pctRemaining': '{{pct}}% remaining',
+  'overview.remainingQuota.empty':
+    'No quota-limited provider accounts configured. Unlimited pay-as-you-go APIs are excluded.',
+  'overview.remainingQuota.emptyFiltered': 'No free or account-plan providers match this filter.',
+  'overview.remainingQuota.resetInSec': 'Resets in {{sec}}s',
+  'overview.remainingQuota.resetInMin': 'Resets in {{min}}m',
+  'overview.remainingQuota.resetInHourMin': 'Resets in {{hours}}h {{min}}m',
+  'overview.remainingQuota.resetInDays': 'Resets in {{days}}d',
+  'overview.remainingQuota.cooldownWithReset': 'Cooldown ends in {{cooldown}} · {{reset}}',
+  'overview.remainingQuota.midnightReset': 'Resets at midnight',
+  'overview.remainingQuota.barAria':
+    '{{label}}: {{remaining}} of {{limit}} {{unit}} remaining ({{pct}}%)',
+
+  // Native Provider Catalog, Account Connection & Quota Caps
+  'providers.catalogTitle': 'Native provider catalog & quick connect',
+  'providers.catalogSubtitle':
+    'Select a built-in free-tier, OAuth/account-session, or standard provider to prefill its HTTPS origin, onboarding flow, and default quota.',
+  'providers.catalogFilterAll': 'All ({{count}})',
+  'providers.catalogFilterFree': 'Free tier ({{count}})',
+  'providers.catalogFilterAccount': 'Account / OAuth ({{count}})',
+  'providers.catalogFilterStandard': 'Standard API ({{count}})',
+  'providers.catalogSearchPlaceholder': 'Filter catalog by provider name or auth mode…',
+  'providers.connectAction': 'Connect',
+  'providers.connectedCount': '{{count}} connected',
+  'providers.getCredentialLink': 'Open provider portal',
+  'providers.auth.api_key': 'API Key',
+  'providers.auth.oauth_token': 'OAuth / Access Token',
+  'providers.auth.oauth_device': 'OAuth / Device Account',
+  'providers.auth.account_session': 'Account Session Token',
+  'providers.auth.account_id_token': 'Account ID + API Token',
+  'providers.auth.keyless_or_api_key': 'Keyless or API Key',
+  'providers.guide.api_key':
+    'Generate an API key in the provider portal and paste it below. Stored write-only encrypted (AES-256-GCM).',
+  'providers.guide.oauth_token':
+    'Sign in to the provider portal, create a personal/OAuth access token, and paste it below. Stored write-only encrypted.',
+  'providers.guide.oauth_device':
+    'Complete sign-in / device authorization in the provider account portal and paste the resulting session token below.',
+  'providers.guide.account_session':
+    'Use a dedicated free account session token from the provider dashboard. Stored write-only encrypted and never returned on read.',
+  'providers.guide.account_id_token':
+    'Enter both your provider Account ID and API Token. Both values are combined and encrypted together inside the envelope store.',
+  'providers.guide.keyless_or_api_key':
+    'Works anonymously without an API key, or paste an optional key to raise rate limits.',
+  'providers.accountIdentifierLabel': 'Provider Account ID',
+  'providers.accountIdentifierPlaceholder': 'e.g. Cloudflare 32-char account ID',
+  'providers.keylessToggleLabel': 'Connect anonymously (no API key required)',
+  'providers.quotaCapSection': 'Quota limit & reset window',
+  'providers.quotaLimitLabel': 'Quota limit (blank = unlimited)',
+  'providers.quotaLimitPlaceholder': 'e.g. 1000',
+  'providers.quotaUnitLabel': 'Quota unit',
+  'providers.quotaResetLabel': 'Reset policy',
+  'providers.colQuota': 'Quota & tier',
+  'providers.colAuth': 'Auth mode',
+  'providers.unlimitedLabel': 'Unlimited (PAYG)',
+  'providers.editQuota': 'Edit & quota',
+  'providers.clearCooldown': 'Clear cooldown',
+  'providers.cooldownActive': 'In cooldown',
+  'providers.cooldownClearedNotice': 'Cleared cooldown for {{accountId}}.',
+  'providers.reset.midnight_utc': 'Midnight UTC',
+  'providers.reset.midnight_pt': 'Midnight PT',
+  'providers.reset.rolling_24h': 'Rolling 24h',
+  'providers.reset.rolling_5h': 'Rolling 5h',
+  'providers.reset.rolling_1h': 'Rolling 1h',
+  'providers.reset.rolling_1m': 'Rolling 1m',
+  'providers.reset.weekly_utc': 'Weekly (UTC)',
+  'providers.reset.monthly_utc': 'Monthly (UTC)',
+  'providers.shadcnSubtitle':
+    'Connect native free-tier, OAuth/account-session, and pay-as-you-go providers with encrypted credential custody and per-account quota caps.',
+  'providers.noAccountsTitle': 'No provider accounts connected',
+  'providers.registerCardTitle': 'Connect provider account',
+  'providers.errAccountIdentifierRequired': 'Enter both the provider Account ID and API token.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

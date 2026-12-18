@@ -15,6 +15,7 @@ import {
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import {
   type DryRunRouteInput,
   executeRoutingDryRun,
@@ -458,6 +459,16 @@ export function createBuiltinManagementOperations(
         return { kind: 'error', status: 503 };
       }
     },
+    authorizeProviderCatalog(actor: BuiltinManagementActor): boolean {
+      const decision = evaluate({
+        principalActive: true,
+        principalId: actor.id,
+        statements: actor.statements,
+        action: 'routing:ReadConfiguration',
+        resource: 'routing-configuration:organization',
+      });
+      return decision.effect === 'Allow';
+    },
     authorizeProviderAccounts(actor: BuiltinManagementActor, operation: 'list' | 'write'): boolean {
       const decision = evaluate({
         principalActive: true,
@@ -611,6 +622,7 @@ export function createBuiltinManagementOperations(
       operation:
         | 'overview:read'
         | 'token:list'
+        | 'providers:catalog:read'
         | 'routing:dry-run'
         | 'routing:state:read'
         | 'routing:state:reset'
@@ -643,9 +655,53 @@ export function createBuiltinManagementOperations(
       if (!iam?.writesEnabled) return { status: 'not_found' };
       return iam.changeOwnPassword(input);
     },
+    async listProviderCatalog(
+      actor: BuiltinManagementActor,
+      requestId: string,
+    ): Promise<OperationResult> {
+      const decision = evaluate({
+        principalActive: true,
+        principalId: actor.id,
+        statements: actor.statements,
+        action: 'routing:ReadConfiguration',
+        resource: 'routing-configuration:organization',
+      });
+      if (decision.effect !== 'Allow') {
+        let audited = true;
+        if (iam) {
+          audited = await iam.recordDomainDenial(
+            actor,
+            requestId,
+            'providers:catalog:read',
+            'routing-configuration:organization',
+          );
+        } else if (ports.providerAccounts?.auditDenied) {
+          try {
+            await ports.providerAccounts.auditDenied(
+              { actorId: actor.id, requestId, policyVersions: actor.policyVersions },
+              'list',
+            );
+          } catch {
+            audited = false;
+          }
+        }
+        return { kind: 'error', status: audited ? 403 : 503 };
+      }
+      return {
+        kind: 'json',
+        status: 200,
+        body: { object: 'list', data: PROVIDER_CATALOG },
+      };
+    },
     async overview(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const res = await readOverviewSummary(ports.client, actor, ports.now());
+      const now = ports.now();
+      const res = await readOverviewSummary(
+        ports.client,
+        actor,
+        now,
+        targetStateStore.snapshot(now),
+      );
       if (res.status === 'ok') return { kind: 'json', status: 200, body: res.body };
       if (res.status === 'denied') {
         const audited = iam

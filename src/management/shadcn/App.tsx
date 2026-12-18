@@ -5,6 +5,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  Plug,
   Route,
   Settings,
   Shield,
@@ -34,6 +35,7 @@ import { IamView } from './views/IamView.tsx';
 import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
 import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
+import { ProvidersView } from './views/ProvidersView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { TokensView } from './views/TokensView.tsx';
@@ -80,6 +82,12 @@ const NAV_GROUPS: readonly {
         route: '/playground',
         icon: FlaskConical,
       },
+      {
+        id: 'providers',
+        labelKey: 'nav.providers.label',
+        route: '/providers',
+        icon: Plug,
+      },
     ],
   },
   {
@@ -117,6 +125,7 @@ function ManagementShadcnShell({
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
+  const [providerAccountsEnabled, setProviderAccountsEnabled] = useState<boolean>(false);
   const csrfRef = useRef<string>('');
 
   const handleSessionRotated = useCallback((nextCsrf: string) => {
@@ -152,6 +161,7 @@ function ManagementShadcnShell({
             passwordChange?: boolean;
             iamWrites?: boolean;
             routingWrites?: boolean;
+            providerAccounts?: boolean;
           };
           permissions?: {
             isAdmin?: boolean;
@@ -170,6 +180,7 @@ function ManagementShadcnShell({
         if (data.capabilities) {
           setAccountSessionsEnabled(Boolean(data.capabilities.accountSessions));
           setPasswordChangeEnabled(Boolean(data.capabilities.passwordChange));
+          setProviderAccountsEnabled(Boolean(data.capabilities.providerAccounts));
         }
         if (data.permissions) {
           setIsAdmin(Boolean(data.permissions.isAdmin));
@@ -216,6 +227,7 @@ function ManagementShadcnShell({
     setAuthMethod(undefined);
     setAccountSessionsEnabled(false);
     setPasswordChangeEnabled(false);
+    setProviderAccountsEnabled(false);
     setScopedPrincipal('');
   }, []);
 
@@ -355,6 +367,12 @@ function ManagementShadcnShell({
                 <PlaygroundView
                   request={sessionRequest}
                   initialDraftRoute={playgroundDraft}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'providers' ? (
+                <ProvidersView
+                  request={sessionRequest}
+                  providerAccountsEnabled={providerAccountsEnabled}
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : view === 'tokens' ? (

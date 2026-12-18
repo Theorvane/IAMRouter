@@ -1,5 +1,18 @@
 import type { BuiltinManagementActor } from '../gateway/builtin-management-operations.ts';
-import { evaluateAnyAllowed } from '../policy/evaluate.ts';
+import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
+import {
+  computeNextResetMs,
+  computeQuotaWindowStartMs,
+  evaluateQuotaStatus,
+  getProviderCatalogEntry,
+  isProviderAccountKind,
+  isTokenQuotaUnit,
+  type ProviderAccountKind,
+  type ProviderBillingTier,
+  type QuotaResetPolicy,
+  type QuotaUnit,
+} from '../providers/provider-catalog.ts';
+import type { TargetRuntimeSnapshot } from '../routing/target-state.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
 import { parseStoredUsageRecord } from '../usage/stored-record.ts';
 
@@ -29,6 +42,45 @@ export interface OverviewRecentActivity {
   readonly totalTokens: number | null;
   readonly estimatedCost: { readonly amountDecimal: string; readonly currency: string } | null;
   readonly principalId?: string;
+}
+
+export interface OverviewProviderUsageItem {
+  readonly providerId: string;
+  readonly displayName: string;
+  readonly billingTier: ProviderBillingTier;
+  readonly isFreeTier: boolean;
+  readonly tokens: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly requests: number;
+  readonly colorSlot: number;
+}
+
+export interface OverviewFreeCapacityItem {
+  readonly providerId: string;
+  readonly displayName: string;
+  readonly used: number;
+  readonly limit: number;
+  readonly remaining: number;
+  readonly unit: QuotaUnit;
+  readonly colorSlot: number;
+}
+
+export interface OverviewProviderQuotaRow {
+  readonly accountId: string;
+  readonly providerKind: ProviderAccountKind;
+  readonly displayName: string;
+  readonly label: string;
+  readonly kind: 'free' | 'account' | 'capped';
+  readonly used: number;
+  readonly remaining: number;
+  readonly limit: number;
+  readonly remainingPct: number;
+  readonly unit: QuotaUnit;
+  readonly resetPolicy: QuotaResetPolicy;
+  readonly resetAtMs: number;
+  readonly cooldownUntilMs: number | null;
+  readonly status: 'ok' | 'warn' | 'out';
 }
 
 export interface OverviewSummaryPayload {
@@ -64,6 +116,20 @@ export interface OverviewSummaryPayload {
     readonly budgetByCurrency: readonly OverviewBudgetSummary[];
     readonly blocked: boolean;
   };
+  readonly providerUsage: {
+    readonly totalTokens: number;
+    readonly totalRequests: number;
+    readonly providers: readonly OverviewProviderUsageItem[];
+    readonly freePool: {
+      readonly unit: QuotaUnit;
+      readonly totalCapacity: number;
+      readonly totalUsed: number;
+      readonly usedPct: number;
+      readonly otherUnitCount: number;
+      readonly providers: readonly OverviewFreeCapacityItem[];
+    };
+  };
+  readonly providerQuotas: readonly OverviewProviderQuotaRow[];
   readonly topModels: readonly OverviewTopModel[];
   readonly recentActivity: readonly OverviewRecentActivity[];
 }
@@ -116,10 +182,35 @@ function percentile95(values: readonly number[]): number | null {
   return Math.round(sorted[index] ?? 0);
 }
 
+function safeInt(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed =
+    typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/u.test(value) ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function normalizeProviderKey(raw: string | null | undefined): string {
+  if (!raw || raw.trim().length === 0) return 'unattributed';
+  const trimmed = raw.trim().toLowerCase();
+  const catalog = getProviderCatalogEntry(trimmed);
+  if (catalog) return catalog.kind;
+  const prefix = trimmed.split(/[-:/]/u)[0] ?? trimmed;
+  return getProviderCatalogEntry(prefix)?.kind ?? trimmed;
+}
+
+function fallbackColorSlot(providerId: string): number {
+  let hash = 0;
+  for (let i = 0; i < providerId.length; i += 1) {
+    hash = (hash * 31 + providerId.charCodeAt(i)) >>> 0;
+  }
+  return (hash % 8) + 1;
+}
+
 export interface OverviewPermissions {
   readonly scope: 'admin' | 'self' | 'none';
   readonly canReadUsage: boolean;
   readonly canReadQuota: boolean;
+  readonly canReadProviderQuotas: boolean;
 }
 
 export function resolveOverviewPermissions(actor: BuiltinManagementActor): OverviewPermissions {
@@ -132,8 +223,20 @@ export function resolveOverviewPermissions(actor: BuiltinManagementActor): Overv
       { action: 'usage:ReadAll', resource: 'arn:iamrouter::user/*' },
     ],
   });
+  const readRoutingDecision = evaluate({
+    principalActive: true,
+    principalId: actor.id,
+    statements: actor.statements,
+    action: 'routing:ReadConfiguration',
+    resource: 'routing-configuration:organization',
+  });
   if (readAllDecision.effect === 'Allow') {
-    return { scope: 'admin', canReadUsage: true, canReadQuota: true };
+    return {
+      scope: 'admin',
+      canReadUsage: true,
+      canReadQuota: true,
+      canReadProviderQuotas: readRoutingDecision.reason !== 'explicit-deny',
+    };
   }
 
   const readSelfUsage = evaluateAnyAllowed({
@@ -157,14 +260,33 @@ export function resolveOverviewPermissions(actor: BuiltinManagementActor): Overv
   const canReadUsage = readSelfUsage.effect === 'Allow';
   const canReadQuota =
     readSelfQuota.reason !== 'explicit-deny' && (readSelfQuota.effect === 'Allow' || canReadUsage);
+  // Org-wide providerQuotas must not be evaluated against self-scoped personal usage.
+  const canReadProviderQuotas = false;
   if (canReadUsage || readSelfQuota.effect === 'Allow') {
-    return { scope: 'self', canReadUsage, canReadQuota };
+    return { scope: 'self', canReadUsage, canReadQuota, canReadProviderQuotas };
   }
-  return { scope: 'none', canReadUsage: false, canReadQuota: false };
+  return {
+    scope: 'none',
+    canReadUsage: false,
+    canReadQuota: false,
+    canReadProviderQuotas: false,
+  };
 }
 
 export function resolveOverviewScope(actor: BuiltinManagementActor): 'admin' | 'self' | 'none' {
   return resolveOverviewPermissions(actor).scope;
+}
+
+interface ProviderAccountQuotaRowDb {
+  readonly account_id?: unknown;
+  readonly provider_kind?: unknown;
+  readonly label?: unknown;
+  readonly enabled?: unknown;
+  readonly billing_tier?: unknown;
+  readonly quota_unit?: unknown;
+  readonly quota_limit?: unknown;
+  readonly quota_reset_policy?: unknown;
+  readonly cooldown_until_ms?: unknown;
 }
 
 /**
@@ -174,6 +296,7 @@ export async function readOverviewSummary(
   client: UsageSqlClient,
   actor: BuiltinManagementActor,
   now: number,
+  targetStates: readonly TargetRuntimeSnapshot[] = [],
 ): Promise<OverviewReadResult> {
   const perms = resolveOverviewPermissions(actor);
   if (perms.scope === 'none') return { status: 'denied' };
@@ -216,6 +339,22 @@ export async function readOverviewSummary(
         latencyCount: number;
       }
     >();
+    const providerBuckets = new Map<
+      string,
+      {
+        providerId: string;
+        tokens: number;
+        promptTokens: number;
+        completionTokens: number;
+        requests: number;
+      }
+    >();
+    const parsedUsageRows: {
+      readonly occurredAt: number;
+      readonly providerKey: string;
+      readonly candidateId: string | null;
+      readonly totalTokens: number;
+    }[] = [];
     const recentActivity: OverviewRecentActivity[] = [];
 
     for (const rawRow of usageRes.rows as { record?: unknown }[]) {
@@ -230,17 +369,51 @@ export async function readOverviewSummary(
         latencies.push(rec.latencyMs);
       }
 
+      const rowTokens =
+        rec.usage.status === 'reported' || rec.usage.status === 'partial'
+          ? (rec.usage.totalTokens ?? 0)
+          : 0;
+      const rowPrompt =
+        rec.usage.status === 'reported' || rec.usage.status === 'partial'
+          ? (rec.usage.promptTokens ?? 0)
+          : 0;
+      const rowCompletion =
+        rec.usage.status === 'reported' || rec.usage.status === 'partial'
+          ? (rec.usage.completionTokens ?? 0)
+          : 0;
+
       if (rec.usage.status === 'reported' || rec.usage.status === 'partial') {
         reportedUsageCount++;
-        totalTokens += rec.usage.totalTokens ?? 0;
-        promptTokens += rec.usage.promptTokens ?? 0;
-        completionTokens += rec.usage.completionTokens ?? 0;
+        totalTokens += rowTokens;
+        promptTokens += rowPrompt;
+        completionTokens += rowCompletion;
       } else {
         missingUsageCount++;
       }
 
       addCostMap(estimatedCosts, rec.estimatedCost);
       addCostMap(billedCosts, rec.upstreamBilledCost);
+
+      const providerKey = normalizeProviderKey(rec.actualInferenceProviderId);
+      const pBucket = providerBuckets.get(providerKey) ?? {
+        providerId: providerKey,
+        tokens: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        requests: 0,
+      };
+      pBucket.tokens += rowTokens;
+      pBucket.promptTokens += rowPrompt;
+      pBucket.completionTokens += rowCompletion;
+      pBucket.requests += 1;
+      providerBuckets.set(providerKey, pBucket);
+
+      parsedUsageRows.push({
+        occurredAt: rec.occurredAt,
+        providerKey,
+        candidateId: rec.selectedCandidateId,
+        totalTokens: rowTokens,
+      });
 
       const m = modelStats.get(rec.modelAlias) ?? {
         requests: 0,
@@ -253,7 +426,7 @@ export async function readOverviewSummary(
       m.requests++;
       if (rec.outcome === 'succeeded') m.succeeded++;
       if (rec.outcome === 'failed') m.failed++;
-      m.totalTokens += rec.usage.totalTokens ?? 0;
+      m.totalTokens += rowTokens;
       if (rec.latencyMs !== null && Number.isFinite(rec.latencyMs)) {
         m.latencySum += rec.latencyMs;
         m.latencyCount++;
@@ -394,6 +567,228 @@ export async function readOverviewSummary(
         };
       });
 
+    // 3. Read opt-in quota-limited provider accounts (strictly redacted metadata, IAM-gated).
+    const providerQuotas: OverviewProviderQuotaRow[] = [];
+    const configuredTierByKind = new Map<string, ProviderBillingTier>();
+
+    if (perms.canReadProviderQuotas) {
+      const tableCheck = await client.query(
+        "SELECT to_regclass('management_provider_accounts') IS NOT NULL AS exists",
+        [],
+      );
+      const hasAccountsTable =
+        (tableCheck.rows[0] as { readonly exists?: unknown } | undefined)?.exists === true;
+
+      if (hasAccountsTable) {
+        const colCheck = await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'management_provider_accounts' AND column_name = 'quota_limit'`,
+          [],
+        );
+        const hasQuotaCols = colCheck.rows.length > 0;
+        const acctRes = await client.query(
+          hasQuotaCols
+            ? `SELECT account_id, provider_kind, label, enabled, billing_tier,
+                      quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms
+               FROM management_provider_accounts
+               WHERE enabled = true
+               ORDER BY account_id ASC LIMIT 256`
+            : `SELECT account_id, provider_kind, label, enabled
+               FROM management_provider_accounts
+               WHERE enabled = true
+               ORDER BY account_id ASC LIMIT 256`,
+          [],
+        );
+
+        const accounts = (acctRes.rows as ProviderAccountQuotaRowDb[]).filter(
+          (row) => row.enabled === true && isProviderAccountKind(row.provider_kind),
+        );
+
+        const runtimeCooldownByProvider = new Map<string, number>();
+        for (const snap of targetStates) {
+          if (
+            snap.circuit === 'open' &&
+            snap.blockedUntilMs !== null &&
+            snap.blockedUntilMs > now
+          ) {
+            const key = normalizeProviderKey(snap.targetKey);
+            const prev = runtimeCooldownByProvider.get(key) ?? 0;
+            if (snap.blockedUntilMs > prev) {
+              runtimeCooldownByProvider.set(key, snap.blockedUntilMs);
+            }
+          }
+        }
+
+        const countPerKind = new Map<string, number>();
+        for (const row of accounts) {
+          const kind = row.provider_kind as ProviderAccountKind;
+          countPerKind.set(kind, (countPerKind.get(kind) ?? 0) + 1);
+        }
+
+        for (const row of accounts) {
+          const accountId = String(row.account_id ?? '');
+          const providerKind = row.provider_kind as ProviderAccountKind;
+          const label = String(row.label ?? accountId);
+          const catalog = getProviderCatalogEntry(providerKind);
+          const tier =
+            row.billing_tier === 'free' ||
+            row.billing_tier === 'account' ||
+            row.billing_tier === 'payg' ||
+            row.billing_tier === 'capped'
+              ? row.billing_tier
+              : (catalog?.billingTier ?? 'payg');
+          configuredTierByKind.set(providerKind, tier);
+
+          const quotaLimit =
+            hasQuotaCols && row.quota_limit !== undefined
+              ? safeInt(row.quota_limit)
+              : (catalog?.defaultQuota?.limit ?? null);
+          const quotaUnit =
+            (hasQuotaCols && typeof row.quota_unit === 'string'
+              ? (row.quota_unit as QuotaUnit)
+              : catalog?.defaultQuota?.unit) ?? 'RPD';
+          const resetPolicy =
+            (hasQuotaCols && typeof row.quota_reset_policy === 'string'
+              ? (row.quota_reset_policy as QuotaResetPolicy)
+              : catalog?.defaultQuota?.resetPolicy) ?? 'midnight_utc';
+
+          // Exclude unlimited pay-as-you-go accounts from Remaining Quota list.
+          if (quotaLimit === null || quotaLimit <= 0 || tier === 'payg') {
+            continue;
+          }
+
+          const windowStartMs = computeQuotaWindowStartMs(resetPolicy, now);
+          const resetAtMs = computeNextResetMs(resetPolicy, now);
+          const sameKindCount = countPerKind.get(providerKind) ?? 1;
+          const isTokenUnit = isTokenQuotaUnit(quotaUnit);
+          const isRequestUnit =
+            quotaUnit === 'RPD' ||
+            quotaUnit === 'RPM' ||
+            quotaUnit === 'RPH' ||
+            quotaUnit === 'REQ_5H';
+
+          let used = 0;
+          if (isTokenUnit || isRequestUnit) {
+            for (const u of parsedUsageRows) {
+              if (u.occurredAt < windowStartMs) continue;
+              const exactAccountMatch = u.candidateId === accountId;
+              const kindMatch = sameKindCount === 1 && u.providerKey === providerKind;
+              if (!exactAccountMatch && !kindMatch) continue;
+              used += isTokenUnit ? u.totalTokens : 1;
+            }
+          }
+
+          const dbCooldown = hasQuotaCols ? safeInt(row.cooldown_until_ms) : null;
+          const runtimeCooldown = runtimeCooldownByProvider.get(providerKind) ?? null;
+          const effectiveCooldown =
+            dbCooldown !== null && runtimeCooldown !== null
+              ? Math.max(dbCooldown, runtimeCooldown)
+              : (dbCooldown ?? runtimeCooldown);
+          const activeCooldown =
+            effectiveCooldown !== null && effectiveCooldown > now ? effectiveCooldown : null;
+
+          const statusEval = evaluateQuotaStatus({
+            used,
+            limit: quotaLimit,
+            cooldownUntilMs: activeCooldown,
+            nowMs: now,
+          });
+
+          providerQuotas.push({
+            accountId,
+            providerKind,
+            displayName: catalog?.name ?? providerKind,
+            label,
+            kind: tier,
+            used,
+            remaining: statusEval.remaining,
+            limit: quotaLimit,
+            remainingPct: statusEval.remainingPct,
+            unit: quotaUnit,
+            resetPolicy,
+            resetAtMs,
+            cooldownUntilMs: activeCooldown,
+            status: statusEval.status,
+          });
+        }
+      }
+    }
+
+    // 4. Build per-provider usage breakdown (All usage mode) & free capacity pool (Free only mode).
+    const providerUsageList: OverviewProviderUsageItem[] = [...providerBuckets.values()]
+      .sort((a, b) => b.tokens - a.tokens || a.providerId.localeCompare(b.providerId))
+      .map((bucket) => {
+        const catalog = getProviderCatalogEntry(bucket.providerId);
+        const tier: ProviderBillingTier =
+          configuredTierByKind.get(bucket.providerId) ?? catalog?.billingTier ?? 'payg';
+        return {
+          providerId: bucket.providerId,
+          displayName:
+            catalog?.name ??
+            (bucket.providerId === 'unattributed' ? 'Unattributed' : bucket.providerId),
+          billingTier: tier,
+          isFreeTier: tier === 'free' || tier === 'account',
+          tokens: bucket.tokens,
+          promptTokens: bucket.promptTokens,
+          completionTokens: bucket.completionTokens,
+          requests: bucket.requests,
+          colorSlot: catalog?.colorSlot ?? fallbackColorSlot(bucket.providerId),
+        };
+      });
+
+    // Aggregate free-tier capacity pool (RPD primary pool, or fallback to first available free unit).
+    const freeQuotaRows = providerQuotas.filter((q) => q.kind === 'free' || q.kind === 'account');
+    const rpdFreeRows = freeQuotaRows.filter((q) => q.unit === 'RPD');
+    const poolRows = rpdFreeRows.length > 0 ? rpdFreeRows : freeQuotaRows;
+    const poolUnit: QuotaUnit = poolRows[0]?.unit ?? 'RPD';
+    const matchingPoolRows = poolRows.filter((q) => q.unit === poolUnit);
+    const otherUnitCount = Math.max(0, freeQuotaRows.length - matchingPoolRows.length);
+
+    const freePoolMap = new Map<
+      string,
+      {
+        providerId: string;
+        displayName: string;
+        used: number;
+        limit: number;
+        remaining: number;
+        unit: QuotaUnit;
+        colorSlot: number;
+      }
+    >();
+    let freePoolTotalCapacity = 0;
+    let freePoolTotalUsed = 0;
+
+    for (const row of matchingPoolRows) {
+      freePoolTotalCapacity += row.limit;
+      freePoolTotalUsed += Math.min(row.limit, row.used);
+      const catalog = getProviderCatalogEntry(row.providerKind);
+      const existing = freePoolMap.get(row.providerKind);
+      if (existing) {
+        existing.used += Math.min(row.limit, row.used);
+        existing.limit += row.limit;
+        existing.remaining += row.remaining;
+      } else {
+        freePoolMap.set(row.providerKind, {
+          providerId: row.providerKind,
+          displayName: row.displayName,
+          used: Math.min(row.limit, row.used),
+          limit: row.limit,
+          remaining: row.remaining,
+          unit: poolUnit,
+          colorSlot: catalog?.colorSlot ?? fallbackColorSlot(row.providerKind),
+        });
+      }
+    }
+
+    const freePoolProviders: OverviewFreeCapacityItem[] = [...freePoolMap.values()].sort(
+      (a, b) => b.used - a.used || b.limit - a.limit || a.providerId.localeCompare(b.providerId),
+    );
+    const freePoolUsedPct =
+      freePoolTotalCapacity > 0
+        ? Math.min(100, Math.round((freePoolTotalUsed / freePoolTotalCapacity) * 100))
+        : 0;
+
     return {
       status: 'ok',
       body: {
@@ -429,6 +824,20 @@ export async function readOverviewSummary(
           budgetByCurrency,
           blocked,
         },
+        providerUsage: {
+          totalTokens,
+          totalRequests,
+          providers: providerUsageList,
+          freePool: {
+            unit: poolUnit,
+            totalCapacity: freePoolTotalCapacity,
+            totalUsed: freePoolTotalUsed,
+            usedPct: freePoolUsedPct,
+            otherUnitCount,
+            providers: freePoolProviders,
+          },
+        },
+        providerQuotas,
         topModels,
         recentActivity,
       },

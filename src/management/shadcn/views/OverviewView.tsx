@@ -26,6 +26,7 @@ import {
 } from '../../owned-configuration-client.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
 import { ProviderUsageBarCard } from '../components/ProviderUsageBarCard.tsx';
+import { RemainingQuotaCard } from '../components/RemainingQuotaCard.tsx';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
@@ -42,6 +43,7 @@ import { StatCard } from '../ds/stat-card.tsx';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { resolveProviderVisual } from '../lib/provider-usage.ts';
+import type { OverviewSummaryViewPayload } from '../lib/quota-types.ts';
 
 export type ShadcnNavView =
   | 'overview'
@@ -52,6 +54,7 @@ export type ShadcnNavView =
   | 'account'
   | 'settings'
   | 'routing'
+  | 'providers'
   | 'playground';
 
 type SectionResult<T> =
@@ -129,45 +132,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
   });
   const [routing, setRouting] = useState<SectionResult<ConfigurationRead>>({ state: 'loading' });
   const [usage, setUsage] = useState<SectionResult<readonly UsageRecord[]>>({ state: 'loading' });
-  const [overview, setOverview] = useState<{
-    readonly scope: 'admin' | 'self';
-    readonly kpis: {
-      readonly totalRequests: number;
-      readonly succeededRequests: number;
-      readonly failedRequests: number;
-      readonly successRatePct: number | null;
-      readonly errorRatePct: number | null;
-      readonly avgLatencyMs: number | null;
-      readonly p95LatencyMs: number | null;
-      readonly totalTokens: number;
-      readonly promptTokens: number;
-      readonly completionTokens: number;
-    };
-    readonly quota: {
-      readonly mode: 'configured' | 'unlimited';
-      readonly configuredPrincipals: number;
-      readonly requestsLimit: number | null;
-      readonly requestsUsed: number;
-      readonly requestsRemaining: number | null;
-      readonly requestsUtilizationPct: number | null;
-      readonly tokensUsed: number;
-      readonly budgetByCurrency: readonly {
-        readonly currency: string;
-        readonly limit: string;
-        readonly used: string;
-        readonly remaining: string;
-        readonly utilizationPct: number;
-      }[];
-    };
-    readonly topModels: readonly {
-      readonly modelAlias: string;
-      readonly requests: number;
-      readonly succeeded: number;
-      readonly failed: number;
-      readonly totalTokens: number;
-      readonly avgLatencyMs: number | null;
-    }[];
-  } | null>(null);
+  const [overview, setOverview] = useState<OverviewSummaryViewPayload | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -490,8 +455,20 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
         />
       </section>
 
-      {/* Full-Width Stacked Provider Token Bar */}
-      <ProviderUsageBarCard usage={usage} onOpenHistory={() => onNavigate('history')} />
+      {/* Finalized Top Card: Token Usage by Provider (All usage / Free only) */}
+      <ProviderUsageBarCard
+        usage={usage}
+        overviewProviderUsage={overview?.providerUsage}
+        onOpenHistory={() => onNavigate('history')}
+      />
+
+      {/* Finalized Bottom Card: Remaining Quota (v5 clean horizontal bar-list rows) */}
+      {overview ? (
+        <RemainingQuotaCard
+          quotas={overview.providerQuotas ?? []}
+          observedAtMs={overview.observedAt}
+        />
+      ) : null}
 
       {/* Main Dashboard Grid: Usage/Quota/Subscription + Available Models */}
       <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">

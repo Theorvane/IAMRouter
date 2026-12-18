@@ -1,3 +1,8 @@
+import {
+  CLOUDFLARE_ACCOUNT_ID_PATTERN,
+  isValidCloudflareCombinedCredential,
+} from '../providers/free-tier-openai-compat.ts';
+import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import { createEncryptedProviderStore } from '../storage/encrypted-provider-storage.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -6,7 +11,10 @@ import {
   type ProviderAccountAuditContext,
   type ProviderAccountWriteAction,
   type ProviderAccountWriteResult,
+  type ProviderBillingTier,
   projectRedactedProviderAccount,
+  type QuotaResetPolicy,
+  type QuotaUnit,
   type RedactedProviderAccount,
 } from './builtin-management-provider-accounts.ts';
 import {
@@ -30,6 +38,11 @@ function asInteger(value: unknown): number {
   return parsed;
 }
 
+function asNullableInteger(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  return asInteger(value);
+}
+
 function mapAccountRow(value: unknown): RedactedProviderAccount {
   const row = asRow(value);
   return projectRedactedProviderAccount({
@@ -38,12 +51,17 @@ function mapAccountRow(value: unknown): RedactedProviderAccount {
     label: row.label,
     origin: row.origin,
     enabled: row.enabled,
+    ...(row.auth_mechanism !== undefined ? { authMechanism: row.auth_mechanism } : {}),
+    ...(row.billing_tier !== undefined ? { billingTier: row.billing_tier } : {}),
+    ...(row.quota_unit !== undefined ? { quotaUnit: row.quota_unit } : {}),
+    ...(row.quota_limit !== undefined ? { quotaLimit: asNullableInteger(row.quota_limit) } : {}),
+    ...(row.quota_reset_policy !== undefined ? { quotaResetPolicy: row.quota_reset_policy } : {}),
+    ...(row.cooldown_until_ms !== undefined
+      ? { cooldownUntilMs: asNullableInteger(row.cooldown_until_ms) }
+      : {}),
     credentialConfigured: row.credential_configured,
     credentialKeyVersion: row.credential_key_version ?? null,
-    credentialUpdatedAtMs:
-      row.credential_updated_at_ms === null || row.credential_updated_at_ms === undefined
-        ? null
-        : asInteger(row.credential_updated_at_ms),
+    credentialUpdatedAtMs: asNullableInteger(row.credential_updated_at_ms),
     updatedAtMs: asInteger(row.updated_at_ms),
   });
 }
@@ -52,7 +70,14 @@ async function appendAudit(
   tx: MigrationTransaction,
   nowMs: number,
   context: ProviderAccountAuditContext,
-  operation: 'list' | 'write' | 'create' | 'update' | 'rotate-credential' | 'set-enabled',
+  operation:
+    | 'list'
+    | 'write'
+    | 'create'
+    | 'update'
+    | 'rotate-credential'
+    | 'set-enabled'
+    | 'set-cooldown',
   accountId: string | null,
   outcome: 'allowed' | 'denied' | 'conflict' | 'not_found' | 'invalid' | 'unavailable',
   keyVersion: string | null = null,
@@ -78,7 +103,79 @@ async function appendAudit(
 }
 
 const selectColumns = `account_id, provider_kind, label, origin, enabled,
+  auth_mechanism, billing_tier, quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms,
   credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms`;
+
+function encodeCredentialForStorage(input: {
+  readonly providerKind: string;
+  readonly credential?: string | undefined;
+  readonly accountIdentifier?: string | undefined;
+  readonly keyless?: boolean | undefined;
+}): string | undefined {
+  const catalog = getProviderCatalogEntry(input.providerKind);
+  if (!catalog) return undefined;
+  if (input.keyless === true) {
+    if (!catalog.keylessAllowed) return undefined;
+    return input.credential?.trim() ? input.credential.trim() : 'anonymous';
+  }
+  const secret = input.credential;
+  if (!secret) return undefined;
+  if (catalog.requiresAccountId) {
+    if (input.accountIdentifier !== undefined) {
+      const accountId = input.accountIdentifier.trim();
+      const combined = `${accountId}:${secret}`;
+      if (
+        !CLOUDFLARE_ACCOUNT_ID_PATTERN.test(accountId) ||
+        !isValidCloudflareCombinedCredential(combined)
+      ) {
+        return undefined;
+      }
+      return combined;
+    }
+    if (isValidCloudflareCombinedCredential(secret)) {
+      return secret;
+    }
+    return undefined;
+  }
+  return secret;
+}
+
+function resolveQuotaConfiguration(
+  providerKind: string,
+  input: {
+    readonly billingTier?: ProviderBillingTier | undefined;
+    readonly quotaUnit?: QuotaUnit | null | undefined;
+    readonly quotaLimit?: number | null | undefined;
+    readonly quotaResetPolicy?: QuotaResetPolicy | null | undefined;
+  },
+  isCreate: boolean,
+): {
+  readonly billingTier: ProviderBillingTier;
+  readonly quotaUnit: QuotaUnit | null;
+  readonly quotaLimit: number | null;
+  readonly quotaResetPolicy: QuotaResetPolicy | null;
+} {
+  const catalog = getProviderCatalogEntry(providerKind);
+  const defaultTier: ProviderBillingTier = catalog?.billingTier ?? 'payg';
+  const defaultQuota = isCreate ? (catalog?.defaultQuota ?? null) : null;
+
+  const quotaLimit =
+    input.quotaLimit !== undefined ? input.quotaLimit : (defaultQuota?.limit ?? null);
+  const quotaUnit = quotaLimit === null ? null : (input.quotaUnit ?? defaultQuota?.unit ?? 'RPD');
+  const quotaResetPolicy =
+    quotaLimit === null
+      ? null
+      : (input.quotaResetPolicy ?? defaultQuota?.resetPolicy ?? 'midnight_utc');
+
+  let billingTier: ProviderBillingTier = input.billingTier ?? defaultTier;
+  if (billingTier === 'payg' && quotaLimit !== null) {
+    billingTier = 'capped';
+  } else if (billingTier === 'capped' && quotaLimit === null) {
+    billingTier = 'payg';
+  }
+
+  return { billingTier, quotaUnit, quotaLimit, quotaResetPolicy };
+}
 
 /**
  * PostgreSQL-backed provider accounts adapter composing PR #1161 createEncryptedProviderStore
@@ -135,14 +232,30 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'conflict');
             return { status: 'conflict' };
           }
+          const secretToStore = encodeCredentialForStorage({
+            providerKind: mutation.providerKind,
+            credential: mutation.credential,
+            accountIdentifier: mutation.accountIdentifier,
+            keyless: mutation.keyless,
+          });
+          if (!secretToStore) {
+            await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
+            return { status: 'invalid' };
+          }
+          const catalog = getProviderCatalogEntry(mutation.providerKind);
+          const authMechanism = mutation.authMechanism ?? catalog?.authMechanism ?? 'api_key';
+          const quotaCfg = resolveQuotaConfiguration(mutation.providerKind, mutation, true);
+
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
           const credentialRef = `provider-account:${mutation.accountId}`;
           const encryptedStore = createEncryptedProviderStore(tx, resolveWrappingKey);
-          await encryptedStore.put(credentialRef, custody.activeKeyId, mutation.credential);
+          await encryptedStore.put(credentialRef, custody.activeKeyId, secretToStore);
           const inserted = await tx.query(
             `INSERT INTO management_provider_accounts
-              (account_id, provider_kind, label, origin, enabled, credential_ref, credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms)
-             VALUES ($1,$2,$3,$4,$5,$6,true,$7,$8,$8)
+              (account_id, provider_kind, label, origin, enabled,
+               auth_mechanism, billing_tier, quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms,
+               credential_ref, credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,true,$12,$13,$13)
              RETURNING ${selectColumns}`,
             [
               mutation.accountId,
@@ -150,6 +263,11 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
               mutation.label,
               mutation.origin,
               mutation.enabled,
+              authMechanism,
+              quotaCfg.billingTier,
+              quotaCfg.quotaUnit,
+              quotaCfg.quotaLimit,
+              quotaCfg.quotaResetPolicy,
               credentialRef,
               custody.activeKeyId,
               nowMs,
@@ -169,22 +287,42 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
         }
 
         const existing = await tx.query(
-          `SELECT account_id, credential_ref FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE`,
+          `SELECT account_id, provider_kind, billing_tier, quota_unit, quota_limit, quota_reset_policy, credential_ref
+           FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE`,
           [mutation.accountId],
         );
         if (existing.rows.length === 0) {
           await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'not_found');
           return { status: 'not_found' };
         }
-        const credentialRef = asRow(existing.rows[0]).credential_ref;
+        const existingRow = asRow(existing.rows[0]);
+        const credentialRef = existingRow.credential_ref;
+        const existingProviderKind = String(existingRow.provider_kind ?? '');
         if (typeof credentialRef !== 'string' || !credentialRef) {
           throw new Error('Provider account store unavailable');
         }
 
         if (mutation.action === 'rotate-credential') {
+          const secretToStore = encodeCredentialForStorage({
+            providerKind: existingProviderKind,
+            credential: mutation.credential,
+            accountIdentifier: mutation.accountIdentifier,
+            keyless: mutation.keyless,
+          });
+          if (!secretToStore) {
+            await appendAudit(
+              tx,
+              nowMs,
+              context,
+              'rotate-credential',
+              mutation.accountId,
+              'invalid',
+            );
+            return { status: 'invalid' };
+          }
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
           const encryptedStore = createEncryptedProviderStore(tx, resolveWrappingKey);
-          await encryptedStore.put(credentialRef, custody.activeKeyId, mutation.credential);
+          await encryptedStore.put(credentialRef, custody.activeKeyId, secretToStore);
           const updated = await tx.query(
             `UPDATE management_provider_accounts
              SET credential_configured = true,
@@ -209,15 +347,78 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
         }
 
         if (mutation.action === 'update') {
+          const hasQuotaFields =
+            mutation.billingTier !== undefined ||
+            mutation.quotaUnit !== undefined ||
+            mutation.quotaLimit !== undefined ||
+            mutation.quotaResetPolicy !== undefined;
+
+          const quotaCfg = hasQuotaFields
+            ? resolveQuotaConfiguration(
+                existingProviderKind,
+                {
+                  billingTier:
+                    mutation.billingTier ?? (existingRow.billing_tier as ProviderBillingTier),
+                  quotaUnit:
+                    mutation.quotaUnit !== undefined
+                      ? mutation.quotaUnit
+                      : ((existingRow.quota_unit as QuotaUnit | null) ?? null),
+                  quotaLimit:
+                    mutation.quotaLimit !== undefined
+                      ? mutation.quotaLimit
+                      : asNullableInteger(existingRow.quota_limit),
+                  quotaResetPolicy:
+                    mutation.quotaResetPolicy !== undefined
+                      ? mutation.quotaResetPolicy
+                      : ((existingRow.quota_reset_policy as QuotaResetPolicy | null) ?? null),
+                },
+                false,
+              )
+            : {
+                billingTier: existingRow.billing_tier as ProviderBillingTier,
+                quotaUnit: (existingRow.quota_unit as QuotaUnit | null) ?? null,
+                quotaLimit: asNullableInteger(existingRow.quota_limit),
+                quotaResetPolicy:
+                  (existingRow.quota_reset_policy as QuotaResetPolicy | null) ?? null,
+              };
+
           const updated = await tx.query(
             `UPDATE management_provider_accounts
-             SET label = $2, enabled = $3, updated_at_ms = $4
+             SET label = $2,
+                 enabled = $3,
+                 billing_tier = $4,
+                 quota_unit = $5,
+                 quota_limit = $6,
+                 quota_reset_policy = $7,
+                 updated_at_ms = $8
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
-            [mutation.accountId, mutation.label, mutation.enabled, nowMs],
+            [
+              mutation.accountId,
+              mutation.label,
+              mutation.enabled,
+              quotaCfg.billingTier,
+              quotaCfg.quotaUnit,
+              quotaCfg.quotaLimit,
+              quotaCfg.quotaResetPolicy,
+              nowMs,
+            ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
           await appendAudit(tx, nowMs, context, 'update', mutation.accountId, 'allowed');
+          return { status: 'ok', account: mapAccountRow(updated.rows[0]) };
+        }
+
+        if (mutation.action === 'set-cooldown') {
+          const updated = await tx.query(
+            `UPDATE management_provider_accounts
+             SET cooldown_until_ms = $2, updated_at_ms = $3
+             WHERE account_id = $1
+             RETURNING ${selectColumns}`,
+            [mutation.accountId, mutation.cooldownUntilMs, nowMs],
+          );
+          if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
+          await appendAudit(tx, nowMs, context, 'set-cooldown', mutation.accountId, 'allowed');
           return { status: 'ok', account: mapAccountRow(updated.rows[0]) };
         }
 
