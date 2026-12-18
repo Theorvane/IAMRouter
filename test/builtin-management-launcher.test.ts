@@ -341,7 +341,12 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.doesNotMatch(source, /passwordBytes < 15|Password must be 15 to 1024 UTF-8 bytes\./u);
   assert.doesNotMatch(
     source,
-    /innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|issuer|keycloak/iu,
+    /innerHTML|outerHTML|insertAdjacentHTML|sessionStorage|issuer|keycloak/iu,
+  );
+  // localStorage is permitted strictly for non-secret UI preferences (locale/theme), never tokens/secrets.
+  assert.doesNotMatch(
+    source,
+    /localStorage\.(?:setItem|getItem)\s*\(\s*['"][^'"]*(?:token|csrf|secret|password|session|cookie|auth|key)/iu,
   );
   // Unified dashboard: shipped inside the same three assets, parseable, no style or eval sinks.
   assert.doesNotThrow(() => new Function(source));
