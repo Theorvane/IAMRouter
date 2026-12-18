@@ -243,7 +243,7 @@ test('missing durable startup schema closes owned connection and external bindin
 test('browser document uses same-origin script and stylesheet with strict CSP, zero inline styles, and zero innerHTML', async () => {
   const origin = 'https://management.synthetic.test';
   const expectedCsp =
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'";
   const html = managementBrowserResponse(
     new Request(`${origin}/management`, {
       headers: {
@@ -295,7 +295,10 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(css?.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.equal(css?.headers.get('content-security-policy'), expectedCsp);
   const cssSource = (await css?.text()) ?? '';
-  assert.match(cssSource, /--bg-canvas:\s*#f0f0f3;/u);
+  // Deck design tokens (#1182): dark stage canvas, deck purple accent, square corners.
+  assert.match(cssSource, /--bg-canvas:\s*#f6f3fa;/u);
+  assert.match(cssSource, /--ds-brand:\s*#773ed5;/u);
+  assert.match(cssSource, /--radius-card:\s*12px;/u);
   assert.match(cssSource, /\.canvas-glows/u);
   assert.match(cssSource, /\.form-panel/u);
   assert.match(cssSource, /\.tabs\[data-active="sso"\]/u);
@@ -356,7 +359,7 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.doesNotMatch(source, /\.style\b|setAttribute\('style'|eval\(|document\.write/u);
   assert.doesNotMatch(htmlSource, /\son[a-z]+=/iu);
   assert.doesNotMatch(htmlSource, /All Systems Operational/u);
-  assert.match(htmlSource, /id="footer-session">Signed out</u);
+  assert.doesNotMatch(htmlSource, /id="status-bar"|id="footer-session"/u);
   assert.match(cssSource, /\.console-shell/u);
   assert.match(cssSource, /\.seg-1, \.swatch-1/u);
   for (const asset of [htmlSource, cssSource, source])

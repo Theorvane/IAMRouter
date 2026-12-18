@@ -1,4 +1,5 @@
 @import "tailwindcss" source("../");
+@import "../ds/tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
@@ -30,53 +31,38 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* Official shadcn/ui New York Zinc theme tokens (strict CSP self-hosted, zero external fonts/CDNs) */
+/* shadcn/ui variable contract: stock geometry, colours mapped onto the deck colour tokens
+   (#1182). ds/tokens.css switches the --ds-* values for the dark theme, so this one mapping
+   serves Light, Dark and System. */
 :root {
   --radius: 0.625rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.442 0.017 285.786);
-  --accent: oklch(0.95 0.003 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.496 0.197 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.705 0.015 286.067);
-  --ring: oklch(0.488 0.243 264.376);
+  --background: var(--ds-surface);
+  --foreground: var(--ds-ink);
+  --card: var(--ds-surface);
+  --card-foreground: var(--ds-ink);
+  --popover: var(--ds-surface);
+  --popover-foreground: var(--ds-ink);
+  --primary: var(--ds-brand);
+  --primary-foreground: var(--ds-ink-inverse);
+  --secondary: var(--ds-surface-sunken);
+  --secondary-foreground: var(--ds-ink);
+  --muted: var(--ds-surface-sunken);
+  --muted-foreground: var(--ds-ink-muted);
+  --accent: var(--ds-brand-soft);
+  --accent-foreground: var(--ds-ink);
+  --destructive: var(--ds-danger);
+  --destructive-foreground: var(--ds-ink-inverse);
+  --border: var(--ds-line);
+  --input: var(--ds-line-strong);
+  --ring: var(--ds-brand);
   color-scheme: light;
 }
 
 .dark,
 [data-theme="dark"] {
-  --background: oklch(0.145 0.008 265);
-  --foreground: oklch(0.965 0.004 265);
-  --card: oklch(0.185 0.01 265);
-  --card-foreground: oklch(0.965 0.004 265);
-  --popover: oklch(0.185 0.01 265);
-  --popover-foreground: oklch(0.965 0.004 265);
-  --primary: oklch(0.93 0.008 265);
-  --primary-foreground: oklch(0.15 0.01 265);
-  --secondary: oklch(0.25 0.012 265);
-  --secondary-foreground: oklch(0.95 0.006 265);
-  --muted: oklch(0.235 0.012 265);
-  --muted-foreground: oklch(0.74 0.014 265);
-  --accent: oklch(0.27 0.018 262);
-  --accent-foreground: oklch(0.965 0.004 265);
-  --destructive: oklch(0.65 0.2 25);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.31 0.014 265);
-  --input: oklch(0.39 0.016 265);
-  --ring: oklch(0.68 0.16 260);
   color-scheme: dark;
+  /* Neutral hover and active states in dark mode; purple stays on icons and primary actions. */
+  --accent: var(--ds-surface-track);
 }
 
 @layer base {
@@ -94,7 +80,17 @@
     background-color: var(--background);
     color: var(--foreground);
     font-family: var(--font-sans);
+    line-height: 1.5;
+    word-break: keep-all;
+    overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
+  }
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+    font-variant-ligatures: none;
   }
   button:not(:disabled),
   select:not(:disabled),

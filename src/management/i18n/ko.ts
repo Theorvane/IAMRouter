@@ -1472,6 +1472,9 @@ export const ko: LocaleDictionary = {
   'iam.colDirectPolicies': '직접 정책',
   'iam.colLocalPassword': '로컬 비밀번호',
   'iam.noLocalPasswordShort': '로컬 비밀번호 없음',
+  'iam.policyKindAria': '정책 종류',
+  'iam.policyFilterAria': '정책 필터',
+  'iam.editorModeAria': '정책 편집 모드',
   'iam.resetPasswordForTitle': '{{target}}의 로컬 비밀번호 재설정',
   'iam.resetPasswordScryptDesc':
     'scrypt 비밀번호 해시를 업데이트하고 이 사용자의 모든 활성 세션을 즉시 해지합니다.',

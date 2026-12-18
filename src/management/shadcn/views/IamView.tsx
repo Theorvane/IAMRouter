@@ -32,27 +32,26 @@ import {
   validatePolicyDocument,
 } from '../../../policy/policy-document.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ds/card.tsx';
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.tsx';
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../ds/dialog.tsx';
+import { Field, Label } from '../ds/field.tsx';
+import { Input, Textarea } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { SegmentedControl } from '../ds/segmented-control.tsx';
+import { Select, SelectOption } from '../ds/select.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ds/tabs.tsx';
 import {
   buildConditionBlockChecked,
   flattenConditions,
@@ -674,27 +673,17 @@ export function IamView({
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <div className="inline-flex rounded-lg bg-muted p-0.5 text-xs font-semibold">
-            {(['all', 'managed', 'custom'] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setPickerKind(k)}
-                className={cn(
-                  'rounded-md px-2.5 py-1',
-                  pickerKind === k
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {k === 'all'
-                  ? t('common.all')
-                  : k === 'managed'
-                    ? t('common.managed')
-                    : t('common.custom')}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            label={t('iam.policyKindAria')}
+            size="sm"
+            value={pickerKind}
+            onValueChange={setPickerKind}
+            options={[
+              { value: 'all', label: t('common.all') },
+              { value: 'managed', label: t('common.managed') },
+              { value: 'custom', label: t('common.custom') },
+            ]}
+          />
         </div>
         <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
           {matched.map((p) => {
@@ -707,16 +696,14 @@ export function IamView({
                 key={p.policyId}
                 className={cn(
                   'flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs',
-                  attached
-                    ? 'border-blue-300 bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/35'
-                    : 'border-border bg-card',
+                  attached ? 'border-brand-line bg-brand-soft/70' : 'border-border bg-card',
                 )}
               >
                 <div className="flex flex-col gap-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      className="font-mono font-semibold text-[#2457c5] dark:text-blue-400 hover:underline"
+                      className="font-mono font-semibold text-primary hover:underline"
                       onClick={() => openPolicy(p)}
                     >
                       {p.policyId}
@@ -725,7 +712,7 @@ export function IamView({
                       className={cn(
                         'rounded px-1.5 py-0.5 text-[11px] font-semibold',
                         p.kind === 'managed'
-                          ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                          ? 'bg-brand-soft text-brand-strong'
                           : 'bg-muted text-muted-foreground',
                       )}
                     >
@@ -765,8 +752,9 @@ export function IamView({
                 ) : (
                   <Button
                     size="sm"
+                    variant="outline"
                     disabled={busy}
-                    className="h-7 text-xs"
+                    className="h-7 text-xs text-primary"
                     onClick={() => onAttach(p.policyId)}
                   >
                     {t('common.attach')}
@@ -799,7 +787,7 @@ export function IamView({
     return (
       <Card className="border-border shadow-none">
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold">{t('iam.composedTitle')}</CardTitle>
+          <CardTitle>{t('iam.composedTitle')}</CardTitle>
           <CardDescription className="text-xs">{t('iam.composedDesc')}</CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -873,19 +861,16 @@ export function IamView({
 
   return (
     <section aria-label={t('iam.title')} className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('iam.shadcnTitle')}
-          </h1>
-          <p className="m-0 text-xs text-muted-foreground sm:text-sm">
-            {t('iam.shadcnHeaderSubtitle')}
-          </p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => void loadAll()}>
-          {t('iam.refreshIam')}
-        </Button>
-      </div>
+      <PageHeader
+        eyebrow={t('nav.group.access')}
+        title={t('iam.shadcnTitle')}
+        description={t('iam.shadcnHeaderSubtitle')}
+        actions={
+          <Button variant="outline" size="sm" onClick={() => void loadAll()}>
+            {t('iam.refreshIam')}
+          </Button>
+        }
+      />
 
       {notice ? (
         <Alert variant={notice.tone === 'err' ? 'destructive' : 'default'}>
@@ -943,14 +928,12 @@ export function IamView({
           <TabsContent value="users" className="flex flex-col gap-4">
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">
-                  {t('iam.usersAndServicesTitle')}
-                </CardTitle>
+                <CardTitle>{t('iam.usersAndServicesTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.usersDesc')}</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
-                {resetNotice ? (
-                  <Alert variant={resetNotice.kind === 'error' ? 'destructive' : 'default'}>
+                {resetNotice && resetTarget === null ? (
+                  <Alert variant={resetNotice.kind === 'error' ? 'destructive' : 'success'}>
                     <AlertDescription>{resetNotice.text}</AlertDescription>
                   </Alert>
                 ) : null}
@@ -971,11 +954,11 @@ export function IamView({
                         key={u.principalId}
                         className={cn(
                           'cursor-pointer',
-                          selectedUserId === u.principalId && 'bg-blue-50/70 dark:bg-blue-950/35',
+                          selectedUserId === u.principalId && 'bg-brand-soft/70',
                         )}
                         onClick={() => setSelectedUserId(u.principalId)}
                       >
-                        <TableCell className="font-mono text-xs font-semibold text-[#2457c5] dark:text-blue-400">
+                        <TableCell className="font-mono text-xs font-semibold text-primary">
                           {u.principalId}
                         </TableCell>
                         <TableCell>
@@ -1035,36 +1018,34 @@ export function IamView({
                   </TableBody>
                 </Table>
 
-                {canWrite && resetTarget ? (
-                  <form
-                    className="flex flex-col gap-3 rounded-lg border border-border p-4"
-                    onSubmit={(e) => void handleAdminPasswordReset(e)}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold">
-                          {t('iam.resetPasswordForTitle', { target: resetTarget })}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">
-                          {t('iam.resetPasswordScryptDesc')}
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setResetTarget(null);
-                          setResetPassword('');
-                          setResetConfirm('');
-                        }}
-                      >
-                        {t('common.cancel')}
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <Label htmlFor="iam-reset-pw">{t('account.newPassword')}</Label>
+                <Dialog
+                  open={canWrite && resetTarget !== null}
+                  onOpenChange={(open) => {
+                    if (!open) {
+                      setResetTarget(null);
+                      setResetPassword('');
+                      setResetConfirm('');
+                      setResetNotice(null);
+                    }
+                  }}
+                >
+                  <DialogContent closeLabel={t('common.cancel')}>
+                    <form
+                      className="flex flex-col gap-4"
+                      onSubmit={(e) => void handleAdminPasswordReset(e)}
+                    >
+                      <DialogHeader>
+                        <DialogTitle>
+                          {t('iam.resetPasswordForTitle', { target: resetTarget ?? '' })}
+                        </DialogTitle>
+                        <DialogDescription>{t('iam.resetPasswordScryptDesc')}</DialogDescription>
+                      </DialogHeader>
+                      {resetNotice?.kind === 'error' ? (
+                        <Alert variant="destructive">
+                          <AlertDescription>{resetNotice.text}</AlertDescription>
+                        </Alert>
+                      ) : null}
+                      <Field label={t('account.newPassword')} htmlFor="iam-reset-pw">
                         <Input
                           id="iam-reset-pw"
                           type="password"
@@ -1073,11 +1054,8 @@ export function IamView({
                           value={resetPassword}
                           onChange={(e) => setResetPassword(e.target.value)}
                         />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="iam-reset-pw-confirm">
-                          {t('account.confirmNewPassword')}
-                        </Label>
+                      </Field>
+                      <Field label={t('account.confirmNewPassword')} htmlFor="iam-reset-pw-confirm">
                         <Input
                           id="iam-reset-pw-confirm"
                           type="password"
@@ -1085,15 +1063,20 @@ export function IamView({
                           value={resetConfirm}
                           onChange={(e) => setResetConfirm(e.target.value)}
                         />
-                      </div>
-                    </div>
-                    <div>
-                      <Button type="submit" disabled={resetBusy} size="sm">
-                        {resetBusy ? t('iam.resettingPassword') : t('iam.resetUserPasswordBtn')}
-                      </Button>
-                    </div>
-                  </form>
-                ) : null}
+                      </Field>
+                      <DialogFooter>
+                        <DialogClose asChild>
+                          <Button type="button" variant="outline" size="sm">
+                            {t('common.cancel')}
+                          </Button>
+                        </DialogClose>
+                        <Button type="submit" disabled={resetBusy} size="sm">
+                          {resetBusy ? t('iam.resettingPassword') : t('iam.resetUserPasswordBtn')}
+                        </Button>
+                      </DialogFooter>
+                    </form>
+                  </DialogContent>
+                </Dialog>
               </CardContent>
             </Card>
 
@@ -1102,7 +1085,7 @@ export function IamView({
                 <div className="flex flex-col gap-4">
                   <Card className="border-border shadow-none">
                     <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-semibold">
+                      <CardTitle>
                         {t('iam.attachPoliciesFor', { target: selectedUser.principalId })}
                       </CardTitle>
                       <CardDescription className="text-xs">
@@ -1147,9 +1130,7 @@ export function IamView({
                 <div className="flex flex-col gap-4">
                   <Card className="border-border shadow-none">
                     <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-semibold">
-                        {t('iam.principalControls')}
-                      </CardTitle>
+                      <CardTitle>{t('iam.principalControls')}</CardTitle>
                     </CardHeader>
                     <CardContent className="flex flex-wrap gap-2">
                       <Button
@@ -1189,9 +1170,7 @@ export function IamView({
 
                   <Card className="border-border shadow-none">
                     <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-semibold">
-                        {t('iam.groupMemberships')}
-                      </CardTitle>
+                      <CardTitle>{t('iam.groupMemberships')}</CardTitle>
                     </CardHeader>
                     <CardContent className="flex flex-wrap gap-1.5">
                       {groups.map((g) => {
@@ -1220,7 +1199,7 @@ export function IamView({
                             className={cn(
                               'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-xs',
                               member
-                                ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                                ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                 : 'border-border bg-card text-foreground hover:bg-muted',
                             )}
                           >
@@ -1240,7 +1219,7 @@ export function IamView({
           <TabsContent value="groups" className="flex flex-col gap-4">
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">{t('iam.groupsTitle')}</CardTitle>
+                <CardTitle>{t('iam.groupsTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.groupsDesc')}</CardDescription>
               </CardHeader>
               <CardContent>
@@ -1259,11 +1238,11 @@ export function IamView({
                         key={g.groupId}
                         className={cn(
                           'cursor-pointer',
-                          selectedGroupId === g.groupId && 'bg-blue-50/70 dark:bg-blue-950/35',
+                          selectedGroupId === g.groupId && 'bg-brand-soft/70',
                         )}
                         onClick={() => setSelectedGroupId(g.groupId)}
                       >
-                        <TableCell className="font-mono text-xs font-semibold text-[#2457c5] dark:text-blue-400">
+                        <TableCell className="font-mono text-xs font-semibold text-primary">
                           {g.groupId}
                         </TableCell>
                         <TableCell className="text-xs">{g.description || '—'}</TableCell>
@@ -1285,7 +1264,7 @@ export function IamView({
                 <div className="flex flex-col gap-4">
                   <Card className="border-border shadow-none">
                     <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-semibold">
+                      <CardTitle>
                         {t('iam.attachPoliciesFor', { target: selectedGroup.groupId })}
                       </CardTitle>
                     </CardHeader>
@@ -1314,7 +1293,7 @@ export function IamView({
                 </div>
                 <Card className="border-border shadow-none">
                   <CardHeader className="pb-3">
-                    <CardTitle className="text-sm font-semibold">{t('iam.groupMembers')}</CardTitle>
+                    <CardTitle>{t('iam.groupMembers')}</CardTitle>
                   </CardHeader>
                   <CardContent className="flex flex-wrap gap-1.5">
                     {users.map((u) => {
@@ -1344,7 +1323,7 @@ export function IamView({
                           className={cn(
                             'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-xs',
                             member
-                              ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                              ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                               : 'border-border bg-card text-foreground hover:bg-muted',
                           )}
                         >
@@ -1363,7 +1342,7 @@ export function IamView({
           <TabsContent value="roles" className="flex flex-col gap-4">
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">{t('iam.rolesTitle')}</CardTitle>
+                <CardTitle>{t('iam.rolesTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.rolesDesc')}</CardDescription>
               </CardHeader>
               <CardContent>
@@ -1382,11 +1361,11 @@ export function IamView({
                         key={r.roleId}
                         className={cn(
                           'cursor-pointer',
-                          selectedRoleId === r.roleId && 'bg-blue-50/70 dark:bg-blue-950/35',
+                          selectedRoleId === r.roleId && 'bg-brand-soft/70',
                         )}
                         onClick={() => setSelectedRoleId(r.roleId)}
                       >
-                        <TableCell className="font-mono text-xs font-semibold text-[#2457c5] dark:text-blue-400">
+                        <TableCell className="font-mono text-xs font-semibold text-primary">
                           {r.roleId}
                         </TableCell>
                         <TableCell className="text-xs">{r.description || '—'}</TableCell>
@@ -1406,7 +1385,7 @@ export function IamView({
                 <div className="flex flex-col gap-4">
                   <Card className="border-border shadow-none">
                     <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-semibold">
+                      <CardTitle>
                         {t('iam.attachPoliciesFor', { target: selectedRole.roleId })}
                       </CardTitle>
                     </CardHeader>
@@ -1432,7 +1411,7 @@ export function IamView({
                 </div>
                 <Card className="border-border shadow-none">
                   <CardHeader className="pb-3">
-                    <CardTitle className="text-sm font-semibold">{t('iam.trustPolicy')}</CardTitle>
+                    <CardTitle>{t('iam.trustPolicy')}</CardTitle>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-3">
                     <Button
@@ -1458,34 +1437,21 @@ export function IamView({
           <TabsContent value="policies" className="flex flex-col gap-4">
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">
-                  {t('iam.composablePoliciesTitle')}
-                </CardTitle>
+                <CardTitle>{t('iam.composablePoliciesTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.policiesDesc')}</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-lg bg-muted p-0.5 text-xs font-semibold">
-                    {(['all', 'custom', 'managed'] as const).map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => setPolicyFilter(f)}
-                        className={cn(
-                          'rounded-md px-3 py-1',
-                          policyFilter === f
-                            ? 'bg-card text-foreground shadow-xs'
-                            : 'text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        {f === 'all'
-                          ? t('iam.allPolicies')
-                          : f === 'custom'
-                            ? t('common.custom')
-                            : t('common.managed')}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl
+                    label={t('iam.policyFilterAria')}
+                    value={policyFilter}
+                    onValueChange={setPolicyFilter}
+                    options={[
+                      { value: 'all', label: t('iam.allPolicies') },
+                      { value: 'custom', label: t('common.custom') },
+                      { value: 'managed', label: t('common.managed') },
+                    ]}
+                  />
                   <Input
                     value={policySearch}
                     onChange={(e) => setPolicySearch(e.target.value)}
@@ -1550,24 +1516,24 @@ export function IamView({
                       className="h-8 bg-background text-xs"
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 [&>[data-slot=native-select-wrapper]]:w-full">
                     <Label htmlFor="new-pol-tpl" className="text-xs">
                       {t('iam.starterTemplateLabel')}
                     </Label>
-                    <select
+                    <Select
                       id="new-pol-tpl"
                       value={newPolicyTemplateId}
                       onChange={(e) => setNewPolicyTemplateId(e.target.value)}
-                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      className="h-8 w-full pl-2 text-xs"
                     >
-                      <option value="__blank__">{t('iam.blankAllowRoute')}</option>
+                      <SelectOption value="__blank__">{t('iam.blankAllowRoute')}</SelectOption>
                       {IAM_POLICY_TEMPLATES.map((tmpl) => (
-                        <option key={tmpl.id} value={tmpl.id}>
+                        <SelectOption key={tmpl.id} value={tmpl.id}>
                           {tDynamic(`template.${tmpl.id}.name`, tmpl.name)} (
                           {tDynamic(`templateCategory.${tmpl.category}`, tmpl.category)})
-                        </option>
+                        </SelectOption>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor="new-pol-desc" className="text-xs">
@@ -1610,12 +1576,12 @@ export function IamView({
                           key={p.policyId}
                           className={cn(
                             'cursor-pointer',
-                            selectedPolicyId === p.policyId && 'bg-blue-50/70 dark:bg-blue-950/35',
+                            selectedPolicyId === p.policyId && 'bg-brand-soft/70',
                           )}
                           onClick={() => openPolicy(p)}
                         >
                           <TableCell>
-                            <div className="font-mono text-xs font-semibold text-[#2457c5] dark:text-blue-400">
+                            <div className="font-mono text-xs font-semibold text-primary">
                               {p.policyId}
                             </div>
                             {descText ? (
@@ -1627,7 +1593,7 @@ export function IamView({
                               className={cn(
                                 'rounded px-2 py-0.5 text-[11px] font-semibold',
                                 p.kind === 'managed'
-                                  ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                                  ? 'bg-brand-soft text-brand-strong'
                                   : 'bg-muted text-muted-foreground',
                               )}
                             >
@@ -1684,7 +1650,7 @@ export function IamView({
             {/* Starter Templates & Presets Grid */}
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">{t('iam.templatesTitle')}</CardTitle>
+                <CardTitle>{t('iam.templatesTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.templatesDesc')}</CardDescription>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -1788,10 +1754,11 @@ export function IamView({
                   {/* Segmented Visual <-> JSON Switch + Validation Status */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="inline-flex rounded-lg bg-muted p-0.5 text-xs font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => {
+                      <SegmentedControl
+                        label={t('iam.editorModeAria')}
+                        value={editorMode}
+                        onValueChange={(next) => {
+                          if (next === 'visual') {
                             if (editorMode === 'json' && editorErrors.length > 0) {
                               setNotice({
                                 tone: 'err',
@@ -1802,36 +1769,34 @@ export function IamView({
                               return;
                             }
                             setEditorMode('visual');
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 rounded-md px-3 py-1',
-                            editorMode === 'visual'
-                              ? 'bg-card text-foreground shadow-xs'
-                              : 'text-muted-foreground hover:text-foreground',
-                          )}
-                        >
-                          <Layers className="size-3.5" />
-                          {t('iam.visualBuilderShort')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (editorMode === 'visual') {
-                              setEditorJson(JSON.stringify(editorDoc, null, 2));
-                            }
-                            setEditorMode('json');
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 rounded-md px-3 py-1',
-                            editorMode === 'json'
-                              ? 'bg-card text-foreground shadow-xs'
-                              : 'text-muted-foreground hover:text-foreground',
-                          )}
-                        >
-                          <Code2 className="size-3.5" />
-                          {t('iam.jsonEditor')}
-                        </button>
-                      </div>
+                            return;
+                          }
+                          if (editorMode === 'visual') {
+                            setEditorJson(JSON.stringify(editorDoc, null, 2));
+                          }
+                          setEditorMode('json');
+                        }}
+                        options={[
+                          {
+                            value: 'visual',
+                            label: (
+                              <>
+                                <Layers className="size-3.5" aria-hidden="true" />
+                                {t('iam.visualBuilderShort')}
+                              </>
+                            ),
+                          },
+                          {
+                            value: 'json',
+                            label: (
+                              <>
+                                <Code2 className="size-3.5" aria-hidden="true" />
+                                {t('iam.jsonEditor')}
+                              </>
+                            ),
+                          },
+                        ]}
+                      />
                       <span
                         className={cn(
                           'rounded px-2 py-0.5 text-xs font-semibold',
@@ -1845,7 +1810,7 @@ export function IamView({
                           : t('iam.errorsShortCount', { count: editorErrors.length })}
                       </span>
                       {readonlyPolicy ? (
-                        <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+                        <span className="rounded bg-brand-soft px-2 py-0.5 text-xs font-semibold text-brand-strong">
                           {t('iam.managedReadOnlyBadge')}
                         </span>
                       ) : null}
@@ -1907,11 +1872,11 @@ export function IamView({
                   ) : null}
 
                   {editorMode === 'json' ? (
-                    <textarea
+                    <Textarea
                       aria-label={t('iam.policyJsonEditorAria')}
                       readOnly={readonlyPolicy}
                       spellCheck={false}
-                      className="min-h-72 w-full rounded-lg border border-border bg-[#171b22] p-3.5 font-mono text-xs leading-relaxed text-[#dfe5ee]"
+                      className="min-h-72 bg-stage p-3.5 font-mono text-xs leading-relaxed text-white/90"
                       value={editorJson}
                       onChange={(e) => handleJsonChange(e.target.value)}
                     />
@@ -2088,7 +2053,7 @@ export function IamView({
                                         className={cn(
                                           'rounded-md border px-2 py-1 font-mono text-xs',
                                           actions.includes('*')
-                                            ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                                            ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                             : 'border-border bg-card text-foreground hover:bg-muted',
                                         )}
                                       >
@@ -2116,7 +2081,7 @@ export function IamView({
                                             <span>{tDynamic(`actionCategory.${cat}`, cat)}</span>
                                             <button
                                               type="button"
-                                              className="text-[#2457c5] dark:text-blue-400 hover:underline"
+                                              className="text-primary hover:underline"
                                               onClick={() =>
                                                 patchStmt({
                                                   ...stmt,
@@ -2156,7 +2121,7 @@ export function IamView({
                                                   className={cn(
                                                     'rounded-md border px-2 py-0.5 font-mono text-xs',
                                                     on
-                                                      ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                                                      ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                                       : 'border-border bg-card text-foreground hover:bg-muted',
                                                   )}
                                                 >
@@ -2332,7 +2297,7 @@ export function IamView({
                                         key={`${row.op}-${row.key}`}
                                         className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-muted/40 p-1.5"
                                       >
-                                        <select
+                                        <Select
                                           disabled={readonlyPolicy}
                                           value={row.op}
                                           onChange={(e) =>
@@ -2341,15 +2306,15 @@ export function IamView({
                                               op: e.target.value as ConditionOperator,
                                             })
                                           }
-                                          className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
+                                          className="h-7 rounded pl-2 text-xs"
                                         >
                                           {IAM_CONDITION_OPERATORS.map((op) => (
-                                            <option key={op.id} value={op.id}>
+                                            <SelectOption key={op.id} value={op.id}>
                                               {tDynamic(`conditionOp.${op.id}`, op.label)}
-                                            </option>
+                                            </SelectOption>
                                           ))}
-                                        </select>
-                                        <select
+                                        </Select>
+                                        <Select
                                           disabled={readonlyPolicy}
                                           value={row.key}
                                           onChange={(e) => {
@@ -2379,30 +2344,30 @@ export function IamView({
                                               val: km?.placeholder ?? row.val,
                                             });
                                           }}
-                                          className="h-7 rounded border border-input bg-background px-2 font-mono text-xs text-foreground"
+                                          className="h-7 rounded pl-2 font-mono text-xs"
                                         >
                                           {IAM_CONDITION_KEYS.map((ck) => (
-                                            <option key={ck.id} value={ck.id}>
+                                            <SelectOption key={ck.id} value={ck.id}>
                                               {ck.id} —{' '}
                                               {tDynamic(`conditionKey.${ck.id}`, ck.label)}
-                                            </option>
+                                            </SelectOption>
                                           ))}
                                           {!IAM_CONDITION_KEYS.some((k) => k.id === row.key) ? (
-                                            <option value={row.key}>{row.key}</option>
+                                            <SelectOption value={row.key}>{row.key}</SelectOption>
                                           ) : null}
-                                        </select>
+                                        </Select>
                                         {opMeta?.valueType === 'boolean' ? (
-                                          <select
+                                          <Select
                                             disabled={readonlyPolicy}
                                             value={row.val === 'false' ? 'false' : 'true'}
                                             onChange={(e) =>
                                               updateRow({ ...row, val: e.target.value })
                                             }
-                                            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
+                                            className="h-7 rounded pl-2 text-xs"
                                           >
-                                            <option value="true">true</option>
-                                            <option value="false">false</option>
-                                          </select>
+                                            <SelectOption value="true">true</SelectOption>
+                                            <SelectOption value="false">false</SelectOption>
+                                          </Select>
                                         ) : (
                                           <ConditionValueInput
                                             disabled={readonlyPolicy}
@@ -2566,7 +2531,7 @@ export function IamView({
 
                   {/* v4 Sticky Save / Impact Preview Bar */}
                   {!readonlyPolicy ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#1c2130] px-4 py-3 text-white dark:border dark:border-border dark:bg-zinc-900">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-stage px-4 py-3 text-white dark:border dark:border-border">
                       <div>
                         <p className="m-0 text-xs font-semibold">
                           {editorJson !== editorBaseline
@@ -2576,7 +2541,7 @@ export function IamView({
                                 version: selectedPolicy.version,
                               })}
                         </p>
-                        <p className="m-0 text-[11px] text-[#c3cae0]">
+                        <p className="m-0 text-[11px] text-white/70">
                           {t('iam.saveImmutableShort')}
                         </p>
                       </div>
@@ -2585,7 +2550,7 @@ export function IamView({
                           variant="outline"
                           size="sm"
                           disabled={busy || editorErrors.length > 0}
-                          className="h-7 border-[#55607e] bg-transparent text-xs text-white hover:bg-[#2b3348] hover:text-white"
+                          className="h-7 border-white/30 bg-transparent text-xs text-white hover:bg-white/10 hover:text-white"
                           onClick={async () => {
                             const res = await mutateIam(
                               '/management/v1/iam/policies/write',
@@ -2607,7 +2572,7 @@ export function IamView({
                         <Button
                           size="sm"
                           disabled={busy || editorErrors.length > 0}
-                          className="h-7 bg-white text-xs font-semibold text-[#16181d] hover:bg-[#edf2fd]"
+                          className="h-7 bg-white text-xs font-semibold text-stage hover:bg-white/90 hover:text-stage"
                           onClick={() =>
                             void mutateIam(
                               '/management/v1/iam/policies/write',
@@ -2650,7 +2615,7 @@ export function IamView({
                         <button
                           key={`u-${uid}`}
                           type="button"
-                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-[#2457c5] dark:text-blue-400 hover:underline"
+                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-primary hover:underline"
                           onClick={() => {
                             setSelectedUserId(uid);
                             setActiveTab('users');
@@ -2663,7 +2628,7 @@ export function IamView({
                         <button
                           key={`g-${gid}`}
                           type="button"
-                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-[#2457c5] dark:text-blue-400 hover:underline"
+                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-primary hover:underline"
                           onClick={() => {
                             setSelectedGroupId(gid);
                             setActiveTab('groups');
@@ -2676,7 +2641,7 @@ export function IamView({
                         <button
                           key={`r-${rid}`}
                           type="button"
-                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-[#2457c5] dark:text-blue-400 hover:underline"
+                          className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-xs text-primary hover:underline"
                           onClick={() => {
                             setSelectedRoleId(rid);
                             setActiveTab('roles');
@@ -2794,33 +2759,33 @@ export function IamView({
           <TabsContent value="simulator">
             <Card className="border-border shadow-none">
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-semibold">{t('iam.simTitle')}</CardTitle>
+                <CardTitle>{t('iam.simTitle')}</CardTitle>
                 <CardDescription className="text-xs">{t('iam.simDesc')}</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,1fr)_minmax(0,1.7fr)]">
                   <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3.5">
-                    <div className="space-y-1">
+                    <div className="space-y-1 [&>[data-slot=native-select-wrapper]]:w-full">
                       <Label htmlFor="sim-principal" className="text-xs">
                         {t('iam.simPrincipalLabel')}
                       </Label>
-                      <select
+                      <Select
                         id="sim-principal"
                         value={simPrincipal}
                         onChange={(e) => setSimPrincipal(e.target.value)}
-                        className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground"
+                        className="h-8 w-full pl-2 font-mono text-xs"
                       >
                         {users.map((u) => (
-                          <option key={u.principalId} value={u.principalId}>
+                          <SelectOption key={u.principalId} value={u.principalId}>
                             {t('iam.simUserOption', { id: u.principalId })}
-                          </option>
+                          </SelectOption>
                         ))}
                         {roles.map((r) => (
-                          <option key={`role:${r.roleId}`} value={`role:${r.roleId}`}>
+                          <SelectOption key={`role:${r.roleId}`} value={`role:${r.roleId}`}>
                             {t('iam.simRoleOption', { id: r.roleId })}
-                          </option>
+                          </SelectOption>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="sim-action" className="text-xs">

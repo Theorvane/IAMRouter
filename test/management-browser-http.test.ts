@@ -29,6 +29,7 @@ test('shell and module expose only explicit public assets with restrictive heade
       "frame-ancestors 'none'",
       "form-action 'none'",
       "base-uri 'none'",
+      "img-src 'self'",
     ])
       assert.ok(csp.includes(rule));
     assert.ok(!csp.includes('unsafe-inline') && !csp.includes('unsafe-eval'));

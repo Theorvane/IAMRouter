@@ -6,7 +6,7 @@ import { parsePreviewCliOptions } from '../scripts/preview-management.ts';
 
 const SCRIPT_PATH = 'scripts/preview-management.ts';
 const EXPECTED_CSP =
-  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self'";
 
 function cleanEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };

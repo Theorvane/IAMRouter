@@ -20,9 +20,9 @@ import type {
   ConfigurationRouteStrategy,
   Destination,
 } from '../../owned-configuration-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -30,18 +30,11 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { loadRoutingViewState, type RoutingRevisionSummary } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
@@ -356,39 +349,35 @@ export function RoutingView({
 
   return (
     <section aria-label={t('routing.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('routing.v4Title')}
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('routing.v4Subtitle')}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canWrite && data?.configuration && !draftRoutes ? (
+      <PageHeader
+        eyebrow={t('nav.group.routingModels')}
+        title={t('routing.v4Title')}
+        description={t('routing.v4Subtitle')}
+        actions={
+          <>
+            {canWrite && data?.configuration && !draftRoutes ? (
+              <Button
+                size="sm"
+                className="min-h-11 md:min-h-9"
+                onClick={() => {
+                  if (data.configuration) setDraftRoutes(toEditableRoutes(data.configuration));
+                }}
+              >
+                {t('routing.editMultiStageChain')}
+              </Button>
+            ) : null}
             <Button
-              variant="default"
+              variant="outline"
               size="sm"
-              className="min-h-11 md:min-h-9"
-              onClick={() => {
-                if (data.configuration) setDraftRoutes(toEditableRoutes(data.configuration));
-              }}
+              className="w-full min-h-11 sm:w-auto md:min-h-9"
+              onClick={refresh}
             >
-              {t('routing.editMultiStageChain')}
+              <RefreshCw className="size-4" aria-hidden="true" />
+              {t('routing.refreshPublication')}
             </Button>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full min-h-11 sm:w-auto md:min-h-9"
-            onClick={refresh}
-          >
-            <RefreshCw className="size-4" aria-hidden="true" />
-            {t('routing.refreshPublication')}
-          </Button>
-        </div>
-      </div>
-
-      <Separator />
+          </>
+        }
+      />
 
       <Alert>
         <Info className="size-4" aria-hidden="true" />
@@ -515,10 +504,7 @@ export function RoutingView({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Route
-                        className="size-4 text-blue-600 dark:text-blue-400"
-                        aria-hidden="true"
-                      />
+                      <Route className="size-4 text-brand" aria-hidden="true" />
                       <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                         {route.alias}
                       </code>
@@ -892,7 +878,7 @@ export function RoutingView({
               {data.configuration.providers.map((provider) => (
                 <div
                   key={provider.id}
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-background p-4"
+                  className="rounded-lg flex flex-col gap-2 border border-border bg-background p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
@@ -903,7 +889,7 @@ export function RoutingView({
                       className={
                         provider.kind === 'openrouter'
                           ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
-                          : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
+                          : 'border-info/30 bg-info-soft text-info'
                       }
                     >
                       {provider.kind === 'openrouter'
@@ -990,7 +976,7 @@ export function RoutingView({
                                 className={
                                   cand.providerSlug
                                     ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
-                                    : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
+                                    : 'border-info/30 bg-info-soft text-info'
                                 }
                               >
                                 {cand.providerId}

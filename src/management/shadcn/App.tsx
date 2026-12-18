@@ -1,4 +1,5 @@
 import {
+  ChevronsUpDown,
   Cpu,
   FlaskConical,
   History,
@@ -14,10 +15,18 @@ import type { CatalogRequest } from '../catalog-client.ts';
 import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
 import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
-import { Badge } from './components/ui/badge.tsx';
+import {
+  Badge,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+  SideNav,
+  TooltipProvider,
+} from './ds/index.ts';
 import { canViewShadcnNavItem } from './lib/iam-builder.ts';
 import { PreferencesProvider, useI18n } from './lib/preferences.tsx';
-import { cn } from './lib/utils.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { BoundaryCard } from './views/BoundaryCard.tsx';
 import { HistoryView } from './views/HistoryView.tsx';
@@ -193,7 +202,6 @@ function ManagementShadcnShell({
     items: g.items.filter((item) => isVisible(item.id)),
   })).filter((g) => g.items.length > 0);
   const flatNav = visibleGroups.flatMap((g) => g.items);
-  const currentMeta = flatNav.find((item) => item.id === view) ?? flatNav[0];
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
@@ -216,207 +224,187 @@ function ManagementShadcnShell({
   }
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-background text-foreground">
-      {preview ? (
-        <section
-          aria-label={t('shell.previewAria')}
-          className="w-full border-b border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
-        >
-          <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px] leading-snug sm:px-6 sm:py-2 sm:text-xs">
-            <p className="m-0">
-              <strong className="mr-1.5 font-bold tracking-wide sm:mr-2">{preview.title}</strong>
-              <span>{preview.description}</span>
-            </p>
-          </div>
-        </section>
-      ) : null}
-
-      <div className="flex min-h-screen flex-1 flex-col md:flex-row">
-        {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
-        <aside className="w-full border-b border-border bg-card px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
-          <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-border md:px-2 md:pb-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <IamRouterIcon size={26} className="shrink-0" />
-              <div className="leading-tight min-w-0">
-                <p className="m-0 text-[15px] font-bold tracking-tight text-foreground truncate">
-                  IAMRouter
-                </p>
-                <p className="m-0 hidden text-[11px] text-muted-foreground md:block">
-                  {t('shell.consoleSubtitle')}
-                </p>
-              </div>
-            </div>
-            {preview?.principalLabel ? (
-              <Badge
-                variant="secondary"
-                className="max-w-36 truncate font-mono text-[11px] md:hidden"
-              >
-                {preview.principalLabel}
-              </Badge>
-            ) : null}
-          </div>
-
-          <nav
-            aria-label={t('shell.navOperationsAria')}
-            className="og-no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto pt-1 md:flex-1 md:flex-col md:items-stretch md:gap-0.5 md:overflow-y-auto md:pt-2"
+    <TooltipProvider>
+      <div className="flex min-h-screen w-full flex-col bg-background text-foreground">
+        {preview ? (
+          <section
+            aria-label={t('shell.previewAria')}
+            className="w-full border-b border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
           >
-            {visibleGroups.map((group) => (
-              <div key={group.headingKey} className="contents md:block md:mb-2">
-                <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider uppercase text-muted-foreground md:block">
-                  {t(group.headingKey)}
-                </p>
-                {group.items.map((item) => {
-                  const active = view === item.id;
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-nav-view={item.id}
-                      aria-pressed={active}
-                      onClick={(e) => {
-                        setView(item.id);
-                        e.currentTarget.scrollIntoView({
-                          behavior: 'instant',
-                          inline: 'center',
-                          block: 'nearest',
-                        });
-                      }}
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full',
-                        active
-                          ? 'bg-accent font-semibold text-accent-foreground'
-                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                      )}
-                    >
-                      <Icon
-                        className={cn(
-                          'size-4 shrink-0',
-                          active ? 'text-[#2457c5] dark:text-blue-400' : 'text-muted-foreground',
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span className="whitespace-nowrap">{t(item.labelKey)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
-
-          <div className="hidden border-t border-border pt-3 px-2 md:flex md:items-center md:justify-between md:gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
-                {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
-              </span>
-              <div className="min-w-0 leading-tight">
-                <p className="m-0 truncate font-mono text-xs font-semibold text-foreground">
-                  {preview?.principalLabel ?? t('shell.activeSession')}
-                </p>
-                <p className="m-0 text-[11px] text-muted-foreground">
-                  {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
-                </p>
-              </div>
+            <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px] leading-snug sm:px-6 sm:py-2 sm:text-xs">
+              <p className="m-0">
+                <strong className="mr-1.5 font-bold tracking-wide sm:mr-2">{preview.title}</strong>
+                <span>{preview.description}</span>
+              </p>
             </div>
-          </div>
-        </aside>
+          </section>
+        ) : null}
 
-        {/* Main Workspace */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-[15px] font-semibold tracking-tight text-foreground">
-                {currentMeta ? t(currentMeta.labelKey) : t('nav.overview.label')}
-              </span>
-              {currentMeta ? (
-                <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-                  /management{currentMeta.route}
-                </span>
+        <div className="flex min-h-screen flex-1 flex-col md:flex-row">
+          {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
+          <aside className="w-full border-b border-border bg-card px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-border md:px-2 md:pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <IamRouterIcon size={26} className="shrink-0" />
+                <div className="leading-tight min-w-0">
+                  <p className="m-0 text-[15px] font-bold tracking-tight text-foreground truncate">
+                    IAMRouter
+                  </p>
+                  <p className="m-0 hidden text-[11px] text-muted-foreground md:block">
+                    {t('shell.consoleSubtitle')}
+                  </p>
+                </div>
+              </div>
+              {preview?.principalLabel ? (
+                <Badge
+                  variant="secondary"
+                  className="max-w-36 truncate font-mono text-[11px] md:hidden"
+                >
+                  {preview.principalLabel}
+                </Badge>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-semibold text-foreground">
-                <span
-                  className="size-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
-                  aria-hidden="true"
-                />
-                {isAdmin ? t('shell.adminConsole') : t('shell.memberConsole')}
-              </span>
+
+            <SideNav
+              label={t('shell.navOperationsAria')}
+              groups={visibleGroups.map((group) => ({
+                heading: t(group.headingKey),
+                items: group.items.map((item) => ({
+                  id: item.id,
+                  label: t(item.labelKey),
+                  icon: item.icon,
+                })),
+              }))}
+              current={view}
+              onSelect={(id, element) => {
+                setView(id);
+                element.scrollIntoView({ behavior: 'instant', inline: 'center', block: 'nearest' });
+              }}
+            />
+
+            <div className="hidden border-t border-border px-1 pt-3 md:block">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    aria-label={t('shell.activeSession')}
+                  >
+                    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+                      {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1 leading-tight">
+                      <span className="block truncate font-mono text-xs font-semibold text-foreground">
+                        {preview?.principalLabel ?? t('shell.activeSession')}
+                      </span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
+                      </span>
+                    </span>
+                    <ChevronsUpDown
+                      className="size-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="w-52">
+                  <DropdownMenuLabel>
+                    {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
+                  </DropdownMenuLabel>
+                  {flatNav
+                    .filter(
+                      (item) =>
+                        item.id === 'account' ||
+                        item.id === 'settings' ||
+                        item.id === 'tokens' ||
+                        item.id === 'history',
+                    )
+                    .map((item) => (
+                      <DropdownMenuItem key={item.id} onSelect={() => setView(item.id)}>
+                        <item.icon aria-hidden="true" />
+                        {t(item.labelKey)}
+                      </DropdownMenuItem>
+                    ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-          </header>
+          </aside>
 
-          <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-            {view === 'overview' ? (
-              <OverviewView
-                request={request}
-                onNavigate={setView}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'models' ? (
-              <ModelsView request={request} onUnauthenticated={handleUnauthenticated} />
-            ) : view === 'routing' ? (
-              <RoutingView
-                request={sessionRequest}
-                canWrite={canWriteRouting}
-                onOpenPlayground={(draft) => {
-                  setPlaygroundDraft(draft);
-                  setView('playground');
-                }}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'playground' ? (
-              <PlaygroundView
-                request={sessionRequest}
-                initialDraftRoute={playgroundDraft}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'tokens' ? (
-              <TokensView
-                request={request}
-                initialPrincipalId={scopedPrincipal}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'history' ? (
-              <HistoryView
-                request={request}
-                initialPrincipalId={scopedPrincipal}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'iam' ? (
-              <IamView
-                request={sessionRequest}
-                canWrite={canWriteIam}
-                currentPrincipalId={currentPrincipalId}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            ) : view === 'settings' ? (
-              <SettingsView />
-            ) : (
-              <AccountView
-                request={sessionRequest}
-                authMethod={authMethod}
-                accountSessionsEnabled={accountSessionsEnabled}
-                passwordChangeEnabled={passwordChangeEnabled}
-                onSessionRotated={handleSessionRotated}
-                onOpenHistory={(id) => {
-                  setScopedPrincipal(id);
-                  setView('history');
-                }}
-                onOpenTokens={(id) => {
-                  setScopedPrincipal(id);
-                  setView('tokens');
-                }}
-                onUnauthenticated={handleUnauthenticated}
-              />
-            )}
+          {/* Main Workspace */}
+          <div className="flex min-w-0 flex-1 flex-col bg-sunken">
+            <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
+              {view === 'overview' ? (
+                <OverviewView
+                  request={request}
+                  onNavigate={setView}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'models' ? (
+                <ModelsView request={request} onUnauthenticated={handleUnauthenticated} />
+              ) : view === 'routing' ? (
+                <RoutingView
+                  request={sessionRequest}
+                  canWrite={canWriteRouting}
+                  onOpenPlayground={(draft) => {
+                    setPlaygroundDraft(draft);
+                    setView('playground');
+                  }}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'playground' ? (
+                <PlaygroundView
+                  request={sessionRequest}
+                  initialDraftRoute={playgroundDraft}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'tokens' ? (
+                <TokensView
+                  request={request}
+                  initialPrincipalId={scopedPrincipal}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'history' ? (
+                <HistoryView
+                  request={request}
+                  initialPrincipalId={scopedPrincipal}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'iam' ? (
+                <IamView
+                  request={sessionRequest}
+                  canWrite={canWriteIam}
+                  currentPrincipalId={currentPrincipalId}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'settings' ? (
+                <SettingsView />
+              ) : (
+                <AccountView
+                  request={sessionRequest}
+                  authMethod={authMethod}
+                  accountSessionsEnabled={accountSessionsEnabled}
+                  passwordChangeEnabled={passwordChangeEnabled}
+                  onSessionRotated={handleSessionRotated}
+                  onOpenHistory={(id) => {
+                    setScopedPrincipal(id);
+                    setView('history');
+                  }}
+                  onOpenTokens={(id) => {
+                    setScopedPrincipal(id);
+                    setView('tokens');
+                  }}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              )}
 
-            <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
-              {t('shell.footerNotice')}
-            </footer>
+              <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+                {t('shell.footerNotice')}
+              </footer>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </TooltipProvider>
   );
 }
 

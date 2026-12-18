@@ -1490,6 +1490,9 @@ export const en = {
   'iam.colDirectPolicies': 'Direct Policies',
   'iam.colLocalPassword': 'Local Password',
   'iam.noLocalPasswordShort': 'No local password',
+  'iam.policyKindAria': 'Policy kind',
+  'iam.policyFilterAria': 'Policy filter',
+  'iam.editorModeAria': 'Policy editor mode',
   'iam.resetPasswordForTitle': 'Reset local password for {{target}}',
   'iam.resetPasswordScryptDesc':
     'Updates the scrypt password hash and immediately revokes all active sessions for this user.',

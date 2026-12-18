@@ -26,9 +26,9 @@ import {
 } from '../../owned-configuration-client.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
 import { ProviderUsageBarCard } from '../components/ProviderUsageBarCard.tsx';
-import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -36,16 +36,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { StatCard } from '../ds/stat-card.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { resolveProviderVisual } from '../lib/provider-usage.ts';
 
@@ -273,25 +267,17 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
 
   return (
     <section aria-label={t('nav.overview.label')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('nav.overview.label')}
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('overview.shadcnSubtitle')}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <Badge variant="secondary">{t('overview.runtimeReadinessUnknown')}</Badge>
-          <Badge
-            variant="outline"
-            className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
-          >
-            {t('overview.notActivated')}
-          </Badge>
-        </div>
-      </div>
-
-      <Separator />
+      <PageHeader
+        eyebrow={t('nav.group.overview')}
+        title={t('nav.overview.label')}
+        description={t('overview.shadcnSubtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <Badge variant="secondary">{t('overview.runtimeReadinessUnknown')}</Badge>
+            <Badge variant="warning">{t('overview.notActivated')}</Badge>
+          </div>
+        }
+      />
 
       {overview ? (
         <Card className="gap-4 py-4 sm:py-5">
@@ -422,126 +408,86 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
         aria-label={t('overview.observedUsage')}
         className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4"
       >
-        <Card className="gap-1.5 py-3 sm:gap-2 sm:py-4">
-          <CardHeader className="px-3 sm:px-4">
-            <CardDescription className="text-[11px] font-medium leading-tight sm:text-xs">
-              {t('overview.observedUsage')}
-            </CardDescription>
-            <CardAction>
-              <Activity className="size-3.5 text-muted-foreground sm:size-4" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="px-3 sm:px-4 space-y-0.5 sm:space-y-1">
-            <p className="text-base font-semibold tracking-tight tabular-nums sm:text-lg">
-              {usage.state === 'loading'
-                ? t('common.loadingEllipsis')
-                : usage.state === 'denied'
-                  ? t('common.accessDenied')
-                  : usage.state === 'unavailable'
-                    ? t('common.unavailable')
-                    : t('overview.tokensCount', {
-                        count: tokenSummary.total.toLocaleString('en-US'),
-                      })}
-            </p>
-            <p className="text-[11px] text-muted-foreground tabular-nums leading-snug sm:text-xs">
-              {usage.state === 'ready'
-                ? t('overview.estBilledLine', {
-                    estimated: estimatedTotal,
-                    billed: reportedTotal,
+        <StatCard
+          label={t('overview.observedUsage')}
+          icon={<Activity />}
+          value={
+            usage.state === 'loading'
+              ? t('common.loadingEllipsis')
+              : usage.state === 'denied'
+                ? t('common.accessDenied')
+                : usage.state === 'unavailable'
+                  ? t('common.unavailable')
+                  : t('overview.tokensCount', {
+                      count: tokenSummary.total.toLocaleString('en-US'),
+                    })
+          }
+          hint={
+            usage.state === 'ready'
+              ? t('overview.estBilledLine', { estimated: estimatedTotal, billed: reportedTotal })
+              : t('overview.currentPageOnly')
+          }
+        />
+        <StatCard
+          label={t('overview.totalQuota')}
+          icon={<Gauge />}
+          value={
+            overview
+              ? overview.quota.mode === 'configured' && overview.quota.requestsLimit !== null
+                ? t('overview.quota.reqOfLimit', {
+                    used: overview.quota.requestsUsed.toLocaleString('en-US'),
+                    limit: overview.quota.requestsLimit.toLocaleString('en-US'),
                   })
-                : t('overview.currentPageOnly')}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="gap-1.5 py-3 sm:gap-2 sm:py-4">
-          <CardHeader className="px-3 sm:px-4">
-            <CardDescription className="text-[11px] font-medium leading-tight sm:text-xs">
-              {t('overview.totalQuota')}
-            </CardDescription>
-            <CardAction>
-              <Gauge className="size-3.5 text-muted-foreground sm:size-4" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="px-3 sm:px-4 space-y-0.5 sm:space-y-1">
-            <p className="text-base font-semibold tracking-tight tabular-nums sm:text-lg">
-              {overview
-                ? overview.quota.mode === 'configured' && overview.quota.requestsLimit !== null
-                  ? t('overview.quota.reqOfLimit', {
-                      used: overview.quota.requestsUsed.toLocaleString('en-US'),
-                      limit: overview.quota.requestsLimit.toLocaleString('en-US'),
-                    })
-                  : t('overview.quota.unlimited')
-                : t('common.notConfigured')}
-            </p>
-            <p className="text-[11px] text-muted-foreground leading-snug sm:text-xs">
-              {overview
-                ? overview.quota.mode === 'configured' && overview.quota.requestsRemaining !== null
-                  ? t('overview.quota.remainingWindow', {
-                      remaining: overview.quota.requestsRemaining.toLocaleString('en-US'),
-                    })
-                  : t('overview.quota.noReservationLimit')
-                : t('overview.quota.readsEndpoint')}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="gap-1.5 py-3 sm:gap-2 sm:py-4">
-          <CardHeader className="px-3 sm:px-4">
-            <CardDescription className="text-[11px] font-medium leading-tight sm:text-xs">
-              {t('overview.availableModels')}
-            </CardDescription>
-            <CardAction>
-              <Cpu className="size-3.5 text-muted-foreground sm:size-4" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="px-3 sm:px-4 space-y-0.5 sm:space-y-1">
-            <p className="text-base font-semibold tracking-tight tabular-nums sm:text-lg">
-              {models.state === 'loading'
+                : t('overview.quota.unlimited')
+              : t('common.notConfigured')
+          }
+          hint={
+            overview
+              ? overview.quota.mode === 'configured' && overview.quota.requestsRemaining !== null
+                ? t('overview.quota.remainingWindow', {
+                    remaining: overview.quota.requestsRemaining.toLocaleString('en-US'),
+                  })
+                : t('overview.quota.noReservationLimit')
+              : t('overview.quota.readsEndpoint')
+          }
+        />
+        <StatCard
+          label={t('overview.availableModels')}
+          icon={<Cpu />}
+          value={
+            models.state === 'loading'
+              ? t('common.loadingEllipsis')
+              : models.state === 'denied'
+                ? t('common.accessDenied')
+                : models.state === 'unavailable'
+                  ? t('common.unavailable')
+                  : t(
+                      modelList.length === 1
+                        ? 'overview.modelCountSingular'
+                        : 'overview.modelCountPlural',
+                      { count: modelList.length },
+                    )
+          }
+          hint={t('overview.authorizedAliases')}
+        />
+        <StatCard
+          label={t('overview.subscription')}
+          icon={<CreditCard />}
+          value={
+            principal.state === 'ready'
+              ? principal.data.id
+              : principal.state === 'loading'
                 ? t('common.loadingEllipsis')
-                : models.state === 'denied'
+                : principal.state === 'denied'
                   ? t('common.accessDenied')
-                  : models.state === 'unavailable'
-                    ? t('common.unavailable')
-                    : t(
-                        modelList.length === 1
-                          ? 'overview.modelCountSingular'
-                          : 'overview.modelCountPlural',
-                        { count: modelList.length },
-                      )}
-            </p>
-            <p className="text-[11px] text-muted-foreground leading-snug sm:text-xs">
-              {t('overview.authorizedAliases')}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="gap-1.5 py-3 sm:gap-2 sm:py-4">
-          <CardHeader className="px-3 sm:px-4">
-            <CardDescription className="text-[11px] font-medium leading-tight sm:text-xs">
-              {t('overview.subscription')}
-            </CardDescription>
-            <CardAction>
-              <CreditCard className="size-3.5 text-muted-foreground sm:size-4" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent className="px-3 sm:px-4 space-y-0.5 sm:space-y-1">
-            <p className="text-base font-semibold tracking-tight truncate sm:text-lg">
-              {principal.state === 'ready'
-                ? principal.data.id
-                : principal.state === 'loading'
-                  ? t('common.loadingEllipsis')
-                  : principal.state === 'denied'
-                    ? t('common.accessDenied')
-                    : t('common.unavailable')}
-            </p>
-            <p className="text-[11px] text-muted-foreground leading-snug sm:text-xs">
-              {principal.state === 'ready'
-                ? t('overview.planApiPending', { kind: principal.data.kind })
-                : t('overview.planEndpointPending')}
-            </p>
-          </CardContent>
-        </Card>
+                  : t('common.unavailable')
+          }
+          hint={
+            principal.state === 'ready'
+              ? t('overview.planApiPending', { kind: principal.data.kind })
+              : t('overview.planEndpointPending')
+          }
+        />
       </section>
 
       {/* Full-Width Stacked Provider Token Bar */}
@@ -829,7 +775,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             </CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-4">
+            <div className="rounded-lg flex flex-wrap items-center justify-between gap-2 border border-border bg-background p-4">
               <div className="flex items-center gap-2">
                 <Route className="size-4 text-muted-foreground" aria-hidden="true" />
                 <div>
@@ -922,7 +868,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             ).map(([title, badge, desc]) => (
               <div
                 key={title}
-                className="flex flex-col gap-1 rounded-lg border border-border bg-background p-3"
+                className="rounded-lg flex flex-col gap-1 border border-border bg-background p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{title}</span>

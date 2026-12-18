@@ -1,0 +1,113 @@
+/* IAMRouter colour tokens (#1182).
+ *
+ * Colour palette taken from the owner's presentation deck: one purple accent, ink text,
+ * lavender tints, hairline lines and a dark stage colour. Only colours are themed; component
+ * geometry (radius, borders, shadows, spacing) stays the shadcn/ui default. The built-in
+ * /management stylesheet declares the same --ds-* colour names and values.
+ */
+:root {
+  /* Brand */
+  --ds-brand: #773ed5;
+  --ds-brand-strong: #5f2fb0;
+  --ds-brand-soft: #f2ecfc;
+  --ds-brand-line: #c7aef0;
+  --ds-brand-bright: #a772f8;
+
+  /* Ink */
+  --ds-ink: #282331;
+  --ds-ink-muted: #6e667b;
+  --ds-ink-subtle: #8f879c;
+  --ds-ink-inverse: #ffffff;
+
+  /* Surfaces, from the deck stage to raised slides */
+  --ds-surface-stage: #17141d;
+  --ds-surface-overlay: #201c29;
+  --ds-surface: #ffffff;
+  --ds-surface-rail: #faf8fd;
+  --ds-surface-sunken: #f6f3fa;
+  --ds-surface-track: #f1edf6;
+
+  /* Lines */
+  --ds-line: #ddd5ea;
+  --ds-line-soft: #ebe5f3;
+  --ds-line-strong: #cfc4e0;
+
+  /* Semantic status */
+  --ds-success: #0f6234;
+  --ds-success-soft: #e6f4e8;
+  --ds-warning: #855300;
+  --ds-warning-soft: #fdf1d8;
+  --ds-danger: #b02a22;
+  --ds-danger-soft: #fbe9e7;
+  --ds-info: #235268;
+  --ds-info-soft: #e8f0f4;
+}
+
+/* Dark theme: neutral zinc canvas, cards and borders. The deck purple is kept only
+   as a restrained accent (primary actions, active navigation, focus, selection). */
+.dark,
+[data-theme="dark"] {
+  --ds-brand: #a772f8;
+  --ds-brand-strong: #c09bff;
+  --ds-brand-soft: #2b2142;
+  --ds-brand-line: #4f3d74;
+  --ds-brand-bright: #c09bff;
+
+  --ds-ink: #f4f4f5;
+  --ds-ink-muted: #a1a1aa;
+  --ds-ink-subtle: #71717a;
+  --ds-ink-inverse: #0d0d10;
+
+  --ds-surface-stage: #09090b;
+  --ds-surface-overlay: #1c1c21;
+  --ds-surface: #131316;
+  --ds-surface-rail: #111114;
+  --ds-surface-sunken: #0d0d10;
+  --ds-surface-track: #232328;
+
+  --ds-line: #27272a;
+  --ds-line-soft: #1f1f23;
+  --ds-line-strong: #3f3f46;
+
+  --ds-success: #6fd59a;
+  --ds-success-soft: #13301f;
+  --ds-warning: #f2bd62;
+  --ds-warning-soft: #33270d;
+  --ds-danger: #ff8f85;
+  --ds-danger-soft: #3b1815;
+  --ds-info: #86c8e6;
+  --ds-info-soft: #13293a;
+}
+
+@theme inline {
+  --color-brand: var(--ds-brand);
+  --color-brand-strong: var(--ds-brand-strong);
+  --color-brand-soft: var(--ds-brand-soft);
+  --color-brand-line: var(--ds-brand-line);
+  --color-ink: var(--ds-ink);
+  --color-ink-muted: var(--ds-ink-muted);
+  --color-ink-subtle: var(--ds-ink-subtle);
+  --color-ink-inverse: var(--ds-ink-inverse);
+  --color-stage: var(--ds-surface-stage);
+  --color-overlay: var(--ds-surface-overlay);
+  --color-surface: var(--ds-surface);
+  --color-rail: var(--ds-surface-rail);
+  --color-sunken: var(--ds-surface-sunken);
+  --color-track: var(--ds-surface-track);
+  --color-line: var(--ds-line);
+  --color-line-soft: var(--ds-line-soft);
+  --color-line-strong: var(--ds-line-strong);
+  --color-success: var(--ds-success);
+  --color-success-soft: var(--ds-success-soft);
+  --color-warning: var(--ds-warning);
+  --color-warning-soft: var(--ds-warning-soft);
+  --color-danger: var(--ds-danger);
+  --color-danger-soft: var(--ds-danger-soft);
+  --color-info: var(--ds-info);
+  --color-info-soft: var(--ds-info-soft);
+}
+
+/* Class-based scroll lock used by the CSP shim for Radix modal layers. */
+.ds-scroll-locked {
+  overflow: hidden;
+}

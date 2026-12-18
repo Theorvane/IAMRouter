@@ -10,9 +10,9 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import type { ConfigurationDisplay, ConfigurationRead } from '../../owned-configuration-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -20,18 +20,12 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { Separator } from '../ds/separator.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { loadRoutingViewState } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
@@ -340,18 +334,17 @@ export function PlaygroundView({
 
   return (
     <section aria-label={t('playground.aria')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('playground.title')}
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('playground.subtitle')}</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => void loadContext()}>
-          <RefreshCw className="size-4" aria-hidden="true" />
-          {t('playground.refreshRoutesTraces')}
-        </Button>
-      </div>
+      <PageHeader
+        eyebrow={t('nav.group.routingModels')}
+        title={t('playground.title')}
+        description={t('playground.subtitle')}
+        actions={
+          <Button variant="outline" size="sm" onClick={() => void loadContext()}>
+            <RefreshCw className="size-4" aria-hidden="true" />
+            {t('playground.refreshRoutesTraces')}
+          </Button>
+        }
+      />
 
       <Separator />
 
@@ -360,10 +353,7 @@ export function PlaygroundView({
         <Card className="lg:col-span-5">
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2 text-base">
-              <FlaskConical
-                className="size-4 text-blue-600 dark:text-blue-400"
-                aria-hidden="true"
-              />
+              <FlaskConical className="size-4 text-brand" aria-hidden="true" />
               {t('playground.scenarioTitle')}
             </CardTitle>
             <CardDescription>{t('playground.scenarioDesc')}</CardDescription>
@@ -642,7 +632,9 @@ export function PlaygroundView({
                                         width={pct}
                                         height="10"
                                         rx="2"
-                                        fill={chosen ? '#2457c5' : '#9ca6b5'}
+                                        className={
+                                          chosen ? 'fill-brand' : 'fill-muted-foreground/60'
+                                        }
                                       />
                                     </svg>
                                     <span className="text-right font-mono tabular-nums">

@@ -205,7 +205,7 @@ test('unified preview server enforces strict CSP, synthetic read-only banner, an
     const csp = htmlRes.headers.get('content-security-policy') ?? '';
     assert.equal(
       csp,
-      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self'",
     );
     const html = await htmlRes.text();
     assert.doesNotMatch(html, /<style/i);

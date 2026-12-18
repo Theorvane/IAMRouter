@@ -3,19 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { issueManagementToken } from '../../token-issue-client.ts';
 import { revokeManagementToken } from '../../token-revoke-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { createSingleFlightGuard } from '../lib/single-flight.ts';
 
@@ -137,20 +131,15 @@ export function TokensView({
 
   return (
     <section aria-label={t('tokens.title')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-          {t('tokens.title')}
-        </h1>
-        <p className="text-xs text-muted-foreground sm:text-sm">{t('tokens.shadcnSubtitle')}</p>
-      </div>
+      <PageHeader
+        eyebrow={t('nav.group.access')}
+        title={t('tokens.title')}
+        description={t('tokens.shadcnSubtitle')}
+      />
 
-      <Separator />
-
-      <Alert className="border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
+      <Alert variant="brand">
         <ShieldAlert className="size-4" aria-hidden="true" />
-        <AlertDescription className="text-blue-950 dark:text-blue-200">
-          {t('tokens.shadcnPolicyNote')}
-        </AlertDescription>
+        <AlertDescription>{t('tokens.shadcnPolicyNote')}</AlertDescription>
       </Alert>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -245,7 +234,7 @@ export function TokensView({
               </p>
             ) : null}
             {issuedSecret ? (
-              <div className="flex flex-col gap-2 rounded-lg bg-zinc-900 p-3 text-zinc-50 font-mono text-xs break-all">
+              <div className="rounded-lg flex flex-col gap-2 bg-stage p-3 text-white font-mono text-xs break-all">
                 <div className="flex items-center justify-between gap-2">
                   <span>
                     {t('tokens.colCredentialId')}: {issuedSecret.credentialId}

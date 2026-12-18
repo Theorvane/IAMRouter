@@ -14,9 +14,9 @@ import {
   type CurrentPrincipal,
   createCurrentPrincipalClient,
 } from '../../current-principal-client.ts';
-import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -24,18 +24,11 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
@@ -296,20 +289,17 @@ export function AccountView({
 
   return (
     <section aria-label={t('nav.account.label')} className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            {t('nav.account.label')}
-          </h1>
-          <p className="text-sm text-muted-foreground">{t('account.shadcnSubtitle')}</p>
-        </div>
-        <Button className="min-h-11 md:min-h-9" onClick={refresh}>
-          <RefreshCw className="size-4" aria-hidden="true" />
-          {t('account.refreshAccount')}
-        </Button>
-      </div>
-
-      <Separator />
+      <PageHeader
+        eyebrow={t('nav.group.access')}
+        title={t('nav.account.label')}
+        description={t('account.shadcnSubtitle')}
+        actions={
+          <Button variant="outline" className="min-h-11 md:min-h-9" onClick={refresh}>
+            <RefreshCw className="size-4" aria-hidden="true" />
+            {t('account.refreshAccount')}
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
@@ -360,9 +350,9 @@ export function AccountView({
                   ) : null}
                 </dl>
 
-                <Alert className="border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
+                <Alert className="border-brand-line bg-brand-soft text-brand-strong">
                   <ShieldCheck className="size-4" aria-hidden="true" />
-                  <AlertDescription className="text-blue-950 dark:text-blue-200">
+                  <AlertDescription className="text-brand-strong">
                     {t('account.shadcnScopeNote')}
                   </AlertDescription>
                 </Alert>

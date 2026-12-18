@@ -18,7 +18,7 @@ import { issueManagementToken } from '../src/management/token-issue-client.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
 const EXPECTED_CSP =
-  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self'";
 const SCRIPT_PATH = 'scripts/preview-management-shadcn.ts';
 
 function cleanEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {

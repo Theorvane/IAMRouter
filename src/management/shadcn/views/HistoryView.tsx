@@ -6,9 +6,9 @@ import { createSsoAuditClient } from '../../audit-client.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
 import { summarizeUsageOutcomes } from '../../usage-page-summary.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -16,10 +16,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
@@ -151,42 +151,39 @@ export function HistoryView({
 
   return (
     <section aria-label={t('history.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('history.shadcnTitle')}
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('history.shadcnSubtitle')}</p>
-        </div>
-        <div
-          role="tablist"
-          aria-label={t('history.modeAria')}
-          className="grid w-full grid-cols-2 items-center gap-1 rounded-lg border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
-        >
-          <Button
-            role="tab"
-            aria-selected={tab === 'usage'}
-            variant={tab === 'usage' ? 'default' : 'ghost'}
-            size="sm"
-            className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
-            onClick={() => setTab('usage')}
+      <PageHeader
+        eyebrow={t('nav.group.observability')}
+        title={t('history.shadcnTitle')}
+        description={t('history.shadcnSubtitle')}
+        actions={
+          <div
+            role="tablist"
+            aria-label={t('history.modeAria')}
+            className="grid w-full grid-cols-2 items-center gap-1 rounded-lg border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
           >
-            {t('history.tabUsage')}
-          </Button>
-          <Button
-            role="tab"
-            aria-selected={tab === 'audit'}
-            variant={tab === 'audit' ? 'default' : 'ghost'}
-            size="sm"
-            className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
-            onClick={() => setTab('audit')}
-          >
-            {t('history.tabAudit')}
-          </Button>
-        </div>
-      </div>
-
-      <Separator />
+            <Button
+              role="tab"
+              aria-selected={tab === 'usage'}
+              variant={tab === 'usage' ? 'outline' : 'ghost'}
+              size="sm"
+              className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
+              onClick={() => setTab('usage')}
+            >
+              {t('history.tabUsage')}
+            </Button>
+            <Button
+              role="tab"
+              aria-selected={tab === 'audit'}
+              variant={tab === 'audit' ? 'outline' : 'ghost'}
+              size="sm"
+              className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
+              onClick={() => setTab('audit')}
+            >
+              {t('history.tabAudit')}
+            </Button>
+          </div>
+        }
+      />
 
       <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
         <CardHeader className="flex flex-col gap-2.5 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
