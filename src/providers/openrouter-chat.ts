@@ -74,9 +74,11 @@ export type OpenRouterFailureCategory =
 export class OpenRouterChatFailure extends Error {
   readonly category: OpenRouterFailureCategory;
   readonly responseStarted: boolean;
+  readonly contentDelivered: boolean;
   readonly possiblyBilled: boolean;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
+  readonly httpStatus?: number;
 
   constructor(
     category: OpenRouterFailureCategory,
@@ -84,12 +86,25 @@ export class OpenRouterChatFailure extends Error {
     possiblyBilled: boolean,
     retryAfterSeconds?: number,
     upstreamStatus?: number,
+    contentDelivered?: boolean,
   ) {
     super('OpenRouter chat attempt failed');
     this.name = 'OpenRouterChatFailure';
     this.category = category;
     this.responseStarted = responseStarted;
     this.possiblyBilled = possiblyBilled;
+    const rawHttpStatus =
+      typeof upstreamStatus === 'number' &&
+      Number.isSafeInteger(upstreamStatus) &&
+      upstreamStatus >= 100 &&
+      upstreamStatus <= 599
+        ? upstreamStatus
+        : undefined;
+    if (rawHttpStatus !== undefined) this.httpStatus = rawHttpStatus;
+    this.contentDelivered =
+      contentDelivered !== undefined
+        ? Boolean(contentDelivered)
+        : responseStarted && rawHttpStatus === undefined;
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -109,6 +124,7 @@ function fail(
   possiblyBilled = false,
   retryAfterSeconds?: number,
   upstreamStatus?: number,
+  contentDelivered?: boolean,
 ): never {
   throw new OpenRouterChatFailure(
     category,
@@ -116,6 +132,7 @@ function fail(
     possiblyBilled,
     retryAfterSeconds,
     upstreamStatus,
+    contentDelivered,
   );
 }
 
@@ -522,6 +539,7 @@ export function createOpenRouterChatInvoker(
         true,
         parseRetryAfterSeconds(response.headers.get('retry-after')),
         429,
+        false,
       );
     if (response.status >= 500)
       fail(
@@ -532,8 +550,9 @@ export function createOpenRouterChatInvoker(
           ? parseRetryAfterSeconds(response.headers.get('retry-after'))
           : undefined,
         response.status,
+        false,
       );
-    if (!response.ok) fail('upstream', true, true, undefined, response.status);
+    if (!response.ok) fail('upstream', true, true, undefined, response.status, false);
     let body: unknown;
     try {
       body = (await response.json()) as unknown;

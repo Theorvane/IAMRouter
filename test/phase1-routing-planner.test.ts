@@ -1,0 +1,476 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { classifyRoutingFailure } from '../src/routing/failure-disposition.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
+import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-route.ts';
+import { planRoute } from '../src/routing/plan-route.ts';
+import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
+import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
+import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
+
+test('classifyRoutingFailure fails over on 429/5xx/timeout before content delivery and stops on 4xx/content-delivered', () => {
+  const rateLimit = classifyRoutingFailure({
+    category: 'rate-limit',
+    httpStatus: 429,
+    contentDelivered: false,
+    retryAfterSeconds: 12,
+  });
+  assert.equal(rateLimit.disposition, 'failover');
+  assert.equal(rateLimit.cause, 'rate-limit');
+  assert.equal(rateLimit.healthSignal, 'cooldown');
+  assert.equal(rateLimit.retryAfterSeconds, 12);
+
+  for (const status of [500, 502, 503, 504]) {
+    const server = classifyRoutingFailure({
+      category: 'server-error',
+      httpStatus: status,
+      contentDelivered: false,
+    });
+    assert.equal(server.disposition, 'failover', `HTTP ${status} must fail over`);
+    assert.equal(server.cause, 'server-error');
+    assert.equal(server.healthSignal, 'circuit-failure');
+  }
+
+  const timeout = classifyRoutingFailure({
+    category: 'timeout',
+    contentDelivered: false,
+  });
+  assert.equal(timeout.disposition, 'failover');
+  assert.equal(timeout.cause, 'timeout');
+  assert.equal(timeout.healthSignal, 'circuit-failure');
+
+  for (const status of [400, 401, 403, 404, 422]) {
+    const client = classifyRoutingFailure({
+      category: 'other',
+      httpStatus: status,
+      contentDelivered: false,
+    });
+    assert.equal(client.disposition, 'stop', `HTTP ${status} must stop immediately`);
+    assert.equal(client.cause, 'client-error');
+    assert.equal(client.healthSignal, 'none');
+  }
+
+  const midStream = classifyRoutingFailure({
+    category: 'server-error',
+    httpStatus: 502,
+    contentDelivered: true,
+  });
+  assert.equal(midStream.disposition, 'stop');
+  assert.equal(midStream.cause, 'content-delivered');
+  assert.equal(midStream.healthSignal, 'circuit-failure');
+
+  const aborted = classifyRoutingFailure({
+    category: 'timeout',
+    contentDelivered: false,
+    clientAborted: true,
+  });
+  assert.equal(aborted.disposition, 'stop');
+  assert.equal(aborted.cause, 'aborted');
+});
+
+test('target state store honors Retry-After on 429, opens circuit on consecutive 5xx, allows one half-open probe, and recovers', () => {
+  let now = 10_000;
+  const store = createRoutingTargetStateStore({ failureThreshold: 3, halfOpenSuccessThreshold: 1 });
+
+  // 429 with explicit Retry-After=15s puts target in cooldown immediately
+  store.recordFailure('openai:gpt-4o', { cause: 'rate-limit', retryAfterSeconds: 15 }, now);
+  const blocked = store.canAttempt('openai:gpt-4o', now + 5_000);
+  assert.equal(blocked.allowed, false);
+  if (!blocked.allowed) {
+    assert.equal(blocked.reason, 'cooldown');
+    assert.equal(blocked.untilMs, 25_000);
+  }
+  // After Retry-After expires, target enters half-open and allows exactly one probe
+  now = 25_000;
+  const probe1 = store.acquireProbe('openai:gpt-4o', now);
+  assert.equal(probe1.allowed, true);
+  const concurrent = store.acquireProbe('openai:gpt-4o', now);
+  assert.equal(concurrent.allowed, false);
+  // Successful probe closes circuit and updates latency EMA
+  store.recordSuccess('openai:gpt-4o', 240, now + 240);
+  const afterRecovery = store.getState('openai:gpt-4o', now + 300);
+  assert.equal(afterRecovery.circuit, 'closed');
+  assert.equal(afterRecovery.samples, 1);
+  assert.equal(afterRecovery.latencyEmaMs, 240);
+
+  // Consecutive 5xx failures trip circuit open at threshold=3
+  store.recordFailure('anthropic:claude', { cause: 'server-error' }, now);
+  assert.equal(store.canAttempt('anthropic:claude', now).allowed, true);
+  store.recordFailure('anthropic:claude', { cause: 'timeout' }, now + 100);
+  assert.equal(store.canAttempt('anthropic:claude', now + 100).allowed, true);
+  store.recordFailure('anthropic:claude', { cause: 'server-error' }, now + 200);
+  const tripped = store.canAttempt('anthropic:claude', now + 300);
+  assert.equal(tripped.allowed, false);
+  if (!tripped.allowed) {
+    assert.equal(tripped.reason, 'circuit-open');
+  }
+  // Admin reset immediately restores target
+  store.reset('anthropic:claude', now + 400);
+  assert.equal(store.canAttempt('anthropic:claude', now + 400).allowed, true);
+});
+
+test('planRoute enforces IAM, skips cooldown/circuit targets, supports priority/weighted/latency/jev stages, and caps maxAttempts', () => {
+  const candidates = [
+    {
+      id: 'stage1-b',
+      stage: 1,
+      transportProviderId: 'openai',
+      providerId: 'openai',
+      upstreamModelId: 'gpt-4o',
+      weight: 3,
+    },
+    {
+      id: 'stage1-a',
+      stage: 1,
+      transportProviderId: 'anthropic',
+      providerId: 'anthropic',
+      upstreamModelId: 'claude-sonnet',
+      weight: 1,
+    },
+    {
+      id: 'stage1-denied',
+      stage: 1,
+      transportProviderId: 'openrouter',
+      providerId: 'denied-provider',
+      upstreamModelId: 'secret/model',
+      weight: 5,
+    },
+    {
+      id: 'stage2-backup',
+      stage: 2,
+      transportProviderId: 'google',
+      providerId: 'google',
+      upstreamModelId: 'gemini-flash',
+      weight: 1,
+    },
+  ];
+  const authorizedIds = new Set(['stage1-a', 'stage1-b', 'stage2-backup']);
+
+  // Priority strategy orders by stage ascending, then candidate id ascending
+  const pri = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'priority',
+    maxAttempts: 2,
+    now: 1_000,
+  });
+  assert.deepEqual(
+    pri.attempts.map((c) => c.id),
+    ['stage1-a', 'stage1-b'],
+  );
+  assert.ok(
+    pri.excluded.some((e) => e.candidateId === 'stage1-denied' && e.reason === 'iam-denied'),
+  );
+  assert.ok(
+    pri.excluded.some((e) => e.candidateId === 'stage2-backup' && e.reason === 'attempt-limit'),
+  );
+
+  // Weighted strategy uses injectable RNG
+  const weightedFirst = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'weighted',
+    now: 1_000,
+    random: () => 0.1, // stage1-a has weight 1/4 = 0.25 -> picks stage1-a first
+  });
+  assert.equal(weightedFirst.attempts[0]?.id, 'stage1-a');
+  const weightedSecond = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'weighted',
+    now: 1_000,
+    random: () => 0.5, // > 0.25 -> picks stage1-b first
+  });
+  assert.equal(weightedSecond.attempts[0]?.id, 'stage1-b');
+
+  // Latency strategy prefers lower measured EMA latency
+  const states = new Map([
+    [
+      'stage1-a',
+      {
+        targetKey: 'stage1-a',
+        circuit: 'closed' as const,
+        blockedUntilMs: null,
+        reason: null,
+        strikes: 0,
+        consecutiveFailures: 0,
+        halfOpenSuccesses: 0,
+        probeInFlight: false,
+        latencyEmaMs: 900,
+        samples: 10,
+        updatedAtMs: 900,
+      },
+    ],
+    [
+      'stage1-b',
+      {
+        targetKey: 'stage1-b',
+        circuit: 'closed' as const,
+        blockedUntilMs: null,
+        reason: null,
+        strikes: 0,
+        consecutiveFailures: 0,
+        halfOpenSuccesses: 0,
+        probeInFlight: false,
+        latencyEmaMs: 250,
+        samples: 10,
+        updatedAtMs: 900,
+      },
+    ],
+  ]);
+  const latencyPlan = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'latency',
+    targetStates: states,
+    now: 1_000,
+    random: () => 0.99, // skip exploration
+  });
+  assert.deepEqual(
+    latencyPlan.attempts.map((c) => c.id),
+    ['stage1-b', 'stage1-a', 'stage2-backup'],
+  );
+
+  // Jev Choice promotes chosen candidate to head of stage 1, and falls back when low-confidence
+  const jevSelected = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'jev',
+    jevDecision: {
+      outcome: 'selected',
+      choice: 'stage1-b',
+      options: [
+        { candidateId: 'stage1-b', probability: 0.85 },
+        { candidateId: 'stage1-a', probability: 0.15 },
+      ],
+      margin: 0.7,
+      thresholds: { minProbability: 0.7, minMargin: 0.2 },
+      latencyMs: 42,
+      fallbackStrategy: 'priority',
+    },
+    now: 1_000,
+  });
+  assert.deepEqual(
+    jevSelected.attempts.map((c) => c.id),
+    ['stage1-b', 'stage1-a', 'stage2-backup'],
+  );
+
+  const jevFallback = planRoute({
+    candidates,
+    authorizedIds,
+    strategy: 'jev',
+    jevDecision: {
+      outcome: 'low-confidence',
+      choice: null,
+      fallbackStrategy: 'priority',
+    },
+    now: 1_000,
+  });
+  assert.deepEqual(
+    jevFallback.attempts.map((c) => c.id),
+    ['stage1-a', 'stage1-b', 'stage2-backup'],
+  );
+});
+
+test('decodeSanhouseResearchDecision returns structured probabilities and distinguishes low-confidence from invalid response', () => {
+  const lowConf = decodeSanhouseResearchDecision(
+    {
+      license: 'CC-BY-NC-4.0',
+      commercial_use_authorized: false,
+      action_authorization: false,
+      probabilities_calibrated: false,
+      truncated: false,
+      index: 0,
+      choice: 'cand-a',
+      probabilities: [0.55, 0.45],
+    },
+    ['cand-a', 'cand-b'],
+    { minProbability: 0.7, minMargin: 0.2 },
+  );
+  assert.equal(lowConf.outcome, 'low-confidence');
+  assert.equal(lowConf.choice, null);
+  assert.equal(lowConf.options?.length, 2);
+
+  const selected = decodeSanhouseResearchDecision(
+    {
+      license: 'CC-BY-NC-4.0',
+      commercial_use_authorized: false,
+      action_authorization: false,
+      probabilities_calibrated: false,
+      truncated: false,
+      index: 1,
+      choice: 'cand-b',
+      probabilities: [0.1, 0.9],
+    },
+    ['cand-a', 'cand-b'],
+    { minProbability: 0.7, minMargin: 0.2 },
+  );
+  assert.equal(selected.outcome, 'selected');
+  assert.equal(selected.choice, 'cand-b');
+});
+
+test('invokeOwnedRoute fails over across stages on 429 and 503, stops immediately on 400, respects maxAttempts, and records non-secret trace', async () => {
+  const traceStore = createRoutingTraceStore();
+  const stateStore = createRoutingTargetStateStore({ failureThreshold: 2 });
+  let clock = 10_000;
+  const candidates: OwnedCandidate[] = [
+    {
+      id: 'stage1-openai',
+      registrationId: 'openai',
+      providerId: 'openai',
+      upstreamModelId: 'gpt-4o',
+      priority: 1,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+    {
+      id: 'stage2-anthropic',
+      registrationId: 'anthropic',
+      providerId: 'anthropic',
+      upstreamModelId: 'claude-sonnet',
+      priority: 2,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+    {
+      id: 'stage3-google',
+      registrationId: 'google',
+      providerId: 'google',
+      upstreamModelId: 'gemini-flash',
+      priority: 3,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+  ];
+  const called: string[] = [];
+  const result = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-failover-1',
+    routeVersion: 'owned/v1/1/1/hash',
+    modelAlias: 'auto:coding',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [
+      { id: 'openai', providerId: 'openai', kind: 'direct' },
+      { id: 'anthropic', providerId: 'anthropic', kind: 'direct' },
+      { id: 'google', providerId: 'google', kind: 'direct' },
+    ],
+    candidates,
+    routeStrategy: 'priority',
+    maxAttempts: 3,
+    totalTimeoutMs: 30_000,
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        called.push(candidate.id);
+        if (candidate.id === 'stage1-openai') {
+          throw new DirectProviderFailure('rate-limit', true, false, 30, 429, false);
+        }
+        if (candidate.id === 'stage2-anthropic') {
+          throw new DirectProviderFailure('server-error', true, true, undefined, 503, false);
+        }
+        return 'ok-from-stage3';
+      },
+    },
+  });
+  assert.equal(result.status, 'invoked');
+  if (result.status === 'invoked') {
+    assert.equal(result.candidate.id, 'stage3-google');
+    assert.equal(result.response, 'ok-from-stage3');
+  }
+  assert.deepEqual(called, ['stage1-openai', 'stage2-anthropic', 'stage3-google']);
+  const trace = traceStore.get('req-failover-1');
+  assert.ok(trace);
+  assert.equal(trace.attempts.length, 3);
+  assert.equal(trace.attempts[0]?.httpStatus, 429);
+  assert.equal(trace.attempts[0]?.disposition, 'failover');
+  assert.equal(trace.attempts[1]?.httpStatus, 503);
+  assert.equal(trace.attempts[2]?.status, 'succeeded');
+  // Stage 1 should now be in cooldown and skipped on the next request!
+  const calledNext: string[] = [];
+  const second = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-failover-2',
+    routeVersion: 'owned/v1/1/1/hash',
+    modelAlias: 'auto:coding',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [
+      { id: 'openai', providerId: 'openai', kind: 'direct' },
+      { id: 'anthropic', providerId: 'anthropic', kind: 'direct' },
+      { id: 'google', providerId: 'google', kind: 'direct' },
+    ],
+    candidates,
+    routeStrategy: 'priority',
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        calledNext.push(candidate.id);
+        return 'ok-stage2';
+      },
+    },
+  });
+  assert.equal(second.status, 'invoked');
+  assert.deepEqual(calledNext, ['stage2-anthropic']);
+  const trace2 = traceStore.get('req-failover-2');
+  assert.ok(
+    trace2?.excluded.some((e) => e.candidateId === 'stage1-openai' && e.reason === 'cooldown'),
+  );
+
+  // Non-retryable 400 stops immediately without trying stage 2
+  const called400: string[] = [];
+  const res400 = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-400',
+    routeVersion: 'owned/v1/1/1/hash',
+    modelAlias: 'auto:coding',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [
+      { id: 'openai', providerId: 'openai', kind: 'direct' },
+      { id: 'anthropic', providerId: 'anthropic', kind: 'direct' },
+    ],
+    candidates: candidates.slice(0, 2),
+    routeStrategy: 'priority',
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        called400.push(candidate.id);
+        throw new DirectProviderFailure('other', true, false, undefined, 400, false);
+      },
+    },
+  });
+  assert.equal(res400.status, 'failed');
+  assert.deepEqual(called400, ['stage1-openai']);
+});

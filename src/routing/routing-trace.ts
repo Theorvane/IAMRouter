@@ -1,0 +1,255 @@
+export type ExcludeReason =
+  | 'iam-denied'
+  | 'disabled'
+  | 'capability'
+  | 'quota'
+  | 'unhealthy'
+  | 'cooldown'
+  | 'circuit-open'
+  | 'attempt-limit';
+
+export type NormalizedRoutingStrategy = 'priority' | 'weighted' | 'latency' | 'jev';
+export type StageFallbackStrategy = 'priority' | 'weighted' | 'latency';
+
+export interface JevDecisionOption {
+  readonly candidateId: string;
+  readonly probability: number;
+}
+
+export interface JevDecisionSummary {
+  readonly outcome:
+    | 'selected'
+    | 'low-confidence'
+    | 'timeout'
+    | 'error'
+    | 'disabled'
+    | 'single-candidate'
+    | 'tool-continuation'
+    | 'circuit-open';
+  readonly choice: string | null;
+  readonly options?: readonly JevDecisionOption[];
+  readonly margin?: number | null;
+  readonly thresholds?: { readonly minProbability: number; readonly minMargin: number };
+  readonly latencyMs?: number;
+  readonly fallbackStrategy: StageFallbackStrategy;
+}
+
+export interface PlannedExclusion {
+  readonly candidateId: string;
+  readonly stage: number;
+  readonly providerId: string;
+  readonly upstreamModelId: string;
+  readonly reason: ExcludeReason;
+  readonly untilMs?: number;
+}
+
+export interface RoutingAttemptTrace {
+  readonly attemptNumber: number;
+  readonly stage: number;
+  readonly candidateId: string;
+  readonly transportProviderId: string;
+  readonly providerId: string;
+  readonly upstreamModelId: string;
+  readonly status: 'succeeded' | 'failed';
+  readonly httpStatus?: number;
+  readonly errorClass?: string;
+  readonly disposition?: 'failover' | 'stop';
+  readonly fallbackReason?: string;
+  readonly latencyMs: number;
+  readonly possiblyBilled: boolean;
+  readonly contentDelivered: boolean;
+}
+
+export interface RoutingTraceRecord {
+  readonly requestId: string;
+  readonly occurredAtMs: number;
+  readonly principalId: string;
+  readonly modelAlias: string;
+  readonly routeVersion: string;
+  readonly mode: 'live' | 'dry-run';
+  readonly strategy: NormalizedRoutingStrategy;
+  readonly outcome: 'succeeded' | 'failed' | 'denied' | 'planned';
+  readonly totalDurationMs: number;
+  readonly maxAttempts: number;
+  readonly totalTimeoutMs?: number;
+  readonly plannedCandidates: readonly {
+    readonly candidateId: string;
+    readonly stage: number;
+    readonly providerId: string;
+    readonly upstreamModelId: string;
+  }[];
+  readonly excluded: readonly PlannedExclusion[];
+  readonly jev?: JevDecisionSummary;
+  readonly attempts: readonly RoutingAttemptTrace[];
+  readonly finalCandidateId?: string | null;
+  readonly finalProviderId?: string | null;
+}
+
+export interface RoutingTraceStore {
+  record(trace: RoutingTraceRecord): void;
+  get(requestId: string): RoutingTraceRecord | undefined;
+  list(filter?: {
+    readonly principalId?: string;
+    readonly modelAlias?: string;
+    readonly limit?: number;
+  }): readonly RoutingTraceRecord[];
+}
+
+function safeId(value: string): string {
+  return value.slice(0, 256).replace(/[\p{Cc}]/gu, '');
+}
+
+function safeInt(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
+/** Explicit allowlist projection: never retains prompts, response bodies, tokens, or provider keys. */
+export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRecord {
+  const jev: JevDecisionSummary | undefined = trace.jev
+    ? Object.freeze({
+        outcome: trace.jev.outcome,
+        choice: trace.jev.choice === null ? null : safeId(trace.jev.choice),
+        ...(trace.jev.options
+          ? {
+              options: Object.freeze(
+                trace.jev.options.slice(0, 64).map((o) =>
+                  Object.freeze({
+                    candidateId: safeId(o.candidateId),
+                    probability:
+                      Number.isFinite(o.probability) && o.probability >= 0 && o.probability <= 1
+                        ? Number(o.probability.toFixed(4))
+                        : 0,
+                  }),
+                ),
+              ),
+            }
+          : {}),
+        ...(trace.jev.margin === undefined
+          ? {}
+          : {
+              margin:
+                trace.jev.margin === null
+                  ? null
+                  : Number.isFinite(trace.jev.margin)
+                    ? Number(trace.jev.margin.toFixed(4))
+                    : null,
+            }),
+        ...(trace.jev.thresholds
+          ? {
+              thresholds: Object.freeze({
+                minProbability: trace.jev.thresholds.minProbability,
+                minMargin: trace.jev.thresholds.minMargin,
+              }),
+            }
+          : {}),
+        ...(trace.jev.latencyMs === undefined ? {} : { latencyMs: safeInt(trace.jev.latencyMs) }),
+        fallbackStrategy: trace.jev.fallbackStrategy,
+      })
+    : undefined;
+
+  return Object.freeze({
+    requestId: safeId(trace.requestId),
+    occurredAtMs: safeInt(trace.occurredAtMs),
+    principalId: safeId(trace.principalId),
+    modelAlias: safeId(trace.modelAlias),
+    routeVersion: safeId(trace.routeVersion),
+    mode: trace.mode,
+    strategy: trace.strategy,
+    outcome: trace.outcome,
+    totalDurationMs: safeInt(trace.totalDurationMs),
+    maxAttempts: Math.max(1, safeInt(trace.maxAttempts)),
+    ...(trace.totalTimeoutMs === undefined
+      ? {}
+      : { totalTimeoutMs: Math.max(1, safeInt(trace.totalTimeoutMs)) }),
+    plannedCandidates: Object.freeze(
+      trace.plannedCandidates.slice(0, 128).map((c) =>
+        Object.freeze({
+          candidateId: safeId(c.candidateId),
+          stage: Math.trunc(c.stage),
+          providerId: safeId(c.providerId),
+          upstreamModelId: safeId(c.upstreamModelId),
+        }),
+      ),
+    ),
+    excluded: Object.freeze(
+      trace.excluded.slice(0, 128).map((e) =>
+        Object.freeze({
+          candidateId: safeId(e.candidateId),
+          stage: Math.trunc(e.stage),
+          providerId: safeId(e.providerId),
+          upstreamModelId: safeId(e.upstreamModelId),
+          reason: e.reason,
+          ...(e.untilMs === undefined ? {} : { untilMs: safeInt(e.untilMs) }),
+        }),
+      ),
+    ),
+    ...(jev === undefined ? {} : { jev }),
+    attempts: Object.freeze(
+      trace.attempts.slice(0, 32).map((a) =>
+        Object.freeze({
+          attemptNumber: Math.max(1, safeInt(a.attemptNumber)),
+          stage: Math.trunc(a.stage),
+          candidateId: safeId(a.candidateId),
+          transportProviderId: safeId(a.transportProviderId),
+          providerId: safeId(a.providerId),
+          upstreamModelId: safeId(a.upstreamModelId),
+          status: a.status,
+          ...(a.httpStatus === undefined ? {} : { httpStatus: safeInt(a.httpStatus) }),
+          ...(a.errorClass === undefined ? {} : { errorClass: safeId(a.errorClass) }),
+          ...(a.disposition === undefined ? {} : { disposition: a.disposition }),
+          ...(a.fallbackReason === undefined ? {} : { fallbackReason: safeId(a.fallbackReason) }),
+          latencyMs: safeInt(a.latencyMs),
+          possiblyBilled: Boolean(a.possiblyBilled),
+          contentDelivered: Boolean(a.contentDelivered),
+        }),
+      ),
+    ),
+    ...(trace.finalCandidateId === undefined
+      ? {}
+      : {
+          finalCandidateId: trace.finalCandidateId === null ? null : safeId(trace.finalCandidateId),
+        }),
+    ...(trace.finalProviderId === undefined
+      ? {}
+      : { finalProviderId: trace.finalProviderId === null ? null : safeId(trace.finalProviderId) }),
+  });
+}
+
+/** Bounded in-memory ring buffer of sanitized non-secret routing traces. */
+export function createRoutingTraceStore(maxEntries = 200): RoutingTraceStore {
+  const limitMax = Math.max(1, Math.min(2000, Math.floor(maxEntries)));
+  const ring: RoutingTraceRecord[] = [];
+  const byId = new Map<string, RoutingTraceRecord>();
+
+  return {
+    record(trace) {
+      const sanitized = sanitizeRoutingTrace(trace);
+      if (byId.has(sanitized.requestId)) {
+        const idx = ring.findIndex((item) => item.requestId === sanitized.requestId);
+        if (idx >= 0) ring.splice(idx, 1);
+      }
+      ring.unshift(sanitized);
+      byId.set(sanitized.requestId, sanitized);
+      while (ring.length > limitMax) {
+        const evicted = ring.pop();
+        if (evicted) byId.delete(evicted.requestId);
+      }
+    },
+
+    get(requestId) {
+      return byId.get(requestId);
+    },
+
+    list(filter) {
+      const limit = Math.max(1, Math.min(100, Math.floor(filter?.limit ?? 50)));
+      const out: RoutingTraceRecord[] = [];
+      for (const item of ring) {
+        if (filter?.principalId && item.principalId !== filter.principalId) continue;
+        if (filter?.modelAlias && item.modelAlias !== filter.modelAlias) continue;
+        out.push(item);
+        if (out.length >= limit) break;
+      }
+      return out;
+    },
+  };
+}

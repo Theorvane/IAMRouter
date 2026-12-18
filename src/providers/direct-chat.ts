@@ -157,6 +157,7 @@ function fail(
   responseStarted = false,
   retryAfterSeconds?: number,
   upstreamStatus?: number,
+  contentDelivered?: boolean,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -164,6 +165,7 @@ function fail(
     possiblyBilled,
     retryAfterSeconds,
     upstreamStatus,
+    contentDelivered,
   );
 }
 function completion(
@@ -960,6 +962,7 @@ export function createDirectChatInvoker(
         true,
         parseRetryAfterSeconds(response.headers.get('retry-after')),
         429,
+        false,
       );
     if (response.status >= 500)
       fail(
@@ -970,8 +973,9 @@ export function createDirectChatInvoker(
           ? parseRetryAfterSeconds(response.headers.get('retry-after'))
           : undefined,
         response.status,
+        false,
       );
-    if (!response.ok) fail('other', true, true, undefined, response.status);
+    if (!response.ok) fail('other', true, true, undefined, response.status, false);
     let body: unknown;
     try {
       body = await waitForStreamOperation(response.json(), signal);

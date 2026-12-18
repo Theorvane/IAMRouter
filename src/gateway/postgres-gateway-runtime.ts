@@ -9,6 +9,7 @@ import {
 } from '../storage/postgres-migrations.ts';
 import type { BundledPostgresServerPorts } from './bundled-postgres-server.ts';
 import { createClientErrorResponse } from './client-errors.ts';
+import { validateEncryptedProviderCustodyStartup } from './encrypted-provider-secret-resolver.ts';
 import { createNodePostgresDirectChatServer } from './node-postgres-chat-server.ts';
 import { createNodePostgresDualRouteChatServer } from './node-postgres-dual-chat-server.ts';
 import { createNodeRequestServer } from './node-request-server.ts';
@@ -58,27 +59,31 @@ export async function startPostgresOwnedRoutingGateway(
   );
 }
 
-function buildOwnedRoutingServer(
+async function buildOwnedRoutingServer(
   ports: Omit<PostgresOwnedRoutingGatewayRuntimePorts, 'openConnection' | 'migrationDirectory'>,
   connection: PostgresConnection,
 ) {
-  return Promise.resolve(
-    createNodeRequestServer(
-      createPostgresOwnedChatHandler({
-        connection,
-        now: ports.now,
-        newRequestId: ports.newRequestId,
-        loadRuntimeApproval: ports.loadRuntimeApproval,
-        readHealth: ports.readHealth,
-        bindingKey: ports.bindingKey,
-        resolveSecret: ports.resolveSecret,
-        resolveEvidence: ports.resolveEvidence,
-        ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
-        ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
-        ...(ports.jevFetcher === undefined ? {} : { jevFetcher: ports.jevFetcher }),
-        ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
-      }),
-    ),
+  await validateEncryptedProviderCustodyStartup(connection, ports.encryptedProviderStorage);
+  return createNodeRequestServer(
+    createPostgresOwnedChatHandler({
+      connection,
+      now: ports.now,
+      newRequestId: ports.newRequestId,
+      loadRuntimeApproval: ports.loadRuntimeApproval,
+      readHealth: ports.readHealth,
+      bindingKey: ports.bindingKey,
+      resolveSecret: ports.resolveSecret,
+      resolveEvidence: ports.resolveEvidence,
+      ...(ports.encryptedProviderStorage === undefined
+        ? {}
+        : { encryptedProviderStorage: ports.encryptedProviderStorage }),
+      ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
+      ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
+      ...(ports.jevFetcher === undefined ? {} : { jevFetcher: ports.jevFetcher }),
+      ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
+      ...(ports.targetStateStore === undefined ? {} : { targetStateStore: ports.targetStateStore }),
+      ...(ports.traceStore === undefined ? {} : { traceStore: ports.traceStore }),
+    }),
   );
 }
 
@@ -180,11 +185,14 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       readHealth,
       bindingKey,
       resolveSecret,
+      encryptedProviderStorage,
       resolveEvidence,
       fetcher,
       jevEnvironment,
       jevFetcher,
       jevTimeoutMs,
+      targetStateStore,
+      traceStore,
     } = ports;
     snapshot = {
       host,
@@ -196,10 +204,13 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       bindingKey,
       resolveSecret,
       resolveEvidence,
+      ...(encryptedProviderStorage === undefined ? {} : { encryptedProviderStorage }),
       ...(fetcher === undefined ? {} : { fetcher }),
       ...(jevEnvironment === undefined ? {} : { jevEnvironment }),
       ...(jevFetcher === undefined ? {} : { jevFetcher }),
       ...(jevTimeoutMs === undefined ? {} : { jevTimeoutMs }),
+      ...(targetStateStore === undefined ? {} : { targetStateStore }),
+      ...(traceStore === undefined ? {} : { traceStore }),
     };
   } catch {
     if (connection) {

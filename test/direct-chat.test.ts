@@ -135,8 +135,8 @@ test('HTTP failures expose only safe category and never provider error body', as
   }
 });
 
-test('an upstream HTTP error stops managed fallback after the first provider', async () => {
-  for (const status of [429, 503]) {
+test('upstream 429/503 fails over across authorized providers while 400 stops immediately', async () => {
+  for (const status of [429, 503, 400]) {
     const called: string[] = [];
     const audit: unknown[] = [];
     const invokeDirect = createDirectChatInvoker({
@@ -191,7 +191,13 @@ test('an upstream HTTP error stops managed fallback after the first provider', a
       },
     });
     assert.equal(result.status, 'failed');
-    assert.deepEqual(called, ['https://api.openai.com/v1/chat/completions']);
+    // Owner approval bb31ad4d: retryable 429/503 fails over to next authorized candidate; 400 stops immediately.
+    assert.deepEqual(
+      called,
+      status === 400
+        ? ['https://api.openai.com/v1/chat/completions']
+        : ['https://api.openai.com/v1/chat/completions', 'https://api.anthropic.com/v1/messages'],
+    );
     assert.equal(JSON.stringify(audit).includes('private upstream detail'), false);
     assert.equal(JSON.stringify(audit).includes('possiblyBilled'), true);
   }

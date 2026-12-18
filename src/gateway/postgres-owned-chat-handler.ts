@@ -23,6 +23,7 @@ import {
 import { createOpenRouterFunctionStreamInvoker } from '../providers/openrouter-function-stream.ts';
 import { createOpenRouterTextStreamInvoker } from '../providers/openrouter-stream.ts';
 import type { HealthDestination, HealthEvidence } from '../routing/automatic-health.ts';
+import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   DirectProviderFailure,
   type JevManagedRouteResult,
@@ -30,10 +31,13 @@ import {
 import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
 import { invokeOwnedRoute, type OwnedCandidate } from '../routing/owned-route.ts';
 import { createJevStrategy } from '../routing/owned-strategy.ts';
+import type { RoutingTraceStore } from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
   decodeSanhouseResearchChoice,
+  decodeSanhouseResearchDecision,
 } from '../routing/sanhouse-choice.ts';
+import type { RoutingTargetStateStore } from '../routing/target-state.ts';
 import type { MigrationConnection } from '../storage/postgres-migrations.ts';
 import { createControlledHttpStreamResponse } from '../streaming/delegated-http-stream.ts';
 import { createFunctionStreamDelivery } from '../streaming/function-stream-delivery.ts';
@@ -54,6 +58,10 @@ import {
   type OwnedChatRoute,
   OwnedRequestUnsupported,
 } from './chat-handler.ts';
+import {
+  createEncryptedProviderSecretResolver,
+  type EncryptedProviderSecretConfig,
+} from './encrypted-provider-secret-resolver.ts';
 import {
   canonical,
   clock,
@@ -79,12 +87,16 @@ export interface PostgresOwnedChatHandlerPorts {
   readonly readHealth: (destination: HealthDestination) => HealthEvidence | Promise<HealthEvidence>;
   readonly bindingKey: { readonly id: string; readonly key: Uint8Array };
   readonly resolveSecret: (reference: string) => Promise<string | undefined>;
+  /** Explicit opt-in for just-in-time AES-256-GCM PostgreSQL provider key decryption. */
+  readonly encryptedProviderStorage?: EncryptedProviderSecretConfig;
   readonly resolveEvidence: (id: string) => Promise<SettlementEvidence | undefined>;
   readonly fetcher?: typeof fetch;
   /** Explicit research opt-in required before homeserver Jev transport can execute. */
   readonly jevEnvironment?: 'research' | 'production';
   readonly jevFetcher?: typeof fetch;
   readonly jevTimeoutMs?: number;
+  readonly targetStateStore?: RoutingTargetStateStore;
+  readonly traceStore?: RoutingTraceStore;
 }
 type Candidate = OwnedConfiguration['routes'][number]['candidates'][number];
 type Provider = OwnedConfiguration['providers'][number];
@@ -214,9 +226,19 @@ export function createPostgresOwnedChatHandler(
     newRequestId,
     loadRuntimeApproval,
     readHealth,
-    resolveSecret,
+    resolveSecret: configuredResolveSecret,
+    encryptedProviderStorage,
     resolveEvidence,
+    targetStateStore,
+    traceStore,
   } = ports;
+  const resolveSecret =
+    encryptedProviderStorage?.enabled === true
+      ? createEncryptedProviderSecretResolver(connection, {
+          ...encryptedProviderStorage,
+          fallbackResolver: encryptedProviderStorage.fallbackResolver ?? configuredResolveSecret,
+        })
+      : configuredResolveSecret;
   const fetcher = ports.fetcher ?? fetch;
   const jevEnvironment = ports.jevEnvironment ?? 'production';
   const jevFetcher = ports.jevFetcher ?? fetcher;
@@ -445,7 +467,10 @@ export function createPostgresOwnedChatHandler(
     };
     let attemptNumber = 0,
       authorityFailure = false;
-    const attempts = new Map<string, { id: string; uncertain: boolean; retryable: boolean }>();
+    const attempts = new Map<
+      string,
+      { id: string; uncertain: boolean; retryable: boolean; allowUncertainFailover: boolean }
+    >();
     async function fresh(destination: Destination): Promise<void> {
       try {
         if (signal.aborted) throw new OwnedRuntimeUnavailable();
@@ -470,7 +495,7 @@ export function createPostgresOwnedChatHandler(
       await fresh(destination);
       const id = await reservations.start(handle, destination.candidate.id);
       if (id !== `${requestId}/managed/${++attemptNumber}`) throw new OwnedRuntimeUnavailable();
-      const state = { id, uncertain: false, retryable: false };
+      const state = { id, uncertain: false, retryable: false, allowUncertainFailover: false };
       attempts.set(destination.candidate.id, state);
       let contacted = false;
       const timeout = AbortSignal.timeout(
@@ -613,15 +638,38 @@ export function createPostgresOwnedChatHandler(
           error instanceof DirectProviderFailure || error instanceof OpenRouterChatFailure
             ? error
             : undefined;
-        state.uncertain = contacted && (typed?.possiblyBilled !== false || cancellation.aborted);
+        const rawHttpStatus = typed?.httpStatus ?? typed?.upstreamStatus;
+        const contentDelivered = contacted ? (typed?.contentDelivered ?? !typed) : false;
+        const inferredCategory: 'rate-limit' | 'server-error' | 'timeout' | 'other' =
+          typed?.category === 'rate-limit' ||
+          typed?.category === 'server-error' ||
+          typed?.category === 'timeout'
+            ? typed.category
+            : timeout.aborted && !signal.aborted
+              ? 'timeout'
+              : 'other';
+        const classification = classifyRoutingFailure({
+          category: inferredCategory,
+          httpStatus: rawHttpStatus,
+          contentDelivered,
+          retryAfterSeconds: typed?.retryAfterSeconds,
+          clientAborted: signal.aborted,
+        });
+        const clearHttpError =
+          rawHttpStatus !== undefined && !contentDelivered && !signal.aborted && !authorityFailure;
+        state.uncertain =
+          !clearHttpError && contacted && (typed?.possiblyBilled !== false || cancellation.aborted);
         state.retryable =
-          !contacted &&
-          !signal.aborted &&
-          !authorityFailure &&
-          (timeout.aborted || typed?.category === 'timeout');
-        // A network timeout with possible billing never becomes a retryable pre-response failure.
+          !signal.aborted && !authorityFailure && classification.disposition === 'failover';
+        state.allowUncertainFailover = state.uncertain && state.retryable;
+        const possiblyBilled =
+          rawHttpStatus === 429 && !contentDelivered
+            ? false
+            : state.uncertain || (typed?.possiblyBilled ?? contacted);
         const category = state.retryable
-          ? 'timeout'
+          ? inferredCategory === 'other'
+            ? 'timeout'
+            : inferredCategory
           : typed?.responseStarted &&
               (typed.category === 'rate-limit' ||
                 typed.category === 'server-error' ||
@@ -631,9 +679,10 @@ export function createPostgresOwnedChatHandler(
         throw new DirectProviderFailure(
           category,
           typed?.responseStarted ?? contacted,
-          state.uncertain,
+          possiblyBilled,
           typed?.retryAfterSeconds,
-          typed?.upstreamStatus,
+          rawHttpStatus,
+          contentDelivered,
         );
       }
     }
@@ -644,6 +693,7 @@ export function createPostgresOwnedChatHandler(
         providerId: d.candidate.providerId,
         upstreamModelId: d.candidate.upstreamModelId,
         priority: d.candidate.priority,
+        ...(d.candidate.weight === undefined ? {} : { weight: d.candidate.weight }),
         capabilityEligible: true,
         healthy: true,
         quotaEligible: true,
@@ -651,47 +701,80 @@ export function createPostgresOwnedChatHandler(
         ...(d.candidate.description === undefined ? {} : { description: d.candidate.description }),
       }));
       const jevCredentialRef = scope.route.research.credentialRef;
-      const strategy =
-        scope.route.strategy === 'jev-research'
-          ? createJevStrategy({
-              enabled: scope.route.research.enabled,
-              environment: jevEnvironment,
-              sharePrompt: scope.route.research.sharePrompt,
-              resolveRequestState: () =>
-                buildJevRequestState({
-                  request,
-                  sharePrompt:
-                    scope.route.research.sharePrompt && !isToolContinuationRequest(request),
-                }),
-              ...(jevTimeoutMs === undefined ? {} : { timeoutMs: jevTimeoutMs }),
-              fetchDecision: (() => {
-                const transport = createSanhouseTransport({
-                  credentialRef: jevCredentialRef ?? '',
-                  resolveSecret: async (reference) => {
-                    if (!jevCredentialRef || reference !== jevCredentialRef) return undefined;
-                    return resolveSecret(reference);
-                  },
-                  fetcher: jevFetcher,
-                });
-                return (jevRequest, strategySignal) =>
-                  transport(jevRequest, AbortSignal.any([signal, strategySignal]));
-              })(),
-              decode: (response, options) =>
-                decodeSanhouseResearchChoice(response, options, {
-                  ...(scope.route.research.minProbability === undefined
-                    ? {}
-                    : { minProbability: scope.route.research.minProbability }),
-                  ...(scope.route.research.minMargin === undefined
-                    ? {}
-                    : { minMargin: scope.route.research.minMargin }),
-                }),
-            })
-          : undefined;
+      const isJevRoute = scope.route.strategy === 'jev-research' || scope.route.strategy === 'jev';
+      const effectiveJevTimeout = scope.route.research.timeoutMs ?? jevTimeoutMs;
+      const strategy = isJevRoute
+        ? createJevStrategy({
+            enabled: scope.route.research.enabled,
+            environment: jevEnvironment,
+            sharePrompt: scope.route.research.sharePrompt,
+            ...(scope.route.research.question === undefined
+              ? {}
+              : { question: scope.route.research.question }),
+            ...(scope.route.research.onUndecided === undefined
+              ? {}
+              : { fallbackStrategy: scope.route.research.onUndecided }),
+            now,
+            resolveRequestState: () =>
+              buildJevRequestState({
+                request,
+                sharePrompt:
+                  scope.route.research.sharePrompt && !isToolContinuationRequest(request),
+              }),
+            ...(effectiveJevTimeout === undefined ? {} : { timeoutMs: effectiveJevTimeout }),
+            fetchDecision: (() => {
+              const transport = createSanhouseTransport({
+                credentialRef: jevCredentialRef ?? '',
+                resolveSecret: async (reference) => {
+                  if (!jevCredentialRef || reference !== jevCredentialRef) return undefined;
+                  return resolveSecret(reference);
+                },
+                fetcher: jevFetcher,
+              });
+              return (jevRequest, strategySignal) =>
+                transport(jevRequest, AbortSignal.any([signal, strategySignal]));
+            })(),
+            decode: (response, options) =>
+              decodeSanhouseResearchChoice(response, options, {
+                ...(scope.route.research.minProbability === undefined
+                  ? {}
+                  : { minProbability: scope.route.research.minProbability }),
+                ...(scope.route.research.minMargin === undefined
+                  ? {}
+                  : { minMargin: scope.route.research.minMargin }),
+              }),
+            decodeDecision: (response, options) =>
+              decodeSanhouseResearchDecision(response, options, {
+                ...(scope.route.research.minProbability === undefined
+                  ? {}
+                  : { minProbability: scope.route.research.minProbability }),
+                ...(scope.route.research.minMargin === undefined
+                  ? {}
+                  : { minMargin: scope.route.research.minMargin }),
+                ...(scope.route.research.onUndecided === undefined
+                  ? {}
+                  : { fallbackStrategy: scope.route.research.onUndecided }),
+              }),
+          })
+        : undefined;
+      const admittedCandidateIds = new Set(candidates.map((c) => c.id));
       const result = await invokeOwnedRoute<ChatCompletion>({
         ...base,
         principalActive: principal.active,
         statements: principal.statements,
         candidates,
+        routeStrategy: scope.route.strategy,
+        ...(scope.route.research.onUndecided === undefined
+          ? {}
+          : { jevFallbackStrategy: scope.route.research.onUndecided }),
+        ...(scope.route.policy?.maxAttempts === undefined
+          ? {}
+          : { maxAttempts: scope.route.policy.maxAttempts }),
+        ...(scope.route.policy?.totalTimeoutMs === undefined
+          ? {}
+          : { totalTimeoutMs: scope.route.policy.totalTimeoutMs }),
+        ...(targetStateStore === undefined ? {} : { targetStateStore }),
+        ...(traceStore === undefined ? {} : { traceStore }),
         ...(strategy === undefined ? {} : { strategy }),
         registrations: scope.snapshot.configuration.providers.map((p) =>
           p.kind === 'openrouter'
@@ -705,8 +788,8 @@ export function createPostgresOwnedChatHandler(
             if (
               reservation.requestId !== requestId ||
               reservation.principalId !== principal.id ||
-              canonical(reservation.candidates.map((c) => c.id).sort()) !==
-                canonical(candidates.map((c) => c.id).sort())
+              reservation.candidates.length === 0 ||
+              reservation.candidates.some((c) => !admittedCandidateIds.has(c.id))
             )
               throw new OwnedRuntimeUnavailable();
             return { complete };
@@ -744,7 +827,13 @@ export function createPostgresOwnedChatHandler(
                   possibleDuplicate: usage.possibleDuplicate,
                 })
               : usage;
-            await reservations.handoff(principal.id, requestId, record, state.retryable);
+            await reservations.handoff(
+              principal.id,
+              requestId,
+              record,
+              state.retryable,
+              state.allowUncertainFailover,
+            );
           },
         },
       });

@@ -43,8 +43,15 @@ const candidateSchema = z.strictObject({
   upstreamModelId: id,
   providerSlug: id.nullable(),
   priority: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+  weight: z.number().int().min(1).max(1000).optional(),
   description: candidateDescription.optional(),
 });
+const jevQuestion = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine((value) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value));
 const researchSchema = z.strictObject({
   enabled: z.boolean(),
   environment: z.literal('research'),
@@ -52,6 +59,14 @@ const researchSchema = z.strictObject({
   credentialRef: reference.optional(),
   minProbability: unitInterval.optional(),
   minMargin: unitInterval.optional(),
+  timeoutMs: z.number().int().min(1).max(3000).optional(),
+  question: jevQuestion.optional(),
+  onUndecided: z.enum(['priority', 'weighted', 'latency']).optional(),
+});
+const routePolicySchema = z.strictObject({
+  maxAttempts: z.number().int().min(1).max(32).optional(),
+  totalTimeoutMs: z.number().int().min(1000).max(300_000).optional(),
+  firstTokenTimeoutMs: z.number().int().min(500).max(120_000).optional(),
 });
 const configurationSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -61,8 +76,16 @@ const configurationSchema = z.strictObject({
       z.strictObject({
         id,
         alias: id,
-        strategy: z.enum(['administrator-priority', 'jev-research']),
+        strategy: z.enum([
+          'administrator-priority',
+          'priority',
+          'weighted',
+          'latency',
+          'jev-research',
+          'jev',
+        ]),
         candidates: z.array(candidateSchema).min(1).max(128),
+        policy: routePolicySchema.optional(),
         research: researchSchema.default({
           enabled: false,
           environment: 'research',
@@ -123,7 +146,8 @@ export function parseOwnedConfiguration(value: unknown): OwnedConfiguration {
   )
     throw new InvalidOwnedConfiguration();
   for (const route of configuration.routes) {
-    if (route.strategy === 'administrator-priority') {
+    const isJevStrategy = route.strategy === 'jev-research' || route.strategy === 'jev';
+    if (!isJevStrategy) {
       if (route.research.enabled || route.research.credentialRef !== undefined)
         throw new InvalidOwnedConfiguration();
     } else if (route.research.enabled && route.research.credentialRef === undefined) {

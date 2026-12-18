@@ -1,13 +1,27 @@
+import { z } from 'zod';
 import { createPostgresSsoAuditHistoryAccessStore } from '../audit/postgres-sso-audit-history.ts';
 import { createPostgresSsoUsageAuditStore } from '../audit/postgres-sso-usage-history.ts';
+import { parseOwnedConfiguration } from '../configuration/owned-configuration.ts';
 import {
   type ConfigurationOperation,
   createOwnedConfigurationExecutor,
 } from '../configuration/owned-configuration-service.ts';
+import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import { createIamManagementStore, type IamStoreResult } from '../management/iam-store.ts';
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
-import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
+import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import {
+  type DryRunRouteInput,
+  executeRoutingDryRun,
+  type SimulatedFailureKind,
+  type SimulatedJevInput,
+} from '../routing/dry-run.ts';
+import { createRoutingTraceStore, type RoutingTraceStore } from '../routing/routing-trace.ts';
+import {
+  createRoutingTargetStateStore,
+  type RoutingTargetStateStore,
+} from '../routing/target-state.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
@@ -44,6 +58,10 @@ export interface BuiltinManagementWritePorts {
   readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
   /** Opt-in AWS IAM administration writer role for users, groups, roles, policies, and role sessions. */
   readonly iamWrites?: { readonly connection: MigrationConnection };
+  /** Optional shared routing target cooldown/circuit state store for dry-run & console inspection. */
+  readonly targetStateStore?: RoutingTargetStateStore;
+  /** Optional shared non-secret per-attempt routing trace store for console inspection. */
+  readonly traceStore?: RoutingTraceStore;
 }
 
 export type OperationResult =
@@ -197,6 +215,89 @@ export function createBuiltinManagementOperations(
         now: ports.now,
       })
     : undefined;
+  const targetStateStore = ports.targetStateStore ?? createRoutingTargetStateStore();
+  const traceStore = ports.traceStore ?? createRoutingTraceStore();
+  const identitySnapshots = createPostgresIdentitySnapshotStore(ports.client);
+  const dryRunCandidateSchema = z.strictObject({
+    id: z.string().min(1).max(256),
+    transportProviderId: z.string().min(1).max(256),
+    providerId: z.string().min(1).max(256),
+    upstreamModelId: z.string().min(1).max(256),
+    providerSlug: z.string().min(1).max(256).nullable().optional(),
+    priority: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+    weight: z.number().int().min(1).max(1000).optional(),
+    description: z.string().max(256).optional(),
+    disabled: z.boolean().optional(),
+    stateKey: z.string().min(1).max(256).optional(),
+  });
+  const dryRunRouteSchema = z.strictObject({
+    id: z.string().min(1).max(256),
+    alias: z.string().min(1).max(256),
+    strategy: z.enum([
+      'administrator-priority',
+      'priority',
+      'weighted',
+      'latency',
+      'jev-research',
+      'jev',
+    ]),
+    candidates: z.array(dryRunCandidateSchema).min(1).max(128),
+    policy: z
+      .strictObject({
+        maxAttempts: z.number().int().min(1).max(32).optional(),
+        totalTimeoutMs: z.number().int().min(1000).max(300_000).optional(),
+        firstTokenTimeoutMs: z.number().int().min(500).max(120_000).optional(),
+      })
+      .optional(),
+    research: z
+      .strictObject({
+        enabled: z.boolean().optional(),
+        sharePrompt: z.boolean().optional(),
+        minProbability: z.number().min(0).max(1).optional(),
+        minMargin: z.number().min(0).max(1).optional(),
+        timeoutMs: z.number().int().min(1).max(3000).optional(),
+        question: z.string().max(512).optional(),
+        onUndecided: z.enum(['priority', 'weighted', 'latency']).optional(),
+      })
+      .optional(),
+  });
+  const dryRunRequestSchema = z.strictObject({
+    alias: z.string().min(1).max(256).optional(),
+    revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+    draftRoute: dryRunRouteSchema.optional(),
+    principalId: z.string().min(1).max(256).optional(),
+    seed: z.number().int().min(0).max(2_147_483_647).optional(),
+    simulatedFailures: z
+      .record(
+        z.string().min(1).max(256),
+        z.enum([
+          'ok',
+          '429',
+          '500',
+          '502',
+          '503',
+          '504',
+          'timeout',
+          '400',
+          '401',
+          '403',
+          '404',
+          '422',
+          'content-cut',
+        ]),
+      )
+      .optional(),
+    simulatedJev: z
+      .strictObject({
+        mode: z.enum(['ok', 'low-confidence', 'timeout', 'error', 'disabled']),
+        choice: z.string().min(1).max(256).optional(),
+        probabilities: z.record(z.string().min(1).max(256), z.number().min(0).max(1)).optional(),
+      })
+      .optional(),
+  });
+  const resetStateSchema = z.strictObject({
+    targetKey: z.string().min(1).max(256).optional(),
+  });
   const iamResultToOperation = (result: IamStoreResult): OperationResult => {
     if (result.status === 'ok') {
       return { kind: 'json', status: result.httpStatus ?? 200, body: result.body };
@@ -240,6 +341,9 @@ export function createBuiltinManagementOperations(
       overview: ports.connection !== undefined,
       accountSessions: true,
       passwordChange: iam?.writesEnabled === true,
+      routingDryRun: ports.connection !== undefined,
+      routingState: ports.connection !== undefined,
+      routingTraces: ports.connection !== undefined,
     }),
     wired(
       domain:
@@ -251,7 +355,8 @@ export function createBuiltinManagementOperations(
         | 'iam'
         | 'iam-writes'
         | 'overview'
-        | 'password-change',
+        | 'password-change'
+        | 'routing-runtime',
       operation?: string,
     ): boolean {
       if (domain === 'usage') return usage !== undefined;
@@ -261,7 +366,8 @@ export function createBuiltinManagementOperations(
       if (domain === 'iam') return iam !== undefined;
       if (domain === 'iam-writes' || domain === 'password-change')
         return iam?.writesEnabled === true;
-      if (domain === 'overview') return ports.connection !== undefined;
+      if (domain === 'overview' || domain === 'routing-runtime')
+        return ports.connection !== undefined;
       return routingWriteOperations.has(operation as ConfigurationOperation)
         ? configurationWriter !== undefined
         : configurationReader !== undefined;
@@ -662,6 +768,208 @@ export function createBuiltinManagementOperations(
     ): Promise<OperationResult> {
       if (!iam) return { kind: 'error', status: 404 };
       return iamResultToOperation(await iam.simulate(actor, requestId, input));
+    },
+    async routingDryRun(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      input: Record<string, unknown>,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      const parsed = dryRunRequestSchema.safeParse(input);
+      if (!parsed.success) return { kind: 'error', status: 400 };
+      const req = parsed.data;
+      if (!req.draftRoute && !req.alias) return { kind: 'error', status: 400 };
+
+      const canReadConfig =
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:ReadConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow';
+
+      const targetAlias = req.draftRoute?.alias ?? req.alias ?? '';
+      if ((req.draftRoute || (req.principalId && req.principalId !== actor.id)) && !canReadConfig) {
+        return { kind: 'error', status: 403 };
+      }
+      if (!canReadConfig) {
+        const canInvoke =
+          evaluate({
+            principalActive: true,
+            principalId: actor.id,
+            statements: actor.statements,
+            action: 'llm:InvokeModel',
+            resource: `model:${targetAlias}`,
+          }).effect === 'Allow';
+        if (!canInvoke) return { kind: 'error', status: 403 };
+      }
+
+      let routeToRun: DryRunRouteInput | undefined = req.draftRoute;
+      let routeVersion = 'draft';
+      if (!routeToRun) {
+        try {
+          const revRow =
+            req.revision !== undefined && req.revision !== null
+              ? await ports.client.query(
+                  'SELECT revision_id::text, configuration FROM owned_configuration_revisions WHERE revision_id = $1',
+                  [req.revision],
+                )
+              : await ports.client.query(
+                  `SELECT p.revision_id::text, r.configuration
+                   FROM owned_configuration_publication p
+                   LEFT JOIN owned_configuration_revisions r ON r.revision_id = p.revision_id
+                   WHERE p.singleton = true`,
+                  [],
+                );
+          const row = revRow.rows[0] as
+            | { revision_id?: string | null; configuration?: unknown }
+            | undefined;
+          if (!row || row.revision_id === null || row.configuration === undefined) {
+            return { kind: 'error', status: 404 };
+          }
+          const parsedConfig = parseOwnedConfiguration(row.configuration);
+          const found = parsedConfig.routes.find((r) => r.alias === req.alias);
+          if (!found) return { kind: 'error', status: 404 };
+          routeToRun = found;
+          routeVersion = `owned/v1/${row.revision_id}`;
+        } catch {
+          return { kind: 'error', status: 503 };
+        }
+      }
+
+      let effectivePrincipalId = actor.id;
+      let effectiveActive = true;
+      let effectiveStatements: readonly Statement[] = actor.statements;
+      if (req.principalId && req.principalId !== actor.id) {
+        try {
+          const snapshot = await identitySnapshots.loadSnapshot(req.principalId);
+          if (!snapshot) return { kind: 'error', status: 404 };
+          const resolved = resolvePolicyAttachments(snapshot);
+          if (!resolved) return { kind: 'error', status: 503 };
+          effectivePrincipalId = snapshot.principal.id;
+          effectiveActive = snapshot.principal.active;
+          effectiveStatements = resolved.statements;
+        } catch {
+          return { kind: 'error', status: 503 };
+        }
+      }
+
+      if (!routeToRun) return { kind: 'error', status: 404 };
+      const now = ports.now();
+      const result = executeRoutingDryRun({
+        requestId,
+        principalId: effectivePrincipalId,
+        principalActive: effectiveActive,
+        statements: effectiveStatements,
+        route: routeToRun,
+        routeVersion,
+        targetStates: targetStateStore.snapshotMap(now),
+        now,
+        ...(req.seed === undefined ? {} : { seed: req.seed }),
+        ...(req.simulatedFailures === undefined
+          ? {}
+          : {
+              simulatedFailures: req.simulatedFailures as Readonly<
+                Record<string, SimulatedFailureKind>
+              >,
+            }),
+        ...(req.simulatedJev === undefined
+          ? {}
+          : { simulatedJev: req.simulatedJev as SimulatedJevInput }),
+        redactForSelf: !canReadConfig,
+      });
+      return { kind: 'json', status: 200, body: withoutCredentialReferences(result) };
+    },
+    async routingState(actor: BuiltinManagementActor): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      const allowed =
+        evaluateAnyAllowed({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          checks: [
+            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+            { action: 'health:Read', resource: 'health:organization' },
+          ],
+        }).effect === 'Allow';
+      if (!allowed) return { kind: 'error', status: 403 };
+      const now = ports.now();
+      return {
+        kind: 'json',
+        status: 200,
+        body: { now, targets: targetStateStore.snapshot(now) },
+      };
+    },
+    async routingStateReset(
+      actor: BuiltinManagementActor,
+      input: Record<string, unknown>,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      const allowed =
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:WriteConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow';
+      if (!allowed) return { kind: 'error', status: 403 };
+      const parsed = resetStateSchema.safeParse(input);
+      if (!parsed.success) return { kind: 'error', status: 400 };
+      const now = ports.now();
+      if (parsed.data.targetKey) {
+        targetStateStore.reset(parsed.data.targetKey, now);
+      } else {
+        targetStateStore.resetAll(now);
+      }
+      return {
+        kind: 'json',
+        status: 200,
+        body: { now, targets: targetStateStore.snapshot(now) },
+      };
+    },
+    async routingTraces(actor: BuiltinManagementActor, search: string): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      const canReadAll =
+        evaluateAnyAllowed({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          checks: [
+            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+            { action: 'usage:ReadAll', resource: 'principal:*' },
+          ],
+        }).effect === 'Allow';
+      const canReadSelf =
+        canReadAll ||
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'usage:ReadSelf',
+          resource: `principal:${actor.id}`,
+        }).effect === 'Allow';
+      if (!canReadSelf) return { kind: 'error', status: 403 };
+
+      const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+      const alias = params.get('alias') ?? undefined;
+      const limitRaw = params.get('limit');
+      let limit = 50;
+      if (limitRaw !== null) {
+        if (!/^[1-9][0-9]{0,2}$/u.test(limitRaw)) return { kind: 'error', status: 400 };
+        limit = Math.min(100, Number(limitRaw));
+      }
+      const data = traceStore.list({
+        ...(canReadAll ? {} : { principalId: actor.id }),
+        ...(alias ? { modelAlias: alias } : {}),
+        limit,
+      });
+      return {
+        kind: 'json',
+        status: 200,
+        body: { object: 'list', scope: canReadAll ? 'all' : 'self', data },
+      };
     },
   };
 }

@@ -829,6 +829,9 @@ test('write routes are absent without writer ports and routing read is absent wi
       overview: false,
       accountSessions: true,
       passwordChange: false,
+      routingDryRun: false,
+      routingState: false,
+      routingTraces: false,
     });
   } finally {
     await f.db.close();

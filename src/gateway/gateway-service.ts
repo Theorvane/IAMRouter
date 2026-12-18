@@ -126,9 +126,16 @@ export interface OwnedGatewayProcessOptions<P extends object> {
 export async function runGatewayService(options: ServiceOptions): Promise<void> {
   const mode = readEnvAlias(options.env, 'ROUTING_MODE');
   const jevEnv = readEnvAlias(options.env, 'JEV_ENVIRONMENT');
+  const encryptedProviderEnabled = readEnvAlias(options.env, 'ENCRYPTED_PROVIDER_STORAGE');
+  const wrappingKeyFile = readEnvAlias(options.env, 'WRAPPING_KEY_FILE');
   if (
     (mode !== undefined && mode !== 'legacy' && mode !== 'owned') ||
-    (jevEnv !== undefined && jevEnv !== 'research' && jevEnv !== 'production')
+    (jevEnv !== undefined && jevEnv !== 'research' && jevEnv !== 'production') ||
+    (encryptedProviderEnabled !== undefined &&
+      encryptedProviderEnabled !== 'true' &&
+      encryptedProviderEnabled !== 'false') ||
+    (encryptedProviderEnabled === 'true' &&
+      (!wrappingKeyFile || !isAbsolute(wrappingKeyFile) || wrappingKeyFile.includes('\0')))
   ) {
     options.report('Gateway configuration invalid');
     options.exit(1);
@@ -146,10 +153,17 @@ export async function runGatewayService(options: ServiceOptions): Promise<void> 
           ports.jevEnvironment !== jevEnv
         )
           throw new Error('Invalid bootstrap');
+        const envEncryptedConfig =
+          encryptedProviderEnabled === 'true' && wrappingKeyFile
+            ? ({ enabled: true, wrappingKeyFile } as const)
+            : undefined;
         return startPostgresOwnedRoutingGateway({
           ...ports,
           ...(ports.jevEnvironment === undefined && jevEnv !== undefined
             ? { jevEnvironment: jevEnv }
+            : {}),
+          ...(ports.encryptedProviderStorage === undefined && envEncryptedConfig !== undefined
+            ? { encryptedProviderStorage: envEncryptedConfig }
             : {}),
         });
       },

@@ -84,6 +84,10 @@ type DomainRoute =
   | 'routing-read'
   | 'routing-create'
   | 'routing-publish'
+  | 'routing-dry-run'
+  | 'routing-state'
+  | 'routing-state-reset'
+  | 'routing-traces'
   | 'token-list'
   | 'token-issue'
   | 'token-revoke'
@@ -112,6 +116,10 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/routing-configurations/read': 'routing-read',
   '/management/v1/routing-configurations/create': 'routing-create',
   '/management/v1/routing-configurations/publish': 'routing-publish',
+  '/management/v1/routing/dry-run': 'routing-dry-run',
+  '/management/v1/routing/state': 'routing-state',
+  '/management/v1/routing/state/reset': 'routing-state-reset',
+  '/management/v1/routing/traces': 'routing-traces',
   '/management/v1/proxy-tokens/list': 'token-list',
   '/management/v1/proxy-tokens': 'token-issue',
   '/management/v1/proxy-tokens/revoke': 'token-revoke',
@@ -386,6 +394,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.routingWrites ? { routingWrites: ports.routingWrites } : {}),
     ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
     ...(ports.iamWrites ? { iamWrites: ports.iamWrites } : {}),
+    ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
+    ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
   });
   const sessions = new Map<string, Session>();
   const ssoTransactions = new Map<string, SsoTransaction>();
@@ -1216,12 +1226,23 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain === 'iam-policies-write') &&
           !operations.wired('iam-writes')) ||
         (domain === 'account-password' && !operations.wired('password-change')) ||
-        (domain?.startsWith('routing-') &&
+        ((domain === 'routing-dry-run' ||
+          domain === 'routing-state' ||
+          domain === 'routing-state-reset' ||
+          domain === 'routing-traces') &&
+          !operations.wired('routing-runtime')) ||
+        ((domain === 'routing-read' ||
+          domain === 'routing-create' ||
+          domain === 'routing-publish') &&
           !operations.wired('configuration', domain.slice('routing-'.length)))
       )
         return error(404);
       operation = route;
-      const queryRoute = domain === 'usage' || domain === 'audit' || domain === 'health';
+      const queryRoute =
+        domain === 'usage' ||
+        domain === 'audit' ||
+        domain === 'health' ||
+        domain === 'routing-traces';
       const mutation =
         operation === 'login' ||
         operation === 'logout' ||
@@ -1240,7 +1261,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'iam-roles-list' &&
           domain !== 'iam-policies-list' &&
           domain !== 'iam-catalog' &&
-          domain !== 'account-sessions-list');
+          domain !== 'account-sessions-list' &&
+          domain !== 'routing-state' &&
+          domain !== 'routing-traces');
       if (
         request.method !== (mutation ? 'POST' : 'GET') ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
@@ -2162,6 +2185,24 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               : domain === 'token-issue'
                 ? await operations.issue(principalId, requestId, body)
                 : await operations.revoke(principalId, requestId, body);
+        } else if (domain === 'routing-state') {
+          result = await operations.routingState(actor);
+        } else if (domain === 'routing-traces') {
+          result = await operations.routingTraces(actor, url.search);
+        } else if (domain === 'routing-dry-run' || domain === 'routing-state-reset') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, domain === 'routing-dry-run' ? 65536 : 4096);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          result =
+            body === undefined
+              ? { kind: 'error', status: 400 }
+              : domain === 'routing-dry-run'
+                ? await operations.routingDryRun(actor, requestId, body)
+                : await operations.routingStateReset(actor, body);
         } else {
           result = await operations.configuration(
             domain === 'routing-read' ? 'read' : domain === 'routing-create' ? 'create' : 'publish',

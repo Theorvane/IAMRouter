@@ -7,6 +7,7 @@ import {
   type CandidateAuthorizationInput,
   type RouteCandidate,
 } from './authorize-candidates.ts';
+import { type ClassifiedRoutingFailure, classifyRoutingFailure } from './failure-disposition.ts';
 import {
   type JevConfig,
   type JevDecision,
@@ -24,13 +25,15 @@ interface AuditBase extends AuditAttribution {
 
 export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'timeout' | 'other';
 
-/** An adapter must classify a failure and report whether an upstream response began. */
+/** An adapter must classify a failure and report whether an upstream response or content began. */
 export class DirectProviderFailure extends Error {
   readonly category: DirectProviderFailureCategory;
   readonly responseStarted: boolean;
+  readonly contentDelivered: boolean;
   readonly possiblyBilled: boolean;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
+  readonly httpStatus?: number;
 
   constructor(
     category: DirectProviderFailureCategory,
@@ -38,12 +41,25 @@ export class DirectProviderFailure extends Error {
     possiblyBilled: boolean,
     retryAfterSeconds?: number,
     upstreamStatus?: number,
+    contentDelivered?: boolean,
   ) {
     super('Direct provider attempt failed');
     this.name = 'DirectProviderFailure';
     this.category = category;
     this.responseStarted = responseStarted;
     this.possiblyBilled = possiblyBilled;
+    const rawHttpStatus =
+      typeof upstreamStatus === 'number' &&
+      Number.isSafeInteger(upstreamStatus) &&
+      upstreamStatus >= 100 &&
+      upstreamStatus <= 599
+        ? upstreamStatus
+        : undefined;
+    if (rawHttpStatus !== undefined) this.httpStatus = rawHttpStatus;
+    this.contentDelivered =
+      contentDelivered !== undefined
+        ? Boolean(contentDelivered)
+        : responseStarted && rawHttpStatus === undefined;
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -86,12 +102,24 @@ export type ManagedRouteAuditEvent =
       readonly possiblyBilled: boolean;
     });
 
+export interface ManagedAttemptOutcome {
+  readonly attemptNumber: number;
+  readonly candidate: RouteCandidate;
+  readonly status: 'succeeded' | 'failed';
+  readonly latencyMs: number;
+  readonly possiblyBilled: boolean;
+  readonly contentDelivered: boolean;
+  readonly classification?: ClassifiedRoutingFailure;
+  readonly fallbackReason?: string;
+}
+
 export interface JevManagedRoutePorts<T> extends UsageHandoff {
   readonly checkLimit: () => Promise<boolean>;
   readonly resolveSecret: (credentialRef: string) => Promise<string | undefined>;
   readonly writeAudit: (event: ManagedRouteAuditEvent) => Promise<void>;
   readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
   readonly fetchJev?: JevFetcher;
+  readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
 }
 
 export interface JevManagedRouteInput<T>
@@ -104,6 +132,8 @@ export interface JevManagedRouteInput<T>
   readonly promptText?: string;
   /** Opt-in owned routing retains an accounting record for every admitted attempt. */
   readonly captureUnbilledFailures?: boolean;
+  /** Optional wall-clock deadline (epoch ms) beyond which no further fallback attempts start. */
+  readonly deadlineAtMs?: number;
   readonly ports: JevManagedRoutePorts<T>;
 }
 
@@ -286,11 +316,40 @@ export async function invokeManagedRoute<T>(
       } catch {
         return { status: 'failed', reason: 'outcome-audit-unavailable', possiblyBilled: true };
       }
+      const finishedAt = input.ports.now?.() ?? Date.now();
+      const latencyMs = Math.max(0, finishedAt - startedAt);
+      const classification: ClassifiedRoutingFailure = failure
+        ? classifyRoutingFailure({
+            category: failure.category,
+            httpStatus: failure.httpStatus ?? failure.upstreamStatus,
+            contentDelivered: failure.contentDelivered,
+            retryAfterSeconds: failure.retryAfterSeconds,
+          })
+        : { disposition: 'stop', cause: 'other', healthSignal: 'none' };
+      const budgetExceeded = input.deadlineAtMs !== undefined && finishedAt >= input.deadlineAtMs;
       const retryable =
         failure !== undefined &&
-        !failure.responseStarted &&
-        failure.category !== 'other' &&
+        classification.disposition === 'failover' &&
+        !budgetExceeded &&
         index < attempts.length - 1;
+      const fallbackReason = retryable
+        ? classification.cause
+        : budgetExceeded && classification.disposition === 'failover'
+          ? 'deadline-exceeded'
+          : classification.cause;
+      input.ports.onAttemptOutcome?.({
+        attemptNumber: index + 1,
+        candidate,
+        status: 'failed',
+        latencyMs,
+        possiblyBilled,
+        contentDelivered: failure?.contentDelivered ?? false,
+        classification:
+          budgetExceeded && classification.disposition === 'failover'
+            ? { ...classification, disposition: 'stop' }
+            : classification,
+        fallbackReason,
+      });
       if (!retryable) {
         const upstreamStatus =
           failure?.responseStarted === true
@@ -313,6 +372,15 @@ export async function invokeManagedRoute<T>(
       continue;
     }
 
+    const finishedAt = input.ports.now?.() ?? Date.now();
+    input.ports.onAttemptOutcome?.({
+      attemptNumber: index + 1,
+      candidate,
+      status: 'succeeded',
+      latencyMs: Math.max(0, finishedAt - startedAt),
+      possiblyBilled: true,
+      contentDelivered: true,
+    });
     try {
       await captureAttemptUsage(
         {

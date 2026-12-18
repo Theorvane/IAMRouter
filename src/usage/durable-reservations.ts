@@ -445,13 +445,17 @@ export function createDurableReservations(ports: {
       requestId: string,
       usage: UsageRecord,
       retryableBeforeResponse = false,
+      allowUncertainFailover = false,
     ): Promise<void> {
       const principal = principalReference(principalId),
         request = id(requestId);
       const record = parseStoredUsageRecord(usage);
       if (
         typeof retryableBeforeResponse !== 'boolean' ||
-        (retryableBeforeResponse && record.outcome !== 'failed')
+        typeof allowUncertainFailover !== 'boolean' ||
+        (retryableBeforeResponse &&
+          (record.outcome === 'succeeded' ||
+            (record.outcome === 'unknown' && !allowUncertainFailover)))
       )
         throw new ReservationFailure();
       return transact(async (tx) => {
