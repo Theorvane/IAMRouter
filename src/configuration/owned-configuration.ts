@@ -234,6 +234,14 @@ export function discoverApprovedConfigurationRegistry(
       }
       return 0;
     }),
+    ...(registry.jev
+      ? {
+          jev: {
+            origin: registry.jev.origin,
+            credentialRefs: [...registry.jev.credentialRefs].sort(compare),
+          },
+        }
+      : {}),
   };
 }
 

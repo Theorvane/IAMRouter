@@ -373,11 +373,10 @@ export function createOwnedConfigurationExecutor(ports: {
                 return { status: 200, body: { revisions, nextCursor } };
               }
               if ('view' in parsed.data) {
-                const registry = discoverApprovedConfigurationRegistry(
-                  await ports.loadRegistry(tx),
-                );
-                await audit('allowed', null, null, registry.version);
-                return { status: 200, body: { registry } };
+                const { jev: _omittedJev, ...publicRegistry } =
+                  discoverApprovedConfigurationRegistry(await ports.loadRegistry(tx));
+                await audit('allowed', null, null, publicRegistry.version);
+                return { status: 200, body: { registry: publicRegistry } };
               }
               const current = await publication(tx);
               const target = parsed.data.revision;

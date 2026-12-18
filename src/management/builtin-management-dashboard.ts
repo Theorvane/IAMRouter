@@ -53,6 +53,12 @@ export interface DashboardSession {
     readonly routingDryRun?: boolean;
     readonly routingState?: boolean;
     readonly routingTraces?: boolean;
+    readonly jevChoice?: boolean;
+  };
+  readonly jevChoice?: {
+    readonly configured: boolean;
+    readonly origin?: string;
+    readonly credentialRef?: string;
   };
   readonly permissions?: {
     readonly isAdmin: boolean;
@@ -361,6 +367,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let draftSourceLabel: string | undefined;
   let showRawJson = false;
   let routingStates: Load<Json[]> = { state: 'idle' };
+  let routingStateJev: { configured: boolean; origin?: string } | null = null;
   let routingTraces: Load<Json[]> = { state: 'idle' };
   let playgroundAlias = '';
   let playgroundUseDraft = false;
@@ -828,8 +835,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     render();
     const result = await read('/management/v1/routing/state');
     if (!current(started) || result.state === 'idle') return;
-    routingStates =
-      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.targets) } : result;
+    if (result.state === 'ready') {
+      const payload = obj(result.data);
+      routingStates = { state: 'ready', data: list(payload?.targets) };
+      const stateJev = obj(payload?.jev);
+      const stateCaps = obj(payload?.capabilities);
+      if (stateJev || stateCaps) {
+        const configured = stateJev?.configured === true || stateCaps?.jevChoice === true;
+        const jevOrigin = str(stateJev?.origin);
+        routingStateJev = { configured, ...(jevOrigin ? { origin: jevOrigin } : {}) };
+      }
+    } else {
+      routingStates = result;
+    }
     render();
   }
   async function resetRoutingState(targetKey?: string) {
@@ -886,7 +904,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     };
     const strat = str(routeObj.strategy) ?? 'priority';
     if (strat === 'jev' || strat === 'jev-research') {
-      body.simulatedJev = { mode: playgroundJevMode };
+      if (playgroundJevMode === 'live') {
+        body.liveJev = true;
+      } else {
+        body.simulatedJev = { mode: playgroundJevMode };
+      }
     }
     if (isDraft) {
       const dr = routeObj as DraftRoute;
@@ -3958,26 +3980,48 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ),
           ),
         );
+    const jevConfigured = caps.jevChoice === true || routingStateJev?.configured === true;
+    const jevOrigin = session?.jevChoice?.origin ?? routingStateJev?.origin;
     const jev = card(
       tr('routing.jevTitle', 'Decision routing / Jev'),
-      tr('common.tagReadOnlySlot', 'READ-ONLY SLOT'),
+      jevConfigured
+        ? tr('routing.jevTagConfigured', 'CONFIGURED')
+        : tr('common.tagReadOnlySlot', 'READ-ONLY SLOT'),
       panel(
         'dash-slot',
         definitions([
-          [tr('routing.fieldStrategy', 'Strategy'), mono('administrator-priority')],
+          [
+            tr('routing.fieldStrategy', 'Strategy'),
+            mono(jevConfigured ? 'jev-research' : 'administrator-priority'),
+          ],
           [
             tr('routing.fieldJevRouting', 'Jev decision routing'),
-            badge(tr('routing.jevResearchDisabled', 'Research-only · disabled'), 'dashed'),
+            jevConfigured
+              ? badge(tr('routing.jevResearchConfigured', 'Research-only · configured'), 'pass')
+              : badge(tr('routing.jevResearchDisabled', 'Research-only · disabled'), 'dashed'),
           ],
+          ...(jevConfigured && jevOrigin
+            ? [
+                [tr('routing.fieldJevEndpoint', 'Decision origin'), mono(jevOrigin)] as [
+                  string,
+                  Child,
+                ],
+              ]
+            : []),
           [
             tr('routing.fieldStatusDto', 'Status DTO'),
             text(
               'span',
               'dash-muted',
-              tr(
-                'routing.jevStatusNote',
-                'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
-              ),
+              jevConfigured
+                ? tr(
+                    'routing.jevStatusConfiguredNote',
+                    'Opt-in Jev Choice client is configured for research dry-run evaluation with automatic fallback on timeout, error, or low confidence.',
+                  )
+                : tr(
+                    'routing.jevStatusNote',
+                    'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
+                  ),
             ),
           ],
         ]),
@@ -7091,19 +7135,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       playgroundSeed = seedInput.value;
     });
 
+    const jevConfigured =
+      session?.capabilities.jevChoice === true || routingStateJev?.configured === true;
     const jevSelect = el('select', 'input');
     jevSelect.setAttribute('data-field', 'playground-jev-mode');
-    for (const [val, lbl] of [
+    const jevOptions: readonly (readonly [string, string])[] = [
+      ...(jevConfigured
+        ? ([['live', tr('playground.jevOpt.live', 'Live Jev Choice (configured API)')]] as const)
+        : []),
       ['ok', tr('playground.jevOpt.ok', 'Auto / Selected')],
       ['low-confidence', tr('playground.jevOpt.low-confidence', 'Low confidence (fallback)')],
       ['timeout', tr('playground.jevOpt.timeout', 'Timeout (fallback)')],
       ['error', tr('playground.jevOpt.error', 'Jev error (fallback)')],
       ['disabled', tr('playground.jevOpt.disabled', 'Disabled (fallback)')],
-    ] as const) {
+    ];
+    for (const [val, lbl] of jevOptions) {
       const opt = text('option', undefined, lbl);
       opt.setAttribute('value', val);
       jevSelect.append(opt);
     }
+    if (playgroundJevMode === 'live' && !jevConfigured) playgroundJevMode = 'ok';
     jevSelect.value = playgroundJevMode;
     jevSelect.addEventListener('change', () => {
       playgroundJevMode = jevSelect.value;
@@ -7275,18 +7326,53 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       }
       if (jev) {
         const opts = list(jev.options);
+        const jevMode = str(jev.mode);
+        const jevLatency = num(jev.latencyMs);
+        const jevFallbackReason = str(jev.fallbackReason);
+        const jevUncalibrated = jev.probabilities_calibrated === false;
         resultNodes.push(
           panel(
             'dash-slot',
             el(
               'div',
               'dash-strip',
+              ...(jevMode
+                ? [
+                    badge(
+                      jevMode === 'live'
+                        ? tr('playground.jevModeLive', 'Live')
+                        : tr('playground.jevModeSimulated', 'Simulated'),
+                      jevMode === 'live' ? 'pass' : 'muted',
+                    ),
+                  ]
+                : []),
               badge(
                 tr('playground.jevChoiceBadge', 'Jev Choice: {{outcome}}', {
                   outcome: str(jev.outcome) ?? '?',
                 }),
                 'secure',
               ),
+              ...(jevLatency !== undefined
+                ? [
+                    badge(
+                      tr('playground.jevLatencyBadge', '{{ms}} ms', { ms: jevLatency }),
+                      'muted',
+                    ),
+                  ]
+                : []),
+              ...(jevUncalibrated
+                ? [badge(tr('playground.jevUncalibrated', 'Uncalibrated'), 'dashed')]
+                : []),
+              ...(jevFallbackReason
+                ? [
+                    badge(
+                      tr('playground.jevFallbackReasonBadge', 'Reason: {{reason}}', {
+                        reason: jevFallbackReason,
+                      }),
+                      'dashed',
+                    ),
+                  ]
+                : []),
               badge(
                 tr('playground.fallbackBadge', 'Fallback: {{strategy}}', {
                   strategy: str(jev.fallbackStrategy) ?? 'priority',
@@ -11686,6 +11772,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     draftSourceLabel = undefined;
     showRawJson = false;
     routingStates = { state: 'idle' };
+    routingStateJev = null;
     routingTraces = { state: 'idle' };
     playgroundAlias = '';
     playgroundUseDraft = false;

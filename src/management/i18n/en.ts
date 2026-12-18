@@ -702,8 +702,15 @@ export const en = {
   'routing.jevTitle': 'Decision routing / Jev',
   'routing.fieldStrategy': 'Strategy',
   'routing.fieldJevRouting': 'Jev decision routing',
+  'routing.fieldJevEndpoint': 'Decision origin',
+  'routing.jevResearchConfigured': 'Research-only · configured',
   'routing.jevResearchDisabled': 'Research-only · disabled',
+  'routing.jevTagConfigured': 'CONFIGURED',
+  'routing.jevBadgeActive': 'Jev Choice · Active',
+  'routing.jevBadgeDisabled': 'Jev Choice · Disabled',
   'routing.fieldStatusDto': 'Status DTO',
+  'routing.jevStatusConfiguredNote':
+    'Opt-in Jev Choice client is configured for research dry-run evaluation with automatic fallback on timeout, error, or low confidence.',
   'routing.jevStatusNote':
     'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
   'routing.approvedRegistry': 'Approved registry',
@@ -1679,6 +1686,12 @@ export const en = {
   'playground.hiddenDeniedSuffix': ' (+{{count}} hidden denied target(s))',
   'playground.step2Jev': '2. Jev Choice Decision: {{outcome}}',
   'playground.jevChoiceBadge': 'Jev Choice: {{outcome}}',
+  'playground.jevOpt.live': 'Live Jev Choice (configured API)',
+  'playground.jevModeLive': 'Live',
+  'playground.jevModeSimulated': 'Simulated',
+  'playground.jevUncalibrated': 'Uncalibrated',
+  'playground.jevFallbackReasonBadge': 'Reason: {{reason}}',
+  'playground.jevLatencyBadge': '{{ms}} ms',
   'playground.fallbackBadge': 'Fallback: {{strategy}}',
   'playground.step3Waterfall': '3. Attempt Execution Waterfall ({{ms}} ms total)',
   'playground.noAttemptsExecuted':

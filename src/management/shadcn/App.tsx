@@ -126,6 +126,8 @@ function ManagementShadcnShell({
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
   const [providerAccountsEnabled, setProviderAccountsEnabled] = useState<boolean>(false);
+  const [jevChoiceEnabled, setJevChoiceEnabled] = useState<boolean>(false);
+  const [jevChoiceOrigin, setJevChoiceOrigin] = useState<string | undefined>(undefined);
   const csrfRef = useRef<string>('');
 
   const handleSessionRotated = useCallback((nextCsrf: string) => {
@@ -162,6 +164,12 @@ function ManagementShadcnShell({
             iamWrites?: boolean;
             routingWrites?: boolean;
             providerAccounts?: boolean;
+            jevChoice?: boolean;
+          };
+          jevChoice?: {
+            configured?: boolean;
+            origin?: string;
+            credentialRef?: string;
           };
           permissions?: {
             isAdmin?: boolean;
@@ -181,7 +189,11 @@ function ManagementShadcnShell({
           setAccountSessionsEnabled(Boolean(data.capabilities.accountSessions));
           setPasswordChangeEnabled(Boolean(data.capabilities.passwordChange));
           setProviderAccountsEnabled(Boolean(data.capabilities.providerAccounts));
+          setJevChoiceEnabled(Boolean(data.capabilities.jevChoice));
         }
+        setJevChoiceOrigin(
+          typeof data.jevChoice?.origin === 'string' ? data.jevChoice.origin : undefined,
+        );
         if (data.permissions) {
           setIsAdmin(Boolean(data.permissions.isAdmin));
           setIamRead(Boolean(data.permissions.iamRead));
@@ -228,6 +240,8 @@ function ManagementShadcnShell({
     setAccountSessionsEnabled(false);
     setPasswordChangeEnabled(false);
     setProviderAccountsEnabled(false);
+    setJevChoiceEnabled(false);
+    setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
   }, []);
 
@@ -357,6 +371,8 @@ function ManagementShadcnShell({
                 <RoutingView
                   request={sessionRequest}
                   canWrite={canWriteRouting}
+                  jevChoiceEnabled={jevChoiceEnabled}
+                  {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
                   onOpenPlayground={(draft) => {
                     setPlaygroundDraft(draft);
                     setView('playground');
@@ -367,6 +383,8 @@ function ManagementShadcnShell({
                 <PlaygroundView
                   request={sessionRequest}
                   initialDraftRoute={playgroundDraft}
+                  jevChoiceEnabled={jevChoiceEnabled}
+                  {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : view === 'providers' ? (

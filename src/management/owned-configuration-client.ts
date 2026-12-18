@@ -470,7 +470,20 @@ function registry(value: unknown): RegistrationRegistry {
   const envelope = object(value);
   keys(envelope, ['registry']);
   const row = object(envelope.registry);
-  keys(row, ['version', 'providers', 'mappings']);
+  const rowKeys = Object.keys(row);
+  const hasJev = Object.hasOwn(row, 'jev');
+  if (
+    rowKeys.length !== (hasJev ? 4 : 3) ||
+    !['version', 'providers', 'mappings'].every((key) => key in row)
+  ) {
+    throw new Error();
+  }
+  if (hasJev) {
+    const jev = object(row.jev);
+    if (typeof jev.origin !== 'string' || !Array.isArray(jev.credentialRefs)) {
+      throw new Error();
+    }
+  }
   if (
     !Array.isArray(row.providers) ||
     row.providers.length > 128 ||

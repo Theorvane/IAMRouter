@@ -19,11 +19,13 @@ import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import {
   type DryRunRouteInput,
   executeRoutingDryRun,
+  resolveDryRunJevPool,
   type SimulatedFailureKind,
   type SimulatedJevInput,
 } from '../routing/dry-run.ts';
 import {
   createRoutingTraceStore,
+  type JevDecisionSummary,
   type RoutingTraceStore,
   redactRoutingTraceForSelf,
 } from '../routing/routing-trace.ts';
@@ -34,6 +36,10 @@ import {
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
+import type {
+  ManagementJevChoiceMetadata,
+  ManagementJevChoicePort,
+} from './builtin-management-jev-custody.ts';
 import {
   type BuiltinManagementProviderAccountsPort,
   parseProviderAccountWriteAction,
@@ -67,6 +73,8 @@ export interface BuiltinManagementWritePorts {
   readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
   /** Opt-in AWS IAM administration writer role for users, groups, roles, policies, and role sessions. */
   readonly iamWrites?: { readonly connection: MigrationConnection };
+  /** Opt-in Jev decision API client for management routing dry-run evaluation. */
+  readonly jevChoice?: ManagementJevChoicePort;
   /** Optional shared routing target cooldown/circuit state store for dry-run & console inspection. */
   readonly targetStateStore?: RoutingTargetStateStore;
   /** Optional shared non-secret per-attempt routing trace store for console inspection. */
@@ -136,7 +144,7 @@ function withoutCredentialReferences(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (key === 'credentialRef') continue;
+    if (key === 'credentialRef' || key === 'credentialRefs') continue;
     result[key] = withoutCredentialReferences(entry);
   }
   return result;
@@ -303,6 +311,8 @@ export function createBuiltinManagementOperations(
         probabilities: z.record(z.string().min(1).max(256), z.number().min(0).max(1)).optional(),
       })
       .optional(),
+    liveJev: z.boolean().optional(),
+    promptText: z.string().max(4000).optional(),
   });
   const resetStateSchema = z.strictObject({
     targetKey: z.string().min(1).max(256).optional(),
@@ -336,7 +346,18 @@ export function createBuiltinManagementOperations(
     policyVersions: actor.policyVersions,
   });
 
+  const jevChoiceMetadata: ManagementJevChoiceMetadata | undefined = ports.jevChoice
+    ? Object.freeze({
+        configured: true as const,
+        origin: ports.jevChoice.origin,
+        ...(ports.jevChoice.credentialRef !== undefined
+          ? { credentialRef: ports.jevChoice.credentialRef }
+          : {}),
+      })
+    : undefined;
+
   return {
+    jevChoiceMetadata,
     capabilities: Object.freeze({
       usage: usage !== undefined,
       audit: history !== undefined,
@@ -353,6 +374,7 @@ export function createBuiltinManagementOperations(
       routingDryRun: ports.connection !== undefined,
       routingState: ports.connection !== undefined,
       routingTraces: ports.connection !== undefined,
+      jevChoice: ports.jevChoice !== undefined,
     }),
     wired(
       domain:
@@ -1025,6 +1047,68 @@ export function createBuiltinManagementOperations(
 
       if (!routeToRun) return { kind: 'error', status: 404 };
       const now = ports.now();
+      const targetStatesMap = targetStateStore.snapshotMap(now);
+      let liveJevDecision: JevDecisionSummary | undefined;
+      const isJevRoute = routeToRun.strategy === 'jev' || routeToRun.strategy === 'jev-research';
+      const shouldRunLiveJev =
+        isJevRoute &&
+        routeToRun.research?.enabled === true &&
+        (req.liveJev === true ||
+          (ports.jevChoice !== undefined &&
+            req.simulatedJev === undefined &&
+            req.liveJev !== false));
+      if (shouldRunLiveJev) {
+        const pool = resolveDryRunJevPool({
+          principalId: effectivePrincipalId,
+          principalActive: effectiveActive,
+          statements: effectiveStatements,
+          route: routeToRun,
+          targetStates: targetStatesMap,
+          now,
+          ...(req.seed === undefined ? {} : { seed: req.seed }),
+        });
+        const thresholds = {
+          minProbability: routeToRun.research?.minProbability ?? 0.7,
+          minMargin: routeToRun.research?.minMargin ?? 0.2,
+        };
+        if (!pool.routeAllowed || pool.candidates.length <= 1) {
+          liveJevDecision = {
+            outcome: 'single-candidate',
+            choice: null,
+            thresholds,
+            fallbackStrategy: pool.fallbackStrategy,
+            fallbackReason: 'single-candidate',
+            mode: 'live',
+          };
+        } else if (!ports.jevChoice) {
+          liveJevDecision = {
+            outcome: 'disabled',
+            choice: null,
+            thresholds,
+            fallbackStrategy: pool.fallbackStrategy,
+            fallbackReason: 'jev-not-configured',
+            mode: 'live',
+          };
+        } else {
+          try {
+            liveJevDecision = await ports.jevChoice.decide({
+              route: routeToRun,
+              candidates: pool.candidates,
+              ...(req.promptText !== undefined ? { promptText: req.promptText } : {}),
+              now: ports.now,
+            });
+          } catch {
+            liveJevDecision = {
+              outcome: 'error',
+              choice: null,
+              thresholds,
+              fallbackStrategy: pool.fallbackStrategy,
+              fallbackReason: 'jev-error',
+              mode: 'live',
+            };
+          }
+        }
+      }
       const result = executeRoutingDryRun({
         requestId,
         principalId: effectivePrincipalId,
@@ -1032,7 +1116,7 @@ export function createBuiltinManagementOperations(
         statements: effectiveStatements,
         route: routeToRun,
         routeVersion,
-        targetStates: targetStateStore.snapshotMap(now),
+        targetStates: targetStatesMap,
         now,
         ...(req.seed === undefined ? {} : { seed: req.seed }),
         ...(req.simulatedFailures === undefined
@@ -1045,6 +1129,7 @@ export function createBuiltinManagementOperations(
         ...(req.simulatedJev === undefined
           ? {}
           : { simulatedJev: req.simulatedJev as SimulatedJevInput }),
+        ...(liveJevDecision === undefined ? {} : { jevDecision: liveJevDecision }),
         redactForSelf: !canReadConfig,
       });
       if (crossPrincipal && iam) {
@@ -1076,7 +1161,12 @@ export function createBuiltinManagementOperations(
       return {
         kind: 'json',
         status: 200,
-        body: { now, targets: targetStateStore.snapshot(now) },
+        body: {
+          now,
+          targets: targetStateStore.snapshot(now),
+          capabilities: { jevChoice: ports.jevChoice !== undefined },
+          jev: jevChoiceMetadata ?? { configured: false },
+        },
       };
     },
     async routingStateReset(
@@ -1116,7 +1206,12 @@ export function createBuiltinManagementOperations(
       return {
         kind: 'json',
         status: 200,
-        body: { now, targets: targetStateStore.snapshot(now) },
+        body: {
+          now,
+          targets: targetStateStore.snapshot(now),
+          capabilities: { jevChoice: ports.jevChoice !== undefined },
+          jev: jevChoiceMetadata ?? { configured: false },
+        },
       };
     },
     async routingTraces(

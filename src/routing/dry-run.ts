@@ -1,5 +1,6 @@
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import { classifyRoutingFailure } from './failure-disposition.ts';
+import type { StrategyCandidate } from './owned-strategy.ts';
 import {
   normalizeRoutingStrategy,
   type PlannedCandidate,
@@ -89,6 +90,8 @@ export interface ExecuteRoutingDryRunInput {
   readonly seed?: number;
   readonly simulatedFailures?: Readonly<Record<string, SimulatedFailureKind>>;
   readonly simulatedJev?: SimulatedJevInput;
+  /** Optional pre-evaluated Jev decision (e.g. from opt-in live Jev decision client). */
+  readonly jevDecision?: JevDecisionSummary;
   readonly redactForSelf?: boolean;
 }
 
@@ -208,10 +211,24 @@ function buildSimulatedJevDecision(
   const thresholds = { minProbability, minMargin };
 
   if (simulated?.mode === 'disabled' || (!simulated && route.research?.enabled !== true)) {
-    return { outcome: 'disabled', choice: null, thresholds, fallbackStrategy };
+    return {
+      outcome: 'disabled',
+      choice: null,
+      thresholds,
+      fallbackStrategy,
+      fallbackReason: 'disabled',
+      mode: 'simulated',
+    };
   }
   if (eligibleIds.length <= 1) {
-    return { outcome: 'single-candidate', choice: null, thresholds, fallbackStrategy };
+    return {
+      outcome: 'single-candidate',
+      choice: null,
+      thresholds,
+      fallbackStrategy,
+      fallbackReason: 'single-candidate',
+      mode: 'simulated',
+    };
   }
   if (simulated?.mode === 'timeout') {
     return {
@@ -220,10 +237,20 @@ function buildSimulatedJevDecision(
       thresholds,
       latencyMs: route.research?.timeoutMs ?? 3000,
       fallbackStrategy,
+      fallbackReason: 'timeout',
+      mode: 'simulated',
     };
   }
   if (simulated?.mode === 'error') {
-    return { outcome: 'error', choice: null, thresholds, latencyMs: 180, fallbackStrategy };
+    return {
+      outcome: 'error',
+      choice: null,
+      thresholds,
+      latencyMs: 180,
+      fallbackStrategy,
+      fallbackReason: 'jev-error',
+      mode: 'simulated',
+    };
   }
   if (simulated?.mode === 'low-confidence') {
     const share = Number((1 / eligibleIds.length).toFixed(4));
@@ -241,6 +268,9 @@ function buildSimulatedJevDecision(
       thresholds,
       latencyMs: 165,
       fallbackStrategy,
+      fallbackReason: 'below-threshold',
+      probabilities_calibrated: false,
+      mode: 'simulated',
     };
   }
 
@@ -276,7 +306,100 @@ function buildSimulatedJevDecision(
     thresholds,
     latencyMs: 150,
     fallbackStrategy,
+    ...(accepted ? {} : { fallbackReason: 'below-threshold' }),
+    probabilities_calibrated: false,
+    mode: 'simulated',
   };
+}
+
+/**
+ * Computes the exact IAM-authorized, non-excluded candidate pool eligible for Jev Choice
+ * during dry-run evaluation so live Jev calls never see unauthorized or cooled-down targets.
+ */
+export function resolveDryRunJevPool(input: {
+  readonly principalId: string;
+  readonly principalActive: boolean;
+  readonly statements: readonly Statement[];
+  readonly route: DryRunRouteInput;
+  readonly targetStates?: ReadonlyMap<string, TargetRuntimeSnapshot>;
+  readonly now: number;
+  readonly seed?: number;
+}): {
+  readonly routeAllowed: boolean;
+  readonly normalizedStrategy: NormalizedRoutingStrategy;
+  readonly fallbackStrategy: StageFallbackStrategy;
+  readonly candidates: readonly StrategyCandidate[];
+} {
+  const { route, statements, principalActive, principalId, now } = input;
+  const normalizedStrategy = normalizeRoutingStrategy(route.strategy);
+  const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
+  const random = input.seed !== undefined ? seededRng(input.seed) : seededRng(1);
+
+  const routeAllowed =
+    evaluate({
+      principalActive,
+      principalId,
+      statements,
+      action: 'llm:InvokeModel',
+      resource: `model:${route.alias}`,
+    }).effect === 'Allow';
+
+  const authorizedIds = new Set<string>();
+  if (routeAllowed) {
+    for (const candidate of route.candidates) {
+      const transportOk =
+        evaluate({
+          principalActive,
+          principalId,
+          statements,
+          action: 'llm:UseProvider',
+          resource: `provider:${candidate.transportProviderId}`,
+        }).effect === 'Allow';
+      const finalOk =
+        evaluate({
+          principalActive,
+          principalId,
+          statements,
+          action: 'llm:UseProvider',
+          resource: `provider:${candidate.providerId}`,
+        }).effect === 'Allow';
+      if (transportOk && finalOk) authorizedIds.add(candidate.id);
+    }
+  }
+
+  const plannedCandidates: PlannedCandidate[] = route.candidates.map((c) => ({
+    id: c.id,
+    stage: c.priority,
+    transportProviderId: c.transportProviderId,
+    providerId: c.providerId,
+    upstreamModelId: c.upstreamModelId,
+    ...(c.providerSlug === undefined ? {} : { providerSlug: c.providerSlug }),
+    ...(c.weight === undefined ? {} : { weight: c.weight }),
+    ...(c.description === undefined ? {} : { description: c.description }),
+    ...(c.disabled === undefined ? {} : { disabled: c.disabled }),
+    ...(c.stateKey === undefined ? {} : { stateKey: c.stateKey }),
+  }));
+
+  const prePlan = planRoute({
+    candidates: plannedCandidates,
+    authorizedIds,
+    strategy: normalizedStrategy === 'jev' ? fallbackStrategy : route.strategy,
+    targetStates: input.targetStates,
+    now,
+    random,
+  });
+
+  const firstStage = prePlan.stages[0]?.candidates ?? [];
+  const pool = firstStage.length >= 2 ? firstStage : prePlan.attempts;
+  const candidates: StrategyCandidate[] = pool.map((c) => ({
+    id: c.id,
+    priority: c.stage,
+    providerId: c.providerId,
+    upstreamModelId: c.upstreamModelId,
+    ...(c.description === undefined ? {} : { description: c.description }),
+  }));
+
+  return { routeAllowed, normalizedStrategy, fallbackStrategy, candidates };
 }
 
 /**
@@ -347,8 +470,8 @@ export function executeRoutingDryRun(input: ExecuteRoutingDryRunInput): RoutingD
     random,
   });
 
-  let jevDecision: JevDecisionSummary | undefined;
-  if (normalizedStrategy === 'jev') {
+  let jevDecision: JevDecisionSummary | undefined = input.jevDecision;
+  if (normalizedStrategy === 'jev' && jevDecision === undefined) {
     const firstStageIds = prePlan.stages[0]?.candidates.map((c) => c.id) ?? [];
     const jevPool = firstStageIds.length >= 2 ? firstStageIds : prePlan.attempts.map((c) => c.id);
     jevDecision = buildSimulatedJevDecision(route, jevPool, input.simulatedJev);

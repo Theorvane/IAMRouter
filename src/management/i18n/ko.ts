@@ -695,8 +695,15 @@ export const ko: LocaleDictionary = {
   'routing.jevTitle': '의사결정 라우팅 / Jev',
   'routing.fieldStrategy': '전략',
   'routing.fieldJevRouting': 'Jev 의사결정 라우팅',
+  'routing.fieldJevEndpoint': '의사결정 오리진',
+  'routing.jevResearchConfigured': '연구 전용 · 구성됨',
   'routing.jevResearchDisabled': '연구 전용 · 비활성화됨',
+  'routing.jevTagConfigured': '구성됨',
+  'routing.jevBadgeActive': 'Jev Choice · 활성화됨',
+  'routing.jevBadgeDisabled': 'Jev Choice · 비활성화됨',
   'routing.fieldStatusDto': '상태 DTO',
+  'routing.jevStatusConfiguredNote':
+    '옵트인 Jev Choice 클라이언트가 연구용 드라이런 평가에 구성되어 있으며 타임아웃, 오류 또는 낮은 신뢰도 시 자동으로 폴백합니다.',
   'routing.jevStatusNote':
     '읽기 전용 Jev 상태 API가 연결되어 있지 않으며 route.strategy 및 route.research 값만 반영합니다.',
   'routing.approvedRegistry': '승인된 레지스트리',
@@ -1657,6 +1664,12 @@ export const ko: LocaleDictionary = {
   'playground.hiddenDeniedSuffix': ' (+숨겨진 거부 대상 {{count}}건)',
   'playground.step2Jev': '2. Jev Choice 결정: {{outcome}}',
   'playground.jevChoiceBadge': 'Jev Choice: {{outcome}}',
+  'playground.jevOpt.live': '실시간 Jev Choice (구성된 API)',
+  'playground.jevModeLive': '실시간',
+  'playground.jevModeSimulated': '시뮬레이션',
+  'playground.jevUncalibrated': '비보정 확률',
+  'playground.jevFallbackReasonBadge': '사유: {{reason}}',
+  'playground.jevLatencyBadge': '{{ms}} ms',
   'playground.fallbackBadge': '폴백: {{strategy}}',
   'playground.step3Waterfall': '3. 시도 실행 워터폴 (총 {{ms}} ms)',
   'playground.noAttemptsExecuted':
