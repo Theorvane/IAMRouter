@@ -149,8 +149,13 @@ function createSyntheticEncryptedProviderPort(clock: () => number) {
           ...existing.meta,
           label: mutation.label,
           enabled: mutation.enabled,
+          ...(mutation.origin ? { origin: mutation.origin } : {}),
           updatedAtMs: ts,
         };
+        return { status: 'ok', account: existing.meta };
+      }
+      if (mutation.action === 'delete') {
+        rows.delete(mutation.accountId);
         return { status: 'ok', account: existing.meta };
       }
       if (mutation.action === 'set-enabled') {
@@ -902,11 +907,14 @@ test('served /management.js executes end-to-end routing fallback save/publish an
     );
     await first.find((n) => (n.textContent ?? '').includes('Published revision 1'));
 
-    // Register provider account with write-only encrypted credential
+    // Register provider account with write-only encrypted credential via + Add Provider catalog modal
     (await first.find((n) => n.attributes['data-view'] === 'providers')).fire('click');
+    (await first.find((n) => n.attributes['data-action'] === 'pa-open-catalog')).fire('click');
+    (await first.find((n) => n.attributes['data-action'] === 'pa-catalog-connect:openai')).fire(
+      'click',
+    );
     const secret = 'e2e-write-only-secret-material-1167';
     (await first.find((n) => n.attributes['data-field'] === 'pa-account-id')).value = 'e2e-openai';
-    (await first.find((n) => n.attributes['data-field'] === 'pa-kind')).value = 'openai';
     (await first.find((n) => n.attributes['data-field'] === 'pa-label')).value = 'E2E OpenAI';
     (await first.find((n) => n.attributes['data-field'] === 'pa-origin')).value =
       'https://api.openai.com';

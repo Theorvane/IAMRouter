@@ -28,7 +28,7 @@ CREATE TABLE management_provider_accounts (
   ),
   quota_unit text CHECK (
     quota_unit IS NULL OR quota_unit IN (
-      'RPD', 'TPD', 'RPM', 'RPH', 'REQ_5H', 'TPM_MONTH', 'NEURONS_DAY', 'CREDITS'
+      'RPD', 'TPD', 'RPM', 'TPM', 'RPH', 'REQ_5H', 'TPM_MONTH', 'NEURONS_DAY', 'CREDITS'
     )
   ),
   quota_limit bigint CHECK (quota_limit IS NULL OR quota_limit > 0),
@@ -57,7 +57,7 @@ CREATE TABLE management_provider_account_audit (
   operation text NOT NULL CHECK (
     operation IN (
       'list', 'write', 'create', 'update',
-      'rotate-credential', 'set-enabled', 'set-cooldown'
+      'rotate-credential', 'set-enabled', 'set-cooldown', 'delete'
     )
   ),
   account_id text CHECK (account_id IS NULL OR length(account_id) BETWEEN 1 AND 64),

@@ -443,7 +443,19 @@ test('providers view supports write-only encrypted account create, rotate, toggl
   nav(h.root, 'providers').fire('click');
   await flush();
   assert.match(content(h.root), /OpenAI Prod/);
-  assert.match(content(h.root), /Encrypted \(v1\)/);
+  assert.match(content(h.root), /Encrypted · v1/);
+
+  // Open + Add Provider catalog modal and select Anthropic
+  const openCatalogBtn = all(h.root).find((n) => n.attributes['data-action'] === 'pa-open-catalog');
+  assert.ok(openCatalogBtn);
+  openCatalogBtn.fire('click');
+  await flush();
+  const pickAnthropicBtn = all(h.root).find(
+    (n) => n.attributes['data-action'] === 'pa-catalog-connect:anthropic',
+  );
+  assert.ok(pickAnthropicBtn);
+  pickAnthropicBtn.fire('click');
+  await flush();
 
   // Fill create account form with write-only secret
   const accountIdInput = all(h.root).find((n) => n.attributes['data-field'] === 'pa-account-id');
@@ -481,7 +493,7 @@ test('providers view supports write-only encrypted account create, rotate, toggl
   await flush();
   assert.match(content(h.root), /Disabled/);
 
-  // Rotate key with 2-step confirmation and ensure secret never leaks
+  // Rotate key via inline settings panel and ensure secret never leaks
   const rotateOpenBtn = all(h.root).find(
     (n) => n.tag === 'button' && n.attributes['data-action'] === 'pa-rotate:openai-main',
   );
@@ -496,7 +508,7 @@ test('providers view supports write-only encrypted account create, rotate, toggl
   rotateForm.fire('submit');
   await flush();
   assert.doesNotMatch(content(h.root), new RegExp(rotatedSecret, 'u'));
-  assert.match(content(h.root), /Encrypted \(v2\)/);
+  assert.match(content(h.root), /Encrypted · v2/);
 });
 
 test('analytics view renders durable outcomes, measured latency, and model/provider breakdowns honestly', async () => {

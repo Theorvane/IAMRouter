@@ -379,11 +379,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let overviewQuotaFilter: 'all' | 'free' = 'all';
   let overviewQuotaSort: 'low' | 'high' = 'low';
   let providerCatalog: Load<Json[]> = { state: 'idle' };
+  let providerModal: 'closed' | 'catalog' | 'catalog-connect' | 'custom' = 'closed';
   let providerCatalogFilter: 'all' | 'free_tier' | 'account_plan' | 'standard' = 'all';
   let providerCatalogSearch = '';
   let providerDraftKind = 'openai';
   let providerDraftOrigin = '';
   let providerDraftAccountId = '';
+  let providerDraftAccountIdManual = false;
   let providerDraftLabel = '';
   let providerDraftAccountIdentifier = '';
   let providerDraftKeyless = false;
@@ -391,10 +393,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let providerDraftQuotaUnit = 'RPD';
   let providerDraftQuotaReset = 'midnight_utc';
   let providerAccounts: Load<Json[]> = { state: 'idle' };
-  let providerFilter = { search: '', kind: '' };
+  let providerFilter: { search: string; tab: 'all' | 'enabled' | 'disabled' | 'custom' } = {
+    search: '',
+    tab: 'all',
+  };
   let providerNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
-  let rotatingAccountId: string | undefined;
-  let editingAccountId: string | undefined;
+  let providerModalNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
+  let settingsAccountId: string | undefined;
+  let settingsFocusSection: 'general' | 'rotate' = 'general';
+  let settingsDraft:
+    | {
+        accountId: string;
+        label: string;
+        enabled: boolean;
+        origin: string;
+        quotaLimit: string;
+        quotaUnit: string;
+        quotaReset: string;
+        rotateKeyless: boolean;
+        rotateAccountIdentifier: string;
+      }
+    | undefined;
+  let deletingAccountId: string | undefined;
   /** Advanced whenever secrets are cleared; a late issuance response must match to be shown. */
   let secretEpoch = 0;
   let issuedSecret: { credentialId: string; token: string } | undefined;
@@ -1701,8 +1721,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       pendingIssue = undefined;
       pendingRevoke = undefined;
       pendingPublish = undefined;
-      rotatingAccountId = undefined;
-      editingAccountId = undefined;
+      settingsAccountId = undefined;
+      settingsDraft = undefined;
+      deletingAccountId = undefined;
+      providerModal = 'closed';
+      providerModalNotice = undefined;
       // Keep a notice produced while away until the tokens view has shown it.
       if (view === 'tokens') tokenNotice = undefined;
       routingNotice = undefined;
@@ -5187,8 +5210,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         billingTier: 'payg',
         defaultOrigin: '',
         signupUrl: '',
-        authMechanism: 'api_key',
-        keylessAllowed: false,
+        authMechanism: 'keyless_or_api_key',
+        keylessAllowed: true,
         defaultQuota: null,
       },
     ];
@@ -5196,6 +5219,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       providerCatalog.state === 'ready' && providerCatalog.data.length > 0
         ? providerCatalog.data
         : fallbackCatalog;
+    const catalogByKind = new Map<string, Json>();
+    for (const entry of catalogEntries) {
+      const k = str(entry.kind);
+      if (k) catalogByKind.set(k, entry);
+    }
 
     const authModeLabel = (mode: string): string => {
       if (mode === 'oauth_token') return tr('providers.auth.oauth_token', 'OAuth / Access Token');
@@ -5255,6 +5283,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'RPD',
       'TPD',
       'RPM',
+      'TPM',
       'RPH',
       'REQ_5H',
       'TPM_MONTH',
@@ -5271,6 +5300,96 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'weekly_utc',
       'monthly_utc',
     ] as const;
+
+    const slugifyCustomId = (rawName: string): string => {
+      const ascii = rawName
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[^a-z0-9]+/gu, '-')
+        .replace(/^-+|-+$/gu, '');
+      const base = ascii ? `custom-${ascii}` : 'custom-provider';
+      return base.slice(0, 64).replace(/-+$/u, '') || 'custom-provider';
+    };
+
+    const isBlockedIpv4Host = (host: string): boolean => {
+      const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+      if (!match) return false;
+      const octets = match.slice(1).map(Number);
+      if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+      const a = octets[0] ?? 0;
+      const b = octets[1] ?? 0;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 192 && b === 0) return true;
+      if (a === 198 && (b === 18 || b === 19)) return true;
+      if (a >= 224) return true;
+      return false;
+    };
+
+    const isValidPublicHttpsOrigin = (raw: string): boolean => {
+      const val = raw.trim();
+      if (!val || val.length > 2048) return false;
+      let parsed: URL;
+      try {
+        parsed = new URL(val);
+      } catch {
+        return false;
+      }
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.origin !== val ||
+        parsed.username !== '' ||
+        parsed.password !== ''
+      ) {
+        return false;
+      }
+      const rawHost = parsed.hostname.toLowerCase();
+      const bareHost =
+        rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+      const host = bareHost.replace(/\.+$/u, '');
+      if (!host) return false;
+      if (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal')
+      ) {
+        return false;
+      }
+      if (host.includes(':')) {
+        if (host === '::' || host === '::1') return false;
+        if (
+          host.startsWith('fe8') ||
+          host.startsWith('fe9') ||
+          host.startsWith('fea') ||
+          host.startsWith('feb') ||
+          host.startsWith('fc') ||
+          host.startsWith('fd') ||
+          host.startsWith('ff') ||
+          host.startsWith('::ffff:')
+        ) {
+          return false;
+        }
+        return true;
+      }
+      if (/^\d+(?:\.\d+)*$/u.test(host)) {
+        if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host)) return false;
+        return !isBlockedIpv4Host(host);
+      }
+      return host.includes('.');
+    };
+
+    const isValidAcctIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
+    const isValidCombinedCred = (value: string): boolean => {
+      const idx = value.indexOf(':');
+      if (idx <= 0 || idx === value.length - 1) return false;
+      const id = value.slice(0, idx);
+      const token = value.slice(idx + 1);
+      return isValidAcctIdent(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
+    };
 
     if (!caps?.providerAccounts) {
       cards.push(
@@ -5294,165 +5413,82 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         connectedByKind.set(k, (connectedByKind.get(k) ?? 0) + 1);
       }
 
-      // 1. Native Provider Catalog & Quick Connect card
-      const catCounts = {
-        all: catalogEntries.length,
-        free_tier: catalogEntries.filter((e) => str(e.category) === 'free_tier').length,
-        account_plan: catalogEntries.filter(
-          (e) =>
-            str(e.category) === 'account_plan' ||
-            str(e.authMechanism) === 'oauth_token' ||
-            str(e.authMechanism) === 'oauth_device' ||
-            str(e.authMechanism) === 'account_session',
-        ).length,
-        standard: catalogEntries.filter(
-          (e) => str(e.category) === 'standard' || str(e.category) === 'custom',
-        ).length,
-      };
-      const catFilterBtn = (
-        val: 'all' | 'free_tier' | 'account_plan' | 'standard',
-        label: string,
-      ) => {
-        const b = button(label, '', () => {
-          providerCatalogFilter = val;
-          render();
-        });
-        b.setAttribute('data-catalog-filter', val);
-        b.setAttribute('aria-pressed', providerCatalogFilter === val ? 'true' : 'false');
-        return b;
-      };
-      const catSeg = el(
-        'div',
-        'dash-seg',
-        catFilterBtn(
-          'all',
-          tr('providers.catalogFilterAll', 'All ({{count}})', { count: catCounts.all }),
-        ),
-        catFilterBtn(
-          'free_tier',
-          tr('providers.catalogFilterFree', 'Free tier ({{count}})', {
-            count: catCounts.free_tier,
-          }),
-        ),
-        catFilterBtn(
-          'account_plan',
-          tr('providers.catalogFilterAccount', 'Account / OAuth ({{count}})', {
-            count: catCounts.account_plan,
-          }),
-        ),
-        catFilterBtn(
-          'standard',
-          tr('providers.catalogFilterStandard', 'Standard API ({{count}})', {
-            count: catCounts.standard,
-          }),
-        ),
-      );
-      const catSearchInput = input(
-        providerCatalogSearch,
-        tr('providers.catalogSearchPlaceholder', 'Filter catalog by provider name or auth mode…'),
-        'search',
-      );
-      catSearchInput.addEventListener('input', () => {
-        providerCatalogSearch = catSearchInput.value;
+      const openCustomModal = () => {
+        providerDraftKind = 'custom';
+        providerDraftOrigin = '';
+        providerDraftAccountId = '';
+        providerDraftAccountIdManual = false;
+        providerDraftLabel = '';
+        providerDraftAccountIdentifier = '';
+        providerDraftKeyless = false;
+        providerDraftQuotaLimit = '';
+        providerDraftQuotaUnit = 'RPD';
+        providerDraftQuotaReset = 'midnight_utc';
+        providerModalNotice = undefined;
+        providerModal = 'custom';
         render();
-      });
-      const cq = providerCatalogSearch.trim().toLowerCase();
-      const visibleCatalog = catalogEntries.filter((e) => {
-        const cat = str(e.category) ?? '';
-        const auth = str(e.authMechanism) ?? 'api_key';
-        if (providerCatalogFilter === 'free_tier' && cat !== 'free_tier') return false;
-        if (
-          providerCatalogFilter === 'account_plan' &&
-          cat !== 'account_plan' &&
-          auth !== 'oauth_token' &&
-          auth !== 'oauth_device' &&
-          auth !== 'account_session'
-        )
-          return false;
-        if (providerCatalogFilter === 'standard' && cat !== 'standard' && cat !== 'custom')
-          return false;
-        if (
-          cq &&
-          !(str(e.name) ?? '').toLowerCase().includes(cq) &&
-          !(str(e.kind) ?? '').toLowerCase().includes(cq) &&
-          !auth.toLowerCase().includes(cq)
-        )
-          return false;
-        return true;
-      });
+      };
+
       const selectCatalogProvider = (entry: Json) => {
         const kind = str(entry.kind) ?? 'openai';
+        if (kind === 'custom') {
+          openCustomModal();
+          return;
+        }
         const dq = obj(entry.defaultQuota);
         providerDraftKind = kind;
         providerDraftOrigin = str(entry.defaultOrigin) ?? '';
         providerDraftAccountId = `acct-${kind}-01`;
+        providerDraftAccountIdManual = true;
         providerDraftLabel = str(entry.name) ?? kind;
         providerDraftAccountIdentifier = '';
         providerDraftKeyless = entry.keylessAllowed === true;
         providerDraftQuotaLimit = dq && num(dq.limit) !== undefined ? String(num(dq.limit)) : '';
         providerDraftQuotaUnit = str(dq?.unit) ?? 'RPD';
         providerDraftQuotaReset = str(dq?.resetPolicy) ?? 'midnight_utc';
+        providerModalNotice = undefined;
+        providerModal = 'catalog-connect';
+        render();
+      };
+
+      const openInlineSettings = (acct: Json, focus: 'general' | 'rotate') => {
+        const accountId = str(acct.accountId) ?? '';
+        if (
+          settingsAccountId === accountId &&
+          settingsFocusSection === focus &&
+          focus === 'general'
+        ) {
+          settingsAccountId = undefined;
+          settingsDraft = undefined;
+          deletingAccountId = undefined;
+          render();
+          return;
+        }
+        settingsAccountId = accountId;
+        settingsFocusSection = focus;
+        deletingAccountId = undefined;
+        const preserveExistingDraft = settingsDraft?.accountId === accountId;
+        if (!preserveExistingDraft) {
+          settingsDraft = {
+            accountId,
+            label: str(acct.label) ?? '',
+            enabled: acct.enabled === true,
+            origin: str(acct.origin) ?? '',
+            quotaLimit: num(acct.quotaLimit) !== undefined ? String(num(acct.quotaLimit)) : '',
+            quotaUnit: str(acct.quotaUnit) ?? 'RPD',
+            quotaReset: str(acct.quotaResetPolicy) ?? 'midnight_utc',
+            rotateKeyless:
+              acct.credentialConfigured !== true &&
+              str(acct.authMechanism) === 'keyless_or_api_key',
+            rotateAccountIdentifier: '',
+          };
+        }
         providerNotice = undefined;
         render();
       };
 
-      const catalogGrid = el(
-        'div',
-        'prov-catalog-grid',
-        ...visibleCatalog.map((entry) => {
-          const kind = str(entry.kind) ?? '';
-          const name = str(entry.name) ?? kind;
-          const auth = str(entry.authMechanism) ?? 'api_key';
-          const dq = obj(entry.defaultQuota);
-          const connected = connectedByKind.get(kind) ?? 0;
-          const isFree = str(entry.billingTier) === 'free' || str(entry.billingTier) === 'account';
-          const connectBtn = button(
-            tr('providers.connectAction', 'Connect'),
-            'inline-switch-btn',
-            () => selectCatalogProvider(entry),
-          );
-          connectBtn.setAttribute('data-action', `pa-catalog-connect:${kind}`);
-          const tile = el(
-            'div',
-            providerDraftKind === kind ? 'prov-catalog-card is-selected' : 'prov-catalog-card',
-            el(
-              'div',
-              'prov-catalog-head',
-              text('span', 'prov-catalog-name', name),
-              text(
-                'span',
-                isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill',
-                isFree
-                  ? tr('overview.usageBar.badgeFree', 'Free')
-                  : tr('overview.usageBar.badgePayg', 'Pay-as-you-go'),
-              ),
-            ),
-            text('span', 'prov-catalog-meta', authModeLabel(auth)),
-            text(
-              'span',
-              'prov-catalog-meta mono',
-              dq && num(dq.limit) !== undefined
-                ? `${integer(num(dq.limit) ?? 0)} ${str(dq.unit) ?? 'RPD'}`
-                : tr('providers.unlimitedLabel', 'Unlimited (PAYG)'),
-            ),
-            el(
-              'div',
-              'prov-catalog-foot',
-              connected > 0
-                ? badge(
-                    tr('providers.connectedCount', '{{count}} connected', { count: connected }),
-                    'pass',
-                  )
-                : text('span', 'prov-catalog-meta mono', kind),
-              connectBtn,
-            ),
-          );
-          return tile;
-        }),
-      );
-
-      // 2. Connected Accounts Table
       const accountsBody: Child[] = [notice(providerNotice)];
+
       if (providerAccounts.state === 'loading' || providerAccounts.state === 'idle') {
         accountsBody.push(loadingState());
       } else if (providerAccounts.state === 'error') {
@@ -5460,70 +5496,108 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           errorState(providerAccounts.status, tr('subject.providerAccounts', 'provider accounts')),
         );
       } else if (providerAccounts.state === 'ready') {
+        const counts = {
+          all: allAccounts.length,
+          enabled: allAccounts.filter((a) => a.enabled === true).length,
+          disabled: allAccounts.filter((a) => a.enabled !== true).length,
+          custom: allAccounts.filter((a) => str(a.providerKind) === 'custom').length,
+        };
+
         const searchInput = input(
           providerFilter.search,
-          tr('providers.searchPlaceholder', 'Search account ID or label'),
+          tr('providers.searchPlaceholder', 'Search by name, kind, account ID, or origin…'),
           'search',
         );
-        searchInput.addEventListener('input', () => {
-          providerFilter = { ...providerFilter, search: searchInput.value };
-          render();
-        });
-        const kindFilter = el('select', 'input');
-        const allOpt = text('option', undefined, tr('providers.allProviders', 'All providers'));
-        allOpt.setAttribute('value', '');
-        kindFilter.append(allOpt);
-        for (const entry of catalogEntries) {
-          const val = str(entry.kind) ?? '';
-          const lbl = str(entry.name) ?? val;
-          const opt = text('option', undefined, lbl);
-          opt.setAttribute('value', val);
-          kindFilter.append(opt);
-        }
-        kindFilter.value = providerFilter.kind;
-        kindFilter.addEventListener('change', () => {
-          providerFilter = { ...providerFilter, kind: kindFilter.value };
-          render();
-        });
-        const q = providerFilter.search.trim().toLowerCase();
-        const filtered = allAccounts.filter(
-          (acct) =>
-            (!providerFilter.kind || str(acct.providerKind) === providerFilter.kind) &&
-            (!q ||
-              (str(acct.accountId) ?? '').toLowerCase().includes(q) ||
-              (str(acct.label) ?? '').toLowerCase().includes(q)),
-        );
-        accountsBody.push(
-          panel(
-            'dash-filters',
-            el(
-              'div',
-              'dash-filter-row',
-              field(tr('providers.searchAccounts', 'Search accounts'), searchInput),
-              field(tr('providers.providerLabel', 'Provider'), kindFilter),
-            ),
-            el(
-              'div',
-              'dash-actions',
-              text(
-                'span',
-                'dash-muted mono',
-                tr('providers.showingCount', '{{filtered}} of {{total}} accounts', {
-                  filtered: filtered.length,
-                  total: allAccounts.length,
-                }),
-              ),
-              button(
-                tr('providers.refreshAccounts', 'Refresh accounts'),
-                'inline-switch-btn',
-                () => void loadProviderAccounts(),
-              ),
-            ),
+        searchInput.setAttribute('class', 'input prov-search-input');
+        searchInput.setAttribute('data-field', 'pa-list-search');
+
+        const filterPill = (tab: 'all' | 'enabled' | 'disabled' | 'custom', label: string) => {
+          const btn = button(label, '', () => {
+            providerFilter = { ...providerFilter, tab };
+            render();
+          });
+          btn.setAttribute('data-provider-tab', tab);
+          btn.setAttribute('aria-pressed', providerFilter.tab === tab ? 'true' : 'false');
+          return btn;
+        };
+
+        const filterSeg = el(
+          'div',
+          'dash-seg',
+          filterPill('all', tr('providers.filterAll', 'All ({{count}})', { count: counts.all })),
+          filterPill(
+            'enabled',
+            tr('providers.filterEnabled', 'Enabled ({{count}})', { count: counts.enabled }),
+          ),
+          filterPill(
+            'disabled',
+            tr('providers.filterDisabled', 'Disabled ({{count}})', { count: counts.disabled }),
+          ),
+          filterPill(
+            'custom',
+            tr('providers.filterCustom', 'Custom ({{count}})', { count: counts.custom }),
           ),
         );
-        accountsBody.push(
-          filtered.length === 0
-            ? emptyState(
+
+        const addProviderBtn = button(
+          tr('providers.addProviderCta', '+ Add Provider'),
+          'btn-primary btn-compact',
+          () => {
+            providerModalNotice = undefined;
+            providerModal = 'catalog';
+            render();
+          },
+        );
+        addProviderBtn.setAttribute('data-action', 'pa-open-catalog');
+
+        const addCustomBtn = button(
+          tr('providers.addCustomCta', '+ Custom Provider'),
+          'btn-secondary btn-compact',
+          () => openCustomModal(),
+        );
+        addCustomBtn.setAttribute('data-action', 'pa-open-custom');
+
+        const refreshBtn = button(
+          tr('providers.refreshAccounts', 'Refresh accounts'),
+          'inline-switch-btn',
+          () => void loadProviderAccounts(),
+        );
+        refreshBtn.setAttribute('data-action', 'pa-refresh');
+
+        const showingLabel = text('span', 'dash-muted mono', '');
+        const listContainer = el('div', 'prov-list-container');
+
+        const renderFilteredList = () => {
+          const q = providerFilter.search.trim().toLowerCase();
+          const filtered = allAccounts.filter((acct) => {
+            if (providerFilter.tab === 'enabled' && acct.enabled !== true) return false;
+            if (providerFilter.tab === 'disabled' && acct.enabled === true) return false;
+            if (providerFilter.tab === 'custom' && str(acct.providerKind) !== 'custom')
+              return false;
+            if (!q) return true;
+            const kind = str(acct.providerKind) ?? '';
+            const catalogName = str(catalogByKind.get(kind)?.name) ?? '';
+            return (
+              (str(acct.accountId) ?? '').toLowerCase().includes(q) ||
+              (str(acct.label) ?? '').toLowerCase().includes(q) ||
+              kind.toLowerCase().includes(q) ||
+              catalogName.toLowerCase().includes(q) ||
+              (str(acct.origin) ?? '').toLowerCase().includes(q)
+            );
+          });
+
+          showingLabel.textContent = tr(
+            'providers.showingCount',
+            '{{filtered}} of {{total}} accounts',
+            {
+              filtered: filtered.length,
+              total: allAccounts.length,
+            },
+          );
+
+          if (filtered.length === 0) {
+            listContainer.replaceChildren(
+              emptyState(
                 tr('common.empty', 'Empty'),
                 allAccounts.length === 0
                   ? tr(
@@ -5531,751 +5605,802 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       'No provider accounts have been registered yet.',
                     )
                   : tr('providers.emptyNoMatch', 'No provider accounts match the current filters.'),
-              )
-            : table(
-                [
-                  tr('providers.colAccountId', 'Account ID'),
-                  tr('providers.colProvider', 'Provider'),
-                  tr('providers.colLabel', 'Label'),
-                  tr('providers.colAuth', 'Auth mode'),
-                  tr('providers.colQuota', 'Quota & tier'),
-                  tr('providers.colStatus', 'Status'),
-                  tr('providers.colCredential', 'Credential'),
-                  tr('providers.colUpdated', 'Updated'),
-                  tr('providers.colActions', 'Actions'),
-                ],
-                filtered.map((acct) => {
-                  const accountId = str(acct.accountId) ?? '';
-                  const enabled = acct.enabled === true;
-                  const configured = acct.credentialConfigured === true;
-                  const keyVer = str(acct.credentialKeyVersion);
-                  const authMode = str(acct.authMechanism) ?? 'api_key';
-                  const quotaLimit = num(acct.quotaLimit);
-                  const quotaUnit = str(acct.quotaUnit) ?? 'RPD';
-                  const cooldownUntil = num(acct.cooldownUntilMs);
-                  const inCooldown = cooldownUntil !== undefined && cooldownUntil > env.now();
-
-                  const toggleBtn = button(
-                    enabled ? tr('common.disable', 'Disable') : tr('common.enable', 'Enable'),
-                    'inline-switch-btn',
-                    async () => {
-                      const res = await mutate('/management/v1/provider-accounts/write', {
-                        action: 'set-enabled',
-                        accountId,
-                        enabled: !enabled,
-                      });
-                      if (res.state === 'idle') return;
-                      providerNotice =
-                        res.state === 'ready'
-                          ? {
-                              tone: 'pass',
-                              text: tr('providers.toggledNotice', '{{accountId}} {{state}}.', {
-                                accountId,
-                                state: !enabled
-                                  ? tr('common.enabled', 'enabled')
-                                  : tr('common.disabled', 'disabled'),
-                              }),
-                            }
-                          : {
-                              tone: 'error',
-                              text: statusMessage(
-                                res.status,
-                                tr('subject.providerAccountUpdate', 'provider account update'),
-                              ).detail,
-                            };
-                      void loadProviderAccounts();
-                    },
-                  );
-                  toggleBtn.setAttribute('data-action', `pa-toggle:${accountId}`);
-                  const rotateBtn = button(
-                    tr('providers.rotateKey', 'Rotate key'),
-                    'inline-switch-btn',
-                    () => {
-                      rotatingAccountId = accountId;
-                      editingAccountId = undefined;
-                      providerNotice = undefined;
-                      render();
-                    },
-                  );
-                  rotateBtn.setAttribute('data-action', `pa-rotate:${accountId}`);
-                  const editBtn = button(
-                    tr('providers.editQuota', 'Edit & quota'),
-                    'inline-switch-btn',
-                    () => {
-                      editingAccountId = accountId;
-                      rotatingAccountId = undefined;
-                      providerNotice = undefined;
-                      render();
-                    },
-                  );
-                  editBtn.setAttribute('data-action', `pa-edit:${accountId}`);
-                  const rowActions: DashboardNode[] = [toggleBtn, rotateBtn, editBtn];
-                  if (inCooldown) {
-                    const clearCdBtn = button(
-                      tr('providers.clearCooldown', 'Clear cooldown'),
-                      'inline-switch-btn',
-                      async () => {
-                        const res = await mutate('/management/v1/provider-accounts/write', {
-                          action: 'set-cooldown',
-                          accountId,
-                          cooldownUntilMs: null,
-                        });
-                        if (res.state === 'idle') return;
-                        providerNotice =
-                          res.state === 'ready'
-                            ? {
-                                tone: 'pass',
-                                text: tr(
-                                  'providers.cooldownClearedNotice',
-                                  'Cleared cooldown for {{accountId}}.',
-                                  { accountId },
-                                ),
-                              }
-                            : {
-                                tone: 'error',
-                                text: statusMessage(
-                                  res.status,
-                                  tr('subject.providerAccountUpdate', 'provider account update'),
-                                ).detail,
-                              };
-                        void loadProviderAccounts();
-                      },
-                    );
-                    clearCdBtn.setAttribute('data-action', `pa-clear-cooldown:${accountId}`);
-                    rowActions.push(clearCdBtn);
-                  }
-                  return [
-                    mono(accountId),
-                    badge(str(acct.providerKind) ?? '?', 'secure'),
-                    text('span', undefined, str(acct.label) ?? ''),
-                    text('span', 'dash-muted', authModeLabel(authMode)),
-                    el(
-                      'div',
-                      'dash-actions',
-                      quotaLimit !== undefined
-                        ? mono(`${integer(quotaLimit)} ${quotaUnit}`)
-                        : text(
-                            'span',
-                            'dash-muted',
-                            tr('providers.unlimitedLabel', 'Unlimited (PAYG)'),
-                          ),
-                      ...(inCooldown
-                        ? [badge(tr('providers.cooldownActive', 'In cooldown'), 'error')]
-                        : []),
-                    ),
-                    badge(
-                      enabled ? tr('common.enabled', 'Enabled') : tr('common.disabled', 'Disabled'),
-                      enabled ? 'pass' : 'muted',
-                    ),
-                    badge(
-                      configured
-                        ? tr('providers.encryptedBadge', 'Encrypted ({{version}})', {
-                            version: keyVer ?? tr('providers.configuredLower', 'configured'),
-                          })
-                        : tr('providers.unconfigured', 'Unconfigured'),
-                      configured ? 'pass' : 'dashed',
-                    ),
-                    mono(utc(acct.updatedAtMs)),
-                    el('div', 'dash-actions', ...rowActions),
-                  ];
-                }),
               ),
-        );
-
-        const isValidAcctIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
-        const isValidCombinedCred = (value: string): boolean => {
-          const idx = value.indexOf(':');
-          if (idx <= 0 || idx === value.length - 1) return false;
-          const id = value.slice(0, idx);
-          const token = value.slice(idx + 1);
-          return isValidAcctIdent(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
-        };
-
-        if (rotatingAccountId) {
-          const targetId = rotatingAccountId;
-          const rotatingRow = allAccounts.find((a) => str(a.accountId) === targetId);
-          const rotatingEntry = catalogEntries.find(
-            (e) => str(e.kind) === str(rotatingRow?.providerKind),
-          );
-          const rotateNeedsAccountId = rotatingEntry?.requiresAccountId === true;
-          const rotateAcctIdentInput = input(
-            '',
-            tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
-          );
-          rotateAcctIdentInput.setAttribute('data-field', 'pa-rotate-account-identifier');
-          const secretInput = input(
-            '',
-            tr('providers.rotatePlaceholder', 'Paste replacement provider API key'),
-            'password',
-          );
-          secretInput.setAttribute('data-field', 'pa-rotate-secret');
-          const rotateForm = el(
-            'form',
-            'dash-form',
-            text(
-              'p',
-              'dash-confirm-text',
-              tr(
-                'providers.rotateConfirmCopy',
-                'Rotate write-only encrypted credential for {{accountId}}. The submitted key is encrypted server-side and never displayed again.',
-                { accountId: targetId },
-              ),
-            ),
-            ...(rotateNeedsAccountId
-              ? [
-                  field(
-                    tr(
-                      'providers.rotateAccountIdentifierLabel',
-                      'Provider Account ID (required for rotation)',
-                    ),
-                    rotateAcctIdentInput,
-                  ),
-                ]
-              : []),
-            field(
-              tr('providers.rotateFieldLabel', 'New provider API key (write-only)'),
-              secretInput,
-            ),
-            el(
-              'div',
-              'dash-actions',
-              text(
-                'button',
-                'btn-primary btn-compact',
-                tr('providers.confirmKeyRotation', 'Confirm key rotation'),
-              ),
-              button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
-                secretInput.value = '';
-                rotateAcctIdentInput.value = '';
-                rotatingAccountId = undefined;
-                render();
-              }),
-            ),
-          );
-          rotateForm.setAttribute('data-form', 'pa-rotate');
-          rotateForm.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            const credential = secretInput.value;
-            const rotateAcctIdent = rotateAcctIdentInput.value.trim();
-            secretInput.value = '';
-            if (!credential) {
-              providerNotice = {
-                tone: 'error',
-                text: tr('providers.errEmptyKey', 'Enter a non-empty provider key.'),
-              };
-              render();
-              return;
-            }
-            if (
-              rotateNeedsAccountId &&
-              !(
-                (rotateAcctIdent !== '' && isValidAcctIdent(rotateAcctIdent)) ||
-                (rotateAcctIdent === '' && isValidCombinedCred(credential))
-              )
-            ) {
-              providerNotice = {
-                tone: 'error',
-                text: tr(
-                  'providers.errAccountIdentifierRequired',
-                  'Enter both the provider Account ID and API token.',
-                ),
-              };
-              render();
-              return;
-            }
-            const rotatePayload: Record<string, unknown> = {
-              action: 'rotate-credential',
-              accountId: targetId,
-              credential,
-            };
-            if (rotateAcctIdent) {
-              rotatePayload.accountIdentifier = rotateAcctIdent;
-            }
-            const res = await mutate('/management/v1/provider-accounts/write', rotatePayload);
-            rotatingAccountId = undefined;
-            if (res.state === 'idle') return;
-            const updatedVer = str(
-              obj(obj(res.state === 'ready' ? res.data : undefined)?.account)?.credentialKeyVersion,
             );
-            providerNotice =
-              res.state === 'ready'
-                ? {
+            return;
+          }
+
+          const headRow = el(
+            'tr',
+            undefined,
+            text('th', undefined, tr('providers.colProvider', 'Provider')),
+            text('th', undefined, tr('providers.colType', 'Type')),
+            text('th', undefined, tr('providers.colKeyStatus', 'Key status')),
+            text('th', undefined, tr('providers.colQuotaCap', 'Quota cap')),
+            text('th', undefined, tr('providers.colEnabled', 'Enabled')),
+            text('th', undefined, tr('providers.colActions', 'Actions')),
+          );
+          const tbody = el('tbody');
+
+          for (const acct of filtered) {
+            const accountId = str(acct.accountId) ?? '';
+            const providerKind = str(acct.providerKind) ?? '';
+            const labelVal = str(acct.label) ?? accountId;
+            const originVal = str(acct.origin) ?? '';
+            const enabled = acct.enabled === true;
+            const configured = acct.credentialConfigured === true;
+            const keyVer = str(acct.credentialKeyVersion);
+            const authMode = str(acct.authMechanism) ?? 'api_key';
+            const billingTier = str(acct.billingTier) ?? 'payg';
+            const quotaLimit = num(acct.quotaLimit);
+            const quotaUnit = str(acct.quotaUnit) ?? 'RPD';
+            const cooldownUntil = num(acct.cooldownUntilMs);
+            const inCooldown = cooldownUntil !== undefined && cooldownUntil > env.now();
+            const catEntry = catalogByKind.get(providerKind);
+            const catalogName = str(catEntry?.name) ?? providerKind;
+            const isCustom = providerKind === 'custom';
+            const isKeyless = !configured && authMode === 'keyless_or_api_key';
+
+            const typeBadge = isCustom
+              ? badge(tr('providers.typeBadgeCustom', 'Custom'), 'vio')
+              : isKeyless
+                ? badge(tr('providers.typeBadgeKeyless', 'Keyless'), 'muted')
+                : billingTier === 'free' || billingTier === 'account'
+                  ? badge(tr('providers.typeBadgeFree', 'Free'), 'secure')
+                  : badge(tr('providers.typeBadgePayg', 'Pay-as-you-go'), 'muted');
+
+            const keyStatusBadge = configured
+              ? badge(
+                  tr('providers.encryptedBadge', 'Encrypted · {{version}}', {
+                    version: keyVer ?? tr('providers.configuredLower', 'configured'),
+                  }),
+                  'pass',
+                )
+              : isKeyless
+                ? badge(tr('providers.keylessBadge', 'Keyless'), 'muted')
+                : badge(tr('providers.unconfigured', 'Unconfigured'), 'dashed');
+
+            const switchThumb = el('span', 'prov-switch-thumb');
+            const toggleBtn = el('button', 'prov-switch', switchThumb);
+            toggleBtn.setAttribute('type', 'button');
+            toggleBtn.setAttribute('role', 'switch');
+            toggleBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+            toggleBtn.setAttribute(
+              'aria-label',
+              tr('providers.toggleEnabledAria', 'Toggle {{accountId}} enabled state', {
+                accountId,
+              }),
+            );
+            toggleBtn.setAttribute('data-action', `pa-toggle:${accountId}`);
+            toggleBtn.addEventListener('click', async (event) => {
+              event.preventDefault();
+              const res = await mutate('/management/v1/provider-accounts/write', {
+                action: 'set-enabled',
+                accountId,
+                enabled: !enabled,
+              });
+              if (res.state === 'idle') return;
+              providerNotice =
+                res.state === 'ready'
+                  ? {
+                      tone: 'pass',
+                      text: tr('providers.toggledNotice', '{{accountId}} {{state}}.', {
+                        accountId,
+                        state: !enabled
+                          ? tr('common.enabled', 'enabled')
+                          : tr('common.disabled', 'disabled'),
+                      }),
+                    }
+                  : {
+                      tone: 'error',
+                      text: statusMessage(
+                        res.status,
+                        tr('subject.providerAccountUpdate', 'provider account update'),
+                      ).detail,
+                    };
+              void loadProviderAccounts();
+            });
+
+            const settingsBtn = button(
+              tr('providers.settingsAction', 'Settings'),
+              'inline-switch-btn',
+              () => openInlineSettings(acct, 'general'),
+            );
+            settingsBtn.setAttribute('data-action', `pa-settings:${accountId}`);
+            settingsBtn.setAttribute(
+              'aria-expanded',
+              settingsAccountId === accountId ? 'true' : 'false',
+            );
+
+            const rotateBtn = button(
+              tr('providers.rotateKey', 'Rotate key'),
+              'inline-switch-btn',
+              () => openInlineSettings(acct, 'rotate'),
+            );
+            rotateBtn.setAttribute('data-action', `pa-rotate:${accountId}`);
+
+            const deleteBtn = button(
+              tr('providers.deleteAction', 'Delete'),
+              'inline-switch-btn is-danger',
+              () => {
+                deletingAccountId = deletingAccountId === accountId ? undefined : accountId;
+                providerNotice = undefined;
+                render();
+              },
+            );
+            deleteBtn.setAttribute('data-action', `pa-delete:${accountId}`);
+
+            const quotaChildren: Child[] = [
+              quotaLimit !== undefined
+                ? mono(`${integer(quotaLimit)} ${quotaUnit}`)
+                : text('span', 'dash-muted', tr('providers.unlimitedLabel', 'Unlimited')),
+            ];
+            if (inCooldown) {
+              quotaChildren.push(badge(tr('providers.cooldownActive', 'In cooldown'), 'error'));
+              const clearCdBtn = button(
+                tr('providers.clearCooldown', 'Clear cooldown'),
+                'inline-switch-btn',
+                async () => {
+                  const res = await mutate('/management/v1/provider-accounts/write', {
+                    action: 'set-cooldown',
+                    accountId,
+                    cooldownUntilMs: null,
+                  });
+                  if (res.state === 'idle') return;
+                  providerNotice =
+                    res.state === 'ready'
+                      ? {
+                          tone: 'pass',
+                          text: tr(
+                            'providers.cooldownClearedNotice',
+                            'Cleared cooldown for {{accountId}}.',
+                            { accountId },
+                          ),
+                        }
+                      : {
+                          tone: 'error',
+                          text: statusMessage(
+                            res.status,
+                            tr('subject.providerAccountUpdate', 'provider account update'),
+                          ).detail,
+                        };
+                  void loadProviderAccounts();
+                },
+              );
+              clearCdBtn.setAttribute('data-action', `pa-clear-cooldown:${accountId}`);
+              quotaChildren.push(clearCdBtn);
+            }
+
+            const primaryTitleChildren: Child[] = [text('span', undefined, labelVal)];
+            if (catalogName && catalogName.toLowerCase() !== labelVal.toLowerCase()) {
+              primaryTitleChildren.push(text('span', 'dash-muted', catalogName));
+            }
+            const subLine = isCustom && originVal ? `${accountId} · ${originVal}` : accountId;
+
+            const row = el(
+              'tr',
+              undefined,
+              el(
+                'td',
+                undefined,
+                el(
+                  'div',
+                  'prov-primary-cell',
+                  el('div', 'prov-primary-title', ...primaryTitleChildren),
+                  text('span', 'prov-primary-sub', subLine),
+                ),
+              ),
+              el('td', undefined, typeBadge),
+              el('td', undefined, keyStatusBadge),
+              el('td', undefined, el('div', 'dash-actions', ...quotaChildren)),
+              el(
+                'td',
+                undefined,
+                el(
+                  'div',
+                  'prov-switch-wrap',
+                  toggleBtn,
+                  text(
+                    'span',
+                    'prov-switch-label',
+                    enabled ? tr('common.enabled', 'Enabled') : tr('common.disabled', 'Disabled'),
+                  ),
+                ),
+              ),
+              el('td', undefined, el('div', 'dash-actions', settingsBtn, rotateBtn, deleteBtn)),
+            );
+            row.setAttribute('data-account-row', accountId);
+            tbody.append(row);
+
+            // Inline Delete confirmation row (when triggered directly from list row)
+            if (deletingAccountId === accountId && settingsAccountId !== accountId) {
+              const confirmDelBtn = button(
+                tr('providers.confirmDelete', 'Confirm delete'),
+                'btn-danger btn-compact',
+                async () => {
+                  const res = await mutate('/management/v1/provider-accounts/write', {
+                    action: 'delete',
+                    accountId,
+                  });
+                  deletingAccountId = undefined;
+                  if (res.state === 'idle') return;
+                  providerNotice =
+                    res.state === 'ready'
+                      ? {
+                          tone: 'pass',
+                          text: tr(
+                            'providers.deletedNotice',
+                            'Deleted provider account {{accountId}}.',
+                            { accountId },
+                          ),
+                        }
+                      : {
+                          tone: 'error',
+                          text: statusMessage(
+                            res.status,
+                            tr('subject.accountUpdate', 'account update'),
+                          ).detail,
+                        };
+                  void loadProviderAccounts();
+                },
+              );
+              confirmDelBtn.setAttribute('data-action', `pa-delete-confirm:${accountId}`);
+              const cancelDelBtn = button(
+                tr('common.cancel', 'Cancel'),
+                'inline-switch-btn',
+                () => {
+                  deletingAccountId = undefined;
+                  render();
+                },
+              );
+              const delTd = el(
+                'td',
+                undefined,
+                el(
+                  'div',
+                  'prov-settings-panel',
+                  el(
+                    'div',
+                    'prov-delete-bar is-confirming',
+                    text(
+                      'span',
+                      undefined,
+                      tr(
+                        'providers.deleteConfirmCopy',
+                        'Delete {{accountId}} and permanently remove its encrypted credential?',
+                        { accountId },
+                      ),
+                    ),
+                    el('div', 'dash-actions', confirmDelBtn, cancelDelBtn),
+                  ),
+                ),
+              );
+              delTd.setAttribute('colspan', '6');
+              tbody.append(el('tr', 'prov-settings-row', delTd));
+            }
+
+            // Inline Expandable Settings Panel directly beneath this row
+            if (settingsAccountId === accountId) {
+              const draft =
+                settingsDraft && settingsDraft.accountId === accountId
+                  ? settingsDraft
+                  : {
+                      accountId,
+                      label: labelVal,
+                      enabled,
+                      origin: originVal,
+                      quotaLimit: quotaLimit !== undefined ? String(quotaLimit) : '',
+                      quotaUnit,
+                      quotaReset: str(acct.quotaResetPolicy) ?? 'midnight_utc',
+                      rotateKeyless: isKeyless,
+                      rotateAccountIdentifier: '',
+                    };
+              settingsDraft = draft;
+
+              const editLabelInput = input(
+                draft.label,
+                tr('providers.displayLabelPlaceholder', 'Display label'),
+              );
+              editLabelInput.setAttribute('data-field', 'pa-edit-label');
+              editLabelInput.addEventListener('input', () => {
+                draft.label = editLabelInput.value;
+              });
+
+              const editEnabledCheck = el('input');
+              editEnabledCheck.type = 'checkbox';
+              editEnabledCheck.setAttribute('data-field', 'pa-edit-enabled');
+              if (draft.enabled) editEnabledCheck.setAttribute('checked', 'checked');
+              editEnabledCheck.addEventListener('change', () => {
+                draft.enabled = !draft.enabled;
+              });
+
+              const editOriginInput = input(
+                draft.origin,
+                tr('providers.customOriginPlaceholder', 'Exact public HTTPS origin (no path)'),
+              );
+              editOriginInput.setAttribute('data-field', 'pa-edit-origin');
+              editOriginInput.addEventListener('input', () => {
+                draft.origin = editOriginInput.value;
+              });
+
+              const editQuotaLimitInput = input(
+                draft.quotaLimit,
+                tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
+              );
+              editQuotaLimitInput.setAttribute('data-field', 'pa-edit-quota-limit');
+              editQuotaLimitInput.addEventListener('input', () => {
+                draft.quotaLimit = editQuotaLimitInput.value;
+              });
+
+              const editQuotaUnitSelect = el('select', 'input');
+              editQuotaUnitSelect.setAttribute('data-field', 'pa-edit-quota-unit');
+              for (const u of quotaUnitOptions) {
+                const opt = text('option', undefined, u);
+                opt.setAttribute('value', u);
+                editQuotaUnitSelect.append(opt);
+              }
+              editQuotaUnitSelect.value = draft.quotaUnit;
+              editQuotaUnitSelect.addEventListener('change', () => {
+                draft.quotaUnit = editQuotaUnitSelect.value;
+              });
+
+              const editQuotaResetSelect = el('select', 'input');
+              editQuotaResetSelect.setAttribute('data-field', 'pa-edit-quota-reset');
+              for (const rp of resetPolicyOptions) {
+                const opt = text('option', undefined, resetPolicyLabel(rp));
+                opt.setAttribute('value', rp);
+                editQuotaResetSelect.append(opt);
+              }
+              editQuotaResetSelect.value = draft.quotaReset;
+              editQuotaResetSelect.addEventListener('change', () => {
+                draft.quotaReset = editQuotaResetSelect.value;
+              });
+
+              const clearQuotaBtn = button(
+                tr('providers.clearToUnlimited', 'Clear to Unlimited'),
+                'inline-switch-btn',
+                () => {
+                  draft.quotaLimit = '';
+                  editQuotaLimitInput.value = '';
+                },
+              );
+              clearQuotaBtn.setAttribute('data-action', 'pa-clear-quota');
+
+              const generalForm = el(
+                'form',
+                settingsFocusSection === 'general'
+                  ? 'prov-settings-section is-focused'
+                  : 'prov-settings-section',
+                text(
+                  'h4',
+                  'prov-section-heading',
+                  tr('providers.settingsGeneralSection', 'General, origin & quota'),
+                ),
+                field(tr('providers.colLabel', 'Label'), editLabelInput),
+                el(
+                  'label',
+                  'dash-actions',
+                  editEnabledCheck,
+                  text('span', undefined, tr('providers.enabledToggleLabel', 'Account enabled')),
+                ),
+                isCustom
+                  ? field(
+                      tr('providers.customOriginLabel', 'Public HTTPS Base URL / Origin'),
+                      editOriginInput,
+                      tr(
+                        'providers.customOriginHint',
+                        'Public HTTPS origin only (no path). Loopback, private IPs, and non-HTTPS URLs are blocked.',
+                      ),
+                    )
+                  : el(
+                      'div',
+                      'field',
+                      text(
+                        'span',
+                        'field-label',
+                        tr('providers.pinnedOriginReadonly', 'Pinned canonical origin'),
+                      ),
+                      text('div', 'prov-readonly-box', originVal),
+                    ),
+                el(
+                  'div',
+                  'prov-quota-row',
+                  field(
+                    tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
+                    editQuotaLimitInput,
+                  ),
+                  field(tr('providers.quotaUnitLabel', 'Quota unit'), editQuotaUnitSelect),
+                  field(tr('providers.quotaResetLabel', 'Reset policy'), editQuotaResetSelect),
+                ),
+                el(
+                  'div',
+                  'dash-actions',
+                  text(
+                    'button',
+                    'btn-primary btn-compact',
+                    tr('providers.saveSettings', 'Save settings'),
+                  ),
+                  clearQuotaBtn,
+                ),
+              );
+              generalForm.setAttribute('data-form', 'pa-settings-update');
+              generalForm.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const nextLabel = editLabelInput.value.trim();
+                if (!nextLabel) {
+                  providerNotice = {
+                    tone: 'error',
+                    text: tr('providers.errEmptyLabel', 'Enter a non-empty label.'),
+                  };
+                  render();
+                  return;
+                }
+                const payload: Record<string, unknown> = {
+                  action: 'update',
+                  accountId,
+                  label: nextLabel,
+                  enabled: draft.enabled,
+                };
+                if (isCustom) {
+                  const nextOrigin = editOriginInput.value.trim();
+                  if (!isValidPublicHttpsOrigin(nextOrigin)) {
+                    providerNotice = {
+                      tone: 'error',
+                      text: tr(
+                        'providers.errInvalidPublicOrigin',
+                        'Enter a valid public HTTPS origin (loopback, private IP, localhost, and non-HTTPS URLs are blocked).',
+                      ),
+                    };
+                    render();
+                    return;
+                  }
+                  payload.origin = nextOrigin;
+                }
+                const rawLim = editQuotaLimitInput.value.trim();
+                if (rawLim === '') {
+                  payload.quotaLimit = null;
+                  payload.quotaUnit = null;
+                  payload.quotaResetPolicy = null;
+                } else {
+                  const parsedLim = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
+                  if (!Number.isSafeInteger(parsedLim) || parsedLim <= 0) {
+                    providerNotice = {
+                      tone: 'error',
+                      text: tr(
+                        'providers.errInvalidQuotaLimit',
+                        'Quota limit must be a positive whole number or left blank for unlimited.',
+                      ),
+                    };
+                    render();
+                    return;
+                  }
+                  payload.quotaLimit = parsedLim;
+                  payload.quotaUnit = editQuotaUnitSelect.value;
+                  payload.quotaResetPolicy = editQuotaResetSelect.value;
+                }
+                const res = await mutate('/management/v1/provider-accounts/write', payload);
+                if (res.state === 'idle') return;
+                if (res.state === 'ready') {
+                  settingsAccountId = undefined;
+                  settingsDraft = undefined;
+                  providerNotice = {
+                    tone: 'pass',
+                    text: tr(
+                      'providers.updatedMetadataNotice',
+                      'Updated metadata for {{accountId}}.',
+                      { accountId },
+                    ),
+                  };
+                  void loadProviderAccounts();
+                } else {
+                  providerNotice = {
+                    tone: 'error',
+                    text: statusMessage(res.status, tr('subject.accountUpdate', 'account update'))
+                      .detail,
+                  };
+                  render();
+                }
+              });
+
+              const rotateNeedsAccountId = catEntry?.requiresAccountId === true;
+              const rotateAllowsKeyless = catEntry?.keylessAllowed === true;
+              const rotateAcctIdentInput = input(
+                draft.rotateAccountIdentifier,
+                tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
+              );
+              rotateAcctIdentInput.setAttribute('data-field', 'pa-rotate-account-identifier');
+              rotateAcctIdentInput.addEventListener('input', () => {
+                draft.rotateAccountIdentifier = rotateAcctIdentInput.value;
+              });
+
+              const rotateKeylessCheck = el('input');
+              rotateKeylessCheck.type = 'checkbox';
+              rotateKeylessCheck.setAttribute('data-field', 'pa-rotate-keyless');
+              if (draft.rotateKeyless) rotateKeylessCheck.setAttribute('checked', 'checked');
+              rotateKeylessCheck.addEventListener('change', () => {
+                draft.rotateKeyless = !draft.rotateKeyless;
+              });
+
+              const secretInput = input(
+                '',
+                tr('providers.rotatePlaceholder', 'Paste replacement provider API key'),
+                'password',
+              );
+              secretInput.setAttribute('data-field', 'pa-rotate-secret');
+
+              const rotateForm = el(
+                'form',
+                settingsFocusSection === 'rotate'
+                  ? 'prov-settings-section is-focused'
+                  : 'prov-settings-section',
+                text(
+                  'h4',
+                  'prov-section-heading',
+                  tr('providers.settingsCredentialSection', 'Credential rotation (write-only)'),
+                ),
+                text(
+                  'p',
+                  'dash-muted',
+                  tr(
+                    'providers.rotateConfirmCopy',
+                    'Rotate write-only encrypted credential for {{accountId}}. The submitted key is encrypted server-side and never displayed again.',
+                    { accountId },
+                  ),
+                ),
+                ...(rotateNeedsAccountId
+                  ? [
+                      field(
+                        tr(
+                          'providers.rotateAccountIdentifierLabel',
+                          'Provider Account ID (required for rotation)',
+                        ),
+                        rotateAcctIdentInput,
+                      ),
+                    ]
+                  : []),
+                ...(rotateAllowsKeyless
+                  ? [
+                      el(
+                        'label',
+                        'dash-actions',
+                        rotateKeylessCheck,
+                        text(
+                          'span',
+                          undefined,
+                          tr(
+                            'providers.switchToKeylessLabel',
+                            'Switch to keyless mode (no API key)',
+                          ),
+                        ),
+                      ),
+                    ]
+                  : []),
+                field(
+                  tr('providers.rotateFieldLabel', 'New provider API key (write-only)'),
+                  secretInput,
+                ),
+                el(
+                  'div',
+                  'dash-actions',
+                  text(
+                    'button',
+                    'btn-primary btn-compact',
+                    tr('providers.confirmKeyRotation', 'Confirm key rotation'),
+                  ),
+                ),
+              );
+              rotateForm.setAttribute('data-form', 'pa-rotate');
+              rotateForm.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const credential = secretInput.value;
+                const rotateAcctIdent = rotateAcctIdentInput.value.trim();
+                const isKeylessRotate = rotateAllowsKeyless && draft.rotateKeyless && !credential;
+                secretInput.value = '';
+                if (!isKeylessRotate && !credential) {
+                  providerNotice = {
+                    tone: 'error',
+                    text: tr('providers.errEmptyKey', 'Enter a non-empty provider key.'),
+                  };
+                  render();
+                  return;
+                }
+                if (
+                  rotateNeedsAccountId &&
+                  !(
+                    (rotateAcctIdent !== '' && isValidAcctIdent(rotateAcctIdent)) ||
+                    (rotateAcctIdent === '' && isValidCombinedCred(credential))
+                  )
+                ) {
+                  providerNotice = {
+                    tone: 'error',
+                    text: tr(
+                      'providers.errAccountIdentifierRequired',
+                      'Enter both the provider Account ID and API token.',
+                    ),
+                  };
+                  render();
+                  return;
+                }
+                const rotatePayload: Record<string, unknown> = {
+                  action: 'rotate-credential',
+                  accountId,
+                  ...(isKeylessRotate ? { keyless: true } : { credential }),
+                };
+                if (rotateAcctIdent) {
+                  rotatePayload.accountIdentifier = rotateAcctIdent;
+                }
+                const res = await mutate('/management/v1/provider-accounts/write', rotatePayload);
+                if (res.state === 'idle') return;
+                const updatedVer = str(
+                  obj(obj(res.state === 'ready' ? res.data : undefined)?.account)
+                    ?.credentialKeyVersion,
+                );
+                if (res.state === 'ready') {
+                  settingsAccountId = undefined;
+                  settingsDraft = undefined;
+                  providerNotice = {
                     tone: 'pass',
                     text: tr(
                       'providers.rotatedNotice',
                       'Rotated encrypted credential for {{accountId}} ({{version}}). Key value withheld.',
                       {
-                        accountId: targetId,
+                        accountId,
                         version: updatedVer ?? tr('providers.updatedLower', 'updated'),
                       },
                     ),
-                  }
-                : {
+                  };
+                  void loadProviderAccounts();
+                } else {
+                  providerNotice = {
                     tone: 'error',
                     text: statusMessage(
                       res.status,
                       tr('subject.credentialRotation', 'credential rotation'),
                     ).detail,
                   };
-            void loadProviderAccounts();
-          });
-          accountsBody.push(panel('dash-confirm', rotateForm));
-        }
+                  render();
+                }
+              });
 
-        if (editingAccountId) {
-          const targetId = editingAccountId;
-          const currentRow = allAccounts.find((a) => str(a.accountId) === targetId);
-          const editLabelInput = input(
-            str(currentRow?.label) ?? '',
-            tr('providers.displayLabelPlaceholder', 'Display label'),
-          );
-          editLabelInput.setAttribute('data-field', 'pa-edit-label');
-          const editQuotaLimitInput = input(
-            num(currentRow?.quotaLimit) !== undefined ? String(num(currentRow?.quotaLimit)) : '',
-            tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
-          );
-          editQuotaLimitInput.setAttribute('data-field', 'pa-edit-quota-limit');
-          const editQuotaUnitSelect = el('select', 'input');
-          for (const u of quotaUnitOptions) {
-            const opt = text('option', undefined, u);
-            opt.setAttribute('value', u);
-            editQuotaUnitSelect.append(opt);
-          }
-          editQuotaUnitSelect.value = str(currentRow?.quotaUnit) ?? 'RPD';
-          const editQuotaResetSelect = el('select', 'input');
-          for (const rp of resetPolicyOptions) {
-            const opt = text('option', undefined, resetPolicyLabel(rp));
-            opt.setAttribute('value', rp);
-            editQuotaResetSelect.append(opt);
-          }
-          editQuotaResetSelect.value = str(currentRow?.quotaResetPolicy) ?? 'midnight_utc';
-          const editForm = el(
-            'form',
-            'dash-form',
-            el(
-              'div',
-              'dash-filter-row',
-              field(
-                tr('providers.updateLabelFor', 'Update label for {{accountId}}', {
-                  accountId: targetId,
-                }),
-                editLabelInput,
-              ),
-              field(
-                tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
-                editQuotaLimitInput,
-              ),
-              field(tr('providers.quotaUnitLabel', 'Quota unit'), editQuotaUnitSelect),
-              field(tr('providers.quotaResetLabel', 'Reset policy'), editQuotaResetSelect),
-            ),
-            el(
-              'div',
-              'dash-actions',
-              text('button', 'btn-primary btn-compact', tr('providers.saveLabel', 'Save label')),
-              button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
-                editingAccountId = undefined;
-                render();
-              }),
-            ),
-          );
-          editForm.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            const label = editLabelInput.value.trim();
-            if (!label) {
-              providerNotice = {
-                tone: 'error',
-                text: tr('providers.errEmptyLabel', 'Enter a non-empty label.'),
-              };
-              render();
-              return;
-            }
-            const rawLim = editQuotaLimitInput.value.trim();
-            const payload: Record<string, unknown> = {
-              action: 'update',
-              accountId: targetId,
-              label,
-              enabled: currentRow?.enabled === true,
-            };
-            if (rawLim === '') {
-              payload.quotaLimit = null;
-              payload.quotaUnit = null;
-              payload.quotaResetPolicy = null;
-            } else {
-              const parsedLim = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
-              if (!Number.isSafeInteger(parsedLim) || parsedLim <= 0) {
-                providerNotice = {
-                  tone: 'error',
-                  text: tr(
-                    'providers.errInvalidQuotaLimit',
-                    'Quota limit must be a positive whole number or left blank for unlimited.',
-                  ),
-                };
-                render();
-                return;
-              }
-              payload.quotaLimit = parsedLim;
-              payload.quotaUnit = editQuotaUnitSelect.value;
-              payload.quotaResetPolicy = editQuotaResetSelect.value;
-            }
-            const res = await mutate('/management/v1/provider-accounts/write', payload);
-            editingAccountId = undefined;
-            if (res.state === 'idle') return;
-            providerNotice =
-              res.state === 'ready'
-                ? {
-                    tone: 'pass',
-                    text: tr(
-                      'providers.updatedMetadataNotice',
-                      'Updated metadata for {{accountId}}.',
-                      {
-                        accountId: targetId,
-                      },
+              const closeSettingsBtn = button(
+                tr('providers.closeSettings', 'Close'),
+                'inline-switch-btn',
+                () => {
+                  settingsAccountId = undefined;
+                  settingsDraft = undefined;
+                  deletingAccountId = undefined;
+                  render();
+                },
+              );
+
+              const inlineDeleteBar =
+                deletingAccountId === accountId
+                  ? el(
+                      'div',
+                      'prov-delete-bar is-confirming',
+                      text(
+                        'span',
+                        undefined,
+                        tr(
+                          'providers.deleteConfirmCopy',
+                          'Delete {{accountId}} and permanently remove its encrypted credential?',
+                          { accountId },
+                        ),
+                      ),
+                      el(
+                        'div',
+                        'dash-actions',
+                        (() => {
+                          const cBtn = button(
+                            tr('providers.confirmDelete', 'Confirm delete'),
+                            'btn-danger btn-compact',
+                            async () => {
+                              const res = await mutate('/management/v1/provider-accounts/write', {
+                                action: 'delete',
+                                accountId,
+                              });
+                              deletingAccountId = undefined;
+                              settingsAccountId = undefined;
+                              settingsDraft = undefined;
+                              if (res.state === 'idle') return;
+                              providerNotice =
+                                res.state === 'ready'
+                                  ? {
+                                      tone: 'pass',
+                                      text: tr(
+                                        'providers.deletedNotice',
+                                        'Deleted provider account {{accountId}}.',
+                                        { accountId },
+                                      ),
+                                    }
+                                  : {
+                                      tone: 'error',
+                                      text: statusMessage(
+                                        res.status,
+                                        tr('subject.accountUpdate', 'account update'),
+                                      ).detail,
+                                    };
+                              void loadProviderAccounts();
+                            },
+                          );
+                          cBtn.setAttribute('data-action', `pa-delete-confirm:${accountId}`);
+                          return cBtn;
+                        })(),
+                        button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
+                          deletingAccountId = undefined;
+                          render();
+                        }),
+                      ),
+                    )
+                  : el(
+                      'div',
+                      'prov-delete-bar',
+                      text('span', 'dash-muted mono', `${accountId} · ${providerKind}`),
+                      button(
+                        tr('providers.deleteAction', 'Delete'),
+                        'inline-switch-btn is-danger',
+                        () => {
+                          deletingAccountId = accountId;
+                          render();
+                        },
+                      ),
+                    );
+
+              const settingsTd = el(
+                'td',
+                undefined,
+                el(
+                  'div',
+                  'prov-settings-panel',
+                  el(
+                    'div',
+                    'prov-settings-head',
+                    text(
+                      'h3',
+                      'prov-settings-title',
+                      tr('providers.settingsTitle', 'Settings · {{accountId}}', { accountId }),
                     ),
-                  }
-                : {
-                    tone: 'error',
-                    text: statusMessage(res.status, tr('subject.accountUpdate', 'account update'))
-                      .detail,
-                  };
-            void loadProviderAccounts();
-          });
-          accountsBody.push(panel('dash-confirm', editForm));
-        }
-      }
-
-      // 3. Connect Provider Account Form (native onboarding + quota caps)
-      const selectedEntry =
-        catalogEntries.find((e) => str(e.kind) === providerDraftKind) ?? catalogEntries[0];
-      const selectedAuth = str(selectedEntry?.authMechanism) ?? 'api_key';
-      const selectedNeedsAccountId = selectedEntry?.requiresAccountId === true;
-      const selectedKeylessAllowed = selectedEntry?.keylessAllowed === true;
-      const selectedPortalUrl = str(selectedEntry?.signupUrl) ?? '';
-
-      const acctIdInput = input(
-        providerDraftAccountId,
-        tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
-      );
-      acctIdInput.setAttribute('data-field', 'pa-account-id');
-      acctIdInput.addEventListener('input', () => {
-        providerDraftAccountId = acctIdInput.value;
-      });
-      const kindSelect = el('select', 'input');
-      kindSelect.setAttribute('data-field', 'pa-kind');
-      for (const entry of catalogEntries) {
-        const val = str(entry.kind) ?? '';
-        const lbl = str(entry.name) ?? val;
-        const opt = text('option', undefined, lbl);
-        opt.setAttribute('value', val);
-        kindSelect.append(opt);
-      }
-      kindSelect.value = providerDraftKind;
-      kindSelect.addEventListener('change', () => {
-        const nextEntry = catalogEntries.find((e) => str(e.kind) === kindSelect.value);
-        if (nextEntry) {
-          selectCatalogProvider(nextEntry);
-        } else {
-          providerDraftKind = kindSelect.value;
-          render();
-        }
-      });
-      const labelInput = input(
-        providerDraftLabel,
-        tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
-      );
-      labelInput.setAttribute('data-field', 'pa-label');
-      labelInput.addEventListener('input', () => {
-        providerDraftLabel = labelInput.value;
-      });
-      const originInput = input(
-        providerDraftOrigin,
-        tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
-      );
-      originInput.setAttribute('data-field', 'pa-origin');
-      originInput.addEventListener('input', () => {
-        providerDraftOrigin = originInput.value;
-      });
-      const acctIdentifierInput = input(
-        providerDraftAccountIdentifier,
-        tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
-      );
-      acctIdentifierInput.setAttribute('data-field', 'pa-account-identifier');
-      acctIdentifierInput.addEventListener('input', () => {
-        providerDraftAccountIdentifier = acctIdentifierInput.value;
-      });
-      const keyInput = input(
-        '',
-        tr('providers.keyPlaceholder', 'Write-only provider API key'),
-        'password',
-      );
-      keyInput.setAttribute('data-field', 'pa-credential');
-
-      const quotaLimitInput = input(
-        providerDraftQuotaLimit,
-        tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
-      );
-      quotaLimitInput.setAttribute('data-field', 'pa-quota-limit');
-      quotaLimitInput.addEventListener('input', () => {
-        providerDraftQuotaLimit = quotaLimitInput.value;
-      });
-      const quotaUnitSelect = el('select', 'input');
-      quotaUnitSelect.setAttribute('data-field', 'pa-quota-unit');
-      for (const u of quotaUnitOptions) {
-        const opt = text('option', undefined, u);
-        opt.setAttribute('value', u);
-        quotaUnitSelect.append(opt);
-      }
-      quotaUnitSelect.value = providerDraftQuotaUnit;
-      quotaUnitSelect.addEventListener('change', () => {
-        providerDraftQuotaUnit = quotaUnitSelect.value;
-      });
-      const quotaResetSelect = el('select', 'input');
-      quotaResetSelect.setAttribute('data-field', 'pa-quota-reset');
-      for (const rp of resetPolicyOptions) {
-        const opt = text('option', undefined, resetPolicyLabel(rp));
-        opt.setAttribute('value', rp);
-        quotaResetSelect.append(opt);
-      }
-      quotaResetSelect.value = providerDraftQuotaReset;
-      quotaResetSelect.addEventListener('change', () => {
-        providerDraftQuotaReset = quotaResetSelect.value;
-      });
-
-      const onboardNodes: Child[] = [
-        text('strong', undefined, authModeLabel(selectedAuth)),
-        text('span', undefined, authGuideText(selectedAuth)),
-      ];
-      if (selectedPortalUrl?.startsWith(`https:${'//'}`)) {
-        const portalLink = text(
-          'a',
-          'prov-portal-link',
-          `${tr('providers.getCredentialLink', 'Open provider portal')} ↗`,
-        );
-        portalLink.setAttribute('href', selectedPortalUrl);
-        portalLink.setAttribute('target', '_blank');
-        portalLink.setAttribute('rel', 'noopener noreferrer');
-        onboardNodes.push(portalLink);
-      }
-
-      const keylessCheckbox = el('input');
-      keylessCheckbox.type = 'checkbox';
-      keylessCheckbox.setAttribute('data-field', 'pa-keyless');
-      if (providerDraftKeyless) keylessCheckbox.setAttribute('checked', 'checked');
-      keylessCheckbox.addEventListener('change', () => {
-        providerDraftKeyless = !providerDraftKeyless;
-      });
-
-      const createForm = el(
-        'form',
-        'dash-form',
-        el('div', 'prov-onboard-box', ...onboardNodes),
-        el(
-          'div',
-          'dash-filter-row',
-          field(
-            tr('providers.colAccountId', 'Account ID'),
-            acctIdInput,
-            tr('providers.accountIdHint', '1–64 letters, digits, dot, underscore or hyphen.'),
-          ),
-          field(tr('providers.providerLabel', 'Provider'), kindSelect),
-          field(tr('providers.colLabel', 'Label'), labelInput),
-          field(
-            tr('providers.httpsOriginLabel', 'HTTPS origin'),
-            originInput,
-            tr('providers.httpsOriginHint', 'Strict HTTPS origin only; no trailing slash or path.'),
-          ),
-        ),
-        ...(selectedNeedsAccountId
-          ? [
-              field(
-                tr('providers.accountIdentifierLabel', 'Provider Account ID'),
-                acctIdentifierInput,
-              ),
-            ]
-          : []),
-        ...(selectedKeylessAllowed
-          ? [
-              el(
-                'label',
-                'dash-actions',
-                keylessCheckbox,
-                text(
-                  'span',
-                  undefined,
-                  tr('providers.keylessToggleLabel', 'Connect anonymously (no API key required)'),
+                    closeSettingsBtn,
+                  ),
+                  el('div', 'prov-settings-grid', generalForm, rotateForm),
+                  inlineDeleteBar,
                 ),
-              ),
-            ]
-          : []),
-        field(
-          tr('providers.apiKeyLabel', 'Provider API key (write-only)'),
-          keyInput,
-          tr(
-            'providers.apiKeyHint',
-            'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
-          ),
-        ),
-        el(
-          'div',
-          'dash-filter-row',
-          field(
-            tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
-            quotaLimitInput,
-          ),
-          field(tr('providers.quotaUnitLabel', 'Quota unit'), quotaUnitSelect),
-          field(tr('providers.quotaResetLabel', 'Reset policy'), quotaResetSelect),
-        ),
-        text(
-          'button',
-          'btn-primary btn-compact',
-          tr('providers.registerAccount', 'Register provider account'),
-        ),
-      );
-      createForm.setAttribute('data-form', 'pa-create');
-      createForm.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const accountId = acctIdInput.value.trim();
-        const providerKind = kindSelect.value;
-        const label = labelInput.value.trim();
-        const originVal = originInput.value.trim();
-        const accountIdentifier = acctIdentifierInput.value.trim();
-        const credential = keyInput.value;
-        const entryOnSubmit = catalogEntries.find((e) => str(e.kind) === providerKind);
-        const isKeylessSubmit =
-          entryOnSubmit?.keylessAllowed === true && providerDraftKeyless && !credential;
-        keyInput.value = '';
-        if (!accountId || !label || !originVal || (!isKeylessSubmit && !credential)) {
-          providerNotice = {
-            tone: 'error',
-            text: tr(
-              'providers.errAllFieldsRequired',
-              'Account ID, provider, label, HTTPS origin, and API key are all required.',
-            ),
-          };
-          render();
-          return;
-        }
-        const isValidAcctIdentCreate = (value: string): boolean =>
-          /^[A-Za-z0-9_-]{8,64}$/u.test(value);
-        const isValidCombinedCredCreate = (value: string): boolean => {
-          const idx = value.indexOf(':');
-          if (idx <= 0 || idx === value.length - 1) return false;
-          const id = value.slice(0, idx);
-          const token = value.slice(idx + 1);
-          return isValidAcctIdentCreate(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
-        };
-        if (
-          entryOnSubmit?.requiresAccountId === true &&
-          !(
-            (accountIdentifier !== '' && isValidAcctIdentCreate(accountIdentifier)) ||
-            (accountIdentifier === '' && isValidCombinedCredCreate(credential))
-          )
-        ) {
-          providerNotice = {
-            tone: 'error',
-            text: tr(
-              'providers.errAccountIdentifierRequired',
-              'Enter both the provider Account ID and API token.',
-            ),
-          };
-          render();
-          return;
-        }
-        const rawLim = quotaLimitInput.value.trim();
-        let parsedLim: number | null = null;
-        if (rawLim !== '') {
-          const candidate = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
-          if (!Number.isSafeInteger(candidate) || candidate <= 0) {
-            providerNotice = {
-              tone: 'error',
-              text: tr(
-                'providers.errInvalidQuotaLimit',
-                'Quota limit must be a positive whole number or left blank for unlimited.',
-              ),
-            };
-            render();
-            return;
+              );
+              settingsTd.setAttribute('colspan', '6');
+              const settingsTr = el('tr', 'prov-settings-row', settingsTd);
+              settingsTr.setAttribute('data-settings-panel', accountId);
+              tbody.append(settingsTr);
+            }
           }
-          parsedLim = candidate;
-        }
-        const payload: Record<string, unknown> = {
-          action: 'create',
-          accountId,
-          providerKind,
-          label,
-          origin: originVal,
-          enabled: true,
-        };
-        if (isKeylessSubmit) {
-          payload.keyless = true;
-        } else {
-          payload.credential = credential;
-        }
-        if (accountIdentifier) {
-          payload.accountIdentifier = accountIdentifier;
-        }
-        if (parsedLim === null) {
-          payload.quotaLimit = null;
-          payload.quotaUnit = null;
-          payload.quotaResetPolicy = null;
-        } else {
-          payload.quotaLimit = parsedLim;
-          payload.quotaUnit = quotaUnitSelect.value;
-          payload.quotaResetPolicy = quotaResetSelect.value;
-        }
-        const res = await mutate('/management/v1/provider-accounts/write', payload);
-        if (res.state === 'idle') return;
-        if (res.state === 'ready') {
-          acctIdInput.value = '';
-          labelInput.value = '';
-          originInput.value = '';
-          acctIdentifierInput.value = '';
-          providerDraftAccountId = '';
-          providerDraftLabel = '';
-          providerDraftOrigin = '';
-          providerDraftAccountIdentifier = '';
-          providerDraftQuotaLimit = '';
-          providerNotice = {
-            tone: 'pass',
-            text: tr(
-              'providers.registeredNotice',
-              'Registered provider account {{accountId}}. Credential stored encrypted and redacted.',
-              { accountId },
-            ),
-          };
-          void loadProviderAccounts();
-        } else {
-          providerNotice = {
-            tone: 'error',
-            text: statusMessage(
-              res.status,
-              tr('subject.providerRegistration', 'provider account registration'),
-            ).detail,
-          };
-          render();
-        }
-      });
 
-      cards.push(
-        card(
-          tr('providers.catalogTitle', 'Native provider catalog & quick connect'),
-          tr('common.tagLiveRead', 'LIVE READ'),
+          listContainer.replaceChildren(
+            el(
+              'div',
+              'dash-table-wrap',
+              el('table', 'dash-table', el('thead', undefined, headRow), tbody),
+            ),
+          );
+        };
+
+        searchInput.addEventListener('input', () => {
+          providerFilter = { ...providerFilter, search: searchInput.value };
+          renderFilteredList();
+        });
+
+        renderFilteredList();
+
+        accountsBody.push(
           el(
             'div',
-            'ov-card-head',
-            text(
-              'p',
-              'ov-card-sub',
-              tr(
-                'providers.catalogSubtitle',
-                'Select a built-in free-tier, OAuth/account-session, or standard provider to prefill its HTTPS origin, onboarding flow, and default quota.',
-              ),
-            ),
-            catSeg,
+            'prov-toolbar',
+            el('div', 'prov-toolbar-left', searchInput, filterSeg),
+            el('div', 'prov-toolbar-actions', addProviderBtn, addCustomBtn),
           ),
-          catSearchInput,
-          catalogGrid,
-        ),
-      );
+          el('div', 'prov-toolbar-meta', showingLabel, refreshBtn),
+          listContainer,
+        );
+      }
+
       cards.push(
         card(
           tr('providers.title', 'Provider accounts & encrypted credentials'),
@@ -6283,13 +6408,638 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ...accountsBody,
         ),
       );
-      cards.push(
-        card(
-          tr('providers.addAccountTitle', 'Add provider account'),
-          tr('common.tagCsrfWriteOnly', 'CSRF · WRITE-ONLY'),
+
+      // Modal overlays (only rendered when explicitly opened via + Add Provider or + Custom Provider)
+      const closeModal = () => {
+        providerModal = 'closed';
+        providerModalNotice = undefined;
+        render();
+      };
+
+      if (providerModal === 'catalog') {
+        const catCounts = {
+          all: catalogEntries.length,
+          free_tier: catalogEntries.filter((e) => str(e.category) === 'free_tier').length,
+          account_plan: catalogEntries.filter(
+            (e) =>
+              str(e.category) === 'account_plan' ||
+              str(e.authMechanism) === 'oauth_token' ||
+              str(e.authMechanism) === 'oauth_device' ||
+              str(e.authMechanism) === 'account_session',
+          ).length,
+          standard: catalogEntries.filter(
+            (e) => str(e.category) === 'standard' || str(e.category) === 'custom',
+          ).length,
+        };
+        const catFilterBtn = (
+          val: 'all' | 'free_tier' | 'account_plan' | 'standard',
+          label: string,
+        ) => {
+          const b = button(label, '', () => {
+            providerCatalogFilter = val;
+            render();
+          });
+          b.setAttribute('data-catalog-filter', val);
+          b.setAttribute('aria-pressed', providerCatalogFilter === val ? 'true' : 'false');
+          return b;
+        };
+        const catSeg = el(
+          'div',
+          'dash-seg',
+          catFilterBtn(
+            'all',
+            tr('providers.catalogFilterAll', 'All ({{count}})', { count: catCounts.all }),
+          ),
+          catFilterBtn(
+            'free_tier',
+            tr('providers.catalogFilterFree', 'Free tier ({{count}})', {
+              count: catCounts.free_tier,
+            }),
+          ),
+          catFilterBtn(
+            'account_plan',
+            tr('providers.catalogFilterAccount', 'Account / OAuth ({{count}})', {
+              count: catCounts.account_plan,
+            }),
+          ),
+          catFilterBtn(
+            'standard',
+            tr('providers.catalogFilterStandard', 'Standard API ({{count}})', {
+              count: catCounts.standard,
+            }),
+          ),
+        );
+        const catSearchInput = input(
+          providerCatalogSearch,
+          tr('providers.catalogSearchPlaceholder', 'Filter catalog by provider name or auth mode…'),
+          'search',
+        );
+        catSearchInput.setAttribute('data-field', 'pa-catalog-search');
+        const catalogGridWrap = el('div', 'prov-modal-catalog-list');
+
+        const renderCatalogItems = () => {
+          const cq = providerCatalogSearch.trim().toLowerCase();
+          const visibleCatalog = catalogEntries.filter((e) => {
+            const cat = str(e.category) ?? '';
+            const auth = str(e.authMechanism) ?? 'api_key';
+            if (providerCatalogFilter === 'free_tier' && cat !== 'free_tier') return false;
+            if (
+              providerCatalogFilter === 'account_plan' &&
+              cat !== 'account_plan' &&
+              auth !== 'oauth_token' &&
+              auth !== 'oauth_device' &&
+              auth !== 'account_session'
+            ) {
+              return false;
+            }
+            if (providerCatalogFilter === 'standard' && cat !== 'standard' && cat !== 'custom') {
+              return false;
+            }
+            if (
+              cq &&
+              !(str(e.name) ?? '').toLowerCase().includes(cq) &&
+              !(str(e.kind) ?? '').toLowerCase().includes(cq) &&
+              !auth.toLowerCase().includes(cq) &&
+              !(str(e.defaultOrigin) ?? '').toLowerCase().includes(cq)
+            ) {
+              return false;
+            }
+            return true;
+          });
+
+          catalogGridWrap.replaceChildren(
+            ...visibleCatalog.map((entry) => {
+              const kind = str(entry.kind) ?? '';
+              const name = str(entry.name) ?? kind;
+              const auth = str(entry.authMechanism) ?? 'api_key';
+              const dq = obj(entry.defaultQuota);
+              const connected = connectedByKind.get(kind) ?? 0;
+              const isCustomEntry = kind === 'custom';
+              const isFree =
+                str(entry.billingTier) === 'free' || str(entry.billingTier) === 'account';
+              const connectBtn = button(
+                tr('providers.connectAction', 'Connect'),
+                'inline-switch-btn',
+                () => selectCatalogProvider(entry),
+              );
+              connectBtn.setAttribute('data-action', `pa-catalog-connect:${kind}`);
+              return el(
+                'div',
+                'prov-catalog-card',
+                el(
+                  'div',
+                  'prov-catalog-head',
+                  text('span', 'prov-catalog-name', name),
+                  text(
+                    'span',
+                    isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill',
+                    isCustomEntry
+                      ? tr('providers.typeBadgeCustom', 'Custom')
+                      : isFree
+                        ? tr('overview.usageBar.badgeFree', 'Free')
+                        : tr('overview.usageBar.badgePayg', 'Pay-as-you-go'),
+                  ),
+                ),
+                text('span', 'prov-catalog-meta', authModeLabel(auth)),
+                text(
+                  'span',
+                  'prov-catalog-meta mono',
+                  dq && num(dq.limit) !== undefined
+                    ? `${integer(num(dq.limit) ?? 0)} ${str(dq.unit) ?? 'RPD'}`
+                    : tr('providers.unlimitedLabel', 'Unlimited'),
+                ),
+                el(
+                  'div',
+                  'prov-catalog-foot',
+                  connected > 0
+                    ? badge(
+                        tr('providers.connectedCount', '{{count}} connected', { count: connected }),
+                        'pass',
+                      )
+                    : text('span', 'prov-catalog-meta mono', kind),
+                  connectBtn,
+                ),
+              );
+            }),
+          );
+        };
+
+        catSearchInput.addEventListener('input', () => {
+          providerCatalogSearch = catSearchInput.value;
+          renderCatalogItems();
+        });
+        renderCatalogItems();
+
+        const modalCloseBtn = button(
+          tr('providers.closeSettings', 'Close'),
+          'inline-switch-btn',
+          closeModal,
+        );
+        modalCloseBtn.setAttribute('data-action', 'pa-modal-close');
+        const switchCustomBtn = button(
+          tr('providers.addCustomCta', '+ Custom Provider'),
+          'btn-secondary btn-compact',
+          openCustomModal,
+        );
+
+        const dialog = el(
+          'div',
+          'prov-modal',
+          el(
+            'div',
+            'prov-modal-head',
+            el(
+              'div',
+              undefined,
+              text('h3', 'prov-modal-title', tr('providers.catalogModalTitle', 'Add Provider')),
+              text(
+                'p',
+                'prov-modal-sub',
+                tr(
+                  'providers.catalogModalSubtitle',
+                  'Pick a built-in provider to prefill its canonical HTTPS origin and default quota, or add a custom OpenAI-compatible endpoint.',
+                ),
+              ),
+            ),
+            el('div', 'dash-actions', switchCustomBtn, modalCloseBtn),
+          ),
+          catSeg,
+          catSearchInput,
+          catalogGridWrap,
+        );
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('data-modal', 'pa-catalog');
+        cards.push(el('div', 'prov-modal-backdrop', dialog));
+      } else if (providerModal === 'catalog-connect' || providerModal === 'custom') {
+        const isCustomModal = providerModal === 'custom' || providerDraftKind === 'custom';
+        const selectedEntry =
+          catalogEntries.find((e) => str(e.kind) === providerDraftKind) ?? catalogEntries[0];
+        const selectedAuth = str(selectedEntry?.authMechanism) ?? 'api_key';
+        const selectedNeedsAccountId = selectedEntry?.requiresAccountId === true;
+        const selectedKeylessAllowed = isCustomModal || selectedEntry?.keylessAllowed === true;
+        const selectedPortalUrl = str(selectedEntry?.signupUrl) ?? '';
+
+        const acctIdInput = input(
+          providerDraftAccountId,
+          isCustomModal
+            ? 'custom-my-vllm'
+            : tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
+        );
+        acctIdInput.setAttribute('data-field', 'pa-account-id');
+        acctIdInput.addEventListener('input', () => {
+          providerDraftAccountId = acctIdInput.value;
+          providerDraftAccountIdManual = true;
+        });
+
+        const kindSelect = el('select', 'input');
+        kindSelect.setAttribute('data-field', 'pa-kind');
+        for (const entry of catalogEntries) {
+          const val = str(entry.kind) ?? '';
+          const lbl = str(entry.name) ?? val;
+          const opt = text('option', undefined, lbl);
+          opt.setAttribute('value', val);
+          kindSelect.append(opt);
+        }
+        kindSelect.value = isCustomModal ? 'custom' : providerDraftKind;
+        kindSelect.addEventListener('change', () => {
+          const nextEntry = catalogEntries.find((e) => str(e.kind) === kindSelect.value);
+          if (nextEntry) {
+            selectCatalogProvider(nextEntry);
+          } else {
+            providerDraftKind = kindSelect.value;
+            render();
+          }
+        });
+
+        const labelInput = input(
+          providerDraftLabel,
+          isCustomModal
+            ? tr('providers.customDisplayNamePlaceholder', 'e.g. My vLLM Cluster')
+            : tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
+        );
+        labelInput.setAttribute('data-field', 'pa-label');
+        labelInput.addEventListener('input', () => {
+          providerDraftLabel = labelInput.value;
+          if (isCustomModal && !providerDraftAccountIdManual) {
+            const slug = labelInput.value.trim() ? slugifyCustomId(labelInput.value) : '';
+            providerDraftAccountId = slug;
+            acctIdInput.value = slug;
+          }
+        });
+
+        const originInput = input(
+          providerDraftOrigin,
+          isCustomModal
+            ? tr('providers.customOriginPlaceholder', 'Exact public HTTPS origin (no path)')
+            : tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
+        );
+        originInput.setAttribute('data-field', 'pa-origin');
+        originInput.addEventListener('input', () => {
+          providerDraftOrigin = originInput.value;
+        });
+
+        const acctIdentifierInput = input(
+          providerDraftAccountIdentifier,
+          tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
+        );
+        acctIdentifierInput.setAttribute('data-field', 'pa-account-identifier');
+        acctIdentifierInput.addEventListener('input', () => {
+          providerDraftAccountIdentifier = acctIdentifierInput.value;
+        });
+
+        const keyInput = input(
+          '',
+          tr('providers.keyPlaceholder', 'Write-only provider API key'),
+          'password',
+        );
+        keyInput.setAttribute('data-field', 'pa-credential');
+
+        const quotaLimitInput = input(
+          providerDraftQuotaLimit,
+          tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
+        );
+        quotaLimitInput.setAttribute('data-field', 'pa-quota-limit');
+        quotaLimitInput.addEventListener('input', () => {
+          providerDraftQuotaLimit = quotaLimitInput.value;
+        });
+
+        const quotaUnitSelect = el('select', 'input');
+        quotaUnitSelect.setAttribute('data-field', 'pa-quota-unit');
+        for (const u of quotaUnitOptions) {
+          const opt = text('option', undefined, u);
+          opt.setAttribute('value', u);
+          quotaUnitSelect.append(opt);
+        }
+        quotaUnitSelect.value = providerDraftQuotaUnit;
+        quotaUnitSelect.addEventListener('change', () => {
+          providerDraftQuotaUnit = quotaUnitSelect.value;
+        });
+
+        const quotaResetSelect = el('select', 'input');
+        quotaResetSelect.setAttribute('data-field', 'pa-quota-reset');
+        for (const rp of resetPolicyOptions) {
+          const opt = text('option', undefined, resetPolicyLabel(rp));
+          opt.setAttribute('value', rp);
+          quotaResetSelect.append(opt);
+        }
+        quotaResetSelect.value = providerDraftQuotaReset;
+        quotaResetSelect.addEventListener('change', () => {
+          providerDraftQuotaReset = quotaResetSelect.value;
+        });
+
+        const keylessCheckbox = el('input');
+        keylessCheckbox.type = 'checkbox';
+        keylessCheckbox.setAttribute('data-field', 'pa-keyless');
+        if (providerDraftKeyless) keylessCheckbox.setAttribute('checked', 'checked');
+        keylessCheckbox.addEventListener('change', () => {
+          providerDraftKeyless = !providerDraftKeyless;
+        });
+
+        const onboardNodes: Child[] = [];
+        if (!isCustomModal) {
+          onboardNodes.push(
+            text('strong', undefined, authModeLabel(selectedAuth)),
+            text('span', undefined, authGuideText(selectedAuth)),
+          );
+          if (selectedPortalUrl?.startsWith(`https:${'//'}`)) {
+            const portalLink = text(
+              'a',
+              'prov-portal-link',
+              `${tr('providers.getCredentialLink', 'Open provider portal')} ↗`,
+            );
+            portalLink.setAttribute('href', selectedPortalUrl);
+            portalLink.setAttribute('target', '_blank');
+            portalLink.setAttribute('rel', 'noopener noreferrer');
+            onboardNodes.push(portalLink);
+          }
+        }
+
+        const createForm = el(
+          'form',
+          'dash-form',
+          notice(providerModalNotice),
+          ...(!isCustomModal && onboardNodes.length > 0
+            ? [el('div', 'prov-onboard-box', ...onboardNodes)]
+            : []),
+          isCustomModal
+            ? el(
+                'div',
+                'dash-filter-row',
+                field(tr('providers.customDisplayNameLabel', 'Display name'), labelInput),
+                field(
+                  tr('providers.colAccountId', 'Account ID'),
+                  acctIdInput,
+                  tr(
+                    'providers.customAccountIdHint',
+                    'Auto-slugged from display name; editable (1–64 chars).',
+                  ),
+                ),
+              )
+            : el(
+                'div',
+                'dash-filter-row',
+                field(tr('providers.providerLabel', 'Provider'), kindSelect),
+                field(
+                  tr('providers.colAccountId', 'Account ID'),
+                  acctIdInput,
+                  tr('providers.accountIdHint', '1–64 letters, digits, dot, underscore or hyphen.'),
+                ),
+                field(tr('providers.colLabel', 'Label'), labelInput),
+              ),
+          field(
+            isCustomModal
+              ? tr('providers.customOriginLabel', 'Public HTTPS Base URL / Origin')
+              : tr('providers.httpsOriginLabel', 'HTTPS origin'),
+            originInput,
+            isCustomModal
+              ? tr(
+                  'providers.customOriginHint',
+                  'Public HTTPS origin only (no path). Loopback, private IPs, and non-HTTPS URLs are blocked.',
+                )
+              : tr(
+                  'providers.httpsOriginHint',
+                  'Strict HTTPS origin only; no trailing slash or path.',
+                ),
+          ),
+          ...(selectedNeedsAccountId
+            ? [
+                field(
+                  tr('providers.accountIdentifierLabel', 'Provider Account ID'),
+                  acctIdentifierInput,
+                ),
+              ]
+            : []),
+          ...(selectedKeylessAllowed
+            ? [
+                el(
+                  'label',
+                  'dash-actions',
+                  keylessCheckbox,
+                  text(
+                    'span',
+                    undefined,
+                    tr('providers.keylessToggleLabel', 'Connect anonymously (no API key required)'),
+                  ),
+                ),
+              ]
+            : []),
+          field(
+            tr('providers.apiKeyLabel', 'Provider API key (write-only)'),
+            keyInput,
+            tr(
+              'providers.apiKeyHint',
+              'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
+            ),
+          ),
+          el(
+            'div',
+            'prov-quota-row',
+            field(
+              tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
+              quotaLimitInput,
+            ),
+            field(tr('providers.quotaUnitLabel', 'Quota unit'), quotaUnitSelect),
+            field(tr('providers.quotaResetLabel', 'Reset policy'), quotaResetSelect),
+          ),
+          el(
+            'div',
+            'dash-actions',
+            text(
+              'button',
+              'btn-primary btn-compact',
+              isCustomModal
+                ? tr('providers.customAddSubmit', 'Add custom provider')
+                : tr('providers.registerAccount', 'Register provider account'),
+            ),
+            button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', closeModal),
+          ),
+        );
+        createForm.setAttribute('data-form', 'pa-create');
+        createForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const accountId = acctIdInput.value.trim();
+          const providerKind = isCustomModal ? 'custom' : kindSelect.value;
+          const label = labelInput.value.trim();
+          const originVal = originInput.value.trim();
+          const accountIdentifier = acctIdentifierInput.value.trim();
+          const credential = keyInput.value;
+          const entryOnSubmit = catalogEntries.find((e) => str(e.kind) === providerKind);
+          const isKeylessSubmit =
+            (providerKind === 'custom' || entryOnSubmit?.keylessAllowed === true) &&
+            providerDraftKeyless &&
+            !credential;
+          keyInput.value = '';
+          if (!accountId || !label || !originVal || (!isKeylessSubmit && !credential)) {
+            providerModalNotice = {
+              tone: 'error',
+              text: tr(
+                'providers.errAllFieldsRequired',
+                'Account ID, provider, label, HTTPS origin, and API key are all required.',
+              ),
+            };
+            render();
+            return;
+          }
+          if (providerKind === 'custom' && !isValidPublicHttpsOrigin(originVal)) {
+            providerModalNotice = {
+              tone: 'error',
+              text: tr(
+                'providers.errInvalidPublicOrigin',
+                'Enter a valid public HTTPS origin (loopback, private IP, localhost, and non-HTTPS URLs are blocked).',
+              ),
+            };
+            render();
+            return;
+          }
+          if (
+            entryOnSubmit?.requiresAccountId === true &&
+            !(
+              (accountIdentifier !== '' && isValidAcctIdent(accountIdentifier)) ||
+              (accountIdentifier === '' && isValidCombinedCred(credential))
+            )
+          ) {
+            providerModalNotice = {
+              tone: 'error',
+              text: tr(
+                'providers.errAccountIdentifierRequired',
+                'Enter both the provider Account ID and API token.',
+              ),
+            };
+            render();
+            return;
+          }
+          const rawLim = quotaLimitInput.value.trim();
+          let parsedLim: number | null = null;
+          if (rawLim !== '') {
+            const candidate = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
+            if (!Number.isSafeInteger(candidate) || candidate <= 0) {
+              providerModalNotice = {
+                tone: 'error',
+                text: tr(
+                  'providers.errInvalidQuotaLimit',
+                  'Quota limit must be a positive whole number or left blank for unlimited.',
+                ),
+              };
+              render();
+              return;
+            }
+            parsedLim = candidate;
+          }
+          const payload: Record<string, unknown> = {
+            action: 'create',
+            accountId,
+            providerKind,
+            label,
+            origin: originVal,
+            enabled: true,
+          };
+          if (isKeylessSubmit) {
+            payload.keyless = true;
+          } else {
+            payload.credential = credential;
+          }
+          if (accountIdentifier) {
+            payload.accountIdentifier = accountIdentifier;
+          }
+          if (parsedLim === null) {
+            payload.quotaLimit = null;
+            payload.quotaUnit = null;
+            payload.quotaResetPolicy = null;
+          } else {
+            payload.quotaLimit = parsedLim;
+            payload.quotaUnit = quotaUnitSelect.value;
+            payload.quotaResetPolicy = quotaResetSelect.value;
+          }
+          const res = await mutate('/management/v1/provider-accounts/write', payload);
+          if (res.state === 'idle') return;
+          if (res.state === 'ready') {
+            providerDraftAccountId = '';
+            providerDraftAccountIdManual = false;
+            providerDraftLabel = '';
+            providerDraftOrigin = '';
+            providerDraftAccountIdentifier = '';
+            providerDraftQuotaLimit = '';
+            providerModalNotice = undefined;
+            providerModal = 'closed';
+            providerNotice = {
+              tone: 'pass',
+              text: tr(
+                'providers.registeredNotice',
+                'Registered provider account {{accountId}}. Credential stored encrypted and redacted.',
+                { accountId },
+              ),
+            };
+            void loadProviderAccounts();
+          } else {
+            providerModalNotice = {
+              tone: 'error',
+              text: statusMessage(
+                res.status,
+                tr('subject.providerRegistration', 'provider account registration'),
+              ).detail,
+            };
+            render();
+          }
+        });
+
+        const modalCloseBtn = button(
+          tr('providers.closeSettings', 'Close'),
+          'inline-switch-btn',
+          closeModal,
+        );
+        modalCloseBtn.setAttribute('data-action', 'pa-modal-close');
+        const backBtn = !isCustomModal
+          ? button(
+              `← ${tr('providers.backToCatalog', 'Back to catalog')}`,
+              'inline-switch-btn',
+              () => {
+                providerModalNotice = undefined;
+                providerModal = 'catalog';
+                render();
+              },
+            )
+          : null;
+
+        const dialog = el(
+          'div',
+          'prov-modal is-compact',
+          el(
+            'div',
+            'prov-modal-head',
+            el(
+              'div',
+              undefined,
+              text(
+                'h3',
+                'prov-modal-title',
+                isCustomModal
+                  ? tr('providers.customModalTitle', 'Add Custom Provider')
+                  : `${tr('providers.catalogModalTitle', 'Add Provider')} · ${str(selectedEntry?.name) ?? providerDraftKind}`,
+              ),
+              text(
+                'p',
+                'prov-modal-sub',
+                isCustomModal
+                  ? tr(
+                      'providers.customModalSubtitle',
+                      'Connect any public HTTPS OpenAI-compatible endpoint with write-only encrypted API key storage or optional keyless access.',
+                    )
+                  : tr(
+                      'providers.apiKeyHint',
+                      'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
+                    ),
+              ),
+            ),
+            el('div', 'dash-actions', backBtn, modalCloseBtn),
+          ),
           createForm,
-        ),
-      );
+        );
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('data-modal', isCustomModal ? 'pa-custom' : 'pa-catalog-connect');
+        cards.push(el('div', 'prov-modal-backdrop', dialog));
+      }
     }
 
     const regProviders =
@@ -6298,58 +7048,45 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         : publishedConfig.state === 'ready' && publishedConfig.data
           ? list(publishedConfig.data.providers)
           : [];
-    cards.push(
-      card(
-        tr('providers.approvedDestinationsTitle', 'Approved routing destinations'),
-        caps?.routingConfiguration
-          ? tr('common.tagLiveRead', 'LIVE READ')
-          : tr('common.tagNotAvailable', 'NOT AVAILABLE'),
-        regProviders.length > 0
-          ? el(
-              'div',
-              'dash-provider-grid',
-              ...regProviders.map((provider) =>
-                panel(
-                  'dash-provider',
-                  el(
-                    'div',
-                    'dash-provider-head',
-                    mono(str(provider.id) ?? '?'),
-                    badge(
-                      provider.kind === 'openrouter'
-                        ? 'OpenRouter'
-                        : tr('routing.directKind', 'Direct · {{kind}}', {
-                            kind: str(provider.kind) ?? '?',
-                          }),
-                      'secure',
-                    ),
+    if (regProviders.length > 0) {
+      cards.push(
+        card(
+          tr('providers.approvedDestinationsTitle', 'Approved routing destinations'),
+          tr('common.tagLiveRead', 'LIVE READ'),
+          el(
+            'div',
+            'dash-provider-grid',
+            ...regProviders.map((provider) =>
+              panel(
+                'dash-provider',
+                el(
+                  'div',
+                  'dash-provider-head',
+                  mono(str(provider.id) ?? '?'),
+                  badge(
+                    provider.kind === 'openrouter'
+                      ? 'OpenRouter'
+                      : tr('routing.directKind', 'Direct · {{kind}}', {
+                          kind: str(provider.kind) ?? '?',
+                        }),
+                    'secure',
                   ),
-                  text('p', 'dash-muted mono', str(provider.origin) ?? ''),
-                  text(
-                    'p',
-                    'dash-muted',
-                    tr(
-                      'providers.secretRefNote',
-                      'Secret references stay server-side and are never disclosed to the browser.',
-                    ),
+                ),
+                text('p', 'dash-muted mono', str(provider.origin) ?? ''),
+                text(
+                  'p',
+                  'dash-muted',
+                  tr(
+                    'providers.secretRefNote',
+                    'Secret references stay server-side and are never disclosed to the browser.',
                   ),
                 ),
               ),
-            )
-          : emptyState(
-              tr('providers.noDestinationsTitle', 'No destinations loaded'),
-              caps?.routingConfiguration
-                ? tr(
-                    'providers.noDestinationsLoaded',
-                    'No approved destinations are currently loaded in the published configuration or registry.',
-                  )
-                : tr(
-                    'models.routingNotEnabled',
-                    'Owned routing configuration is not enabled on this runtime.',
-                  ),
             ),
-      ),
-    );
+          ),
+        ),
+      );
+    }
     return cards;
   }
 
@@ -11786,10 +12523,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     playgroundFailures = {};
     playgroundResult = { state: 'idle' };
     providerAccounts = { state: 'idle' };
-    providerFilter = { search: '', kind: '' };
+    providerFilter = { search: '', tab: 'all' };
     providerNotice = undefined;
-    rotatingAccountId = undefined;
-    editingAccountId = undefined;
+    providerModal = 'closed';
+    providerModalNotice = undefined;
+    settingsAccountId = undefined;
+    settingsDraft = undefined;
+    deletingAccountId = undefined;
     issuedSecret = undefined;
     tokenNotice = undefined;
     routingNotice = undefined;
@@ -11847,6 +12587,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       } else if (view === 'playground') {
         if (next.capabilities.routingTraces) void loadRoutingTraces();
       } else if (view === 'providers') {
+        void loadProviderCatalog();
         if (next.capabilities.providerAccounts) void loadProviderAccounts();
         if (next.capabilities.approvedRegistry) void loadRegistry();
       } else if (view === 'history') {
@@ -11867,7 +12608,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       secretEpoch++;
       issuedSecret = undefined;
       pendingIssue = undefined;
-      rotatingAccountId = undefined;
+      settingsAccountId = undefined;
+      settingsDraft = undefined;
+      deletingAccountId = undefined;
+      providerModal = 'closed';
+      providerModalNotice = undefined;
       createDraft = '';
       render();
     },

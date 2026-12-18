@@ -12,9 +12,11 @@ import {
   evaluateQuotaStatus,
   getProviderCatalogEntry,
   isProviderAccountKind,
+  isTokenQuotaUnit,
   listProviderCatalog,
   PROVIDER_ACCOUNT_KINDS,
   PROVIDER_CATALOG,
+  QUOTA_UNITS,
 } from '../src/providers/provider-catalog.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 
@@ -76,6 +78,10 @@ test('native provider catalog includes core and FreeLLMAPI free-tier providers w
   assert.equal(getProviderCatalogEntry('kilo')?.keylessAllowed, true);
   assert.equal(getProviderCatalogEntry('ovh')?.keylessAllowed, true);
   assert.equal(getProviderCatalogEntry('aihorde')?.keylessAllowed, true);
+  assert.equal(getProviderCatalogEntry('custom')?.keylessAllowed, true);
+  assert.equal(getProviderCatalogEntry('custom')?.authMechanism, 'keyless_or_api_key');
+  assert.ok((QUOTA_UNITS as readonly string[]).includes('TPM'));
+  assert.equal(isTokenQuotaUnit('TPM' as never), true);
   assert.equal(getProviderCatalogEntry('nvidia')?.forceSingleToolCall, true);
   assert.equal(getProviderCatalogEntry('google')?.defaultQuota?.resetPolicy, 'midnight_pt');
   assert.equal(getProviderCatalogEntry('openrouter')?.defaultQuota?.limit, 50);

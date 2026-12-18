@@ -1,5 +1,13 @@
-import { ExternalLink, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ExternalLink,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Trash2,
+} from 'lucide-react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import {
   PROVIDER_CATALOG,
   type ProviderAccountKind,
@@ -10,18 +18,26 @@ import {
   type QuotaUnit,
 } from '../../../providers/provider-catalog.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
+import {
+  classifyProviderRowType,
+  isValidCloudflareAccountId,
+  isValidCloudflareCombinedToken,
+  isValidPublicHttpsOriginClient,
+  parseQuotaLimitInput,
+  slugifyCustomAccountId,
+} from '../../provider-account-helpers.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '../ds/card.tsx';
+import { Card, CardContent } from '../ds/card.tsx';
 import { Checkbox } from '../ds/checkbox.tsx';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ds/dialog.tsx';
 import { Field } from '../ds/field.tsx';
 import { Input } from '../ds/input.tsx';
 import { PageHeader } from '../ds/page-header.tsx';
@@ -34,70 +50,79 @@ export interface ProvidersViewProps {
   readonly request: CatalogRequest;
   readonly providerAccountsEnabled: boolean;
   readonly onUnauthenticated: () => void;
+  readonly initialAccounts?: readonly RedactedProviderAccountView[];
+  readonly initialModal?: 'closed' | 'catalog' | 'custom';
 }
 
+type ListTab = 'all' | 'enabled' | 'disabled' | 'custom';
 type CatalogFilter = 'all' | 'free_tier' | 'account_plan' | 'standard';
+type ModalMode = 'closed' | 'catalog' | 'catalog-connect' | 'custom';
+
+interface InlineSettingsDraft {
+  readonly accountId: string;
+  readonly label: string;
+  readonly enabled: boolean;
+  readonly origin: string;
+  readonly quotaLimit: string;
+  readonly quotaUnit: QuotaUnit;
+  readonly quotaReset: QuotaResetPolicy;
+  readonly rotateAccountIdentifier: string;
+  readonly rotateSecret: string;
+  readonly rotateKeyless: boolean;
+}
 
 export function ProvidersView({
   request,
   providerAccountsEnabled,
   onUnauthenticated,
+  initialAccounts,
+  initialModal = 'closed',
 }: ProvidersViewProps) {
   const { t } = useI18n();
   const [catalog, setCatalog] = useState<readonly ProviderCatalogEntry[]>(PROVIDER_CATALOG);
-  const [accounts, setAccounts] = useState<readonly RedactedProviderAccountView[]>([]);
+  const [accounts, setAccounts] = useState<readonly RedactedProviderAccountView[]>(
+    initialAccounts ?? [],
+  );
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{
     readonly tone: 'ok' | 'error';
     readonly text: string;
   } | null>(null);
+  const [modalNotice, setModalNotice] = useState<{
+    readonly tone: 'ok' | 'error';
+    readonly text: string;
+  } | null>(null);
 
-  // Catalog filter/search
+  // List-first search & compact filter pills
+  const [listSearch, setListSearch] = useState('');
+  const [listTab, setListTab] = useState<ListTab>('all');
+
+  // Modals (+ Add Provider catalog picker, catalog connect step, + Custom Provider)
+  const [modalMode, setModalMode] = useState<ModalMode>(initialModal);
   const [catFilter, setCatFilter] = useState<CatalogFilter>('all');
   const [catSearch, setCatSearch] = useState('');
 
-  // Account creation form state
-  const [kind, setKind] = useState<ProviderAccountKind>('groq');
+  // Create form state (shared cleanly between catalog-connect and custom modal)
+  const [kind, setKind] = useState<ProviderAccountKind>(
+    initialModal === 'custom' ? 'custom' : 'groq',
+  );
   const [accountId, setAccountId] = useState('');
+  const [accountIdManual, setAccountIdManual] = useState(false);
   const [label, setLabel] = useState('');
-  const [origin, setOrigin] = useState('https://api.groq.com');
+  const [origin, setOrigin] = useState(initialModal === 'custom' ? '' : 'https://api.groq.com');
   const [accountIdentifier, setAccountIdentifier] = useState('');
   const [credential, setCredential] = useState('');
   const [keyless, setKeyless] = useState(false);
-  const [quotaLimit, setQuotaLimit] = useState('1000');
+  const [quotaLimit, setQuotaLimit] = useState('');
   const [quotaUnit, setQuotaUnit] = useState<QuotaUnit>('RPD');
-  const [quotaResetPolicy, setQuotaResetPolicy] = useState<QuotaResetPolicy>('rolling_24h');
+  const [quotaResetPolicy, setQuotaResetPolicy] = useState<QuotaResetPolicy>('midnight_utc');
   const [submitting, setSubmitting] = useState(false);
 
-  // Inline rotate / edit states
-  const [rotatingId, setRotatingId] = useState<string | null>(null);
-  const [rotateSecret, setRotateSecret] = useState('');
-  const [rotateAccountIdentifier, setRotateAccountIdentifier] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editLabel, setEditLabel] = useState('');
-  const [editQuotaLimit, setEditQuotaLimit] = useState('');
-  const [editQuotaUnit, setEditQuotaUnit] = useState<QuotaUnit>('RPD');
-  const [editQuotaReset, setEditQuotaReset] = useState<QuotaResetPolicy>('midnight_utc');
-
-  const parseQuotaInput = (
-    raw: string,
-  ): { readonly ok: true; readonly value: number | null } | { readonly ok: false } => {
-    const trimmed = raw.trim();
-    if (trimmed === '') return { ok: true, value: null };
-    if (!/^[1-9][0-9]*$/u.test(trimmed)) return { ok: false };
-    const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0) return { ok: false };
-    return { ok: true, value: parsed };
-  };
-
-  const isValidAccountIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
-  const isValidCombinedSecret = (value: string): boolean => {
-    const idx = value.indexOf(':');
-    if (idx <= 0 || idx === value.length - 1) return false;
-    const id = value.slice(0, idx);
-    const token = value.slice(idx + 1);
-    return isValidAccountIdent(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
-  };
+  // Inline Settings & Delete confirmation state
+  const [settingsId, setSettingsId] = useState<string | null>(null);
+  const [settingsFocus, setSettingsFocus] = useState<'general' | 'rotate'>('general');
+  const [draft, setDraft] = useState<InlineSettingsDraft | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -199,10 +224,31 @@ export function ProvidersView({
     }
   };
 
+  const openCustomModal = () => {
+    setKind('custom');
+    setOrigin('');
+    setAccountId('');
+    setAccountIdManual(false);
+    setLabel('');
+    setAccountIdentifier('');
+    setCredential('');
+    setKeyless(false);
+    setQuotaLimit('');
+    setQuotaUnit('RPD');
+    setQuotaResetPolicy('midnight_utc');
+    setModalNotice(null);
+    setModalMode('custom');
+  };
+
   const selectEntry = (entry: ProviderCatalogEntry) => {
+    if (entry.kind === 'custom') {
+      openCustomModal();
+      return;
+    }
     setKind(entry.kind);
     setOrigin(entry.defaultOrigin);
     setAccountId(`acct-${entry.kind}-01`);
+    setAccountIdManual(true);
     setLabel(entry.name);
     setAccountIdentifier('');
     setCredential('');
@@ -210,14 +256,68 @@ export function ProvidersView({
     setQuotaLimit(entry.defaultQuota ? String(entry.defaultQuota.limit) : '');
     setQuotaUnit(entry.defaultQuota?.unit ?? 'RPD');
     setQuotaResetPolicy(entry.defaultQuota?.resetPolicy ?? 'midnight_utc');
+    setModalNotice(null);
+    setModalMode('catalog-connect');
+  };
+
+  const openInlineSettings = (acct: RedactedProviderAccountView, focus: 'general' | 'rotate') => {
+    if (settingsId === acct.accountId && settingsFocus === focus && focus === 'general') {
+      setSettingsId(null);
+      setDraft(null);
+      setDeletingId(null);
+      return;
+    }
+    setSettingsId(acct.accountId);
+    setSettingsFocus(focus);
+    setDeletingId(null);
+    if (draft?.accountId !== acct.accountId) {
+      setDraft({
+        accountId: acct.accountId,
+        label: acct.label,
+        enabled: acct.enabled,
+        origin: acct.origin,
+        quotaLimit: acct.quotaLimit ? String(acct.quotaLimit) : '',
+        quotaUnit: acct.quotaUnit ?? 'RPD',
+        quotaReset: acct.quotaResetPolicy ?? 'midnight_utc',
+        rotateAccountIdentifier: '',
+        rotateSecret: '',
+        rotateKeyless: !acct.credentialConfigured && acct.authMechanism === 'keyless_or_api_key',
+      });
+    }
     setNotice(null);
   };
 
-  const selectedEntry = catalog.find((item) => item.kind === kind) ?? catalog[0];
+  const catalogByKind = new Map<string, ProviderCatalogEntry>(
+    catalog.map((entry) => [entry.kind, entry]),
+  );
+  const selectedEntry = catalogByKind.get(kind) ?? catalog[0];
   const connectedByKind = new Map<string, number>();
   for (const a of accounts) {
     connectedByKind.set(a.providerKind, (connectedByKind.get(a.providerKind) ?? 0) + 1);
   }
+
+  const listCounts = {
+    all: accounts.length,
+    enabled: accounts.filter((a) => a.enabled).length,
+    disabled: accounts.filter((a) => !a.enabled).length,
+    custom: accounts.filter((a) => a.providerKind === 'custom').length,
+  };
+
+  const listQuery = listSearch.trim().toLowerCase();
+  const filteredAccounts = accounts.filter((acct) => {
+    if (listTab === 'enabled' && !acct.enabled) return false;
+    if (listTab === 'disabled' && acct.enabled) return false;
+    if (listTab === 'custom' && acct.providerKind !== 'custom') return false;
+    if (!listQuery) return true;
+    const catName = catalogByKind.get(acct.providerKind)?.name ?? '';
+    return (
+      acct.accountId.toLowerCase().includes(listQuery) ||
+      acct.label.toLowerCase().includes(listQuery) ||
+      acct.providerKind.toLowerCase().includes(listQuery) ||
+      catName.toLowerCase().includes(listQuery) ||
+      acct.origin.toLowerCase().includes(listQuery)
+    );
+  });
 
   const catCounts = {
     all: catalog.length,
@@ -232,7 +332,7 @@ export function ProvidersView({
     standard: catalog.filter((e) => e.category === 'standard' || e.category === 'custom').length,
   };
 
-  const query = catSearch.trim().toLowerCase();
+  const catQuery = catSearch.trim().toLowerCase();
   const visibleCatalog = catalog.filter((e) => {
     if (catFilter === 'free_tier' && e.category !== 'free_tier') return false;
     if (
@@ -248,10 +348,11 @@ export function ProvidersView({
       return false;
     }
     if (
-      query &&
-      !e.name.toLowerCase().includes(query) &&
-      !e.kind.toLowerCase().includes(query) &&
-      !e.authMechanism.toLowerCase().includes(query)
+      catQuery &&
+      !e.name.toLowerCase().includes(catQuery) &&
+      !e.kind.toLowerCase().includes(catQuery) &&
+      !e.authMechanism.toLowerCase().includes(catQuery) &&
+      !e.defaultOrigin.toLowerCase().includes(catQuery)
     ) {
       return false;
     }
@@ -274,30 +375,40 @@ export function ProvidersView({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isCustomModal = modalMode === 'custom' || kind === 'custom';
+    const effectiveKind: ProviderAccountKind = isCustomModal ? 'custom' : kind;
+    const entryOnSubmit = catalogByKind.get(effectiveKind);
     const trimmedId = accountId.trim();
     const trimmedLabel = label.trim();
     const trimmedOrigin = origin.trim();
     const trimmedAcctId = accountIdentifier.trim();
     const rawSecret = credential;
-    const isKeylessSubmit = selectedEntry?.keylessAllowed === true && keyless && !rawSecret;
+    const isKeylessSubmit =
+      (effectiveKind === 'custom' || entryOnSubmit?.keylessAllowed === true) &&
+      keyless &&
+      !rawSecret;
     setCredential('');
     if (!trimmedId || !trimmedLabel || !trimmedOrigin || (!isKeylessSubmit && !rawSecret)) {
-      setNotice({ tone: 'error', text: t('providers.errAllFieldsRequired') });
+      setModalNotice({ tone: 'error', text: t('providers.errAllFieldsRequired') });
+      return;
+    }
+    if (effectiveKind === 'custom' && !isValidPublicHttpsOriginClient(trimmedOrigin)) {
+      setModalNotice({ tone: 'error', text: t('providers.errInvalidPublicOrigin') });
       return;
     }
     if (
-      selectedEntry?.requiresAccountId &&
+      entryOnSubmit?.requiresAccountId &&
       !(
-        (trimmedAcctId !== '' && isValidAccountIdent(trimmedAcctId)) ||
-        (trimmedAcctId === '' && isValidCombinedSecret(rawSecret))
+        (trimmedAcctId !== '' && isValidCloudflareAccountId(trimmedAcctId)) ||
+        (trimmedAcctId === '' && isValidCloudflareCombinedToken(rawSecret))
       )
     ) {
-      setNotice({ tone: 'error', text: t('providers.errAccountIdentifierRequired') });
+      setModalNotice({ tone: 'error', text: t('providers.errAccountIdentifierRequired') });
       return;
     }
-    const parsedQuota = parseQuotaInput(quotaLimit);
+    const parsedQuota = parseQuotaLimitInput(quotaLimit);
     if (!parsedQuota.ok) {
-      setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
+      setModalNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
       return;
     }
     setSubmitting(true);
@@ -305,7 +416,7 @@ export function ProvidersView({
       const payload: Record<string, unknown> = {
         action: 'create',
         accountId: trimmedId,
-        providerKind: kind,
+        providerKind: effectiveKind,
         label: trimmedLabel,
         origin: trimmedOrigin,
         enabled: true,
@@ -325,23 +436,28 @@ export function ProvidersView({
       if (!res) return;
       if (res.ok) {
         setAccountId('');
+        setAccountIdManual(false);
         setLabel('');
+        setOrigin('');
         setAccountIdentifier('');
+        setQuotaLimit('');
+        setModalNotice(null);
+        setModalMode('closed');
         setNotice({ tone: 'ok', text: t('providers.registeredNotice', { accountId: trimmedId }) });
         await loadData();
       } else {
-        setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
+        setModalNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
       }
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleToggle = async (acct: RedactedProviderAccountView) => {
+  const handleToggle = async (acct: RedactedProviderAccountView, nextEnabled: boolean) => {
     const res = await postWrite({
       action: 'set-enabled',
       accountId: acct.accountId,
-      enabled: !acct.enabled,
+      enabled: nextEnabled,
     });
     if (!res) return;
     if (res.ok) {
@@ -349,7 +465,7 @@ export function ProvidersView({
         tone: 'ok',
         text: t('providers.toggledNotice', {
           accountId: acct.accountId,
-          state: !acct.enabled ? t('common.enabled') : t('common.disabled'),
+          state: nextEnabled ? t('common.enabled') : t('common.disabled'),
         }),
       });
       await loadData();
@@ -376,26 +492,74 @@ export function ProvidersView({
     }
   };
 
-  const rotatingAccount = rotatingId ? accounts.find((a) => a.accountId === rotatingId) : undefined;
-  const rotatingCatalogEntry = rotatingAccount
-    ? catalog.find((c) => c.kind === rotatingAccount.providerKind)
-    : undefined;
-
-  const handleRotate = async (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent, acct: RedactedProviderAccountView) => {
     e.preventDefault();
-    if (!rotatingId) return;
-    const secret = rotateSecret;
-    const trimmedAcctIdent = rotateAccountIdentifier.trim();
-    setRotateSecret('');
-    if (!secret) {
+    if (!draft || draft.accountId !== acct.accountId) return;
+    const trimmedLabel = draft.label.trim();
+    if (!trimmedLabel) {
+      setNotice({ tone: 'error', text: t('providers.errEmptyLabel') });
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      action: 'update',
+      accountId: acct.accountId,
+      label: trimmedLabel,
+      enabled: draft.enabled,
+    };
+    if (acct.providerKind === 'custom') {
+      const nextOrigin = draft.origin.trim();
+      if (!isValidPublicHttpsOriginClient(nextOrigin)) {
+        setNotice({ tone: 'error', text: t('providers.errInvalidPublicOrigin') });
+        return;
+      }
+      payload.origin = nextOrigin;
+    }
+    const parsedQuota = parseQuotaLimitInput(draft.quotaLimit);
+    if (!parsedQuota.ok) {
+      setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
+      return;
+    }
+    if (parsedQuota.value === null) {
+      payload.quotaLimit = null;
+      payload.quotaUnit = null;
+      payload.quotaResetPolicy = null;
+    } else {
+      payload.quotaLimit = parsedQuota.value;
+      payload.quotaUnit = draft.quotaUnit;
+      payload.quotaResetPolicy = draft.quotaReset;
+    }
+    const res = await postWrite(payload);
+    if (!res) return;
+    if (res.ok) {
+      setSettingsId(null);
+      setDraft(null);
+      setNotice({
+        tone: 'ok',
+        text: t('providers.updatedMetadataNotice', { accountId: acct.accountId }),
+      });
+      await loadData();
+    } else {
+      setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
+    }
+  };
+
+  const handleRotate = async (e: React.FormEvent, acct: RedactedProviderAccountView) => {
+    e.preventDefault();
+    if (!draft || draft.accountId !== acct.accountId) return;
+    const catEntry = catalogByKind.get(acct.providerKind);
+    const secret = draft.rotateSecret;
+    const trimmedAcctIdent = draft.rotateAccountIdentifier.trim();
+    const isKeylessRotate = catEntry?.keylessAllowed === true && draft.rotateKeyless && !secret;
+    setDraft((prev) => (prev ? { ...prev, rotateSecret: '' } : null));
+    if (!isKeylessRotate && !secret) {
       setNotice({ tone: 'error', text: t('providers.errEmptyKey') });
       return;
     }
     if (
-      rotatingCatalogEntry?.requiresAccountId &&
+      catEntry?.requiresAccountId &&
       !(
-        (trimmedAcctIdent !== '' && isValidAccountIdent(trimmedAcctIdent)) ||
-        (trimmedAcctIdent === '' && isValidCombinedSecret(secret))
+        (trimmedAcctIdent !== '' && isValidCloudflareAccountId(trimmedAcctIdent)) ||
+        (trimmedAcctIdent === '' && isValidCloudflareCombinedToken(secret))
       )
     ) {
       setNotice({ tone: 'error', text: t('providers.errAccountIdentifierRequired') });
@@ -403,19 +567,18 @@ export function ProvidersView({
     }
     const res = await postWrite({
       action: 'rotate-credential',
-      accountId: rotatingId,
-      credential: secret,
+      accountId: acct.accountId,
+      ...(isKeylessRotate ? { keyless: true } : { credential: secret }),
       ...(trimmedAcctIdent ? { accountIdentifier: trimmedAcctIdent } : {}),
     });
-    const targetId = rotatingId;
-    setRotatingId(null);
-    setRotateAccountIdentifier('');
     if (!res) return;
     if (res.ok) {
+      setSettingsId(null);
+      setDraft(null);
       setNotice({
         tone: 'ok',
         text: t('providers.rotatedNotice', {
-          accountId: targetId,
+          accountId: acct.accountId,
           version: t('providers.updatedLower'),
         }),
       });
@@ -425,43 +588,21 @@ export function ProvidersView({
     }
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingId) return;
-    const existing = accounts.find((a) => a.accountId === editingId);
-    const trimmed = editLabel.trim();
-    if (!trimmed) {
-      setNotice({ tone: 'error', text: t('providers.errEmptyLabel') });
-      return;
-    }
-    const parsedQuota = parseQuotaInput(editQuotaLimit);
-    if (!parsedQuota.ok) {
-      setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
-      return;
-    }
-    const payload: Record<string, unknown> = {
-      action: 'update',
-      accountId: editingId,
-      label: trimmed,
-      enabled: existing?.enabled ?? true,
-    };
-    if (parsedQuota.value === null) {
-      payload.quotaLimit = null;
-      payload.quotaUnit = null;
-      payload.quotaResetPolicy = null;
-    } else {
-      payload.quotaLimit = parsedQuota.value;
-      payload.quotaUnit = editQuotaUnit;
-      payload.quotaResetPolicy = editQuotaReset;
-    }
-    const targetId = editingId;
-    const res = await postWrite(payload);
-    setEditingId(null);
+  const handleConfirmDelete = async (targetAccountId: string) => {
+    const res = await postWrite({
+      action: 'delete',
+      accountId: targetAccountId,
+    });
+    setDeletingId(null);
     if (!res) return;
     if (res.ok) {
+      if (settingsId === targetAccountId) {
+        setSettingsId(null);
+        setDraft(null);
+      }
       setNotice({
         tone: 'ok',
-        text: t('providers.updatedMetadataNotice', { accountId: targetId }),
+        text: t('providers.deletedNotice', { accountId: targetAccountId }),
       });
       await loadData();
     } else {
@@ -470,6 +611,7 @@ export function ProvidersView({
   };
 
   const nowMs = Date.now();
+  const isCustomModal = modalMode === 'custom' || kind === 'custom';
 
   return (
     <section aria-label={t('nav.providers.label')} className="flex flex-col gap-5">
@@ -478,10 +620,31 @@ export function ProvidersView({
         title={t('nav.providers.label')}
         description={t('providers.shadcnSubtitle')}
         actions={
-          <Button variant="outline" size="sm" onClick={() => void loadData()} disabled={loading}>
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-            {t('providers.refreshAccounts')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void loadData()} disabled={loading}>
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+              {t('providers.refreshAccounts')}
+            </Button>
+            {providerAccountsEnabled ? (
+              <>
+                <Button variant="outline" size="sm" type="button" onClick={openCustomModal}>
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {t('providers.addCustomCta')}
+                </Button>
+                <Button
+                  size="sm"
+                  type="button"
+                  onClick={() => {
+                    setModalNotice(null);
+                    setModalMode('catalog');
+                  }}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {t('providers.addProviderCta')}
+                </Button>
+              </>
+            ) : null}
+          </div>
         }
       />
 
@@ -494,503 +657,1019 @@ export function ProvidersView({
         </Alert>
       ) : null}
 
-      {/* Native Provider Catalog & Quick Connect */}
+      {/* Clean List-First Registered Provider Accounts */}
       <Card className="gap-4 py-4 sm:py-6">
-        <CardHeader className="flex flex-col gap-3 border-b px-4 pb-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
-          <div className="space-y-1">
-            <CardTitle>{t('providers.catalogTitle')}</CardTitle>
-            <CardDescription>{t('providers.catalogSubtitle')}</CardDescription>
-          </div>
-          <CardAction>
-            <fieldset
-              aria-label={t('providers.providerLabel')}
-              className="m-0 inline-flex w-fit flex-wrap items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
-            >
-              {(
-                [
-                  {
-                    value: 'all',
-                    label: t('providers.catalogFilterAll', { count: catCounts.all }),
-                  },
-                  {
-                    value: 'free_tier',
-                    label: t('providers.catalogFilterFree', { count: catCounts.free_tier }),
-                  },
-                  {
-                    value: 'account_plan',
-                    label: t('providers.catalogFilterAccount', { count: catCounts.account_plan }),
-                  },
-                  {
-                    value: 'standard',
-                    label: t('providers.catalogFilterStandard', { count: catCounts.standard }),
-                  },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={catFilter === opt.value}
-                  onClick={() => setCatFilter(opt.value)}
-                  className={
-                    catFilter === opt.value
-                      ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
-                      : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
-                  }
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </fieldset>
-          </CardAction>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
-          <Input
-            type="search"
-            value={catSearch}
-            onChange={(e) => setCatSearch(e.target.value)}
-            placeholder={t('providers.catalogSearchPlaceholder')}
-          />
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {visibleCatalog.map((entry) => {
-              const connected = connectedByKind.get(entry.kind) ?? 0;
-              const isFree = entry.billingTier === 'free' || entry.billingTier === 'account';
-              const isSelected = entry.kind === kind;
-              return (
-                <div
-                  key={entry.kind}
-                  className={`flex flex-col gap-1.5 rounded-lg border p-3 transition-colors ${
-                    isSelected ? 'border-brand bg-brand-soft/30' : 'border-border bg-card'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-foreground">
-                      {entry.name}
-                    </span>
-                    <Badge variant={isFree ? 'secondary' : 'outline'}>
-                      {isFree ? t('overview.usageBar.badgeFree') : t('overview.usageBar.badgePayg')}
-                    </Badge>
-                  </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    {authLabel(entry.authMechanism)}
-                  </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {entry.defaultQuota
-                      ? `${entry.defaultQuota.limit.toLocaleString('en-US')} ${entry.defaultQuota.unit}`
-                      : t('providers.unlimitedLabel')}
-                  </span>
-                  <div className="mt-auto flex items-center justify-between gap-2 pt-1.5">
-                    {connected > 0 ? (
-                      <Badge variant="secondary">
-                        {t('providers.connectedCount', { count: connected })}
-                      </Badge>
-                    ) : (
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {entry.kind}
-                      </span>
-                    )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      type="button"
-                      onClick={() => selectEntry(entry)}
-                    >
-                      {t('providers.connectAction')}
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Connected Provider Accounts */}
-      <Card className="gap-4 py-4 sm:py-6">
-        <CardHeader className="border-b px-4 pb-4 sm:px-6">
-          <CardTitle>{t('providers.title')}</CardTitle>
-          <CardDescription>{t('nav.providers.subtitle')}</CardDescription>
-        </CardHeader>
         <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
           {!providerAccountsEnabled ? (
             <Alert>
               <AlertTitle>{t('common.unavailable')}</AlertTitle>
               <AlertDescription>{t('providers.notConfiguredDetail')}</AlertDescription>
             </Alert>
-          ) : accounts.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{t('providers.emptyNoneRegistered')}</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('providers.colAccountId')}</TableHead>
-                  <TableHead>{t('providers.colProvider')}</TableHead>
-                  <TableHead>{t('providers.colLabel')}</TableHead>
-                  <TableHead>{t('providers.colAuth')}</TableHead>
-                  <TableHead>{t('providers.colQuota')}</TableHead>
-                  <TableHead>{t('providers.colStatus')}</TableHead>
-                  <TableHead>{t('providers.colActions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {accounts.map((acct) => {
-                  const inCooldown =
-                    typeof acct.cooldownUntilMs === 'number' && acct.cooldownUntilMs > nowMs;
-                  return (
-                    <TableRow key={acct.accountId}>
-                      <TableCell className="font-mono text-xs">{acct.accountId}</TableCell>
-                      <TableCell>
-                        <Badge variant="secondary">{acct.providerKind}</Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">{acct.label}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {authLabel(acct.authMechanism ?? 'api_key')}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span>
-                            {acct.quotaLimit
-                              ? `${acct.quotaLimit.toLocaleString('en-US')} ${acct.quotaUnit ?? 'RPD'}`
-                              : t('providers.unlimitedLabel')}
-                          </span>
-                          {inCooldown ? (
-                            <Badge variant="destructive">{t('providers.cooldownActive')}</Badge>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={acct.enabled ? 'secondary' : 'outline'}>
-                          {acct.enabled ? t('common.enabled') : t('common.disabled')}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1.5">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={() => void handleToggle(acct)}
-                          >
-                            {acct.enabled ? t('common.disable') : t('common.enable')}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={() => {
-                              setRotatingId(acct.accountId);
-                              setRotateAccountIdentifier('');
-                              setRotateSecret('');
-                              setEditingId(null);
-                            }}
-                          >
-                            {t('providers.rotateKey')}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={() => {
-                              setEditingId(acct.accountId);
-                              setRotatingId(null);
-                              setEditLabel(acct.label);
-                              setEditQuotaLimit(acct.quotaLimit ? String(acct.quotaLimit) : '');
-                              setEditQuotaUnit(acct.quotaUnit ?? 'RPD');
-                              setEditQuotaReset(acct.quotaResetPolicy ?? 'midnight_utc');
-                            }}
-                          >
-                            {t('providers.editQuota')}
-                          </Button>
-                          {inCooldown ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              type="button"
-                              onClick={() => void handleClearCooldown(acct)}
-                            >
-                              {t('providers.clearCooldown')}
-                            </Button>
-                          ) : null}
-                        </div>
-                      </TableCell>
+            <>
+              {/* Top Toolbar: Search + Compact Filter Pills + Account Count */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-1 flex-wrap items-center gap-2.5">
+                  <Input
+                    type="search"
+                    value={listSearch}
+                    onChange={(e) => setListSearch(e.target.value)}
+                    placeholder={t('providers.searchPlaceholder')}
+                    className="w-full sm:max-w-xs"
+                  />
+                  <fieldset
+                    aria-label={t('providers.colStatus')}
+                    className="m-0 inline-flex w-fit flex-wrap items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
+                  >
+                    {(
+                      [
+                        {
+                          value: 'all',
+                          label: t('providers.filterAll', { count: listCounts.all }),
+                        },
+                        {
+                          value: 'enabled',
+                          label: t('providers.filterEnabled', { count: listCounts.enabled }),
+                        },
+                        {
+                          value: 'disabled',
+                          label: t('providers.filterDisabled', { count: listCounts.disabled }),
+                        },
+                        {
+                          value: 'custom',
+                          label: t('providers.filterCustom', { count: listCounts.custom }),
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={listTab === opt.value}
+                        onClick={() => setListTab(opt.value)}
+                        className={
+                          listTab === opt.value
+                            ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                            : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </fieldset>
+                </div>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {t('providers.showingCount', {
+                    filtered: filteredAccounts.length,
+                    total: accounts.length,
+                  })}
+                </span>
+              </div>
+
+              {filteredAccounts.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  {accounts.length === 0
+                    ? t('providers.emptyNoneRegistered')
+                    : t('providers.emptyNoMatch')}
+                </p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('providers.colProvider')}</TableHead>
+                      <TableHead>{t('providers.colType')}</TableHead>
+                      <TableHead>{t('providers.colKeyStatus')}</TableHead>
+                      <TableHead>{t('providers.colQuotaCap')}</TableHead>
+                      <TableHead>{t('providers.colEnabled')}</TableHead>
+                      <TableHead>{t('providers.colActions')}</TableHead>
                     </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredAccounts.map((acct) => {
+                      const catEntry = catalogByKind.get(acct.providerKind);
+                      const catalogName = catEntry?.name ?? acct.providerKind;
+                      const isCustom = acct.providerKind === 'custom';
+                      const isKeyless =
+                        !acct.credentialConfigured && acct.authMechanism === 'keyless_or_api_key';
+                      const rowType = classifyProviderRowType({
+                        providerKind: acct.providerKind,
+                        billingTier: acct.billingTier,
+                        authMechanism: acct.authMechanism,
+                        credentialConfigured: acct.credentialConfigured,
+                      });
+                      const inCooldown =
+                        typeof acct.cooldownUntilMs === 'number' && acct.cooldownUntilMs > nowMs;
+                      const isExpanded = settingsId === acct.accountId;
+                      const isDeleting = deletingId === acct.accountId;
+
+                      return (
+                        <Fragment key={acct.accountId}>
+                          <TableRow>
+                            <TableCell>
+                              <div className="flex flex-col gap-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-semibold text-foreground">
+                                    {acct.label}
+                                  </span>
+                                  {catalogName.toLowerCase() !== acct.label.toLowerCase() ? (
+                                    <span className="text-[11px] text-muted-foreground">
+                                      {catalogName}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  {isCustom && acct.origin
+                                    ? `${acct.accountId} · ${acct.origin}`
+                                    : acct.accountId}
+                                </span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={
+                                  rowType === 'custom'
+                                    ? 'default'
+                                    : rowType === 'free'
+                                      ? 'secondary'
+                                      : 'outline'
+                                }
+                              >
+                                {rowType === 'custom'
+                                  ? t('providers.typeBadgeCustom')
+                                  : rowType === 'keyless'
+                                    ? t('providers.typeBadgeKeyless')
+                                    : rowType === 'free'
+                                      ? t('providers.typeBadgeFree')
+                                      : t('providers.typeBadgePayg')}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={acct.credentialConfigured ? 'secondary' : 'outline'}>
+                                {acct.credentialConfigured
+                                  ? t('providers.encryptedBadge', {
+                                      version:
+                                        acct.credentialKeyVersion ?? t('providers.configuredLower'),
+                                    })
+                                  : isKeyless
+                                    ? t('providers.keylessBadge')
+                                    : t('providers.unconfigured')}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {acct.quotaLimit
+                                    ? `${acct.quotaLimit.toLocaleString('en-US')} ${acct.quotaUnit ?? 'RPD'}`
+                                    : t('providers.unlimitedLabel')}
+                                </span>
+                                {inCooldown ? (
+                                  <>
+                                    <Badge variant="destructive">
+                                      {t('providers.cooldownActive')}
+                                    </Badge>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => void handleClearCooldown(acct)}
+                                    >
+                                      {t('providers.clearCooldown')}
+                                    </Button>
+                                  </>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={acct.enabled}
+                                  aria-label={t('providers.toggleEnabledAria', {
+                                    accountId: acct.accountId,
+                                  })}
+                                  onClick={() => void handleToggle(acct, !acct.enabled)}
+                                  className={`inline-flex h-[1.15rem] w-8 shrink-0 cursor-pointer items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+                                    acct.enabled ? 'bg-primary' : 'bg-input'
+                                  }`}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className={`pointer-events-none block size-4 rounded-full bg-background ring-0 transition-transform ${
+                                      acct.enabled
+                                        ? 'translate-x-[calc(100%-2px)]'
+                                        : 'translate-x-0'
+                                    }`}
+                                  />
+                                </button>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {acct.enabled ? t('common.enabled') : t('common.disabled')}
+                                </span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap gap-1.5">
+                                <Button
+                                  variant={isExpanded ? 'secondary' : 'outline'}
+                                  size="sm"
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  onClick={() => openInlineSettings(acct, 'general')}
+                                >
+                                  <Settings2 className="size-3.5" aria-hidden="true" />
+                                  {t('providers.settingsAction')}
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  type="button"
+                                  onClick={() => openInlineSettings(acct, 'rotate')}
+                                >
+                                  <KeyRound className="size-3.5" aria-hidden="true" />
+                                  {t('providers.rotateKey')}
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  type="button"
+                                  onClick={() =>
+                                    setDeletingId((prev) =>
+                                      prev === acct.accountId ? null : acct.accountId,
+                                    )
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" aria-hidden="true" />
+                                  {t('providers.deleteAction')}
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+
+                          {/* Inline Delete Confirmation Row */}
+                          {isDeleting && !isExpanded ? (
+                            <TableRow className="bg-sunken">
+                              <TableCell colSpan={6} className="p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs">
+                                  <span className="font-medium text-foreground">
+                                    {t('providers.deleteConfirmCopy', {
+                                      accountId: acct.accountId,
+                                    })}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <Button
+                                      variant="destructive"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => void handleConfirmDelete(acct.accountId)}
+                                    >
+                                      {t('providers.confirmDelete')}
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => setDeletingId(null)}
+                                    >
+                                      {t('common.cancel')}
+                                    </Button>
+                                  </div>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ) : null}
+
+                          {/* Inline Expandable Settings Panel */}
+                          {isExpanded && draft && draft.accountId === acct.accountId ? (
+                            <TableRow className="bg-sunken">
+                              <TableCell colSpan={6} className="p-4">
+                                <div className="flex flex-col gap-4">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 className="m-0 text-sm font-semibold text-foreground">
+                                      {t('providers.settingsTitle', { accountId: acct.accountId })}
+                                    </h3>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => {
+                                        setSettingsId(null);
+                                        setDraft(null);
+                                        setDeletingId(null);
+                                      }}
+                                    >
+                                      {t('providers.closeSettings')}
+                                    </Button>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                                    {/* General, Origin & Quota Form */}
+                                    <form
+                                      onSubmit={(e) => void handleSaveSettings(e, acct)}
+                                      className={`flex flex-col gap-3 rounded-lg border bg-card p-4 ${
+                                        settingsFocus === 'general'
+                                          ? 'border-brand'
+                                          : 'border-border'
+                                      }`}
+                                    >
+                                      <h4 className="m-0 text-xs font-semibold text-foreground">
+                                        {t('providers.settingsGeneralSection')}
+                                      </h4>
+                                      <Field
+                                        label={t('providers.colLabel')}
+                                        htmlFor={`shadcn-pa-edit-label-${acct.accountId}`}
+                                      >
+                                        <Input
+                                          id={`shadcn-pa-edit-label-${acct.accountId}`}
+                                          value={draft.label}
+                                          onChange={(e) =>
+                                            setDraft((prev) =>
+                                              prev ? { ...prev, label: e.target.value } : null,
+                                            )
+                                          }
+                                        />
+                                      </Field>
+                                      <div className="inline-flex items-center gap-2 text-xs text-foreground">
+                                        <button
+                                          id={`shadcn-pa-edit-enabled-${acct.accountId}`}
+                                          type="button"
+                                          role="switch"
+                                          aria-checked={draft.enabled}
+                                          onClick={() =>
+                                            setDraft((prev) =>
+                                              prev ? { ...prev, enabled: !prev.enabled } : null,
+                                            )
+                                          }
+                                          className={`inline-flex h-[1.15rem] w-8 shrink-0 cursor-pointer items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+                                            draft.enabled ? 'bg-primary' : 'bg-input'
+                                          }`}
+                                        >
+                                          <span
+                                            aria-hidden="true"
+                                            className={`pointer-events-none block size-4 rounded-full bg-background ring-0 transition-transform ${
+                                              draft.enabled
+                                                ? 'translate-x-[calc(100%-2px)]'
+                                                : 'translate-x-0'
+                                            }`}
+                                          />
+                                        </button>
+                                        <label htmlFor={`shadcn-pa-edit-enabled-${acct.accountId}`}>
+                                          {t('providers.enabledToggleLabel')}
+                                        </label>
+                                      </div>
+
+                                      {isCustom ? (
+                                        <Field
+                                          label={t('providers.customOriginLabel')}
+                                          htmlFor={`shadcn-pa-edit-origin-${acct.accountId}`}
+                                          hint={t('providers.customOriginHint')}
+                                        >
+                                          <Input
+                                            id={`shadcn-pa-edit-origin-${acct.accountId}`}
+                                            value={draft.origin}
+                                            onChange={(e) =>
+                                              setDraft((prev) =>
+                                                prev ? { ...prev, origin: e.target.value } : null,
+                                              )
+                                            }
+                                            placeholder={t('providers.customOriginPlaceholder')}
+                                          />
+                                        </Field>
+                                      ) : (
+                                        <div className="flex flex-col gap-1">
+                                          <span className="text-xs font-medium text-foreground">
+                                            {t('providers.pinnedOriginReadonly')}
+                                          </span>
+                                          <div className="rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                                            {acct.origin}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                        <Field
+                                          label={t('providers.quotaLimitLabel')}
+                                          htmlFor={`shadcn-pa-edit-limit-${acct.accountId}`}
+                                        >
+                                          <Input
+                                            id={`shadcn-pa-edit-limit-${acct.accountId}`}
+                                            value={draft.quotaLimit}
+                                            onChange={(e) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? { ...prev, quotaLimit: e.target.value }
+                                                  : null,
+                                              )
+                                            }
+                                            placeholder={t('providers.quotaLimitPlaceholder')}
+                                          />
+                                        </Field>
+                                        <Field
+                                          label={t('providers.quotaUnitLabel')}
+                                          htmlFor={`shadcn-pa-edit-unit-${acct.accountId}`}
+                                        >
+                                          <Select
+                                            id={`shadcn-pa-edit-unit-${acct.accountId}`}
+                                            value={draft.quotaUnit}
+                                            onChange={(e) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? {
+                                                      ...prev,
+                                                      quotaUnit: e.target.value as QuotaUnit,
+                                                    }
+                                                  : null,
+                                              )
+                                            }
+                                          >
+                                            {QUOTA_UNITS.map((u) => (
+                                              <option key={u} value={u}>
+                                                {u}
+                                              </option>
+                                            ))}
+                                          </Select>
+                                        </Field>
+                                        <Field
+                                          label={t('providers.quotaResetLabel')}
+                                          htmlFor={`shadcn-pa-edit-reset-${acct.accountId}`}
+                                        >
+                                          <Select
+                                            id={`shadcn-pa-edit-reset-${acct.accountId}`}
+                                            value={draft.quotaReset}
+                                            onChange={(e) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? {
+                                                      ...prev,
+                                                      quotaReset: e.target
+                                                        .value as QuotaResetPolicy,
+                                                    }
+                                                  : null,
+                                              )
+                                            }
+                                          >
+                                            {QUOTA_RESET_POLICIES.map((rp) => (
+                                              <option key={rp} value={rp}>
+                                                {resetLabel(rp)}
+                                              </option>
+                                            ))}
+                                          </Select>
+                                        </Field>
+                                      </div>
+
+                                      <div className="flex flex-wrap gap-2 pt-1">
+                                        <Button type="submit" size="sm">
+                                          {t('providers.saveSettings')}
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          onClick={() =>
+                                            setDraft((prev) =>
+                                              prev ? { ...prev, quotaLimit: '' } : null,
+                                            )
+                                          }
+                                        >
+                                          {t('providers.clearToUnlimited')}
+                                        </Button>
+                                      </div>
+                                    </form>
+
+                                    {/* Write-only Credential Rotation Form */}
+                                    <form
+                                      onSubmit={(e) => void handleRotate(e, acct)}
+                                      className={`flex flex-col gap-3 rounded-lg border bg-card p-4 ${
+                                        settingsFocus === 'rotate'
+                                          ? 'border-brand'
+                                          : 'border-border'
+                                      }`}
+                                    >
+                                      <h4 className="m-0 text-xs font-semibold text-foreground">
+                                        {t('providers.settingsCredentialSection')}
+                                      </h4>
+                                      <p className="m-0 text-xs text-muted-foreground">
+                                        {t('providers.rotateConfirmCopy', {
+                                          accountId: acct.accountId,
+                                        })}
+                                      </p>
+                                      {catEntry?.requiresAccountId ? (
+                                        <Field
+                                          label={t('providers.rotateAccountIdentifierLabel')}
+                                          htmlFor={`shadcn-pa-rotate-ident-${acct.accountId}`}
+                                        >
+                                          <Input
+                                            id={`shadcn-pa-rotate-ident-${acct.accountId}`}
+                                            value={draft.rotateAccountIdentifier}
+                                            onChange={(e) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? {
+                                                      ...prev,
+                                                      rotateAccountIdentifier: e.target.value,
+                                                    }
+                                                  : null,
+                                              )
+                                            }
+                                            placeholder={t(
+                                              'providers.accountIdentifierPlaceholder',
+                                            )}
+                                          />
+                                        </Field>
+                                      ) : null}
+                                      {catEntry?.keylessAllowed ? (
+                                        <div className="inline-flex items-center gap-2 text-xs text-foreground">
+                                          <Checkbox
+                                            id={`shadcn-pa-rotate-keyless-${acct.accountId}`}
+                                            checked={draft.rotateKeyless}
+                                            onCheckedChange={(checked) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? { ...prev, rotateKeyless: checked === true }
+                                                  : null,
+                                              )
+                                            }
+                                          />
+                                          <label
+                                            htmlFor={`shadcn-pa-rotate-keyless-${acct.accountId}`}
+                                          >
+                                            {t('providers.switchToKeylessLabel')}
+                                          </label>
+                                        </div>
+                                      ) : null}
+                                      <Field
+                                        label={t('providers.rotateFieldLabel')}
+                                        htmlFor={`shadcn-pa-rotate-secret-${acct.accountId}`}
+                                      >
+                                        <Input
+                                          id={`shadcn-pa-rotate-secret-${acct.accountId}`}
+                                          type="password"
+                                          value={draft.rotateSecret}
+                                          onChange={(e) =>
+                                            setDraft((prev) =>
+                                              prev
+                                                ? { ...prev, rotateSecret: e.target.value }
+                                                : null,
+                                            )
+                                          }
+                                          placeholder={t('providers.rotatePlaceholder')}
+                                        />
+                                      </Field>
+                                      <div className="flex flex-wrap gap-2 pt-1">
+                                        <Button type="submit" size="sm">
+                                          {t('providers.confirmKeyRotation')}
+                                        </Button>
+                                      </div>
+                                    </form>
+                                  </div>
+
+                                  {/* Inline Delete Bar */}
+                                  <div
+                                    className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+                                      isDeleting
+                                        ? 'border-destructive/40 bg-destructive/10'
+                                        : 'border-border bg-card'
+                                    }`}
+                                  >
+                                    <span className="font-mono text-muted-foreground">
+                                      {isDeleting
+                                        ? t('providers.deleteConfirmCopy', {
+                                            accountId: acct.accountId,
+                                          })
+                                        : `${acct.accountId} · ${acct.providerKind}`}
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      {isDeleting ? (
+                                        <>
+                                          <Button
+                                            variant="destructive"
+                                            size="sm"
+                                            type="button"
+                                            onClick={() => void handleConfirmDelete(acct.accountId)}
+                                          >
+                                            {t('providers.confirmDelete')}
+                                          </Button>
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            type="button"
+                                            onClick={() => setDeletingId(null)}
+                                          >
+                                            {t('common.cancel')}
+                                          </Button>
+                                        </>
+                                      ) : (
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          type="button"
+                                          onClick={() => setDeletingId(acct.accountId)}
+                                        >
+                                          <Trash2 className="size-3.5" aria-hidden="true" />
+                                          {t('providers.deleteAction')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ) : null}
+                        </Fragment>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </>
           )}
-
-          {rotatingId ? (
-            <form
-              onSubmit={(e) => void handleRotate(e)}
-              className="flex flex-col gap-3 rounded-lg border border-border bg-track/50 p-4"
-            >
-              <p className="text-xs text-muted-foreground">
-                {t('providers.rotateConfirmCopy', { accountId: rotatingId })}
-              </p>
-              {rotatingCatalogEntry?.requiresAccountId ? (
-                <Field
-                  label={t('providers.rotateAccountIdentifierLabel')}
-                  htmlFor="shadcn-pa-rotate-acct-ident"
-                >
-                  <Input
-                    id="shadcn-pa-rotate-acct-ident"
-                    value={rotateAccountIdentifier}
-                    onChange={(e) => setRotateAccountIdentifier(e.target.value)}
-                    placeholder={t('providers.accountIdentifierPlaceholder')}
-                  />
-                </Field>
-              ) : null}
-              <Field label={t('providers.rotateFieldLabel')} htmlFor="shadcn-pa-rotate-secret">
-                <Input
-                  id="shadcn-pa-rotate-secret"
-                  type="password"
-                  value={rotateSecret}
-                  onChange={(e) => setRotateSecret(e.target.value)}
-                  placeholder={t('providers.rotatePlaceholder')}
-                />
-              </Field>
-              <div className="flex gap-2">
-                <Button type="submit" size="sm">
-                  {t('providers.confirmKeyRotation')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setRotateSecret('');
-                    setRotateAccountIdentifier('');
-                    setRotatingId(null);
-                  }}
-                >
-                  {t('common.cancel')}
-                </Button>
-              </div>
-            </form>
-          ) : null}
-
-          {editingId ? (
-            <form
-              onSubmit={(e) => void handleSaveEdit(e)}
-              className="flex flex-col gap-3 rounded-lg border border-border bg-track/50 p-4"
-            >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <Field
-                  label={t('providers.updateLabelFor', { accountId: editingId })}
-                  htmlFor="shadcn-pa-edit-label"
-                >
-                  <Input
-                    id="shadcn-pa-edit-label"
-                    value={editLabel}
-                    onChange={(e) => setEditLabel(e.target.value)}
-                  />
-                </Field>
-                <Field label={t('providers.quotaLimitLabel')} htmlFor="shadcn-pa-edit-limit">
-                  <Input
-                    id="shadcn-pa-edit-limit"
-                    value={editQuotaLimit}
-                    onChange={(e) => setEditQuotaLimit(e.target.value)}
-                    placeholder={t('providers.quotaLimitPlaceholder')}
-                  />
-                </Field>
-                <Field label={t('providers.quotaUnitLabel')} htmlFor="shadcn-pa-edit-unit">
-                  <Select
-                    id="shadcn-pa-edit-unit"
-                    value={editQuotaUnit}
-                    onChange={(e) => setEditQuotaUnit(e.target.value as QuotaUnit)}
-                  >
-                    {QUOTA_UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label={t('providers.quotaResetLabel')} htmlFor="shadcn-pa-edit-reset">
-                  <Select
-                    id="shadcn-pa-edit-reset"
-                    value={editQuotaReset}
-                    onChange={(e) => setEditQuotaReset(e.target.value as QuotaResetPolicy)}
-                  >
-                    {QUOTA_RESET_POLICIES.map((rp) => (
-                      <option key={rp} value={rp}>
-                        {resetLabel(rp)}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
-              <div className="flex gap-2">
-                <Button type="submit" size="sm">
-                  {t('providers.saveLabel')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditingId(null)}
-                >
-                  {t('common.cancel')}
-                </Button>
-              </div>
-            </form>
-          ) : null}
         </CardContent>
       </Card>
 
-      {/* Connect Provider Account Form */}
-      {providerAccountsEnabled ? (
-        <Card className="gap-4 py-4 sm:py-6">
-          <CardHeader className="border-b px-4 pb-4 sm:px-6">
-            <CardTitle>{t('providers.registerCardTitle')}</CardTitle>
-            <CardDescription>{t('providers.apiKeyHint')}</CardDescription>
-          </CardHeader>
-          <CardContent className="px-4 sm:px-6">
-            <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-4">
-              {selectedEntry ? (
-                <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-track/60 p-3 text-xs">
-                  <span className="font-semibold text-foreground">
-                    {authLabel(selectedEntry.authMechanism)}
-                  </span>
-                  <span className="text-muted-foreground">
-                    {authGuide(selectedEntry.authMechanism)}
-                  </span>
-                  {selectedEntry.signupUrl?.startsWith('https://') ? (
-                    <a
-                      href={selectedEntry.signupUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex w-fit items-center gap-1 font-semibold text-brand hover:underline"
-                    >
-                      {t('providers.getCredentialLink')}
-                      <ExternalLink className="size-3" aria-hidden="true" />
-                    </a>
-                  ) : null}
+      {/* Modal: + Add Provider (Searchable Catalog Picker) & + Custom Provider */}
+      <Dialog
+        open={modalMode !== 'closed'}
+        onOpenChange={(open) => {
+          if (!open) {
+            setModalMode('closed');
+            setModalNotice(null);
+          }
+        }}
+      >
+        <DialogContent
+          className={modalMode === 'catalog' ? 'max-w-3xl' : 'max-w-xl'}
+          closeLabel={t('providers.closeSettings')}
+        >
+          {modalMode === 'catalog' ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t('providers.catalogModalTitle')}</DialogTitle>
+                <DialogDescription>{t('providers.catalogModalSubtitle')}</DialogDescription>
+              </DialogHeader>
+
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <fieldset
+                    aria-label={t('providers.providerLabel')}
+                    className="m-0 inline-flex w-fit flex-wrap items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
+                  >
+                    {(
+                      [
+                        {
+                          value: 'all',
+                          label: t('providers.catalogFilterAll', { count: catCounts.all }),
+                        },
+                        {
+                          value: 'free_tier',
+                          label: t('providers.catalogFilterFree', { count: catCounts.free_tier }),
+                        },
+                        {
+                          value: 'account_plan',
+                          label: t('providers.catalogFilterAccount', {
+                            count: catCounts.account_plan,
+                          }),
+                        },
+                        {
+                          value: 'standard',
+                          label: t('providers.catalogFilterStandard', {
+                            count: catCounts.standard,
+                          }),
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={catFilter === opt.value}
+                        onClick={() => setCatFilter(opt.value)}
+                        className={
+                          catFilter === opt.value
+                            ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                            : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </fieldset>
+                  <Button variant="outline" size="sm" type="button" onClick={openCustomModal}>
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    {t('providers.addCustomCta')}
+                  </Button>
                 </div>
+
+                <Input
+                  type="search"
+                  value={catSearch}
+                  onChange={(e) => setCatSearch(e.target.value)}
+                  placeholder={t('providers.catalogSearchPlaceholder')}
+                />
+
+                <div className="grid max-h-96 grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+                  {visibleCatalog.map((entry) => {
+                    const connected = connectedByKind.get(entry.kind) ?? 0;
+                    const isFree = entry.billingTier === 'free' || entry.billingTier === 'account';
+                    const isCustomEntry = entry.kind === 'custom';
+                    return (
+                      <div
+                        key={entry.kind}
+                        className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {entry.name}
+                          </span>
+                          <Badge
+                            variant={isCustomEntry ? 'default' : isFree ? 'secondary' : 'outline'}
+                          >
+                            {isCustomEntry
+                              ? t('providers.typeBadgeCustom')
+                              : isFree
+                                ? t('overview.usageBar.badgeFree')
+                                : t('overview.usageBar.badgePayg')}
+                          </Badge>
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">
+                          {authLabel(entry.authMechanism)}
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {entry.defaultQuota
+                            ? `${entry.defaultQuota.limit.toLocaleString('en-US')} ${entry.defaultQuota.unit}`
+                            : t('providers.unlimitedLabel')}
+                        </span>
+                        <div className="mt-auto flex items-center justify-between gap-2 pt-1.5">
+                          {connected > 0 ? (
+                            <Badge variant="secondary">
+                              {t('providers.connectedCount', { count: connected })}
+                            </Badge>
+                          ) : (
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {entry.kind}
+                            </span>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            type="button"
+                            onClick={() => selectEntry(entry)}
+                          >
+                            {t('providers.connectAction')}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <div className="flex items-center gap-2">
+                  {!isCustomModal ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      onClick={() => {
+                        setModalNotice(null);
+                        setModalMode('catalog');
+                      }}
+                    >
+                      <ArrowLeft className="size-3.5" aria-hidden="true" />
+                      {t('providers.backToCatalog')}
+                    </Button>
+                  ) : null}
+                  <DialogTitle>
+                    {isCustomModal
+                      ? t('providers.customModalTitle')
+                      : `${t('providers.catalogModalTitle')} · ${selectedEntry?.name ?? kind}`}
+                  </DialogTitle>
+                </div>
+                <DialogDescription>
+                  {isCustomModal ? t('providers.customModalSubtitle') : t('providers.apiKeyHint')}
+                </DialogDescription>
+              </DialogHeader>
+
+              {modalNotice ? (
+                <Alert variant={modalNotice.tone === 'error' ? 'destructive' : 'default'}>
+                  <AlertTitle>{t('common.unavailable')}</AlertTitle>
+                  <AlertDescription>{modalNotice.text}</AlertDescription>
+                </Alert>
               ) : null}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Field label={t('providers.colAccountId')} htmlFor="shadcn-pa-id">
-                  <Input
-                    id="shadcn-pa-id"
-                    value={accountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    placeholder={t('providers.accountIdPlaceholder')}
-                  />
-                </Field>
-                <Field label={t('providers.providerLabel')} htmlFor="shadcn-pa-kind">
-                  <Select
-                    id="shadcn-pa-kind"
-                    value={kind}
-                    onChange={(e) => {
-                      const next = catalog.find((c) => c.kind === e.target.value);
-                      if (next) selectEntry(next);
-                      else setKind(e.target.value as ProviderAccountKind);
-                    }}
-                  >
-                    {catalog.map((c) => (
-                      <option key={c.kind} value={c.kind}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label={t('providers.colLabel')} htmlFor="shadcn-pa-label">
-                  <Input
-                    id="shadcn-pa-label"
-                    value={label}
-                    onChange={(e) => setLabel(e.target.value)}
-                    placeholder={t('providers.labelPlaceholder')}
-                  />
-                </Field>
-                <Field label={t('providers.httpsOriginLabel')} htmlFor="shadcn-pa-origin">
+              <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3.5">
+                {!isCustomModal && selectedEntry ? (
+                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-track/60 p-3 text-xs">
+                    <span className="font-semibold text-foreground">
+                      {authLabel(selectedEntry.authMechanism)}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {authGuide(selectedEntry.authMechanism)}
+                    </span>
+                    {selectedEntry.signupUrl?.startsWith('https://') ? (
+                      <a
+                        href={selectedEntry.signupUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex w-fit items-center gap-1 font-semibold text-brand hover:underline"
+                      >
+                        {t('providers.getCredentialLink')}
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {isCustomModal ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field label={t('providers.customDisplayNameLabel')} htmlFor="shadcn-pa-label">
+                      <Input
+                        id="shadcn-pa-label"
+                        value={label}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setLabel(next);
+                          if (!accountIdManual) {
+                            setAccountId(next.trim() ? slugifyCustomAccountId(next) : '');
+                          }
+                        }}
+                        placeholder={t('providers.customDisplayNamePlaceholder')}
+                      />
+                    </Field>
+                    <Field
+                      label={t('providers.colAccountId')}
+                      htmlFor="shadcn-pa-id"
+                      hint={t('providers.customAccountIdHint')}
+                    >
+                      <Input
+                        id="shadcn-pa-id"
+                        value={accountId}
+                        onChange={(e) => {
+                          setAccountId(e.target.value);
+                          setAccountIdManual(true);
+                        }}
+                        placeholder="custom-my-vllm"
+                      />
+                    </Field>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Field label={t('providers.providerLabel')} htmlFor="shadcn-pa-kind">
+                      <Select
+                        id="shadcn-pa-kind"
+                        value={kind}
+                        onChange={(e) => {
+                          const next = catalogByKind.get(e.target.value);
+                          if (next) selectEntry(next);
+                          else setKind(e.target.value as ProviderAccountKind);
+                        }}
+                      >
+                        {catalog.map((c) => (
+                          <option key={c.kind} value={c.kind}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label={t('providers.colAccountId')} htmlFor="shadcn-pa-id">
+                      <Input
+                        id="shadcn-pa-id"
+                        value={accountId}
+                        onChange={(e) => {
+                          setAccountId(e.target.value);
+                          setAccountIdManual(true);
+                        }}
+                        placeholder={t('providers.accountIdPlaceholder')}
+                      />
+                    </Field>
+                    <Field label={t('providers.colLabel')} htmlFor="shadcn-pa-label">
+                      <Input
+                        id="shadcn-pa-label"
+                        value={label}
+                        onChange={(e) => setLabel(e.target.value)}
+                        placeholder={t('providers.labelPlaceholder')}
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                <Field
+                  label={
+                    isCustomModal
+                      ? t('providers.customOriginLabel')
+                      : t('providers.httpsOriginLabel')
+                  }
+                  htmlFor="shadcn-pa-origin"
+                  hint={
+                    isCustomModal ? t('providers.customOriginHint') : t('providers.httpsOriginHint')
+                  }
+                >
                   <Input
                     id="shadcn-pa-origin"
                     value={origin}
                     onChange={(e) => setOrigin(e.target.value)}
-                    placeholder={t('providers.originPlaceholder')}
+                    placeholder={
+                      isCustomModal
+                        ? t('providers.customOriginPlaceholder')
+                        : t('providers.originPlaceholder')
+                    }
                   />
                 </Field>
-              </div>
 
-              {selectedEntry?.requiresAccountId ? (
-                <Field label={t('providers.accountIdentifierLabel')} htmlFor="shadcn-pa-acct-ident">
+                {!isCustomModal && selectedEntry?.requiresAccountId ? (
+                  <Field
+                    label={t('providers.accountIdentifierLabel')}
+                    htmlFor="shadcn-pa-acct-ident"
+                  >
+                    <Input
+                      id="shadcn-pa-acct-ident"
+                      value={accountIdentifier}
+                      onChange={(e) => setAccountIdentifier(e.target.value)}
+                      placeholder={t('providers.accountIdentifierPlaceholder')}
+                    />
+                  </Field>
+                ) : null}
+
+                {isCustomModal || selectedEntry?.keylessAllowed ? (
+                  <div className="inline-flex items-center gap-2 text-xs text-foreground">
+                    <Checkbox
+                      id="shadcn-pa-keyless"
+                      checked={keyless}
+                      onCheckedChange={(checked) => setKeyless(checked === true)}
+                    />
+                    <label htmlFor="shadcn-pa-keyless">{t('providers.keylessToggleLabel')}</label>
+                  </div>
+                ) : null}
+
+                <Field label={t('providers.apiKeyLabel')} htmlFor="shadcn-pa-secret">
                   <Input
-                    id="shadcn-pa-acct-ident"
-                    value={accountIdentifier}
-                    onChange={(e) => setAccountIdentifier(e.target.value)}
-                    placeholder={t('providers.accountIdentifierPlaceholder')}
+                    id="shadcn-pa-secret"
+                    type="password"
+                    value={credential}
+                    onChange={(e) => setCredential(e.target.value)}
+                    placeholder={t('providers.keyPlaceholder')}
                   />
                 </Field>
-              ) : null}
 
-              {selectedEntry?.keylessAllowed ? (
-                <div className="inline-flex items-center gap-2 text-xs text-foreground">
-                  <Checkbox
-                    id="shadcn-pa-keyless"
-                    checked={keyless}
-                    onCheckedChange={(checked) => setKeyless(checked === true)}
-                  />
-                  <label htmlFor="shadcn-pa-keyless">{t('providers.keylessToggleLabel')}</label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field label={t('providers.quotaLimitLabel')} htmlFor="shadcn-pa-quota-limit">
+                    <Input
+                      id="shadcn-pa-quota-limit"
+                      value={quotaLimit}
+                      onChange={(e) => setQuotaLimit(e.target.value)}
+                      placeholder={t('providers.quotaLimitPlaceholder')}
+                    />
+                  </Field>
+                  <Field label={t('providers.quotaUnitLabel')} htmlFor="shadcn-pa-quota-unit">
+                    <Select
+                      id="shadcn-pa-quota-unit"
+                      value={quotaUnit}
+                      onChange={(e) => setQuotaUnit(e.target.value as QuotaUnit)}
+                    >
+                      {QUOTA_UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={t('providers.quotaResetLabel')} htmlFor="shadcn-pa-quota-reset">
+                    <Select
+                      id="shadcn-pa-quota-reset"
+                      value={quotaResetPolicy}
+                      onChange={(e) => setQuotaResetPolicy(e.target.value as QuotaResetPolicy)}
+                    >
+                      {QUOTA_RESET_POLICIES.map((rp) => (
+                        <option key={rp} value={rp}>
+                          {resetLabel(rp)}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
                 </div>
-              ) : null}
 
-              <Field label={t('providers.apiKeyLabel')} htmlFor="shadcn-pa-secret">
-                <Input
-                  id="shadcn-pa-secret"
-                  type="password"
-                  value={credential}
-                  onChange={(e) => setCredential(e.target.value)}
-                  placeholder={t('providers.keyPlaceholder')}
-                />
-              </Field>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Field label={t('providers.quotaLimitLabel')} htmlFor="shadcn-pa-quota-limit">
-                  <Input
-                    id="shadcn-pa-quota-limit"
-                    value={quotaLimit}
-                    onChange={(e) => setQuotaLimit(e.target.value)}
-                    placeholder={t('providers.quotaLimitPlaceholder')}
-                  />
-                </Field>
-                <Field label={t('providers.quotaUnitLabel')} htmlFor="shadcn-pa-quota-unit">
-                  <Select
-                    id="shadcn-pa-quota-unit"
-                    value={quotaUnit}
-                    onChange={(e) => setQuotaUnit(e.target.value as QuotaUnit)}
+                <div className="flex flex-wrap justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setModalMode('closed');
+                      setModalNotice(null);
+                    }}
                   >
-                    {QUOTA_UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label={t('providers.quotaResetLabel')} htmlFor="shadcn-pa-quota-reset">
-                  <Select
-                    id="shadcn-pa-quota-reset"
-                    value={quotaResetPolicy}
-                    onChange={(e) => setQuotaResetPolicy(e.target.value as QuotaResetPolicy)}
-                  >
-                    {QUOTA_RESET_POLICIES.map((rp) => (
-                      <option key={rp} value={rp}>
-                        {resetLabel(rp)}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
-
-              <div>
-                <Button type="submit" disabled={submitting}>
-                  {t('providers.registerAccount')}
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      ) : null}
+                    {t('common.cancel')}
+                  </Button>
+                  <Button type="submit" size="sm" disabled={submitting}>
+                    {isCustomModal
+                      ? t('providers.customAddSubmit')
+                      : t('providers.registerAccount')}
+                  </Button>
+                </div>
+              </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

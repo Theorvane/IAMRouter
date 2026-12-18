@@ -508,7 +508,12 @@ test('built-in /providers native catalog quick-connect supports Cloudflare accou
     cooldownUntilMs: null,
   });
 
-  // Connect Cloudflare via native catalog quick-connect
+  // Connect Cloudflare via + Add Provider catalog modal
+  const openCatalogBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-open-catalog');
+  assert.ok(openCatalogBtn, 'expected + Add Provider button');
+  openCatalogBtn.fire('click');
+  await flush();
+
   const cfBtn = all(root).find(
     (n) => n.attributes['data-action'] === 'pa-catalog-connect:cloudflare',
   );
@@ -574,6 +579,42 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
                   request: noop,
                   providerAccountsEnabled: true,
                   onUnauthenticated: () => {},
+                  initialAccounts: [
+                    {
+                      accountId: 'acct-groq-01',
+                      providerKind: 'groq',
+                      label: 'Groq Primary',
+                      origin: 'https://api.groq.com',
+                      enabled: true,
+                      authMechanism: 'api_key',
+                      billingTier: 'free',
+                      quotaUnit: 'RPD',
+                      quotaLimit: 1000,
+                      quotaResetPolicy: 'rolling_24h',
+                      cooldownUntilMs: null,
+                      credentialConfigured: true,
+                      credentialKeyVersion: 'wk-1',
+                      credentialUpdatedAtMs: overview.observedAt,
+                      updatedAtMs: overview.observedAt,
+                    },
+                    {
+                      accountId: 'custom-vllm-01',
+                      providerKind: 'custom',
+                      label: 'My vLLM',
+                      origin: 'https://vllm.example.com',
+                      enabled: true,
+                      authMechanism: 'keyless_or_api_key',
+                      billingTier: 'payg',
+                      quotaUnit: null,
+                      quotaLimit: null,
+                      quotaResetPolicy: null,
+                      cooldownUntilMs: null,
+                      credentialConfigured: false,
+                      credentialKeyVersion: null,
+                      credentialUpdatedAtMs: null,
+                      updatedAtMs: overview.observedAt,
+                    },
+                  ],
                 }),
               ),
             ),
@@ -616,7 +657,20 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   assert.match(enHtml, /Gemini AI Studio/u);
   assert.match(enHtml, /Available/u);
   assert.match(enHtml, /OpenAI Daily Cap/u);
-  assert.match(enHtml, /Native provider catalog/u);
+  // List-first /providers UX: shows toolbar CTAs, filter pills, rows, and zero 42-card catalog wall on main surface
+  assert.match(enHtml, /\+ Add Provider/u);
+  assert.match(enHtml, /\+ Custom Provider/u);
+  assert.match(enHtml, /Groq Primary/u);
+  assert.match(enHtml, /Encrypted · wk-1/u);
+  assert.match(enHtml, /My vLLM/u);
+  assert.match(enHtml, /Keyless/u);
+  assert.match(enHtml, /Settings/u);
+  assert.doesNotMatch(enHtml, /Native provider catalog/u);
+  assert.doesNotMatch(
+    enHtml,
+    /Codex Account/u,
+    '42-card catalog wall must not clutter initial /providers surface',
+  );
   assert.doesNotMatch(enHtml, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/iu);
 
   const koHtml = renderAll('ko', SAMPLE_OVERVIEW);
@@ -627,14 +681,17 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   assert.match(koHtml, /쿨다운/u);
   assert.match(koHtml, /주의/u);
   assert.match(koHtml, /여유/u);
-  assert.match(koHtml, /네이티브 공급자 카탈로그/u);
+  assert.match(koHtml, /\+ 공급자 추가/u);
+  assert.match(koHtml, /\+ 커스텀 공급자/u);
+  assert.match(koHtml, /암호화됨 · wk-1/u);
+  assert.match(koHtml, /키 불필요/u);
+  assert.match(koHtml, /설정/u);
+  assert.doesNotMatch(koHtml, /네이티브 공급자 카탈로그/u);
   assert.doesNotMatch(koHtml, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/iu);
-  // P3: WCAG AA contrast classes + full catalog without silent 24-item truncation
+  // P3: WCAG AA contrast classes
   assert.match(enHtml, /text-rose-800 dark:text-rose-300/u);
   assert.match(enHtml, /text-amber-800 dark:text-amber-300/u);
   assert.match(enHtml, /text-emerald-800 dark:text-emerald-300/u);
-  assert.match(enHtml, /Codex Account/u, 'providers past index 24 must not be truncated');
-  assert.match(enHtml, /Custom \(OpenAI-compatible\)/u, 'last catalog entry must render');
 
   // P3: Exhausted (remaining === 0, no cooldown) renders distinct Exhausted / 소진됨 badge
   const exhaustedOverview = {
@@ -842,11 +899,13 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
   provNav.fire('click');
   await flush();
 
-  // P3: All 42 catalog providers render without silent 24-item truncation
-  const catalogConnectBtns = all(root).filter((n) =>
-    (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'),
+  // List-first: 0 catalog cards on initial /providers load; opening + Add Provider modal renders all 42 without truncation
+  assert.equal(
+    all(root).filter((n) => (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'))
+      .length,
+    0,
+    'main /providers surface must not show the 42-card catalog wall',
   );
-  assert.equal(catalogConnectBtns.length, PROVIDER_CATALOG.length);
 
   // P2-5: Cloudflare rotate form shows Account ID input, rejects empty Account ID, and sends accountIdentifier
   const rotateBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-rotate:acct-cf-01');
@@ -875,6 +934,16 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
     accountIdentifier: 'cfacct1234567890',
     credential: 'synthetic-cf-new-token',
   });
+
+  // Open + Add Provider modal and verify all 42 catalog providers render without truncation
+  const openCatModalBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-open-catalog');
+  assert.ok(openCatModalBtn);
+  openCatModalBtn.fire('click');
+  await flush();
+  const catalogConnectBtns = all(root).filter((n) =>
+    (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'),
+  );
+  assert.equal(catalogConnectBtns.length, PROVIDER_CATALOG.length);
 
   // P3: Toggling keyless checkbox on Kilo preserves unsaved typed inputs without full re-render wipe
   const kiloBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-catalog-connect:kilo');

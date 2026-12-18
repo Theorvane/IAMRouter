@@ -64,6 +64,7 @@ export const QUOTA_UNITS = [
   'RPD',
   'TPD',
   'RPM',
+  'TPM',
   'RPH',
   'REQ_5H',
   'TPM_MONTH',
@@ -709,8 +710,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
     defaultOrigin: '',
     apiBasePath: '/v1',
     signupUrl: '',
-    authMechanism: 'api_key',
-    keylessAllowed: false,
+    authMechanism: 'keyless_or_api_key',
+    keylessAllowed: true,
     defaultQuota: null,
     colorSlot: 5,
   },
@@ -836,7 +837,7 @@ export function computeNextResetMs(resetPolicy: QuotaResetPolicy, nowMs: number)
 }
 
 export function isTokenQuotaUnit(unit: QuotaUnit): boolean {
-  return unit === 'TPD' || unit === 'TPM_MONTH';
+  return unit === 'TPD' || unit === 'TPM' || unit === 'TPM_MONTH';
 }
 
 export function evaluateQuotaStatus(input: {
