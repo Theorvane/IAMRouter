@@ -32,6 +32,9 @@ export interface JevDecisionSummary {
   readonly thresholds?: { readonly minProbability: number; readonly minMargin: number };
   readonly latencyMs?: number;
   readonly fallbackStrategy: StageFallbackStrategy;
+  readonly fallbackReason?: string;
+  readonly probabilities_calibrated?: boolean;
+  readonly mode?: 'live' | 'simulated';
 }
 
 export interface PlannedExclusion {
@@ -144,6 +147,15 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           : {}),
         ...(trace.jev.latencyMs === undefined ? {} : { latencyMs: safeInt(trace.jev.latencyMs) }),
         fallbackStrategy: trace.jev.fallbackStrategy,
+        ...(trace.jev.fallbackReason === undefined
+          ? {}
+          : { fallbackReason: safeId(trace.jev.fallbackReason) }),
+        ...(typeof trace.jev.probabilities_calibrated === 'boolean'
+          ? { probabilities_calibrated: trace.jev.probabilities_calibrated }
+          : {}),
+        ...(trace.jev.mode === 'live' || trace.jev.mode === 'simulated'
+          ? { mode: trace.jev.mode }
+          : {}),
       })
     : undefined;
 

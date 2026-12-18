@@ -7,6 +7,12 @@ import {
   type PostgresConnection,
 } from '../storage/postgres-connection.ts';
 import { managementOrigin } from './builtin-management-http.ts';
+import {
+  isValidJevChoicePort,
+  type ProtectedJevChoiceCustodyConfig,
+  validateJevOrigin,
+  validJevCredentialRef,
+} from './builtin-management-jev-custody.ts';
 import { isValidProviderAccountsPort } from './builtin-management-provider-accounts.ts';
 import { loadProtectedApprovedRegistryFile } from './builtin-management-routing-registry.ts';
 import { readEnvAlias } from './env-alias.ts';
@@ -141,6 +147,12 @@ export interface ParsedProviderAccountsWriterConfig {
   readonly wrappingKeyFile: string;
 }
 
+export interface ParsedJevChoiceConfig {
+  readonly origin: string;
+  readonly tokenFile: string;
+  readonly credentialRef?: string;
+}
+
 function readRequiredAbsoluteFilePath(value: string | undefined): string {
   if (
     typeof value !== 'string' ||
@@ -196,6 +208,67 @@ export function parseIamWriterConfig(env: NodeJS.ProcessEnv): PoolConfig | undef
   if (flag === undefined || flag === '') return undefined;
   if (flag !== '1') throw invalidConfig();
   return readWriterPgConfig(env, 'MANAGEMENT_IAM_WRITER', 2);
+}
+
+/**
+ * Opt-in homeserver Jev decision API client for management routing dry-run evaluation.
+ * Disabled when IAMROUTER_MANAGEMENT_JEV_ENABLED (or legacy OPENGRANTER_MANAGEMENT_JEV_ENABLED)
+ * is unset or empty; fails closed on invalid flag, path, origin, or credential reference.
+ */
+export function parseJevChoiceConfig(env: NodeJS.ProcessEnv): ParsedJevChoiceConfig | undefined {
+  const flag = readEnvAlias(env, 'MANAGEMENT_JEV_ENABLED');
+  if (flag === undefined || flag === '') return undefined;
+  if (flag !== '1') throw invalidConfig();
+  const tokenFile = readRequiredAbsoluteFilePath(readEnvAlias(env, 'MANAGEMENT_JEV_TOKEN_FILE'));
+  const origin = validateJevOrigin(readEnvAlias(env, 'MANAGEMENT_JEV_ORIGIN'));
+  const credentialRefRaw = readEnvAlias(env, 'MANAGEMENT_JEV_CREDENTIAL_REF');
+  let credentialRef: string | undefined;
+  if (credentialRefRaw !== undefined && credentialRefRaw !== '') {
+    if (!validJevCredentialRef(credentialRefRaw)) throw invalidConfig();
+    credentialRef = credentialRefRaw;
+  }
+  return {
+    origin,
+    tokenFile,
+    ...(credentialRef !== undefined ? { credentialRef } : {}),
+  };
+}
+
+/** Accepts either an injected ManagementJevChoicePort or a protected Jev custody config. */
+export function isValidJevChoiceBootstrapPort(value: unknown): boolean {
+  if (isValidJevChoicePort(value)) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Partial<ProtectedJevChoiceCustodyConfig> & Record<string, unknown>;
+  try {
+    validateJevOrigin(row.origin);
+  } catch {
+    return false;
+  }
+  if (
+    typeof row.tokenFile !== 'string' ||
+    row.tokenFile.length === 0 ||
+    row.tokenFile.length > 4096 ||
+    row.tokenFile.includes('\0') ||
+    !isAbsolute(row.tokenFile)
+  ) {
+    return false;
+  }
+  if (row.credentialRef !== undefined && !validJevCredentialRef(row.credentialRef)) {
+    return false;
+  }
+  if (row.fetcher !== undefined && typeof row.fetcher !== 'function') {
+    return false;
+  }
+  if (
+    row.maxResponseBytes !== undefined &&
+    (typeof row.maxResponseBytes !== 'number' ||
+      !Number.isSafeInteger(row.maxResponseBytes) ||
+      row.maxResponseBytes < 1 ||
+      row.maxResponseBytes > 65536)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Accepts either an injected providerAccounts port or a managed PostgreSQL + wrapping-key config. */
@@ -260,6 +333,7 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
   const routingWriter = parseRoutingWriterConfig(env);
   const providerAccountsWriter = parseProviderAccountsWriterConfig(env);
   const iamWriter = parseIamWriterConfig(env);
+  const jevChoice = parseJevChoiceConfig(env);
   return {
     origin,
     openConnection: () => createPostgresConnection({}),
@@ -289,6 +363,7 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
           },
         }
       : {}),
+    ...(jevChoice ? { jevChoice } : {}),
     ...(bootstrapConfig
       ? {
           bootstrapSignup: {

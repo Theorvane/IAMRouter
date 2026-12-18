@@ -78,6 +78,9 @@ interface DryRunResponse {
     readonly thresholds?: { readonly minProbability: number; readonly minMargin: number };
     readonly latencyMs?: number;
     readonly fallbackStrategy: string;
+    readonly fallbackReason?: string;
+    readonly probabilities_calibrated?: boolean;
+    readonly mode?: 'live' | 'simulated';
   };
   readonly nextAvailableAtMs: number | null;
   readonly trace: TraceRecord;
@@ -117,6 +120,9 @@ interface TraceRecord {
     readonly thresholds?: { readonly minProbability: number; readonly minMargin: number };
     readonly latencyMs?: number;
     readonly fallbackStrategy: string;
+    readonly fallbackReason?: string;
+    readonly probabilities_calibrated?: boolean;
+    readonly mode?: 'live' | 'simulated';
   };
   readonly attempts: readonly {
     readonly attemptNumber: number;
@@ -139,6 +145,8 @@ interface TraceRecord {
 export interface PlaygroundViewProps {
   readonly request: CatalogRequest;
   readonly initialDraftRoute?: PlaygroundDraftRoute | null;
+  readonly jevChoiceEnabled?: boolean;
+  readonly jevChoiceOrigin?: string;
   readonly onUnauthenticated: () => void;
 }
 
@@ -164,6 +172,8 @@ const JEV_MODE_OPTIONS = [
 export function PlaygroundView({
   request,
   initialDraftRoute = null,
+  jevChoiceEnabled = false,
+  jevChoiceOrigin,
   onUnauthenticated,
 }: PlaygroundViewProps) {
   const { t } = useI18n();
@@ -171,8 +181,17 @@ export function PlaygroundView({
   const [selectedAlias, setSelectedAlias] = useState<string>(initialDraftRoute?.alias ?? '');
   const [useDraft, setUseDraft] = useState<boolean>(Boolean(initialDraftRoute));
   const [seedInput, setSeedInput] = useState<string>('1');
-  const [jevMode, setJevMode] = useState<string>('ok');
+  const [jevMode, setJevMode] = useState<string>(jevChoiceEnabled ? 'live' : 'ok');
+  const [jevModeUserSet, setJevModeUserSet] = useState<boolean>(false);
   const [simFailures, setSimFailures] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (jevChoiceEnabled) {
+      if (!jevModeUserSet) setJevMode('live');
+    } else {
+      setJevMode((prev) => (prev === 'live' ? 'ok' : prev));
+    }
+  }, [jevChoiceEnabled, jevModeUserSet]);
   const [running, setRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<DryRunResponse | null>(null);
@@ -244,7 +263,9 @@ export function PlaygroundView({
         activeRoute.candidates.map((c) => [c.id, simFailures[c.id] ?? 'ok']),
       ),
       ...(activeRoute.strategy === 'jev' || activeRoute.strategy === 'jev-research'
-        ? { simulatedJev: { mode: jevMode } }
+        ? jevMode === 'live' && jevChoiceEnabled
+          ? { liveJev: true }
+          : { simulatedJev: { mode: jevMode === 'live' ? 'ok' : jevMode } }
         : {}),
       ...(useDraft && initialDraftRoute
         ? {
@@ -316,6 +337,7 @@ export function PlaygroundView({
     seedInput,
     simFailures,
     jevMode,
+    jevChoiceEnabled,
     useDraft,
     initialDraftRoute,
     request,
@@ -339,10 +361,24 @@ export function PlaygroundView({
         title={t('playground.title')}
         description={t('playground.subtitle')}
         actions={
-          <Button variant="outline" size="sm" onClick={() => void loadContext()}>
-            <RefreshCw className="size-4" aria-hidden="true" />
-            {t('playground.refreshRoutesTraces')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              variant="outline"
+              className={
+                jevChoiceEnabled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-border bg-muted text-muted-foreground'
+              }
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              {jevChoiceEnabled ? t('routing.jevBadgeActive') : t('routing.jevBadgeDisabled')}
+              {jevChoiceEnabled && jevChoiceOrigin ? ` · ${jevChoiceOrigin}` : ''}
+            </Badge>
+            <Button variant="outline" size="sm" onClick={() => void loadContext()}>
+              <RefreshCw className="size-4" aria-hidden="true" />
+              {t('playground.refreshRoutesTraces')}
+            </Button>
+          </div>
         }
       />
 
@@ -420,9 +456,15 @@ export function PlaygroundView({
                 <select
                   id="playground-jev-mode"
                   className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
-                  value={jevMode}
-                  onChange={(e) => setJevMode(e.target.value)}
+                  value={jevMode === 'live' && !jevChoiceEnabled ? 'ok' : jevMode}
+                  onChange={(e) => {
+                    setJevModeUserSet(true);
+                    setJevMode(e.target.value);
+                  }}
                 >
+                  {jevChoiceEnabled ? (
+                    <option value="live">{t('playground.jevOpt.live')}</option>
+                  ) : null}
                   {JEV_MODE_OPTIONS.map(([val, labelKey]) => (
                     <option key={val} value={val}>
                       {t(labelKey)}
@@ -591,20 +633,48 @@ export function PlaygroundView({
 
                       {/* Step 2: Jev Choice Summary */}
                       {activeJev ? (
-                        <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-800 dark:bg-violet-950/40">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-violet-900 dark:text-violet-200">
+                        <div className="rounded-lg border border-border bg-muted/40 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-foreground">
                             <span className="flex items-center gap-1.5">
-                              <Sparkles className="size-3.5" aria-hidden="true" />
+                              <Sparkles className="size-3.5 text-brand" aria-hidden="true" />
                               {t('playground.step2Jev', { outcome: activeJev.outcome })}
                             </span>
-                            <Badge
-                              variant="outline"
-                              className="border-violet-300 text-violet-900 dark:border-violet-700 dark:text-violet-200"
-                            >
-                              {t('playground.fallbackBadge', {
-                                strategy: activeJev.fallbackStrategy,
-                              })}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {activeJev.mode ? (
+                                <Badge
+                                  variant="outline"
+                                  className={
+                                    activeJev.mode === 'live'
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                      : 'border-border bg-muted text-muted-foreground'
+                                  }
+                                >
+                                  {activeJev.mode === 'live'
+                                    ? t('playground.jevModeLive')
+                                    : t('playground.jevModeSimulated')}
+                                </Badge>
+                              ) : null}
+                              {typeof activeJev.latencyMs === 'number' ? (
+                                <Badge variant="outline" className="font-mono">
+                                  {t('playground.jevLatencyBadge', { ms: activeJev.latencyMs })}
+                                </Badge>
+                              ) : null}
+                              {activeJev.probabilities_calibrated === false ? (
+                                <Badge variant="outline">{t('playground.jevUncalibrated')}</Badge>
+                              ) : null}
+                              {activeJev.fallbackReason ? (
+                                <Badge variant="outline" className="font-mono">
+                                  {t('playground.jevFallbackReasonBadge', {
+                                    reason: activeJev.fallbackReason,
+                                  })}
+                                </Badge>
+                              ) : null}
+                              <Badge variant="outline">
+                                {t('playground.fallbackBadge', {
+                                  strategy: activeJev.fallbackStrategy,
+                                })}
+                              </Badge>
+                            </div>
                           </div>
                           {activeJev.options && activeJev.options.length > 0 ? (
                             <div className="mt-2.5 flex flex-col gap-1.5">

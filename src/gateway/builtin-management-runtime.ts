@@ -7,6 +7,7 @@ import type { MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
   type BuiltinManagementBootstrapSignupPort,
   isValidBootstrapSignupPort,
+  isValidJevChoiceBootstrapPort,
   isValidProviderAccountsBootstrapPort,
   isValidWriterPort,
 } from './builtin-management-bootstrap-config.ts';
@@ -15,6 +16,13 @@ import {
   createBuiltinManagementHandler,
   managementOrigin,
 } from './builtin-management-http.ts';
+import {
+  createProtectedJevChoiceClient,
+  isValidJevChoicePort,
+  type ManagementJevChoicePort,
+  type ProtectedJevChoiceCustodyConfig,
+  validateJevChoiceAgainstApprovedRegistry,
+} from './builtin-management-jev-custody.ts';
 import {
   type BuiltinManagementProviderAccountsPort,
   isValidProviderAccountsPort,
@@ -51,6 +59,8 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly iamWrites?: {
     readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   };
+  /** Opt-in Jev decision API client or custody config for management dry-run evaluation. */
+  readonly jevChoice?: ManagementJevChoicePort | ProtectedJevChoiceCustodyConfig;
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
 }
@@ -78,8 +88,16 @@ export async function startBuiltinManagementRuntime(
     !isValidProviderAccountsBootstrapPort(ports.providerAccounts)
   )
     throw new Error('Invalid management provider accounts configuration');
+  if (ports.jevChoice !== undefined && !isValidJevChoiceBootstrapPort(ports.jevChoice))
+    throw new Error('Invalid management Jev configuration');
   if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
     throw new Error('Invalid management health reader');
+  const jevChoicePort: ManagementJevChoicePort | undefined =
+    ports.jevChoice === undefined
+      ? undefined
+      : isValidJevChoicePort(ports.jevChoice)
+        ? ports.jevChoice
+        : createProtectedJevChoiceClient(ports.jevChoice);
   // Validate optional OIDC/SSO configuration strictly BEFORE opening DB or listening.
   const validatedSso =
     ports.sso !== undefined
@@ -144,6 +162,7 @@ export async function startBuiltinManagementRuntime(
     ...(ports.bootstrapSignup ? { bootstrapSignup: ports.bootstrapSignup } : {}),
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
     ...(providerAccountsPort ? { providerAccounts: providerAccountsPort } : {}),
+    ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
     ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
   });
@@ -207,6 +226,14 @@ export async function startBuiltinManagementRuntime(
       if (ports.routingWrites?.validateStartup) {
         await ports.routingWrites.validateStartup();
       }
+      if (jevChoicePort && ports.routingWrites) {
+        const loadRegistry = ports.routingWrites.loadRegistry;
+        const registry = await routingWriter.transaction(async (tx) => loadRegistry(tx));
+        validateJevChoiceAgainstApprovedRegistry(registry, jevChoicePort);
+      }
+    }
+    if (jevChoicePort?.validateStartup) {
+      await jevChoicePort.validateStartup();
     }
     if (providerWriter && providerWrappingKeyFile) {
       await readProtectedWrappingKeyCustody(providerWrappingKeyFile);

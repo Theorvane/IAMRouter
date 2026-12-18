@@ -705,6 +705,8 @@ const script = `(function () {
     const caps = session.capabilities && typeof session.capabilities === 'object' ? session.capabilities : {};
     const perms = session.permissions && typeof session.permissions === 'object' ? session.permissions : undefined;
 
+    const jevMeta = session.jevChoice && typeof session.jevChoice === 'object' ? session.jevChoice : undefined;
+
     clearSessionStatus();
     sessionActiveState = true;
     loginStage.classList.add('is-hidden');
@@ -726,7 +728,19 @@ const script = `(function () {
         overview: caps.overview === true,
         accountSessions: caps.accountSessions === true,
         passwordChange: caps.passwordChange === true,
+        routingDryRun: caps.routingDryRun === true,
+        routingState: caps.routingState === true,
+        routingTraces: caps.routingTraces === true,
+        jevChoice: caps.jevChoice === true,
       },
+      ...(jevMeta && jevMeta.configured === true
+        ? {
+            jevChoice: {
+              configured: true,
+              ...(typeof jevMeta.origin === 'string' ? { origin: jevMeta.origin } : {}),
+            },
+          }
+        : {}),
       ...(perms
         ? {
             permissions: {
