@@ -182,7 +182,16 @@ export function PlaygroundView({
   const [useDraft, setUseDraft] = useState<boolean>(Boolean(initialDraftRoute));
   const [seedInput, setSeedInput] = useState<string>('1');
   const [jevMode, setJevMode] = useState<string>(jevChoiceEnabled ? 'live' : 'ok');
+  const [jevModeUserSet, setJevModeUserSet] = useState<boolean>(false);
   const [simFailures, setSimFailures] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (jevChoiceEnabled) {
+      if (!jevModeUserSet) setJevMode('live');
+    } else {
+      setJevMode((prev) => (prev === 'live' ? 'ok' : prev));
+    }
+  }, [jevChoiceEnabled, jevModeUserSet]);
   const [running, setRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<DryRunResponse | null>(null);
@@ -448,7 +457,10 @@ export function PlaygroundView({
                   id="playground-jev-mode"
                   className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
                   value={jevMode === 'live' && !jevChoiceEnabled ? 'ok' : jevMode}
-                  onChange={(e) => setJevMode(e.target.value)}
+                  onChange={(e) => {
+                    setJevModeUserSet(true);
+                    setJevMode(e.target.value);
+                  }}
                 >
                   {jevChoiceEnabled ? (
                     <option value="live">{t('playground.jevOpt.live')}</option>

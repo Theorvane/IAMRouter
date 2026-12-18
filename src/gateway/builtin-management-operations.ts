@@ -350,11 +350,65 @@ export function createBuiltinManagementOperations(
     ? Object.freeze({
         configured: true as const,
         origin: ports.jevChoice.origin,
-        ...(ports.jevChoice.credentialRef !== undefined
-          ? { credentialRef: ports.jevChoice.credentialRef }
-          : {}),
       })
     : undefined;
+
+  // Bounded concurrency & sliding-window rate guard for live Jev dry-run evaluations.
+  const maxLiveJevGlobalInFlight = 4;
+  const maxLiveJevPerPrincipalInFlight = 2;
+  const maxLiveJevPerPrincipalPerMinute = 20;
+  const liveJevWindowMs = 60_000;
+  const maxLiveJevTrackedPrincipals = 1024;
+  let liveJevGlobalInFlight = 0;
+  const liveJevPrincipalInFlight = new Map<string, number>();
+  const liveJevPrincipalWindow = new Map<string, number[]>();
+
+  function acquireLiveJevSlot(
+    principalId: string,
+    nowMs: number,
+  ):
+    | { readonly ok: true; readonly release: () => void }
+    | { readonly ok: false; readonly reason: 'concurrency-limited' | 'rate-limited' } {
+    const currentPrincipalInFlight = liveJevPrincipalInFlight.get(principalId) ?? 0;
+    if (
+      liveJevGlobalInFlight >= maxLiveJevGlobalInFlight ||
+      currentPrincipalInFlight >= maxLiveJevPerPrincipalInFlight
+    ) {
+      return { ok: false, reason: 'concurrency-limited' };
+    }
+    const cutoff = nowMs - liveJevWindowMs;
+    for (const [pid, stamps] of liveJevPrincipalWindow) {
+      const active = stamps.filter((ts) => ts > cutoff && ts <= nowMs);
+      if (active.length === 0) liveJevPrincipalWindow.delete(pid);
+      else if (active.length !== stamps.length) liveJevPrincipalWindow.set(pid, active);
+    }
+    const existing = liveJevPrincipalWindow.get(principalId) ?? [];
+    if (existing.length >= maxLiveJevPerPrincipalPerMinute) {
+      return { ok: false, reason: 'rate-limited' };
+    }
+    if (
+      !liveJevPrincipalWindow.has(principalId) &&
+      liveJevPrincipalWindow.size >= maxLiveJevTrackedPrincipals
+    ) {
+      return { ok: false, reason: 'rate-limited' };
+    }
+    existing.push(nowMs);
+    liveJevPrincipalWindow.set(principalId, existing);
+    liveJevGlobalInFlight++;
+    liveJevPrincipalInFlight.set(principalId, currentPrincipalInFlight + 1);
+    let released = false;
+    return {
+      ok: true,
+      release: () => {
+        if (released) return;
+        released = true;
+        liveJevGlobalInFlight = Math.max(0, liveJevGlobalInFlight - 1);
+        const nextCount = (liveJevPrincipalInFlight.get(principalId) ?? 1) - 1;
+        if (nextCount <= 0) liveJevPrincipalInFlight.delete(principalId);
+        else liveJevPrincipalInFlight.set(principalId, nextCount);
+      },
+    };
+  }
 
   return {
     jevChoiceMetadata,
@@ -942,6 +996,9 @@ export function createBuiltinManagementOperations(
       if (!parsed.success) return { status: 'invalid' };
       const req = parsed.data;
       if (!req.draftRoute && !req.alias) return { status: 'invalid' };
+      if (req.liveJev === true && req.simulatedJev !== undefined) {
+        return { status: 'invalid' };
+      }
 
       const canReadConfig =
         evaluate({
@@ -959,6 +1016,28 @@ export function createBuiltinManagementOperations(
 
       if ((req.draftRoute || hasRevision || crossPrincipal) && !canReadConfig) {
         return { status: 'denied', targetPrincipalId };
+      }
+      const draftForcesPromptOrRubric =
+        req.draftRoute !== undefined &&
+        (req.draftRoute.research?.sharePrompt === true ||
+          ((req.draftRoute.strategy === 'jev' || req.draftRoute.strategy === 'jev-research') &&
+            req.draftRoute.research?.enabled === true &&
+            req.simulatedJev === undefined &&
+            req.liveJev !== false &&
+            typeof req.draftRoute.research.question === 'string' &&
+            req.draftRoute.research.question.trim().length > 0));
+      if (draftForcesPromptOrRubric) {
+        const canWriteConfig =
+          evaluate({
+            principalActive: true,
+            principalId: actor.id,
+            statements: actor.statements,
+            action: 'routing:WriteConfiguration',
+            resource: 'routing-configuration:organization',
+          }).effect === 'Allow';
+        if (!canWriteConfig) {
+          return { status: 'denied', targetPrincipalId };
+        }
       }
       if (crossPrincipal && !canReadIam(actor)) {
         return { status: 'denied', targetPrincipalId };
@@ -980,6 +1059,7 @@ export function createBuiltinManagementOperations(
       actor: BuiltinManagementActor,
       requestId: string,
       input: Record<string, unknown>,
+      signal?: AbortSignal,
     ): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
       const auth = this.authorizeRoutingDryRun(actor, input);
@@ -1090,22 +1170,37 @@ export function createBuiltinManagementOperations(
             mode: 'live',
           };
         } else {
-          try {
-            liveJevDecision = await ports.jevChoice.decide({
-              route: routeToRun,
-              candidates: pool.candidates,
-              ...(req.promptText !== undefined ? { promptText: req.promptText } : {}),
-              now: ports.now,
-            });
-          } catch {
+          const slot = acquireLiveJevSlot(actor.id, now);
+          if (!slot.ok) {
             liveJevDecision = {
-              outcome: 'error',
+              outcome: 'circuit-open',
               choice: null,
               thresholds,
               fallbackStrategy: pool.fallbackStrategy,
-              fallbackReason: 'jev-error',
+              fallbackReason: slot.reason,
               mode: 'live',
             };
+          } else {
+            try {
+              liveJevDecision = await ports.jevChoice.decide({
+                route: routeToRun,
+                candidates: pool.candidates,
+                ...(req.promptText !== undefined ? { promptText: req.promptText } : {}),
+                ...(signal ? { signal } : {}),
+                now: ports.now,
+              });
+            } catch {
+              liveJevDecision = {
+                outcome: 'error',
+                choice: null,
+                thresholds,
+                fallbackStrategy: pool.fallbackStrategy,
+                fallbackReason: 'jev-error',
+                mode: 'live',
+              };
+            } finally {
+              slot.release();
+            }
           }
         }
       }

@@ -169,7 +169,6 @@ function ManagementShadcnShell({
           jevChoice?: {
             configured?: boolean;
             origin?: string;
-            credentialRef?: string;
           };
           permissions?: {
             isAdmin?: boolean;

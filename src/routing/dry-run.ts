@@ -639,7 +639,7 @@ export function executeRoutingDryRun(input: ExecuteRoutingDryRunInput): RoutingD
     })),
     excluded: visibleExcluded,
     ...(input.redactForSelf && deniedCount > 0 ? { hiddenDeniedCount: deniedCount } : {}),
-    ...(jevDecision === undefined ? {} : { jev: jevDecision }),
+    ...(trace.jev === undefined ? {} : { jev: trace.jev }),
     nextAvailableAtMs: finalPlan.nextAvailableAtMs,
     trace,
   };

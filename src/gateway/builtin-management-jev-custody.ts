@@ -25,7 +25,6 @@ const custodyUnavailable = () => new Error('Management Jev custody unavailable')
 export interface ManagementJevChoiceMetadata {
   readonly configured: true;
   readonly origin: string;
-  readonly credentialRef?: string;
 }
 
 export interface ManagementJevChoicePort {
@@ -35,6 +34,7 @@ export interface ManagementJevChoicePort {
     readonly route: DryRunRouteInput;
     readonly candidates: readonly StrategyCandidate[];
     readonly promptText?: string;
+    readonly signal?: AbortSignal;
     readonly now: () => number;
   }) => Promise<JevDecisionSummary>;
   readonly validateStartup?: () => Promise<void>;
@@ -233,7 +233,7 @@ export function createProtectedJevChoiceClient(
     validateStartup: async () => {
       await validateProtectedJevTokenFile(config.tokenFile);
     },
-    async decide({ route, candidates, promptText, now }): Promise<JevDecisionSummary> {
+    async decide({ route, candidates, promptText, signal, now }): Promise<JevDecisionSummary> {
       const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
       const minProbability = route.research?.minProbability ?? DEFAULT_SANHOUSE_MIN_PROBABILITY;
       const minMargin = route.research?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
@@ -269,6 +269,7 @@ export function createProtectedJevChoiceClient(
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,
+        ...(signal ? { signal } : {}),
         now,
         fetchDecision: transport,
         decodeDecision: (response, options) =>

@@ -33,7 +33,8 @@ import {
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
-import { createI18n } from '../src/management/i18n/index.ts';
+import { createI18n, en, ko } from '../src/management/i18n/index.ts';
+import { executeRoutingDryRun } from '../src/routing/dry-run.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import type { PostgresConnection } from '../src/storage/postgres-connection.ts';
@@ -666,11 +667,12 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
     const admin = await login('admin');
     const denied = await login('denied');
 
-    // 1. /management/auth/session exposes capabilities.jevChoice + non-secret metadata, zero secret leakage
+    // 1. /management/auth/session exposes capabilities.jevChoice + non-secret origin only (no credentialRef), gated by routingRead
     const sess = await mgmt(admin, '/management/auth/session', 'GET');
     assert.equal(sess.status, 200);
     assert.equal(sess.text.includes(syntheticJwt), false);
     assert.equal(sess.text.includes(tokenFile), false);
+    assert.equal(sess.text.includes('jev:sanhouse-research'), false);
     const sessJson = sess.json() as {
       capabilities: Record<string, boolean>;
       jevChoice?: { configured: boolean; origin: string; credentialRef?: string };
@@ -679,14 +681,25 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
     assert.deepEqual(sessJson.jevChoice, {
       configured: true,
       origin: 'https://jev.sanhouse.kr',
-      credentialRef: 'jev:sanhouse-research',
     });
 
-    // 2. /management/v1/routing/state exposes capabilities.jevChoice + non-secret jev metadata
+    // Unprivileged principal with Deny * never receives jevChoice metadata or credentialRef
+    const deniedSess = await mgmt(denied, '/management/auth/session', 'GET');
+    assert.equal(deniedSess.status, 200);
+    assert.equal(deniedSess.text.includes('jev:sanhouse-research'), false);
+    assert.equal(deniedSess.text.includes('https://jev.sanhouse.kr'), false);
+    const deniedSessJson = deniedSess.json() as {
+      capabilities: Record<string, boolean>;
+      jevChoice?: unknown;
+    };
+    assert.equal(deniedSessJson.jevChoice, undefined);
+
+    // 2. /management/v1/routing/state exposes capabilities.jevChoice + non-secret jev origin only (no credentialRef)
     const state = await mgmt(admin, '/management/v1/routing/state', 'GET');
     assert.equal(state.status, 200);
     assert.equal(state.text.includes(syntheticJwt), false);
     assert.equal(state.text.includes(tokenFile), false);
+    assert.equal(state.text.includes('jev:sanhouse-research'), false);
     const stateJson = state.json() as {
       capabilities?: { jevChoice?: boolean };
       jev?: { configured: boolean; origin?: string; credentialRef?: string };
@@ -695,8 +708,16 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
     assert.deepEqual(stateJson.jev, {
       configured: true,
       origin: 'https://jev.sanhouse.kr',
-      credentialRef: 'jev:sanhouse-research',
     });
+
+    // Conflicting liveJev: true + simulatedJev is rejected with HTTP 400 and zero Jev calls (P3-1)
+    const conflictDry = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      liveJev: true,
+      simulatedJev: { mode: 'ok' },
+    });
+    assert.equal(conflictDry.status, 400);
+    assert.equal(fetchCalls, 0);
 
     // 3. Unauthorized principal cannot trigger Jev call
     const deniedDry = await mgmt(denied, '/management/v1/routing/dry-run', 'POST', {
@@ -986,6 +1007,17 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
         );
       }
 
+      // Built-in dashboard Playground defaults Jev mode to 'live' when jevChoice is configured (P3-2)
+      const navPlayground = all(root).find((node) => node.attributes['data-view'] === 'playground');
+      assert.ok(navPlayground, `expected Playground nav button in ${locale}`);
+      navPlayground.click();
+      await flush();
+      const jevSelect = all(root).find(
+        (node) => node.attributes['data-field'] === 'playground-jev-mode',
+      );
+      assert.ok(jevSelect, `expected playground-jev-mode select in ${locale}`);
+      assert.equal(jevSelect.value, jevChoice ? 'live' : 'ok');
+
       const { routingHtml, playgroundHtml } = renderShadcn(locale, jevChoice);
       if (jevChoice) {
         assert.ok(
@@ -1015,5 +1047,363 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
         assert.equal(playgroundHtml.includes('value="live"'), false);
       }
     }
+  }
+});
+
+test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency/rate caps, sanitized top-level jev, abort propagation, and Playground wording', async () => {
+  // P2-3: executeRoutingDryRun returns sanitized trace.jev on top-level result.jev
+  const injectedDecision = {
+    outcome: 'selected' as const,
+    choice: 'oa-primary\u0000',
+    options: [
+      { candidateId: 'oa-primary\u0007', probability: 0.92 },
+      { candidateId: 'an-secondary', probability: 0.08 },
+    ],
+    margin: 0.92 - 0.08, // 0.8400000000000001 in IEEE-754
+    thresholds: { minProbability: 0.7, minMargin: 0.2 },
+    latencyMs: 42.7,
+    fallbackStrategy: 'priority' as const,
+    probabilities_calibrated: false,
+    mode: 'live' as const,
+    extraLeakedField: 'should-be-stripped',
+  };
+  const dryRes = executeRoutingDryRun({
+    requestId: 'san-1',
+    principalId: 'admin',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    route: {
+      id: 'route-jev',
+      alias: 'auto',
+      strategy: 'jev-research',
+      candidates: [
+        {
+          id: 'oa-primary',
+          transportProviderId: 'openai',
+          providerId: 'openai',
+          upstreamModelId: 'gpt-4o',
+          providerSlug: null,
+          priority: 1,
+        },
+        {
+          id: 'an-secondary',
+          transportProviderId: 'anthropic',
+          providerId: 'anthropic',
+          upstreamModelId: 'claude-sonnet',
+          providerSlug: null,
+          priority: 1,
+        },
+      ],
+      research: { enabled: true, sharePrompt: false },
+    },
+    routeVersion: 'draft',
+    now: 1000,
+    jevDecision: injectedDecision,
+  });
+  assert.deepEqual(dryRes.jev, dryRes.trace.jev);
+  assert.equal(dryRes.jev?.margin, 0.84);
+  assert.equal(dryRes.jev?.choice, 'oa-primary');
+  assert.equal(Object.hasOwn(dryRes.jev ?? {}, 'extraLeakedField'), false);
+
+  // P3-4: Playground wording clarifies LLM provider calls rather than claiming zero upstream calls
+  assert.match(en['playground.scenarioDesc'], /Zero LLM provider calls or billing/u);
+  assert.match(ko['playground.scenarioDesc'], /LLM 공급자 호출이나 과금이 발생하지 않습니다/u);
+
+  // P3-3: Client abort signal propagates into live Jev fetcher immediately
+  const dir = await mkdtemp(join(tmpdir(), 'iamrouter-jev-reg2-'));
+  const db = await openMigrationTestDatabase();
+  const client = {
+    transaction: db.transaction,
+    query: (sql: string, params: readonly unknown[]) =>
+      db.transaction((tx) => tx.query(sql, params)),
+  };
+  let now = 50_000;
+  try {
+    await applyPostgresMigrations(client, await loadPostgresMigrationSources(), () => now);
+    const passwordHash = await hashManagementPassword('StrongPassphrase!2026');
+    await db.exec(`
+      INSERT INTO iam_principals VALUES ('admin', 'human', true), ('reader', 'human', true);
+      INSERT INTO iam_policies VALUES
+        ('admin-pol', 'v1', '[{"effect":"Allow","actions":["*"],"resources":["*"]}]'),
+        ('reader-pol', 'v1', '[{"effect":"Allow","actions":["routing:ReadConfiguration","llm:InvokeModel","llm:UseProvider"],"resources":["*"]}]');
+      INSERT INTO iam_principal_policies VALUES ('admin', 'admin-pol'), ('reader', 'reader-pol');
+    `);
+    await client.query(
+      'INSERT INTO management_credentials (account_name, principal_id, password_record, revision, enabled) VALUES ($1,$2,$3,$4,true),($5,$6,$7,$8,true)',
+      ['admin', 'admin', passwordHash, 'rev-1', 'reader', 'reader', passwordHash, 'rev-1'],
+    );
+    const config = {
+      schemaVersion: 1,
+      providers: sampleRegistryWithJev.providers,
+      routes: [
+        {
+          id: 'route-jev',
+          alias: 'auto',
+          strategy: 'jev-research' as const,
+          candidates: [
+            {
+              id: 'oa-primary',
+              transportProviderId: 'openai',
+              providerId: 'openai',
+              upstreamModelId: 'gpt-4o',
+              providerSlug: null,
+              priority: 1,
+            },
+            {
+              id: 'an-secondary',
+              transportProviderId: 'anthropic',
+              providerId: 'anthropic',
+              upstreamModelId: 'claude-sonnet',
+              providerSlug: null,
+              priority: 1,
+            },
+          ],
+          research: {
+            enabled: true,
+            environment: 'research' as const,
+            sharePrompt: false,
+            credentialRef: 'jev:sanhouse-research',
+            timeoutMs: 1000,
+            onUndecided: 'priority' as const,
+          },
+        },
+      ],
+    };
+    await client.query(
+      `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions)
+       VALUES(1,$1::jsonb,'reg-jev-2026-01',$2,'admin','[]')`,
+      [JSON.stringify(config), now],
+    );
+    await db.exec(
+      'UPDATE owned_configuration_publication SET revision_id=1,generation=1 WHERE singleton=true',
+    );
+
+    const tokenFile = join(dir, 'jev-api.jwt');
+    await writeFile(tokenFile, `${syntheticJwt}\n`, { mode: 0o400 });
+    await chmod(tokenFile, 0o400);
+
+    // Verify abort signal propagation directly on createProtectedJevChoiceClient
+    let seenSignal: AbortSignal | undefined;
+    const abortClient = createProtectedJevChoiceClient({
+      origin: 'https://jev.sanhouse.kr',
+      tokenFile,
+      credentialRef: 'jev:sanhouse-research',
+      fetcher: async (_url, init) => {
+        seenSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('client-aborted')), {
+            once: true,
+          });
+        });
+      },
+    });
+    const externalAbort = new AbortController();
+    const jevRoute = config.routes[0];
+    assert.ok(jevRoute);
+    const pendingDecision = abortClient.decide({
+      route: jevRoute,
+      candidates: [
+        { id: 'oa-primary', priority: 1, providerId: 'openai', upstreamModelId: 'gpt-4o' },
+        {
+          id: 'an-secondary',
+          priority: 1,
+          providerId: 'anthropic',
+          upstreamModelId: 'claude-sonnet',
+        },
+      ],
+      signal: externalAbort.signal,
+      now: () => now,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    externalAbort.abort();
+    const abortedDecision = await pendingDecision;
+    assert.equal(seenSignal?.aborted, true);
+    assert.equal(abortedDecision.outcome, 'error');
+
+    // P2-2: draftRoute sharePrompt: true restricted to routing:WriteConfiguration + concurrency & rate caps
+    let holdGate: (() => void) | undefined;
+    let holdCalls = false;
+    let liveFetchCount = 0;
+    const guardedClient = createProtectedJevChoiceClient({
+      origin: 'https://jev.sanhouse.kr',
+      tokenFile,
+      credentialRef: 'jev:sanhouse-research',
+      fetcher: async (_url, init) => {
+        liveFetchCount++;
+        if (holdCalls) {
+          await new Promise<void>((resolve) => {
+            const prev = holdGate;
+            holdGate = () => {
+              prev?.();
+              resolve();
+            };
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { options?: string[] };
+        const opts = body.options ?? [];
+        return Response.json({
+          ...observedJevResponse,
+          index: 0,
+          choice: opts[0] ?? 'an-secondary',
+          probabilities: [0.9, 0.1],
+        });
+      },
+    });
+
+    const handle = createBuiltinManagementHandler({
+      client,
+      connection: client,
+      origin,
+      now: () => (now += 10),
+      targetStateStore: createRoutingTargetStateStore(),
+      traceStore: createRoutingTraceStore(),
+      jevChoice: guardedClient,
+    });
+    const server = createBuiltinManagementServer(origin, handle, handle.canCommit);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const port = address.port;
+
+    const rawReq = (
+      path: string,
+      method: 'GET' | 'POST',
+      headers: Record<string, string>,
+      body?: string,
+    ) =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        text: string;
+      }>((resolve, reject) => {
+        const req = nodeRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path,
+            method,
+            headers: {
+              host: hostHeader,
+              'sec-fetch-site': 'same-origin',
+              'sec-fetch-mode': 'same-origin',
+              'sec-fetch-dest': 'empty',
+              'x-iamrouter-management': '1',
+              accept: 'application/json',
+              ...(body !== undefined
+                ? { 'content-length': String(Buffer.byteLength(body, 'utf8')) }
+                : {}),
+              ...headers,
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                text: Buffer.concat(chunks).toString('utf8'),
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+
+    const login = async (account: string) => {
+      const boot = await rawReq('/management/auth/bootstrap', 'GET', {});
+      const bootCookie = (boot.headers['set-cookie'] as string[])[0]?.split(';')[0] ?? '';
+      const bootJson = JSON.parse(boot.text) as { csrf: string };
+      const res = await rawReq(
+        '/management/auth/login',
+        'POST',
+        { origin, cookie: bootCookie, 'content-type': 'application/json' },
+        JSON.stringify({ csrf: bootJson.csrf, account, password: 'StrongPassphrase!2026' }),
+      );
+      assert.equal(res.status, 200);
+      const cookie = (res.headers['set-cookie'] as string[])[0]?.split(';')[0] ?? '';
+      const { csrf } = JSON.parse(res.text) as { csrf: string };
+      return { cookie, csrf };
+    };
+
+    const postDryRun = (sess: { cookie: string; csrf: string }, payload: unknown) =>
+      rawReq(
+        '/management/v1/routing/dry-run',
+        'POST',
+        {
+          origin,
+          cookie: sess.cookie,
+          'x-csrf-token': sess.csrf,
+          'content-type': 'application/json',
+        },
+        JSON.stringify(payload),
+      );
+
+    try {
+      const reader = await login('reader');
+      const admin = await login('admin');
+
+      // Read-only routing:ReadConfiguration caller CANNOT force draftRoute sharePrompt: true or custom rubric
+      const draftSharePromptDenied = await postDryRun(reader, {
+        liveJev: true,
+        promptText: 'custom prompt text',
+        draftRoute: {
+          id: 'draft-jev',
+          alias: 'auto',
+          strategy: 'jev-research',
+          candidates: jevRoute.candidates,
+          research: { enabled: true, sharePrompt: true, question: 'pick cheapest' },
+        },
+      });
+      assert.equal(draftSharePromptDenied.status, 403);
+      assert.equal(liveFetchCount, 0);
+
+      // Concurrency cap: 3 concurrent live Jev calls from same principal -> 3rd fails open with concurrency-limited
+      holdCalls = true;
+      const c1 = postDryRun(admin, { alias: 'auto', liveJev: true });
+      const c2 = postDryRun(admin, { alias: 'auto', liveJev: true });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const c3 = await postDryRun(admin, { alias: 'auto', liveJev: true });
+      assert.equal(c3.status, 200);
+      const c3Json = JSON.parse(c3.text) as {
+        jev?: { outcome: string; fallbackReason?: string };
+        attemptsPlanned: { candidateId: string }[];
+      };
+      assert.equal(c3Json.jev?.outcome, 'circuit-open');
+      assert.equal(c3Json.jev?.fallbackReason, 'concurrency-limited');
+      assert.equal(c3Json.attemptsPlanned.length, 2);
+
+      // Release held calls
+      holdCalls = false;
+      holdGate?.();
+      const [r1, r2] = await Promise.all([c1, c2]);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+
+      // Per-principal rate cap (>20 calls/min fails open with rate-limited without calling fetcher)
+      let rateLimitedFound = false;
+      const beforeRateLoop = liveFetchCount;
+      for (let i = 0; i < 22; i++) {
+        const res = await postDryRun(admin, { alias: 'auto', liveJev: true });
+        assert.equal(res.status, 200);
+        const body = JSON.parse(res.text) as {
+          jev?: { outcome: string; fallbackReason?: string };
+        };
+        if (body.jev?.fallbackReason === 'rate-limited') {
+          assert.equal(body.jev.outcome, 'circuit-open');
+          rateLimitedFound = true;
+          break;
+        }
+      }
+      assert.equal(rateLimitedFound, true, 'expected per-principal rate limit to trigger');
+      assert.ok(liveFetchCount - beforeRateLoop <= 20);
+    } finally {
+      server.close();
+    }
+  } finally {
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -2258,7 +2258,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           result =
             preReadDryRunBody === undefined
               ? { kind: 'error', status: 400 }
-              : await operations.routingDryRun(actor, requestId, preReadDryRunBody);
+              : await operations.routingDryRun(actor, requestId, preReadDryRunBody, request.signal);
         } else if (domain === 'routing-state-reset') {
           let body: Record<string, unknown> | undefined;
           try {
@@ -2356,7 +2356,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               ...(found.session.sessionId ? { sessionId: found.session.sessionId } : {}),
               authMethod: found.session.authMethod,
               capabilities: operations.capabilities,
-              ...(operations.jevChoiceMetadata ? { jevChoice: operations.jevChoiceMetadata } : {}),
+              ...(routingRead && operations.jevChoiceMetadata
+                ? { jevChoice: operations.jevChoiceMetadata }
+                : {}),
               permissions: {
                 isAdmin: iamWrite,
                 iamRead,

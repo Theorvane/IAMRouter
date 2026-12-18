@@ -1641,13 +1641,13 @@ export const en = {
   'playground.title': 'Test / Dry-Run Playground',
   'playground.aria': 'Routing dry-run playground',
   'playground.subtitle':
-    'Simulate multi-stage routing, cooldown skips, Jev Choice fallbacks, and upstream failure waterfalls using the exact live routing planner without calling upstream providers.',
+    'Simulate multi-stage routing, cooldown skips, Jev Choice fallbacks, and upstream failure waterfalls using the exact live routing planner without calling LLM providers.',
   'playground.refreshRoutesTraces': 'Refresh routes & traces',
   'playground.refreshTraces': 'Refresh traces',
   'playground.scenarioTitle': 'Dry-run scenario',
-  'playground.scenarioTag': 'ZERO UPSTREAM CALLS',
+  'playground.scenarioTag': 'ZERO LLM CALLS',
   'playground.scenarioDesc':
-    'Zero upstream calls or provider billing. Powered by POST /management/v1/routing/dry-run.',
+    'Zero LLM provider calls or billing. Powered by POST /management/v1/routing/dry-run.',
   'playground.draftRouteBtn': 'Draft route ({{alias}})',
   'playground.publishedRoutesBtn': 'Published routes',
   'playground.currentDraftBtn': 'Current draft',

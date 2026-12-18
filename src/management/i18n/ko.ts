@@ -1620,13 +1620,13 @@ export const ko: LocaleDictionary = {
   'playground.title': '테스트 / 드라이런 플레이그라운드',
   'playground.aria': '라우팅 드라이런 플레이그라운드',
   'playground.subtitle':
-    '업스트림 공급자를 호출하지 않고 실제 라이브 라우팅 플래너로 다단계 라우팅, 쿨다운 건너뛰기, Jev Choice 폴백 및 장애 워터폴을 시뮬레이션합니다.',
+    'LLM 공급자를 호출하지 않고 실제 라이브 라우팅 플래너로 다단계 라우팅, 쿨다운 건너뛰기, Jev Choice 폴백 및 장애 워터폴을 시뮬레이션합니다.',
   'playground.refreshRoutesTraces': '라우트 및 트레이스 새로고침',
   'playground.refreshTraces': '트레이스 새로고침',
   'playground.scenarioTitle': '드라이런 시나리오',
-  'playground.scenarioTag': '업스트림 호출 없음',
+  'playground.scenarioTag': 'LLM 호출 없음',
   'playground.scenarioDesc':
-    '업스트림 호출이나 공급자 과금이 발생하지 않습니다. POST /management/v1/routing/dry-run을 사용합니다.',
+    'LLM 공급자 호출이나 과금이 발생하지 않습니다. POST /management/v1/routing/dry-run을 사용합니다.',
   'playground.draftRouteBtn': '초안 라우트 ({{alias}})',
   'playground.publishedRoutesBtn': '게시된 라우트',
   'playground.currentDraftBtn': '현재 초안',

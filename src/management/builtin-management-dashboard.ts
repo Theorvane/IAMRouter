@@ -58,7 +58,6 @@ export interface DashboardSession {
   readonly jevChoice?: {
     readonly configured: boolean;
     readonly origin?: string;
-    readonly credentialRef?: string;
   };
   readonly permissions?: {
     readonly isAdmin: boolean;
@@ -373,6 +372,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let playgroundUseDraft = false;
   let playgroundSeed = '1';
   let playgroundJevMode = 'ok';
+  let playgroundJevModeUserSet = false;
   let playgroundFailures: Record<string, string> = {};
   let playgroundResult: Load<Json> = { state: 'idle' };
   let overviewUsageMode: 'all' | 'free' = 'all';
@@ -844,6 +844,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const configured = stateJev?.configured === true || stateCaps?.jevChoice === true;
         const jevOrigin = str(stateJev?.origin);
         routingStateJev = { configured, ...(jevOrigin ? { origin: jevOrigin } : {}) };
+        if (configured && !playgroundJevModeUserSet) {
+          playgroundJevMode = 'live';
+        }
       }
     } else {
       routingStates = result;
@@ -7157,6 +7160,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (playgroundJevMode === 'live' && !jevConfigured) playgroundJevMode = 'ok';
     jevSelect.value = playgroundJevMode;
     jevSelect.addEventListener('change', () => {
+      playgroundJevModeUserSet = true;
       playgroundJevMode = jevSelect.value;
     });
 
@@ -7195,7 +7199,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     const controlsCard = card(
       tr('playground.scenarioTitle', 'Dry-run scenario'),
-      tr('playground.scenarioTag', 'ZERO UPSTREAM CALLS'),
+      tr('playground.scenarioTag', 'ZERO LLM CALLS'),
       hasDraft
         ? el(
             'div',
@@ -11778,6 +11782,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     playgroundUseDraft = false;
     playgroundSeed = '1';
     playgroundJevMode = 'ok';
+    playgroundJevModeUserSet = false;
     playgroundFailures = {};
     playgroundResult = { state: 'idle' };
     providerAccounts = { state: 'idle' };
@@ -11815,6 +11820,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     open(next: DashboardSession) {
       reset();
       session = next;
+      playgroundJevMode = next.capabilities.jevChoice === true ? 'live' : 'ok';
+      playgroundJevModeUserSet = false;
       view = resolveViewId(env.initialView);
       principalNode.textContent = next.principalId;
       const cleanInitial = next.principalId.replace(/^(?:human|service):/u, '').slice(0, 1);

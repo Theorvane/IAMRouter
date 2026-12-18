@@ -738,9 +738,6 @@ const script = `(function () {
             jevChoice: {
               configured: true,
               ...(typeof jevMeta.origin === 'string' ? { origin: jevMeta.origin } : {}),
-              ...(typeof jevMeta.credentialRef === 'string'
-                ? { credentialRef: jevMeta.credentialRef }
-                : {}),
             },
           }
         : {}),

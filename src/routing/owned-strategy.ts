@@ -77,6 +77,8 @@ export interface JevStrategyConfig {
   readonly decode?: (response: unknown, options: readonly string[]) => string | undefined;
   readonly decodeDecision?: (response: unknown, options: readonly string[]) => JevDecisionSummary;
   readonly timeoutMs?: number;
+  /** Optional caller abort signal (e.g. client disconnect) to cancel in-flight Jev requests. */
+  readonly signal?: AbortSignal;
   readonly now?: () => number;
 }
 
@@ -106,6 +108,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
     fetchDecision,
     decode,
     decodeDecision,
+    signal: externalSignal,
   } = config;
   const fallbackStrategy: StageFallbackStrategy = config.fallbackStrategy ?? 'priority';
   const timeoutMs = config.timeoutMs ?? 3000;
@@ -143,10 +146,33 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
         jevDecision: { outcome: 'tool-continuation', choice: null, fallbackStrategy },
       };
     }
+    if (externalSignal?.aborted) {
+      return {
+        jevDecision: { outcome: 'error', choice: null, latencyMs: 0, fallbackStrategy },
+      };
+    }
     const controller = new AbortController();
+    let resolveExternalAbort: ((result: StrategySelectionResult) => void) | undefined;
+    const startedAt = now();
+    const onExternalAbort = () => {
+      controller.abort();
+      resolveExternalAbort?.({
+        jevDecision: {
+          outcome: 'error',
+          choice: null,
+          latencyMs: Math.max(0, now() - startedAt),
+          fallbackStrategy,
+        },
+      });
+    };
+    const externalAbortPromise = externalSignal
+      ? new Promise<StrategySelectionResult>((resolve) => {
+          resolveExternalAbort = resolve;
+        })
+      : undefined;
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
-    const startedAt = now();
     try {
       const timeout = new Promise<StrategySelectionResult>((resolve) => {
         timer = setTimeout(() => {
@@ -231,7 +257,10 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           },
         };
       };
-      return await Promise.race([operation(), timeout]);
+      const racers = externalAbortPromise
+        ? [operation(), timeout, externalAbortPromise]
+        : [operation(), timeout];
+      return await Promise.race(racers);
     } catch {
       return {
         jevDecision: {
@@ -243,6 +272,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
