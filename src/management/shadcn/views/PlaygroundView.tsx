@@ -23,6 +23,7 @@ import {
 } from '../ds/card.tsx';
 import { Label } from '../ds/field.tsx';
 import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { Separator } from '../ds/separator.tsx';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { useI18n } from '../lib/preferences.tsx';
@@ -333,18 +334,17 @@ export function PlaygroundView({
 
   return (
     <section aria-label={t('playground.aria')} className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('playground.title')}
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('playground.subtitle')}</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => void loadContext()}>
-          <RefreshCw className="size-4" aria-hidden="true" />
-          {t('playground.refreshRoutesTraces')}
-        </Button>
-      </div>
+      <PageHeader
+        eyebrow={t('nav.group.routingModels')}
+        title={t('playground.title')}
+        description={t('playground.subtitle')}
+        actions={
+          <Button variant="outline" size="sm" onClick={() => void loadContext()}>
+            <RefreshCw className="size-4" aria-hidden="true" />
+            {t('playground.refreshRoutesTraces')}
+          </Button>
+        }
+      />
 
       <Separator />
 
@@ -632,7 +632,9 @@ export function PlaygroundView({
                                         width={pct}
                                         height="10"
                                         rx="2"
-                                        fill={chosen ? '#2457c5' : '#9ca6b5'}
+                                        className={
+                                          chosen ? 'fill-brand' : 'fill-muted-foreground/60'
+                                        }
                                       />
                                     </svg>
                                     <span className="text-right font-mono tabular-nums">

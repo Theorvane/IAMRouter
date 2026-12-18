@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from '../ds/card.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { Separator } from '../ds/separator.tsx';
 import { useI18n, useTheme } from '../lib/preferences.tsx';
 import { cn } from '../lib/utils.ts';
@@ -56,12 +57,11 @@ export function SettingsView() {
 
   return (
     <section aria-label={t('settings.title')} className="flex flex-col gap-6">
-      <div className="space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-          {t('settings.title')}
-        </h1>
-        <p className="text-xs text-muted-foreground sm:text-sm">{t('settings.subtitle')}</p>
-      </div>
+      <PageHeader
+        eyebrow={t('nav.group.access')}
+        title={t('settings.title')}
+        description={t('settings.subtitle')}
+      />
 
       <Separator />
 

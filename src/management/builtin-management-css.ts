@@ -2420,7 +2420,7 @@ body {
 }
 .v4-pubbar-sub {
   display: block;
-  color: #b9a8d6;
+  color: rgba(255, 255, 255, 0.88);
   font-size: 12px;
   margin-top: 2px;
 }

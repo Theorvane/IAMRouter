@@ -234,7 +234,7 @@ export function TokensView({
               </p>
             ) : null}
             {issuedSecret ? (
-              <div className="rounded-lg flex flex-col gap-2 bg-stage p-3 text-ink-inverse font-mono text-xs break-all">
+              <div className="rounded-lg flex flex-col gap-2 bg-stage p-3 text-white font-mono text-xs break-all">
                 <div className="flex items-center justify-between gap-2">
                   <span>
                     {t('tokens.colCredentialId')}: {issuedSecret.credentialId}

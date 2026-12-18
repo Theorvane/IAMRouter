@@ -1025,6 +1025,7 @@ export function IamView({
                       setResetTarget(null);
                       setResetPassword('');
                       setResetConfirm('');
+                      setResetNotice(null);
                     }
                   }}
                 >
@@ -1515,7 +1516,7 @@ export function IamView({
                       className="h-8 bg-background text-xs"
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 [&>[data-slot=native-select-wrapper]]:w-full">
                     <Label htmlFor="new-pol-tpl" className="text-xs">
                       {t('iam.starterTemplateLabel')}
                     </Label>
@@ -1523,7 +1524,7 @@ export function IamView({
                       id="new-pol-tpl"
                       value={newPolicyTemplateId}
                       onChange={(e) => setNewPolicyTemplateId(e.target.value)}
-                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      className="h-8 w-full pl-2 text-xs"
                     >
                       <SelectOption value="__blank__">{t('iam.blankAllowRoute')}</SelectOption>
                       {IAM_POLICY_TEMPLATES.map((tmpl) => (
@@ -2305,7 +2306,7 @@ export function IamView({
                                               op: e.target.value as ConditionOperator,
                                             })
                                           }
-                                          className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
+                                          className="h-7 rounded pl-2 text-xs"
                                         >
                                           {IAM_CONDITION_OPERATORS.map((op) => (
                                             <SelectOption key={op.id} value={op.id}>
@@ -2343,7 +2344,7 @@ export function IamView({
                                               val: km?.placeholder ?? row.val,
                                             });
                                           }}
-                                          className="h-7 rounded border border-input bg-background px-2 font-mono text-xs text-foreground"
+                                          className="h-7 rounded pl-2 font-mono text-xs"
                                         >
                                           {IAM_CONDITION_KEYS.map((ck) => (
                                             <SelectOption key={ck.id} value={ck.id}>
@@ -2362,7 +2363,7 @@ export function IamView({
                                             onChange={(e) =>
                                               updateRow({ ...row, val: e.target.value })
                                             }
-                                            className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
+                                            className="h-7 rounded pl-2 text-xs"
                                           >
                                             <SelectOption value="true">true</SelectOption>
                                             <SelectOption value="false">false</SelectOption>
@@ -2571,7 +2572,7 @@ export function IamView({
                         <Button
                           size="sm"
                           disabled={busy || editorErrors.length > 0}
-                          className="h-7 bg-white text-xs font-semibold text-stage hover:bg-brand-soft dark:text-ink-inverse"
+                          className="h-7 bg-white text-xs font-semibold text-stage hover:bg-white/90 hover:text-stage"
                           onClick={() =>
                             void mutateIam(
                               '/management/v1/iam/policies/write',
@@ -2764,7 +2765,7 @@ export function IamView({
               <CardContent className="flex flex-col gap-4">
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,1fr)_minmax(0,1.7fr)]">
                   <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3.5">
-                    <div className="space-y-1">
+                    <div className="space-y-1 [&>[data-slot=native-select-wrapper]]:w-full">
                       <Label htmlFor="sim-principal" className="text-xs">
                         {t('iam.simPrincipalLabel')}
                       </Label>
@@ -2772,7 +2773,7 @@ export function IamView({
                         id="sim-principal"
                         value={simPrincipal}
                         onChange={(e) => setSimPrincipal(e.target.value)}
-                        className="h-8 w-full rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground"
+                        className="h-8 w-full pl-2 font-mono text-xs"
                       >
                         {users.map((u) => (
                           <SelectOption key={u.principalId} value={u.principalId}>

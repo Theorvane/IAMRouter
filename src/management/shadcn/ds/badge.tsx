@@ -21,7 +21,7 @@ const badgeVariants = cva(
         // shadcn-compatible aliases
         default: 'bg-primary text-primary-foreground',
         secondary: 'bg-secondary text-secondary-foreground',
-        destructive: 'bg-destructive text-white',
+        destructive: 'bg-destructive text-destructive-foreground',
         ghost: 'text-foreground',
         link: 'text-primary underline-offset-4 [a&]:hover:underline',
       },

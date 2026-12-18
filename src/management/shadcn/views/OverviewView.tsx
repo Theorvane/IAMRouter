@@ -625,7 +625,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                             <span className="font-mono text-xs font-medium">{row.modelAlias}</span>
                             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                               <span
-                                className={`size-2-xs shrink-0 ${providerVisual.swatchClass}`}
+                                className={`size-2 rounded-xs shrink-0 ${providerVisual.swatchClass}`}
                                 aria-hidden="true"
                               />
                               <span>{providerVisual.label}</span>

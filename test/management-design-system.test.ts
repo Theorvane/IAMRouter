@@ -183,3 +183,66 @@ test('compiled workspace bundle keeps strict CSP: no injected style elements', a
   assert.match(assets.stylesheet, /\.ds-scroll-locked\{/u);
   assert.match(assets.stylesheet, /--ds-brand:\s*#773ed5/iu);
 });
+
+test('review 6404480614: swatches, selects and dark-mode contrast stay readable', async () => {
+  const view = (name: string) => readFile(new URL(`views/${name}`, shadcn), 'utf8');
+  const overview = await view('OverviewView.tsx');
+  assert.doesNotMatch(overview, /\bsize-2-xs\b/u, 'provider swatch class must not collapse');
+  assert.match(overview, /size-2 rounded-xs shrink-0/u, 'provider swatch keeps a 2x2 size');
+
+  const iam = await view('IamView.tsx');
+  for (const match of iam.matchAll(/<Select\b[^>]*?className="([^"]*)"/gsu)) {
+    assert.doesNotMatch(
+      match[1] ?? '',
+      /(^|\s)px-\d/u,
+      `Select must keep right chevron clearance (pr-9): ${match[1]}`,
+    );
+  }
+  for (const id of ['new-pol-tpl', 'sim-principal']) {
+    const wrapper = new RegExp(
+      `\\[&>\\[data-slot=native-select-wrapper\\]\\]:w-full[\\s\\S]{0,400}id="${id}"`,
+      'u',
+    );
+    assert.match(iam, wrapper, `${id} select wrapper must span the full width`);
+  }
+  assert.doesNotMatch(iam, /bg-white[^"]*hover:bg-brand-soft[^"]*dark:text-ink-inverse/u);
+  assert.match(
+    iam,
+    /bg-white[^"]*text-stage[^"]*hover:bg-white\/90/u,
+    'save stays readable on hover',
+  );
+  assert.match(
+    iam,
+    /setResetConfirm\(''\);\s*setResetNotice\(null\);\s*\}\s*\}\}/u,
+    'dismiss clears notice',
+  );
+
+  const tokens = await view('TokensView.tsx');
+  assert.doesNotMatch(
+    tokens,
+    /bg-stage[^"]*text-ink-inverse/u,
+    'secret must not use ink-inverse on stage',
+  );
+  assert.match(tokens, /bg-stage[^"]*text-white/u);
+
+  for (const file of ['button.tsx', 'badge.tsx']) {
+    const source = await readFile(new URL(file, ds), 'utf8');
+    assert.doesNotMatch(
+      source,
+      /bg-destructive text-white/u,
+      `${file} destructive must use its token`,
+    );
+    assert.match(source, /bg-destructive text-destructive-foreground/u);
+  }
+
+  for (const name of ['PlaygroundView.tsx', 'SettingsView.tsx']) {
+    const source = await view(name);
+    assert.match(source, /<PageHeader\b/u, `${name} must use PageHeader`);
+    assert.doesNotMatch(source, /<h1\b/u, `${name} must not hand-roll its h1`);
+  }
+  assert.doesNotMatch(await view('PlaygroundView.tsx'), /#2457c5/iu);
+
+  const sub = /\.v4-pubbar-sub\s*\{[^}]*color:\s*([^;]+);/u.exec(managementStylesheet);
+  assert.ok(sub, '.v4-pubbar-sub must declare a colour');
+  assert.notEqual(sub[1]?.trim(), '#b9a8d6', 'pubbar caption must contrast with the brand bar');
+});
