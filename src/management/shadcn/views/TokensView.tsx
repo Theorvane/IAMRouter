@@ -16,6 +16,7 @@ import {
 import { Input } from '../components/ui/input.tsx';
 import { Label } from '../components/ui/label.tsx';
 import { Separator } from '../components/ui/separator.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { createSingleFlightGuard } from '../lib/single-flight.ts';
 
 export interface TokensViewProps {
@@ -29,6 +30,7 @@ export function TokensView({
   initialPrincipalId = '',
   onUnauthenticated,
 }: TokensViewProps) {
+  const { t } = useI18n();
   const [principalId, setPrincipalId] = useState(initialPrincipalId);
   const [expiresAt, setExpiresAt] = useState('');
   const [reviewIssue, setReviewIssue] = useState(false);
@@ -65,7 +67,7 @@ export function TokensView({
   function confirmIssue() {
     void issueGuardRef.current.run(async () => {
       setIssuing(true);
-      setIssueStatus('Issuing proxy token…');
+      setIssueStatus(t('tokens.issuingStatus'));
       setIssuedSecret(null);
       try {
         const parsedExpiry = Number(expiresAt.trim());
@@ -82,15 +84,13 @@ export function TokensView({
             token: result.token,
             expiresAt: parsedExpiry,
           });
-          setIssueStatus('Proxy token issued. Copy it now — it will not be shown again.');
+          setIssueStatus(t('tokens.issuedCopyNow'));
         } else if (result.state === 'denied') {
-          setIssueStatus('Access denied (HTTP 403): insufficient permission to issue token.');
+          setIssueStatus(t('tokens.issueDenied403'));
         } else if (result.state === 'invalid_input') {
-          setIssueStatus('Invalid input: check principal ID and expiry (Unix milliseconds).');
+          setIssueStatus(t('tokens.issueInvalidInput'));
         } else {
-          setIssueStatus(
-            'Token issuance unavailable (HTTP 405 in read-only preview or server error).',
-          );
+          setIssueStatus(t('tokens.issueUnavailable'));
         }
       } finally {
         if (mountedRef.current) {
@@ -103,7 +103,7 @@ export function TokensView({
   function confirmRevoke() {
     void revokeGuardRef.current.run(async () => {
       setRevoking(true);
-      setRevokeStatus('Revoking proxy token…');
+      setRevokeStatus(t('tokens.revokingStatus'));
       try {
         const targetId = credentialId.trim();
         const result = await revokeManagementToken(request, targetId);
@@ -116,18 +116,16 @@ export function TokensView({
         if (result.state === 'ready') {
           setRevokeStatus(
             result.revoked
-              ? `Revoked credential ${targetId}.`
-              : `Credential ${targetId} was already inactive or unknown.`,
+              ? t('tokens.revokedCredNotice', { credentialId: targetId })
+              : t('tokens.alreadyInactiveNotice', { credentialId: targetId }),
           );
           setCredentialId('');
         } else if (result.state === 'denied') {
-          setRevokeStatus('Access denied (HTTP 403): insufficient permission to revoke token.');
+          setRevokeStatus(t('tokens.revokeDenied403'));
         } else if (result.state === 'invalid_input') {
-          setRevokeStatus('Invalid credential ID.');
+          setRevokeStatus(t('tokens.revokeInvalidInput'));
         } else {
-          setRevokeStatus(
-            'Token revocation unavailable (HTTP 405 in read-only preview or server error).',
-          );
+          setRevokeStatus(t('tokens.revokeUnavailable'));
         }
       } finally {
         if (mountedRef.current) {
@@ -138,24 +136,20 @@ export function TokensView({
   }
 
   return (
-    <section aria-label="Proxy tokens" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('tokens.title')} className="flex flex-col gap-4 sm:gap-6">
       <div className="space-y-1">
         <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-          Proxy tokens
+          {t('tokens.title')}
         </h1>
-        <p className="text-xs text-muted-foreground sm:text-sm">
-          Issue ephemeral proxy tokens (shown once) or revoke by non-secret credential ID. Active
-          token inventory listing is pending backend API support.
-        </p>
+        <p className="text-xs text-muted-foreground sm:text-sm">{t('tokens.shadcnSubtitle')}</p>
       </div>
 
       <Separator />
 
-      <Alert className="border-blue-200 bg-blue-50 text-blue-950">
+      <Alert className="border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
         <ShieldAlert className="size-4" aria-hidden="true" />
-        <AlertDescription className="text-blue-950">
-          Server enforces IAM permission, mandatory audit, and maximum lifetime caps (30 days human
-          / 90 days service). Clearing displayed secrets does not revoke tokens.
+        <AlertDescription className="text-blue-950 dark:text-blue-200">
+          {t('tokens.shadcnPolicyNote')}
         </AlertDescription>
       </Alert>
 
@@ -164,11 +158,9 @@ export function TokensView({
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2">
               <KeyRound className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-              Issue proxy token
+              {t('tokens.issueCardTitle')}
             </CardTitle>
-            <CardDescription>
-              Issue a proxy token. The server enforces permission and lifetime.
-            </CardDescription>
+            <CardDescription>{t('tokens.issueCardDesc')}</CardDescription>
             <Badge
               variant="secondary"
               className="mt-1 font-mono text-xs whitespace-normal break-all"
@@ -179,7 +171,7 @@ export function TokensView({
           <CardContent className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="token-principal">Principal ID</Label>
+                <Label htmlFor="token-principal">{t('tokens.principalIdLabel')}</Label>
                 <Input
                   id="token-principal"
                   className="min-h-11 md:min-h-9"
@@ -190,7 +182,7 @@ export function TokensView({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="token-expiry">Expiry (Unix milliseconds, integer)</Label>
+                <Label htmlFor="token-expiry">{t('tokens.expiryMsLabel')}</Label>
                 <Input
                   id="token-expiry"
                   className="min-h-11 md:min-h-9"
@@ -208,23 +200,23 @@ export function TokensView({
                   disabled={issuing}
                   onClick={() => {
                     if (!principalId.trim() || !/^[1-9]\d*$/u.test(expiresAt.trim())) {
-                      setIssueStatus(
-                        'Enter a principal ID and positive integer Unix millisecond expiry.',
-                      );
+                      setIssueStatus(t('tokens.errPrincipalAndExpiry'));
                       return;
                     }
                     setIssueStatus(null);
                     setReviewIssue(true);
                   }}
                 >
-                  Review issuance
+                  {t('tokens.reviewIssuance')}
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                 <p className="font-semibold">
-                  Confirm issuance for <code className="font-mono">{principalId.trim()}</code>{' '}
-                  (expiry {expiresAt.trim()})?
+                  {t('tokens.shadcnIssueConfirm', {
+                    principalId: principalId.trim(),
+                    expiresAt: expiresAt.trim(),
+                  })}
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
@@ -234,7 +226,7 @@ export function TokensView({
                     disabled={issuing}
                     onClick={() => setReviewIssue(false)}
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </Button>
                   <Button
                     size="sm"
@@ -242,7 +234,7 @@ export function TokensView({
                     disabled={issuing}
                     onClick={confirmIssue}
                   >
-                    {issuing ? 'Issuing…' : 'Confirm issuance'}
+                    {issuing ? t('tokens.issuing') : t('tokens.confirmIssuance')}
                   </Button>
                 </div>
               </div>
@@ -255,14 +247,16 @@ export function TokensView({
             {issuedSecret ? (
               <div className="flex flex-col gap-2 rounded-lg bg-zinc-900 p-3 text-zinc-50 font-mono text-xs break-all">
                 <div className="flex items-center justify-between gap-2">
-                  <span>Credential ID: {issuedSecret.credentialId}</span>
+                  <span>
+                    {t('tokens.colCredentialId')}: {issuedSecret.credentialId}
+                  </span>
                   <Button
                     variant="secondary"
                     size="sm"
                     className="min-h-11 md:min-h-9"
                     onClick={() => setIssuedSecret(null)}
                   >
-                    Clear secret
+                    {t('tokens.clearSecret')}
                   </Button>
                 </div>
                 <code>{issuedSecret.token}</code>
@@ -275,11 +269,9 @@ export function TokensView({
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2">
               <Trash2 className="size-4 text-destructive shrink-0" aria-hidden="true" />
-              Revoke proxy token
+              {t('tokens.revokeCardTitle')}
             </CardTitle>
-            <CardDescription>
-              Revoke a proxy token using its credential ID, not its bearer secret.
-            </CardDescription>
+            <CardDescription>{t('tokens.revokeCardDesc')}</CardDescription>
             <Badge
               variant="destructive"
               className="mt-1 font-mono text-xs whitespace-normal break-all"
@@ -289,7 +281,7 @@ export function TokensView({
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="token-cred-id">Credential ID</Label>
+              <Label htmlFor="token-cred-id">{t('tokens.colCredentialId')}</Label>
               <Input
                 id="token-cred-id"
                 className="min-h-11 md:min-h-9"
@@ -307,21 +299,20 @@ export function TokensView({
                   disabled={revoking}
                   onClick={() => {
                     if (!credentialId.trim()) {
-                      setRevokeStatus('Enter a credential ID to revoke.');
+                      setRevokeStatus(t('tokens.errEnterCredentialIdRevoke'));
                       return;
                     }
                     setRevokeStatus(null);
                     setReviewRevoke(true);
                   }}
                 >
-                  Review revocation
+                  {t('tokens.reviewRevocation')}
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-950">
+              <div className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-950 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200">
                 <p className="font-semibold">
-                  Confirm revocation for credential{' '}
-                  <code className="font-mono">{credentialId.trim()}</code>?
+                  {t('tokens.shadcnRevokeConfirm', { credentialId: credentialId.trim() })}
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
@@ -331,7 +322,7 @@ export function TokensView({
                     disabled={revoking}
                     onClick={() => setReviewRevoke(false)}
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </Button>
                   <Button
                     variant="destructive"
@@ -340,7 +331,7 @@ export function TokensView({
                     disabled={revoking}
                     onClick={confirmRevoke}
                   >
-                    {revoking ? 'Revoking…' : 'Confirm revocation'}
+                    {revoking ? t('tokens.revoking') : t('tokens.confirmRevocation')}
                   </Button>
                 </div>
               </div>

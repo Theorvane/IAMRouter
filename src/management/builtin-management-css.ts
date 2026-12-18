@@ -2682,6 +2682,95 @@ body {
   }
 }
 
+/* Subtle Login language switcher & Settings preference cards */
+.brand-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-lang-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-panel);
+  border-radius: var(--radius-input);
+  background-color: var(--bg-panel);
+  padding: 2px;
+  gap: 2px;
+}
+
+.login-lang-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.login-lang-btn:hover {
+  color: var(--ink-primary);
+}
+
+.login-lang-btn[aria-pressed="true"] {
+  background-color: var(--bg-card);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px var(--shadow-card-sm);
+}
+
+.settings-option-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.settings-option-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--v4-line);
+  background-color: var(--v4-soft);
+  color: var(--v4-ink);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.settings-option-card:hover {
+  border-color: var(--v4-acc);
+}
+
+.settings-option-card[aria-pressed="true"] {
+  border-color: var(--v4-acc);
+  background-color: var(--v4-accbg);
+  box-shadow: 0 0 0 1px var(--v4-acc);
+}
+
+.settings-option-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--v4-ink);
+}
+
+.settings-option-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--v4-mut);
+}
+
+/* Phase 1 Multi-Stage Routing Pipeline & Playground Waterfall */
 .dash-pipe {
   display: flex;
   align-items: stretch;
@@ -2785,6 +2874,436 @@ body {
   background: #ffffff;
   color: #16181d;
   box-shadow: 0 1px 2px rgba(20, 24, 36, 0.14);
+}
+
+/* ---------- High-contrast Dark Theme (Login + v4 Console) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b0e14;
+  --bg-glow: rgba(56, 72, 104, 0.28);
+  --bg-card: #131823;
+  --border-card: #263042;
+  --shadow-card-sm: rgba(0, 0, 0, 0.35);
+  --shadow-card-lg: rgba(0, 0, 0, 0.55);
+
+  --bg-panel: #171e2c;
+  --border-panel: #2b364a;
+  --border-panel-inner: #222c3d;
+  --border-field: #334056;
+  --shadow-panel: rgba(0, 0, 0, 0.28);
+
+  --ink-primary: #f1f5f9;
+  --ink-input: #f8fafc;
+  --ink-status: #e2e8f0;
+  --ink-muted: #9aa6ba;
+  --ink-placeholder: #7a879d;
+  --ink-subtle: #8b98ae;
+
+  --line-emblem: #475569;
+  --line-tick: #64748b;
+  --line-rule: #475569;
+  --focus-ring: #60a5fa;
+
+  --state-pass-bg: #102a1d;
+  --state-pass-text: #86efac;
+  --state-pass-border: #22c55e;
+
+  --state-err-bg: #2c1417;
+  --state-err-text: #fca5a5;
+  --state-err-border: #ef4444;
+}
+
+:root[data-theme="dark"] .route-pill,
+:root[data-theme="dark"] .tabs,
+:root[data-theme="dark"] .sso-box,
+:root[data-theme="dark"] .bootstrap-banner {
+  background-color: #171e2c;
+  border-color: #2b364a;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .tab-indicator {
+  background-color: #222c3f;
+  border-color: #364560;
+}
+
+:root[data-theme="dark"] .tab-btn {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .tab-btn[aria-selected="true"] {
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .input,
+:root[data-theme="dark"] select.input,
+:root[data-theme="dark"] textarea.input {
+  background-color: #0f141e;
+  border-color: #334056;
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .input:focus,
+:root[data-theme="dark"] select.input:focus,
+:root[data-theme="dark"] textarea.input:focus {
+  border-color: #60a5fa;
+}
+
+:root[data-theme="dark"] .btn-primary {
+  background-color: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .btn-primary:hover:not(:disabled) {
+  background-color: #1d4ed8;
+  border-color: #60a5fa;
+}
+
+:root[data-theme="dark"] .btn-secondary,
+:root[data-theme="dark"] .inline-switch-btn,
+:root[data-theme="dark"] .pill-btn {
+  background-color: #1a2232;
+  border-color: #313e54;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .btn-secondary:hover:not(:disabled),
+:root[data-theme="dark"] .inline-switch-btn:hover:not(:disabled),
+:root[data-theme="dark"] .pill-btn:hover:not(:disabled) {
+  background-color: #243045;
+  border-color: #4b5d7a;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .pill-btn.is-active {
+  background-color: #1d3560;
+  border-color: #60a5fa;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] .inline-switch-btn.is-danger {
+  background-color: #2c1417;
+  border-color: #7f1d1d;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .inline-switch-btn.is-danger:hover:not(:disabled) {
+  background-color: #3f181d;
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+:root[data-theme="dark"] .badge-secure,
+:root[data-theme="dark"] .badge-muted {
+  background-color: #1e2738;
+  border-color: #324056;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .badge-dashed {
+  background-color: #151c29;
+  border-color: #3b4a64;
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .badge-pass {
+  background-color: #102a1d;
+  border-color: #1f6f43;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] .badge-error {
+  background-color: #2e1518;
+  border-color: #991b1b;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .badge-warn {
+  background-color: #2e2108;
+  border-color: #92400e;
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] .badge-vio {
+  background-color: #122836;
+  border-color: #0369a1;
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] .status-bar {
+  background-color: #0f141e;
+  border-top-color: #232d3f;
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .console {
+  --v4-ink: #f1f5f9;
+  --v4-mut: #9aa6ba;
+  --v4-line: #273245;
+  --v4-line-soft: #1f2838;
+  --v4-soft: #161d2b;
+  --v4-acc: #60a5fa;
+  --v4-accbg: #172744;
+  --v4-ok: #4ade80;
+  --v4-okbg: #102a1d;
+  --v4-warn: #fbbf24;
+  --v4-warnbg: #2e2108;
+  --v4-bad: #f87171;
+  --v4-badbg: #311417;
+  --v4-vio: #7dd3fc;
+  --v4-viobg: #122836;
+  background-color: #0d111a;
+  color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .console-main {
+  background-color: #0d111a;
+}
+
+:root[data-theme="dark"] .console-rail {
+  background-color: #111723;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .console-nav-btn {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .console-nav-btn svg {
+  color: #8b98ae;
+}
+
+:root[data-theme="dark"] .console-nav-btn:hover {
+  background-color: #1b2333;
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .console-nav-btn[aria-current="page"] {
+  background-color: #192844;
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .console-nav-btn[aria-current="page"] svg {
+  color: #60a5fa;
+}
+
+:root[data-theme="dark"] .console-topbar {
+  background-color: rgba(13, 17, 26, 0.94);
+  border-bottom-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .v4-env,
+:root[data-theme="dark"] .dash-card,
+:root[data-theme="dark"] .dash-kpis,
+:root[data-theme="dark"] .dash-quota-tile,
+:root[data-theme="dark"] .dash-bar-frame,
+:root[data-theme="dark"] .dash-legend-item,
+:root[data-theme="dark"] .v4-picker,
+:root[data-theme="dark"] .v4-pkl-row,
+:root[data-theme="dark"] .v4-cmp,
+:root[data-theme="dark"] .v4-cmp-item,
+:root[data-theme="dark"] .v4-how-step,
+:root[data-theme="dark"] .v4-tpl-card,
+:root[data-theme="dark"] .v4-tr1,
+:root[data-theme="dark"] .v4-pubbar,
+:root[data-theme="dark"] .iam-stmt-card,
+:root[data-theme="dark"] .iam-chip,
+:root[data-theme="dark"] .dash-stage-card {
+  background-color: #141a27;
+  border-color: var(--v4-line);
+  color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .dash-pipe {
+  background-color: #101520;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-stage-lane {
+  background-color: #171f2e;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-wf-track {
+  background-color: #202a3d;
+}
+
+:root[data-theme="dark"] .dash-wf-fill {
+  fill: #22c55e;
+  background: #22c55e;
+}
+
+:root[data-theme="dark"] .dash-wf-fill.is-fail {
+  fill: #ef4444;
+  background: #ef4444;
+}
+
+:root[data-theme="dark"] .dash-wf-fill.is-jev {
+  fill: #a78bfa;
+  background: #a78bfa;
+}
+
+:root[data-theme="dark"] .dash-seg {
+  background-color: #101520;
+  border: 1px solid var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-seg button {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .dash-seg button[aria-pressed="true"] {
+  background-color: #202b40;
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .v4-trh,
+:root[data-theme="dark"] .v4-action-drawer,
+:root[data-theme="dark"] .v4-blk,
+:root[data-theme="dark"] .dash-table thead th,
+:root[data-theme="dark"] .dash-state,
+:root[data-theme="dark"] .dash-notice.is-info,
+:root[data-theme="dark"] .dash-confirm {
+  background-color: #171f2e;
+  border-color: var(--v4-line);
+  color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .dash-notice.is-pass {
+  background-color: #102a1d;
+  border-color: #1f6f43;
+  color: #bbf7d0;
+}
+
+:root[data-theme="dark"] .dash-notice.is-error,
+:root[data-theme="dark"] .dash-state.is-error,
+:root[data-theme="dark"] .dash-confirm.is-danger {
+  background-color: #2e1518;
+  border-color: #991b1b;
+  color: #fecaca;
+}
+
+:root[data-theme="dark"] .dash-table tbody tr:hover {
+  background-color: #192233;
+}
+
+:root[data-theme="dark"] .dash-table td,
+:root[data-theme="dark"] .dash-table th {
+  border-color: var(--v4-line-soft);
+  color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .dash-card-tag,
+:root[data-theme="dark"] .dash-muted,
+:root[data-theme="dark"] .dash-kpi-label,
+:root[data-theme="dark"] .dash-kpi-line,
+:root[data-theme="dark"] .dash-kpi-foot,
+:root[data-theme="dark"] .field-hint {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .link-btn {
+  color: #60a5fa;
+}
+
+:root[data-theme="dark"] .iam-json-editor,
+:root[data-theme="dark"] .dash-pre,
+:root[data-theme="dark"] .dash-code {
+  background-color: #0b0f17;
+  border-color: #2b364a;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .v4-seg {
+  background-color: #101520;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .v4-seg-btn {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .v4-seg-btn[aria-pressed="true"] {
+  background-color: #202b40;
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .v4-seg-btn.is-allow[aria-pressed="true"] {
+  background-color: #102a1d;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] .v4-seg-btn.is-deny[aria-pressed="true"] {
+  background-color: #311417;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .v4-action-chip {
+  background-color: #182030;
+  border-color: #2e3b52;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .v4-action-chip.is-selected {
+  background-color: #172744;
+  border-color: #60a5fa;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] .iam-subtabs {
+  border-bottom-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .iam-subtab {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .iam-subtab[aria-selected="true"] {
+  color: #f8fafc;
+  border-bottom-color: #60a5fa;
+}
+
+:root[data-theme="dark"] .iam-verdict.is-allow {
+  background-color: #102a1d;
+  border-color: #1f6f43;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] .iam-verdict.is-deny {
+  background-color: #311417;
+  border-color: #991b1b;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .iam-verdict.is-implicit {
+  background-color: #1e2738;
+  border-color: #3b4a64;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .v4-evs li {
+  background-color: #141a27;
+  border-color: var(--v4-line);
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .v4-evs li.is-stop-ok {
+  background-color: #102a1d;
+  border-color: #1f6f43;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] .v4-evs li.is-stop-bad {
+  background-color: #311417;
+  border-color: #991b1b;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .dash-secret {
+  background-color: #0b0f17;
+  border-color: #334155;
+  color: #f8fafc;
 }
 
 @media (prefers-reduced-motion: reduce) {

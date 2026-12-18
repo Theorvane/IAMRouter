@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import type { UsageRecord } from '../../../usage/record-usage.ts';
+import { useI18n } from '../lib/preferences.tsx';
 import {
   buildProviderUsageSummary,
   formatCompactTokens,
@@ -28,6 +29,7 @@ export interface ProviderUsageBarCardProps {
 }
 
 export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarCardProps) {
+  const { t } = useI18n();
   const summary = usage.state === 'ready' ? buildProviderUsageSummary(usage.data) : null;
 
   return (
@@ -35,16 +37,16 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
       <CardHeader className="flex flex-col gap-2 border-b px-4 pb-3.5 sm:grid sm:gap-3 sm:px-6 sm:pb-5">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <CardTitle className="text-base">Token usage by provider</CardTitle>
+            <CardTitle className="text-base">{t('overview.providerBar.shadcnTitle')}</CardTitle>
             <Badge variant="secondary" className="text-[11px] sm:text-xs">
-              Current page
+              {t('overview.currentPageBadge')}
             </Badge>
             <Badge variant="outline" className="text-[11px] sm:text-xs">
-              Quota cap: Pending API
+              {t('overview.providerBar.quotaCapPending')}
             </Badge>
           </div>
           <CardDescription className="text-xs sm:text-sm">
-            Stacked token share across actual inference providers on this page.
+            {t('overview.providerBar.shadcnSubtitle')}
           </CardDescription>
         </div>
         <CardAction className="hidden sm:block sm:self-auto">
@@ -54,7 +56,7 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
             className="min-h-11 md:min-h-9"
             onClick={onOpenHistory}
           >
-            Open history
+            {t('overview.shadcn.openHistory')}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>
         </CardAction>
@@ -67,19 +69,17 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
               aria-hidden="true"
               className="h-3 w-full rounded-full border border-dashed border-input bg-muted/60"
             />
-            <p className="text-xs text-muted-foreground">Loading provider token breakdown…</p>
+            <p className="text-xs text-muted-foreground">{t('overview.providerBar.loading')}</p>
           </div>
         ) : usage.state === 'denied' ? (
           <Alert variant="destructive">
-            <AlertTitle>Usage access denied (HTTP 403)</AlertTitle>
-            <AlertDescription>
-              Reading per-provider token usage requires usage:Read* permission.
-            </AlertDescription>
+            <AlertTitle>{t('overview.shadcn.usageDeniedTitle')}</AlertTitle>
+            <AlertDescription>{t('overview.providerBar.deniedDesc')}</AlertDescription>
           </Alert>
         ) : usage.state === 'unavailable' ? (
           <Alert variant="destructive">
-            <AlertTitle>Usage unavailable</AlertTitle>
-            <AlertDescription>GET /management/v1/usage could not be reached.</AlertDescription>
+            <AlertTitle>{t('overview.shadcn.usageUnavailableTitle')}</AlertTitle>
+            <AlertDescription>{t('overview.shadcn.usageUnavailableDesc')}</AlertDescription>
           </Alert>
         ) : summary && summary.segments.length > 0 ? (
           <>
@@ -89,17 +89,23 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                 <span className="font-semibold text-foreground">
                   {summary.totalTokens.toLocaleString('en-US')}
                 </span>{' '}
-                observed tokens
+                {t('overview.providerBar.observedTokensLabel')}
                 <span className="mx-1.5">·</span>
                 <span className="font-medium text-foreground">{summary.segments.length}</span>{' '}
-                {summary.segments.length === 1 ? 'provider' : 'providers'}
+                {summary.segments.length === 1
+                  ? t('overview.providerBar.providerSingular')
+                  : t('overview.providerBar.providerPlural')}
                 <span className="mx-1.5">·</span>
                 {summary.reportedRecords}{' '}
-                {summary.reportedRecords === 1 ? 'reported record' : 'reported records'}
+                {summary.reportedRecords === 1
+                  ? t('overview.providerBar.reportedRecordSingular')
+                  : t('overview.providerBar.reportedRecordPlural')}
               </span>
               <span className="text-muted-foreground">
-                Total available quota:{' '}
-                <span className="font-medium text-foreground">Pending API</span>
+                {t('overview.providerBar.totalAvailableQuota')}{' '}
+                <span className="font-medium text-foreground">
+                  {t('overview.providerBar.pendingApi')}
+                </span>
               </span>
             </div>
 
@@ -110,12 +116,9 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                 preserveAspectRatio="none"
                 className="block h-3 w-full"
                 role="img"
-                aria-label={`Horizontal stacked token usage by provider: ${summary.segments
-                  .map(
-                    (seg) =>
-                      `${seg.label} ${seg.sharePct}% (${seg.totalTokens.toLocaleString('en-US')} tokens)`,
-                  )
-                  .join(', ')}`}
+                aria-label={t('overview.providerBar.aria', {
+                  tokens: summary.totalTokens.toLocaleString('en-US'),
+                })}
               >
                 {summary.segments.map((seg) => (
                   <rect
@@ -127,7 +130,11 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                     className={seg.fillClass}
                   >
                     <title>
-                      {`${seg.label}: ${seg.totalTokens.toLocaleString('en-US')} tokens (${seg.sharePct}%) · ${seg.promptTokens.toLocaleString('en-US')} prompt + ${seg.completionTokens.toLocaleString('en-US')} completion · ${seg.requestCount} ${seg.requestCount === 1 ? 'request' : 'requests'}`}
+                      {t('overview.providerBar.tooltip', {
+                        provider: seg.label,
+                        tokens: seg.totalTokens.toLocaleString('en-US'),
+                        requests: seg.requestCount,
+                      })}
                     </title>
                   </rect>
                 ))}
@@ -154,7 +161,10 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                     </div>
                     <div className="flex items-center justify-between gap-2 text-muted-foreground">
                       <span className="truncate">
-                        {seg.requestCount} {seg.requestCount === 1 ? 'req' : 'reqs'}
+                        {seg.requestCount}{' '}
+                        {seg.requestCount === 1
+                          ? t('overview.providerBar.reqSingular')
+                          : t('overview.providerBar.reqPlural')}
                       </span>
                       <span className="font-mono shrink-0">{seg.sharePct}%</span>
                     </div>
@@ -167,8 +177,8 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
               <p className="text-xs text-muted-foreground">
                 {summary.excludedMissingRecords}{' '}
                 {summary.excludedMissingRecords === 1
-                  ? 'additional record on this page has missing token usage and is excluded from bar proportions.'
-                  : 'additional records on this page have missing token usage and are excluded from bar proportions.'}
+                  ? t('overview.providerBar.excludedShadcnSingular')
+                  : t('overview.providerBar.excludedShadcnPlural')}
               </p>
             ) : null}
 
@@ -179,7 +189,7 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                 className="w-full justify-center min-h-11"
                 onClick={onOpenHistory}
               >
-                Open history
+                {t('overview.shadcn.openHistory')}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
@@ -191,9 +201,14 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
               className="h-3 w-full rounded-full border border-dashed border-input bg-muted/40"
             />
             <p className="text-xs text-muted-foreground">
-              No reported token usage on the current page yet.
+              {t('overview.providerBar.empty')}
               {summary && summary.excludedMissingRecords > 0
-                ? ` (${summary.excludedMissingRecords} ${summary.excludedMissingRecords === 1 ? 'record has' : 'records have'} missing usage.)`
+                ? ` ${t(
+                    summary.excludedMissingRecords === 1
+                      ? 'overview.providerBar.missingUsageNoteSingular'
+                      : 'overview.providerBar.missingUsageNotePlural',
+                    { count: summary.excludedMissingRecords },
+                  )}`
                 : ''}
             </p>
           </div>

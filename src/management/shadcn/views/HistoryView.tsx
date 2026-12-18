@@ -20,6 +20,7 @@ import {
 import { Input } from '../components/ui/input.tsx';
 import { Label } from '../components/ui/label.tsx';
 import { Separator } from '../components/ui/separator.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface HistoryViewProps {
@@ -31,6 +32,7 @@ export interface HistoryViewProps {
 function sumCosts(
   records: readonly UsageRecord[],
   key: 'estimatedCost' | 'upstreamBilledCost',
+  unknownLabel: string,
 ): string {
   const map = new Map<string, { units: bigint; scale: number }>();
   for (const row of records) {
@@ -60,7 +62,7 @@ function sumCosts(
                 .replace(/\.$/u, '');
         return `${decimal} ${currency}`;
       })
-      .join('; ') || 'Unknown'
+      .join('; ') || unknownLabel
   );
 }
 
@@ -69,6 +71,7 @@ export function HistoryView({
   initialPrincipalId = '',
   onUnauthenticated,
 }: HistoryViewProps) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'usage' | 'audit'>('usage');
   const [principalInput, setPrincipalInput] = useState(initialPrincipalId);
   const [modelInput, setModelInput] = useState('');
@@ -83,7 +86,7 @@ export function HistoryView({
   const [auditRows, setAuditRows] = useState<readonly AuditHistoryEvent[]>([]);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const reload = useCallback(() => setReloadTick((t) => t + 1), []);
+  const reload = useCallback(() => setReloadTick((tck) => tck + 1), []);
 
   useEffect(() => {
     if (reloadTick < 0) return;
@@ -147,20 +150,17 @@ export function HistoryView({
   const reportedCoverage = usageRows.filter((r) => r.upstreamBilledCost !== null).length;
 
   return (
-    <section aria-label="Usage and audit history" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('history.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Usage and audit history
+            {t('history.shadcnTitle')}
           </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
-            Paginated authorized records from GET /management/v1/usage and /management/v1/audit with
-            explicit applied-scope filters.
-          </p>
+          <p className="text-xs text-muted-foreground sm:text-sm">{t('history.shadcnSubtitle')}</p>
         </div>
         <div
           role="tablist"
-          aria-label="History mode"
+          aria-label={t('history.modeAria')}
           className="grid w-full grid-cols-2 items-center gap-1 rounded-lg border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
         >
           <Button
@@ -171,7 +171,7 @@ export function HistoryView({
             className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
             onClick={() => setTab('usage')}
           >
-            Usage
+            {t('history.tabUsage')}
           </Button>
           <Button
             role="tab"
@@ -181,7 +181,7 @@ export function HistoryView({
             className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
             onClick={() => setTab('audit')}
           >
-            Audit
+            {t('history.tabAudit')}
           </Button>
         </div>
       </div>
@@ -190,7 +190,9 @@ export function HistoryView({
 
       <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
         <CardHeader className="flex flex-col gap-2.5 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
-          <CardTitle>{tab === 'usage' ? 'Usage filters' : 'Audit filters'}</CardTitle>
+          <CardTitle>
+            {tab === 'usage' ? t('history.usageFiltersTitle') : t('history.auditFiltersTitle')}
+          </CardTitle>
           <CardAction className="w-full sm:w-auto">
             <Button
               variant="outline"
@@ -199,7 +201,7 @@ export function HistoryView({
               onClick={reload}
             >
               <RefreshCw className="size-3.5" aria-hidden="true" />
-              Refresh current page
+              {t('history.refreshCurrentPage')}
             </Button>
           </CardAction>
         </CardHeader>
@@ -217,17 +219,17 @@ export function HistoryView({
           >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="hist-principal">Principal</Label>
+                <Label htmlFor="hist-principal">{t('overview.activity.colPrincipal')}</Label>
                 <Input
                   id="hist-principal"
                   className="min-h-11 md:min-h-9"
                   value={principalInput}
                   onChange={(e) => setPrincipalInput(e.target.value)}
-                  placeholder="Signed-in principal (self)"
+                  placeholder={t('history.shadcnPrincipalPlaceholder')}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="hist-model">Model</Label>
+                <Label htmlFor="hist-model">{t('overview.activity.colModel')}</Label>
                 <Input
                   id="hist-model"
                   className="min-h-11 md:min-h-9"
@@ -237,7 +239,7 @@ export function HistoryView({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="hist-req-id">Request ID</Label>
+                <Label htmlFor="hist-req-id">{t('history.requestIdPlaceholder')}</Label>
                 <Input
                   id="hist-req-id"
                   className="min-h-11 md:min-h-9"
@@ -249,7 +251,7 @@ export function HistoryView({
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
               <Button type="submit" className="w-full min-h-11 sm:w-auto md:min-h-9">
-                Apply filters
+                {t('history.applyFilters')}
               </Button>
               <Button
                 type="button"
@@ -262,7 +264,7 @@ export function HistoryView({
                   setApplied({ principalId: '', model: '', requestId: '' });
                 }}
               >
-                Clear filters
+                {t('history.clearFilters')}
               </Button>
             </div>
           </form>
@@ -271,69 +273,97 @@ export function HistoryView({
 
       {status === 'unavailable' ? (
         <Alert variant="destructive">
-          <AlertDescription>History unavailable. Try again.</AlertDescription>
+          <AlertDescription>{t('history.unavailableRetry')}</AlertDescription>
         </Alert>
       ) : status === 'loading' ? (
         <Alert>
-          <AlertDescription>Loading {tab} history…</AlertDescription>
+          <AlertDescription>
+            {t('history.loadingMode', {
+              mode: tab === 'usage' ? t('history.tabUsage') : t('history.tabAudit'),
+            })}
+          </AlertDescription>
         </Alert>
       ) : tab === 'usage' ? (
         <>
           <Card>
             <CardHeader className="border-b">
-              <CardTitle>Current page only — not an invoice or all-pages total</CardTitle>
-              <CardDescription>
-                Estimated cost is distinct from provider-billed cost. Possible duplicates remain
-                included and are not deduplicated.
-              </CardDescription>
+              <CardTitle>{t('overview.currentPageFoot')}</CardTitle>
+              <CardDescription>{t('history.shadcnSummaryDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Estimated cost</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.estimatedCost')}
+                </p>
                 <p className="text-base font-semibold tabular-nums">
-                  {sumCosts(usageRows, 'estimatedCost')}
+                  {sumCosts(usageRows, 'estimatedCost', t('common.unknown'))}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Coverage: {estimatedCoverage} of {usageRows.length} records
+                  {t('history.coverageOfRecords', {
+                    count: estimatedCoverage,
+                    total: usageRows.length,
+                  })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Reported cost</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.reportedCost')}
+                </p>
                 <p className="text-base font-semibold tabular-nums">
-                  {sumCosts(usageRows, 'upstreamBilledCost')}
+                  {sumCosts(usageRows, 'upstreamBilledCost', t('common.unknown'))}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Coverage: {reportedCoverage} of {usageRows.length} records
+                  {t('history.coverageOfRecords', {
+                    count: reportedCoverage,
+                    total: usageRows.length,
+                  })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Usage availability</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.usageAvailability')}
+                </p>
                 <p className="text-xs text-foreground tabular-nums">
-                  Reported: {usageRows.filter((r) => r.usage.status === 'reported').length} ·
-                  Partial: {usageRows.filter((r) => r.usage.status === 'partial').length}
+                  {t('history.reportedPartialLine', {
+                    reported: usageRows.filter((r) => r.usage.status === 'reported').length,
+                    partial: usageRows.filter((r) => r.usage.status === 'partial').length,
+                  })}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Missing: {usageRows.filter((r) => r.usage.status === 'missing').length} · Invalid:{' '}
-                  {usageRows.filter((r) => r.usage.status === 'invalid').length}
+                  {t('history.missingInvalidLine', {
+                    missing: usageRows.filter((r) => r.usage.status === 'missing').length,
+                    invalid: usageRows.filter((r) => r.usage.status === 'invalid').length,
+                  })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Recorded outcomes</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.recordedOutcomes')}
+                </p>
                 <p className="text-xs text-foreground tabular-nums">
-                  Distinct requests: {outcomes.requests}
+                  {t('history.distinctRequests', { count: outcomes.requests })}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Attempts succeeded: {outcomes.succeeded} · Failed: {outcomes.failed} · Unknown:{' '}
-                  {outcomes.unknown}
+                  {t('history.attemptsBreakdown', {
+                    succeeded: outcomes.succeeded,
+                    failed: outcomes.failed,
+                    unknown: outcomes.unknown,
+                  })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
-                <p className="text-xs font-medium text-muted-foreground">Accounting flags</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.accountingFlags')}
+                </p>
                 <p className="text-xs text-foreground tabular-nums">
-                  Possibly billed: {usageRows.filter((r) => r.possiblyBilled).length}
+                  {t('history.possiblyBilledCount', {
+                    count: usageRows.filter((r) => r.possiblyBilled).length,
+                  })}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Possible duplicates: {usageRows.filter((r) => r.possibleDuplicate).length}
+                  {t('history.possibleDuplicatesCount', {
+                    count: usageRows.filter((r) => r.possibleDuplicate).length,
+                  })}
                 </p>
               </div>
             </CardContent>
@@ -342,7 +372,7 @@ export function HistoryView({
           <div className="flex flex-col gap-3">
             {usageRows.length === 0 ? (
               <Alert>
-                <AlertDescription>No history matches these filters.</AlertDescription>
+                <AlertDescription>{t('history.noHistoryMatch')}</AlertDescription>
               </Alert>
             ) : (
               usageRows.map((row) => (
@@ -356,8 +386,8 @@ export function HistoryView({
                         variant="outline"
                         className={
                           row.outcome === 'succeeded'
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                            : 'border-amber-300 bg-amber-50 text-amber-950'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                            : 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
                         }
                       >
                         {row.outcome}
@@ -365,13 +395,13 @@ export function HistoryView({
                       {row.possiblyBilled ? (
                         <Badge
                           variant="outline"
-                          className="border-amber-300 bg-amber-50 text-amber-950"
+                          className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
                         >
-                          Possibly billed
+                          {t('history.possiblyBilled')}
                         </Badge>
                       ) : null}
                       {row.possibleDuplicate ? (
-                        <Badge variant="destructive">Possible duplicate</Badge>
+                        <Badge variant="destructive">{t('history.possibleDuplicate')}</Badge>
                       ) : null}
                     </div>
                     <CardAction>
@@ -382,30 +412,38 @@ export function HistoryView({
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
                     <div>
-                      <span className="text-muted-foreground block">Request ID</span>
+                      <span className="text-muted-foreground block">
+                        {t('history.requestIdPlaceholder')}
+                      </span>
                       <span className="font-mono font-medium">{row.requestId}</span>
                     </div>
                     <div>
-                      <span className="text-muted-foreground block">Principal</span>
+                      <span className="text-muted-foreground block">
+                        {t('overview.activity.colPrincipal')}
+                      </span>
                       <span className="font-mono font-medium">{row.principalId}</span>
                     </div>
                     <div>
-                      <span className="text-muted-foreground block">Usage status</span>
+                      <span className="text-muted-foreground block">
+                        {t('history.usageStatusLabel')}
+                      </span>
                       <span className="font-medium tabular-nums">
                         {row.usage.status}
                         {row.usage.totalTokens !== null ? ` (${row.usage.totalTokens} tok)` : ''}
                       </span>
                     </div>
                     <div>
-                      <span className="text-muted-foreground block">Estimated / Reported</span>
+                      <span className="text-muted-foreground block">
+                        {t('history.estimatedReportedLabel')}
+                      </span>
                       <span className="font-medium tabular-nums">
                         {row.estimatedCost
                           ? `${row.estimatedCost.amountDecimal} ${row.estimatedCost.currency}`
-                          : 'Unknown'}{' '}
+                          : t('common.unknown')}{' '}
                         /{' '}
                         {row.upstreamBilledCost
                           ? `${row.upstreamBilledCost.amountDecimal} ${row.upstreamBilledCost.currency}`
-                          : 'Unknown'}
+                          : t('common.unknown')}
                       </span>
                     </div>
                   </CardContent>
@@ -418,7 +456,7 @@ export function HistoryView({
         <div className="flex flex-col gap-3">
           {auditRows.length === 0 ? (
             <Alert>
-              <AlertDescription>No audit records match these filters.</AlertDescription>
+              <AlertDescription>{t('history.noAuditRecordsMatch')}</AlertDescription>
             </Alert>
           ) : (
             auditRows.map((ev) => (
@@ -437,11 +475,11 @@ export function HistoryView({
                   </CardAction>
                 </CardHeader>
                 <CardContent className="text-xs text-muted-foreground">
-                  Principal:{' '}
+                  {t('overview.shadcn.principalLabel')}{' '}
                   <span className="font-mono font-medium text-foreground">
-                    {ev.principalId ?? 'none'}
+                    {ev.principalId ?? t('common.noneLower')}
                   </span>{' '}
-                  · Event ID: <span className="font-mono">{ev.eventId}</span>
+                  · {t('history.eventIdLabel')} <span className="font-mono">{ev.eventId}</span>
                 </CardContent>
               </Card>
             ))

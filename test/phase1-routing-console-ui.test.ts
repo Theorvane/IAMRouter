@@ -7,6 +7,7 @@ import {
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
+import { createI18n } from '../src/management/i18n/index.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
 function textOf(root: FakeNode): string {
@@ -416,7 +417,14 @@ test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and Te
   assert.match(assets.javascript, /\/management\/v1\/routing\/state\/reset/);
   assert.match(assets.javascript, /\/management\/v1\/routing\/traces/);
   assert.doesNotMatch(assets.javascript, /freellmapi/i);
-  assert.doesNotMatch(assets.javascript, /localStorage|sessionStorage|process\.env|['"]node:/);
+  assert.doesNotMatch(assets.javascript, /sessionStorage|process\.env|['"]node:/);
+  assert.doesNotMatch(
+    assets.javascript,
+    /localStorage\.(?:setItem|getItem)\s*\(\s*['"][^'"]*(?:token|csrf|secret|password|session|cookie|auth|key)/iu,
+  );
+  // Localized Korean Routes & Playground labels are bundled without external fetches
+  assert.match(assets.javascript, /라우트 및 폴백 체인/);
+  assert.match(assets.javascript, /테스트 \/ 드라이런 플레이그라운드/);
 });
 
 test('review regression (P2 #5): shadcn PlaygroundView avoids inline styles for strict CSP, renders activeTrace, aborts loadContext on unmount without selectedAlias dependency, and App resets full state on 401', async () => {
@@ -451,4 +459,137 @@ test('review regression (P2 #5): shadcn PlaygroundView avoids inline styles for 
   assert.match(unauthMatch[0], /setPlaygroundDraft\(null\)/);
   assert.match(unauthMatch[0], /setCanWriteRouting\(false\)/);
   assert.match(unauthMatch[0], /setCanWriteIam\(false\)/);
+});
+
+test('built-in v4 Routing & Playground views localize into Korean and switch live with i18n controller', async () => {
+  const root = new FakeNode('div');
+  const i18n = createI18n({ initialLocale: 'ko' });
+  const okJson = (payload: unknown) => ({
+    ok: true,
+    status: 200,
+    json: async () => payload,
+    text: async () => '',
+    headers: { get: () => null },
+  });
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag: string) => new FakeNode(tag),
+      createElementNS: (ns: string, tag: string) => new FakeNode(tag, ns),
+    },
+    root,
+    initialView: 'routing',
+    i18n: {
+      getLocale: () => i18n.getLocale(),
+      setLocale: (loc) => i18n.setLocale(loc),
+      t: (key, fallback, vars) => i18n.translateDynamic(key, fallback, vars),
+      translateErrorCode: (code) => i18n.translateErrorCode(code),
+      subscribe: (fn) => i18n.subscribe(fn),
+    },
+    request: async (path) => {
+      if (path === '/management/v1/routing-configurations/publication') {
+        return okJson({ revision: 1, generation: 1 });
+      }
+      if (path === '/management/v1/routing-configurations/read') {
+        return okJson({
+          configuration: {
+            schemaVersion: 1,
+            providers: [{ id: 'openai-p', kind: 'openai', origin: 'https://api.openai.com' }],
+            routes: [
+              {
+                id: 'route-auto',
+                alias: 'auto',
+                strategy: 'priority',
+                candidates: [
+                  {
+                    id: 'c1',
+                    transportProviderId: 'openai-p',
+                    providerId: 'openai',
+                    upstreamModelId: 'gpt-4o',
+                    providerSlug: null,
+                    priority: 1,
+                    weight: 100,
+                  },
+                ],
+                research: { enabled: false, sharePrompt: false },
+              },
+            ],
+          },
+        });
+      }
+      if (path === '/management/v1/routing-configurations/list') {
+        return okJson({ revisions: [] });
+      }
+      if (path === '/management/v1/routing/state') {
+        return okJson({
+          targets: [
+            {
+              targetKey: 'c1',
+              circuit: 'open',
+              reason: 'rate-limit',
+              latencyEmaMs: 120,
+              samples: 3,
+            },
+          ],
+        });
+      }
+      if (path.startsWith('/management/v1/routing/traces')) {
+        return okJson({ data: [] });
+      }
+      return okJson({ data: [] });
+    },
+    now: () => 10000,
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+  };
+
+  const session: DashboardSession = {
+    principalId: 'human:admin',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: true,
+      routingWrites: true,
+      routingDryRun: true,
+      routingState: true,
+      routingTraces: true,
+      iam: true,
+      iamWrites: true,
+      providerAccounts: false,
+      overview: true,
+    },
+  };
+
+  const dash = mountManagementDashboard(env);
+  dash.open(session);
+  await flush();
+
+  const koRouting = textOf(root);
+  assert.match(koRouting, /쿨다운 및 서킷 브레이커 상태/);
+  assert.match(koRouting, /쿨다운/);
+  assert.match(koRouting, /플레이그라운드/);
+
+  // Navigate to Playground in Korean
+  const playNav = all(root).find((n) => n.attributes['data-view'] === 'playground');
+  assert.ok(playNav, 'Playground nav item should exist');
+  playNav.click();
+  await flush();
+
+  const koPlayground = textOf(root);
+  assert.match(koPlayground, /드라이런 시나리오/);
+  assert.match(koPlayground, /드라이런 계획 실행/);
+  assert.match(koPlayground, /단계별 라우팅 계획 및 트레이스 워터폴/);
+
+  // Switch live to English and verify immediate re-render on Playground
+  i18n.setLocale('en');
+  const enPlayground = textOf(root);
+  assert.match(enPlayground, /Dry-run scenario/);
+  assert.match(enPlayground, /Run dry-run plan/);
+  assert.match(enPlayground, /Step-by-step routing plan & trace waterfall/);
+
+  dash.close();
 });

@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '../components/ui/table.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { loadRoutingViewState } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
@@ -148,22 +149,22 @@ export interface PlaygroundViewProps {
 }
 
 const FAILURE_OPTIONS = [
-  ['ok', 'OK (200)'],
-  ['429', '429 Rate Limit'],
-  ['503', '503 Service Unavailable'],
-  ['500', '500 Internal Error'],
-  ['timeout', 'Timeout (504)'],
-  ['400', '400 Bad Request'],
-  ['401', '401 Unauthorized'],
-  ['content-cut', 'Mid-stream Cut'],
+  ['ok', 'playground.failOpt.ok'],
+  ['429', 'playground.failOpt.429'],
+  ['503', 'playground.failOpt.503'],
+  ['500', 'playground.failOpt.500'],
+  ['timeout', 'playground.failOpt.timeout'],
+  ['400', 'playground.failOpt.400'],
+  ['401', 'playground.failOpt.401'],
+  ['content-cut', 'playground.failOpt.content-cut'],
 ] as const;
 
 const JEV_MODE_OPTIONS = [
-  ['ok', 'Auto / Selected'],
-  ['low-confidence', 'Low confidence (fallback)'],
-  ['timeout', 'Timeout (fallback)'],
-  ['error', 'Jev error (fallback)'],
-  ['disabled', 'Disabled (fallback)'],
+  ['ok', 'playground.jevOpt.ok'],
+  ['low-confidence', 'playground.jevOpt.low-confidence'],
+  ['timeout', 'playground.jevOpt.timeout'],
+  ['error', 'playground.jevOpt.error'],
+  ['disabled', 'playground.jevOpt.disabled'],
 ] as const;
 
 export function PlaygroundView({
@@ -171,6 +172,7 @@ export function PlaygroundView({
   initialDraftRoute = null,
   onUnauthenticated,
 }: PlaygroundViewProps) {
+  const { t } = useI18n();
   const [config, setConfig] = useState<ConfigurationRead | null>(null);
   const [selectedAlias, setSelectedAlias] = useState<string>(initialDraftRoute?.alias ?? '');
   const [useDraft, setUseDraft] = useState<boolean>(Boolean(initialDraftRoute));
@@ -304,14 +306,14 @@ export function PlaygroundView({
         return;
       }
       if (!res.ok) {
-        setErrorMsg(`Dry-run returned HTTP ${res.status}.`);
+        setErrorMsg(t('playground.errHttp', { status: res.status }));
         return;
       }
       const data = (await res.json()) as DryRunResponse;
       setSelectedTrace(null);
       setResult(data);
     } catch {
-      setErrorMsg('Dry-run planner is unavailable on this runtime.');
+      setErrorMsg(t('playground.errUnavailable'));
     } finally {
       setRunning(false);
     }
@@ -324,6 +326,7 @@ export function PlaygroundView({
     initialDraftRoute,
     request,
     onUnauthenticated,
+    t,
   ]);
 
   if (unauthenticated) return <BoundaryCard kind="unauthenticated" />;
@@ -336,20 +339,17 @@ export function PlaygroundView({
   );
 
   return (
-    <section aria-label="Routing dry-run playground" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('playground.aria')} className="flex flex-col gap-4 sm:gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Test / Dry-Run Playground
+            {t('playground.title')}
           </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
-            Simulate multi-stage routing, cooldown skips, Jev Choice fallbacks, and upstream failure
-            waterfalls using the exact live routing planner without calling upstream providers.
-          </p>
+          <p className="text-xs text-muted-foreground sm:text-sm">{t('playground.subtitle')}</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void loadContext()}>
           <RefreshCw className="size-4" aria-hidden="true" />
-          Refresh routes &amp; traces
+          {t('playground.refreshRoutesTraces')}
         </Button>
       </div>
 
@@ -360,13 +360,13 @@ export function PlaygroundView({
         <Card className="lg:col-span-5">
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2 text-base">
-              <FlaskConical className="size-4 text-[#2457c5]" aria-hidden="true" />
-              Dry-run scenario
+              <FlaskConical
+                className="size-4 text-blue-600 dark:text-blue-400"
+                aria-hidden="true"
+              />
+              {t('playground.scenarioTitle')}
             </CardTitle>
-            <CardDescription>
-              Zero upstream calls or provider billing. Powered by POST
-              /management/v1/routing/dry-run.
-            </CardDescription>
+            <CardDescription>{t('playground.scenarioDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 pt-4">
             {initialDraftRoute ? (
@@ -377,7 +377,7 @@ export function PlaygroundView({
                   variant={useDraft ? 'default' : 'outline'}
                   onClick={() => setUseDraft(true)}
                 >
-                  Draft route ({initialDraftRoute.alias})
+                  {t('playground.draftRouteBtn', { alias: initialDraftRoute.alias })}
                 </Button>
                 <Button
                   type="button"
@@ -385,24 +385,26 @@ export function PlaygroundView({
                   variant={!useDraft ? 'default' : 'outline'}
                   onClick={() => setUseDraft(false)}
                 >
-                  Published routes
+                  {t('playground.publishedRoutesBtn')}
                 </Button>
               </div>
             ) : null}
 
             {!useDraft ? (
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="playground-route-select">Model route alias</Label>
+                <Label htmlFor="playground-route-select">{t('playground.modelRouteAlias')}</Label>
                 <select
                   id="playground-route-select"
-                  className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
                   value={activeRoute?.alias ?? ''}
                   onChange={(e) => {
                     setSelectedAlias(e.target.value);
                     setSimFailures({});
                   }}
                 >
-                  {routes.length === 0 ? <option value="">No published routes</option> : null}
+                  {routes.length === 0 ? (
+                    <option value="">{t('playground.noPublishedRoutes')}</option>
+                  ) : null}
                   {routes.map((r) => (
                     <option key={r.id} value={r.alias}>
                       {r.alias} ({r.strategy})
@@ -414,7 +416,7 @@ export function PlaygroundView({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="playground-seed">RNG Seed</Label>
+                <Label htmlFor="playground-seed">{t('playground.rngSeed')}</Label>
                 <Input
                   id="playground-seed"
                   type="number"
@@ -424,16 +426,16 @@ export function PlaygroundView({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="playground-jev-mode">Jev Choice simulation</Label>
+                <Label htmlFor="playground-jev-mode">{t('playground.jevSimLabel')}</Label>
                 <select
                   id="playground-jev-mode"
-                  className="h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
                   value={jevMode}
                   onChange={(e) => setJevMode(e.target.value)}
                 >
-                  {JEV_MODE_OPTIONS.map(([val, label]) => (
+                  {JEV_MODE_OPTIONS.map(([val, labelKey]) => (
                     <option key={val} value={val}>
-                      {label}
+                      {t(labelKey)}
                     </option>
                   ))}
                 </select>
@@ -442,8 +444,8 @@ export function PlaygroundView({
 
             {activeRoute ? (
               <div className="flex flex-col gap-2">
-                <Label>Simulated upstream failure per candidate</Label>
-                <div className="flex flex-col gap-2 rounded-lg border border-border bg-[#fafbfc] p-3">
+                <Label>{t('playground.simFailurePerCand')}</Label>
+                <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3">
                   {activeRoute.candidates.map((cand) => (
                     <div
                       key={cand.id}
@@ -452,20 +454,20 @@ export function PlaygroundView({
                       <div className="min-w-0">
                         <span className="font-mono font-semibold text-foreground">{cand.id}</span>
                         <span className="ml-2 text-muted-foreground">
-                          Stage {cand.priority} · {cand.upstreamModelId}
+                          {t('routing.stageNum', { stage: cand.priority })} · {cand.upstreamModelId}
                         </span>
                       </div>
                       <select
-                        aria-label={`Simulated outcome for ${cand.id}`}
-                        className="h-8 rounded border border-input bg-white px-2 text-xs"
+                        aria-label={t('playground.simOutcomeAria', { id: cand.id })}
+                        className="h-8 rounded border border-input bg-background px-2 text-xs text-foreground"
                         value={simFailures[cand.id] ?? 'ok'}
                         onChange={(e) =>
                           setSimFailures((prev) => ({ ...prev, [cand.id]: e.target.value }))
                         }
                       >
-                        {FAILURE_OPTIONS.map(([val, label]) => (
+                        {FAILURE_OPTIONS.map(([val, labelKey]) => (
                           <option key={val} value={val}>
-                            {label}
+                            {t(labelKey)}
                           </option>
                         ))}
                       </select>
@@ -482,7 +484,7 @@ export function PlaygroundView({
               className="w-full"
             >
               <Play className="size-4" aria-hidden="true" />
-              {running ? 'Running planner…' : 'Run dry-run plan & waterfall'}
+              {running ? t('playground.runningPlanner') : t('playground.runDryRunWaterfall')}
             </Button>
 
             {errorMsg ? (
@@ -498,29 +500,39 @@ export function PlaygroundView({
           <CardHeader className="border-b">
             <CardTitle className="text-base">
               {selectedTrace
-                ? `Live trace waterfall · ${selectedTrace.requestId}`
-                : 'Step-by-step routing plan & trace waterfall'}
+                ? t('playground.liveTraceTitle', { requestId: selectedTrace.requestId })
+                : t('playground.waterfallTitle')}
             </CardTitle>
             <CardDescription>
               {selectedTrace
-                ? `Alias ${selectedTrace.modelAlias} · Strategy: ${selectedTrace.strategy} · Route: ${selectedTrace.routeVersion} · Duration: ${selectedTrace.totalDurationMs}ms`
+                ? t('playground.liveTraceDesc', {
+                    alias: selectedTrace.modelAlias,
+                    strategy: selectedTrace.strategy,
+                    routeVersion: selectedTrace.routeVersion,
+                    duration: selectedTrace.totalDurationMs,
+                  })
                 : result
-                  ? `Alias ${result.alias} · Strategy: ${result.strategy} · Max attempts: ${result.maxAttempts} · Budget: ${result.totalTimeoutMs}ms`
-                  : 'Run a dry-run scenario or select a recent live trace below to inspect stage ordering, exclusions, Jev decision, and failover waterfall.'}
+                  ? t('playground.dryRunDesc', {
+                      alias: result.alias,
+                      strategy: result.strategy,
+                      maxAttempts: result.maxAttempts,
+                      budget: result.totalTimeoutMs,
+                    })
+                  : t('playground.emptyDesc')}
             </CardDescription>
             {activeTrace ? (
               <CardAction className="flex items-center gap-2">
                 {selectedTrace ? (
                   <Button variant="outline" size="xs" onClick={() => setSelectedTrace(null)}>
-                    {result ? 'Back to dry-run' : 'Clear trace'}
+                    {result ? t('playground.backToDryRun') : t('playground.clearTrace')}
                   </Button>
                 ) : null}
                 <Badge
                   variant="outline"
                   className={
                     activeTrace.outcome === 'succeeded' || activeTrace.outcome === 'planned'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                      : 'border-rose-200 bg-rose-50 text-rose-900'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                      : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
                   }
                 >
                   {activeTrace.outcome}
@@ -551,15 +563,23 @@ export function PlaygroundView({
                       <div className="flex flex-col gap-2">
                         <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                           {routeAllowed ? (
-                            <CheckCircle2 className="size-4 text-[#1c8a4b]" aria-hidden="true" />
+                            <CheckCircle2
+                              className="size-4 text-emerald-600 dark:text-emerald-400"
+                              aria-hidden="true"
+                            />
                           ) : (
-                            <XCircle className="size-4 text-[#b3261e]" aria-hidden="true" />
+                            <XCircle
+                              className="size-4 text-rose-600 dark:text-rose-400"
+                              aria-hidden="true"
+                            />
                           )}
                           <span>
-                            1. IAM &amp; Stage Plan: {plannedCount} planned attempt(s),{' '}
-                            {excludedItems.length} excluded
+                            {t('playground.step1Summary', {
+                              planned: plannedCount,
+                              excluded: excludedItems.length,
+                            })}
                             {hiddenDeniedCount
-                              ? ` (+${hiddenDeniedCount} hidden denied target(s))`
+                              ? t('playground.hiddenDeniedSuffix', { count: hiddenDeniedCount })
                               : ''}
                           </span>
                         </div>
@@ -569,7 +589,7 @@ export function PlaygroundView({
                               <Badge
                                 key={`${ex.candidateId}-${ex.reason}`}
                                 variant="outline"
-                                className="border-amber-200 bg-amber-50 text-amber-950 font-mono text-[11px]"
+                                className="border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 font-mono text-[11px]"
                               >
                                 <AlertTriangle className="size-3" aria-hidden="true" />
                                 {ex.candidateId}: {ex.reason}
@@ -581,14 +601,19 @@ export function PlaygroundView({
 
                       {/* Step 2: Jev Choice Summary */}
                       {activeJev ? (
-                        <div className="rounded-lg border border-[#d8ccf3] bg-[#faf8fe] p-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#5c38a8]">
+                        <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-800 dark:bg-violet-950/40">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-violet-900 dark:text-violet-200">
                             <span className="flex items-center gap-1.5">
                               <Sparkles className="size-3.5" aria-hidden="true" />
-                              2. Jev Choice Decision: {activeJev.outcome}
+                              {t('playground.step2Jev', { outcome: activeJev.outcome })}
                             </span>
-                            <Badge variant="outline" className="border-[#d8ccf3] text-[#5c38a8]">
-                              Fallback: {activeJev.fallbackStrategy}
+                            <Badge
+                              variant="outline"
+                              className="border-violet-300 text-violet-900 dark:border-violet-700 dark:text-violet-200"
+                            >
+                              {t('playground.fallbackBadge', {
+                                strategy: activeJev.fallbackStrategy,
+                              })}
                             </Badge>
                           </div>
                           {activeJev.options && activeJev.options.length > 0 ? (
@@ -602,13 +627,13 @@ export function PlaygroundView({
                                 return (
                                   <div
                                     key={opt.candidateId}
-                                    className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs"
+                                    className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs text-foreground"
                                   >
                                     <span className="truncate font-mono">{opt.candidateId}</span>
                                     <svg
                                       viewBox="0 0 100 10"
                                       preserveAspectRatio="none"
-                                      className="block h-2.5 w-full overflow-hidden rounded bg-[#ebe6f7]"
+                                      className="block h-2.5 w-full overflow-hidden rounded bg-violet-200/70 dark:bg-violet-900/60"
                                       aria-hidden="true"
                                     >
                                       <rect
@@ -637,11 +662,11 @@ export function PlaygroundView({
                 {/* Step 3: Attempt Waterfall */}
                 <div className="flex flex-col gap-2">
                   <p className="m-0 text-xs font-semibold text-foreground">
-                    3. Attempt Execution Waterfall ({activeTrace.totalDurationMs} ms total)
+                    {t('playground.step3Waterfall', { ms: activeTrace.totalDurationMs })}
                   </p>
                   {activeTrace.attempts.length === 0 ? (
                     <p className="m-0 text-xs text-muted-foreground">
-                      No attempts executed (all candidates excluded or route denied).
+                      {t('playground.noAttemptsExecuted')}
                     </p>
                   ) : (
                     <div className="flex flex-col gap-2">
@@ -659,16 +684,21 @@ export function PlaygroundView({
                         return (
                           <div
                             key={`${att.status}-${att.attemptNumber}-${att.stage}-${att.candidateId}`}
-                            className="rounded-lg border border-border bg-white p-2.5 text-xs"
+                            className="rounded-lg border border-border bg-card p-2.5 text-xs"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <Badge variant="secondary" className="font-mono">
                                   {att.status === 'skipped'
-                                    ? `Skipped · Stage ${att.stage}`
-                                    : `#${att.attemptNumber} · Stage ${att.stage}`}
+                                    ? t('playground.skippedStage', { stage: att.stage })
+                                    : t('playground.attemptStage', {
+                                        num: att.attemptNumber,
+                                        stage: att.stage,
+                                      })}
                                 </Badge>
-                                <span className="font-mono font-semibold">{att.candidateId}</span>
+                                <span className="font-mono font-semibold text-foreground">
+                                  {att.candidateId}
+                                </span>
                                 <span className="text-muted-foreground">
                                   {att.providerId} / {att.upstreamModelId}
                                 </span>
@@ -683,18 +713,20 @@ export function PlaygroundView({
                                   variant="outline"
                                   className={
                                     att.status === 'succeeded'
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
                                       : att.status === 'skipped'
-                                        ? 'border-slate-200 bg-slate-50 text-slate-700'
+                                        ? 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300'
                                         : att.disposition === 'failover'
-                                          ? 'border-amber-200 bg-amber-50 text-amber-950'
-                                          : 'border-rose-200 bg-rose-50 text-rose-900'
+                                          ? 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                                          : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
                                   }
                                 >
                                   {att.status === 'succeeded'
-                                    ? 'Succeeded'
+                                    ? t('playground.succeeded')
                                     : att.status === 'skipped'
-                                      ? `skipped (${att.fallbackReason ?? 'unavailable'})`
+                                      ? t('playground.skippedReason', {
+                                          reason: att.fallbackReason ?? 'unavailable',
+                                        })
                                       : `${att.disposition ?? 'stop'} (${att.fallbackReason ?? att.errorClass ?? 'error'})`}
                                 </Badge>
                                 <span className="font-mono tabular-nums text-muted-foreground">
@@ -705,7 +737,7 @@ export function PlaygroundView({
                             <svg
                               viewBox="0 0 100 8"
                               preserveAspectRatio="none"
-                              className="mt-2 block h-2 w-full overflow-hidden rounded bg-[#eef0f4]"
+                              className="mt-2 block h-2 w-full overflow-hidden rounded bg-muted"
                               aria-hidden="true"
                             >
                               <rect x="0" y="0" width={widthPct} height="8" rx="2" fill={barFill} />
@@ -719,8 +751,7 @@ export function PlaygroundView({
               </>
             ) : (
               <p className="m-0 py-8 text-center text-xs text-muted-foreground">
-                Select a route and simulated outcomes on the left, then click{' '}
-                <strong>Run dry-run plan &amp; waterfall</strong>, or click any live trace below.
+                {t('playground.emptyPrompt')}
               </p>
             )}
           </CardContent>
@@ -730,28 +761,23 @@ export function PlaygroundView({
       {/* Recent Routing Traces */}
       <Card>
         <CardHeader className="border-b">
-          <CardTitle className="text-base">Recent per-attempt routing traces</CardTitle>
-          <CardDescription>
-            Non-secret attempt telemetry from GET /management/v1/routing/traces. Prompts, responses,
-            and provider keys are never recorded.
-          </CardDescription>
+          <CardTitle className="text-base">{t('playground.tracesTitle')}</CardTitle>
+          <CardDescription>{t('playground.tracesDesc')}</CardDescription>
         </CardHeader>
         <CardContent className="pt-4">
           {traces.length === 0 ? (
-            <p className="m-0 text-xs text-muted-foreground">
-              No live routing traces captured on this runtime yet.
-            </p>
+            <p className="m-0 text-xs text-muted-foreground">{t('playground.tracesEmpty')}</p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Request ID</TableHead>
-                  <TableHead>Alias</TableHead>
-                  <TableHead>Strategy</TableHead>
-                  <TableHead>Outcome</TableHead>
-                  <TableHead>Attempts</TableHead>
-                  <TableHead>Duration</TableHead>
-                  <TableHead>Final Target</TableHead>
+                  <TableHead>{t('playground.colRequestId')}</TableHead>
+                  <TableHead>{t('models.colAlias')}</TableHead>
+                  <TableHead>{t('routing.fieldStrategy')}</TableHead>
+                  <TableHead>{t('overview.activity.colOutcome')}</TableHead>
+                  <TableHead>{t('history.colAttempts')}</TableHead>
+                  <TableHead>{t('playground.colDuration')}</TableHead>
+                  <TableHead>{t('playground.colFinalTarget')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -776,8 +802,8 @@ export function PlaygroundView({
                         variant="outline"
                         className={
                           tr.outcome === 'succeeded'
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                            : 'border-rose-200 bg-rose-50 text-rose-900'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                            : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
                         }
                       >
                         {tr.outcome}

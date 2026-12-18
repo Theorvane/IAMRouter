@@ -42,6 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from '../components/ui/table.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { loadRoutingViewState, type RoutingRevisionSummary } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
 import type { PlaygroundDraftRoute } from './PlaygroundView.tsx';
@@ -80,11 +81,18 @@ export interface RoutingViewProps {
   readonly onUnauthenticated: () => void;
 }
 
-const STRATEGIES: readonly { readonly id: ConfigurationRouteStrategy; readonly label: string }[] = [
-  { id: 'priority', label: 'Priority' },
-  { id: 'weighted', label: 'Weighted' },
-  { id: 'latency', label: 'Latency' },
-  { id: 'jev-research', label: 'Jev Choice' },
+const STRATEGIES: readonly {
+  readonly id: ConfigurationRouteStrategy;
+  readonly labelKey:
+    | 'routing.strategyPriority'
+    | 'routing.strategyWeighted'
+    | 'routing.strategyLatency'
+    | 'routing.strategyJevChoice';
+}[] = [
+  { id: 'priority', labelKey: 'routing.strategyPriority' },
+  { id: 'weighted', labelKey: 'routing.strategyWeighted' },
+  { id: 'latency', labelKey: 'routing.strategyLatency' },
+  { id: 'jev-research', labelKey: 'routing.strategyJevChoice' },
 ];
 
 function toEditableRoutes(config: ConfigurationDisplay): EditableRoute[] {
@@ -123,6 +131,7 @@ export function RoutingView({
   onOpenPlayground,
   onUnauthenticated,
 }: RoutingViewProps) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<
     'loading' | 'ready' | 'denied' | 'unavailable' | 'unauthenticated'
   >('loading');
@@ -141,7 +150,7 @@ export function RoutingView({
 
   const refresh = useCallback(() => {
     setLookupError(null);
-    setReloadTick((t) => t + 1);
+    setReloadTick((tck) => tck + 1);
   }, []);
 
   const loadTargetStates = useCallback(async () => {
@@ -209,17 +218,17 @@ export function RoutingView({
           setNotice({
             tone: 'ok',
             text: targetKey
-              ? `Reset cooldown/circuit state for ${targetKey}.`
-              : 'Reset all target cooldown/circuit states.',
+              ? t('routing.resetTargetNotice', { target: targetKey })
+              : t('routing.resetAllNotice'),
           });
         } else {
-          setNotice({ tone: 'err', text: `Reset failed (HTTP ${res.status}).` });
+          setNotice({ tone: 'err', text: t('routing.resetFailedHttp', { status: res.status }) });
         }
       } catch {
-        setNotice({ tone: 'err', text: 'Unable to reset routing target state.' });
+        setNotice({ tone: 'err', text: t('routing.resetUnavailable') });
       }
     },
-    [request, onUnauthenticated],
+    [request, onUnauthenticated, t],
   );
 
   const saveDraftRevision = useCallback(async () => {
@@ -287,18 +296,18 @@ export function RoutingView({
         setSelectedRevision(created.revision);
         setNotice({
           tone: 'ok',
-          text: `Saved immutable revision ${created.revision}. Publish to make it active.`,
+          text: t('routing.savedImmutableNotice', { revision: created.revision }),
         });
         refresh();
       } else {
-        setNotice({ tone: 'err', text: `Save revision rejected (HTTP ${res.status}).` });
+        setNotice({ tone: 'err', text: t('routing.saveRejectedHttp', { status: res.status }) });
       }
     } catch {
-      setNotice({ tone: 'err', text: 'Failed to save draft revision.' });
+      setNotice({ tone: 'err', text: t('routing.saveFailed') });
     } finally {
       setSaving(false);
     }
-  }, [draftRoutes, data, request, onUnauthenticated, refresh]);
+  }, [draftRoutes, data, request, onUnauthenticated, refresh, t]);
 
   const publishRevision = useCallback(
     async (revision: number) => {
@@ -321,18 +330,21 @@ export function RoutingView({
           return;
         }
         if (res.ok) {
-          setNotice({ tone: 'ok', text: `Published revision ${revision}.` });
+          setNotice({ tone: 'ok', text: t('routing.publishedNoticeSimple', { revision }) });
           refresh();
         } else {
-          setNotice({ tone: 'err', text: `Publish rejected (HTTP ${res.status}).` });
+          setNotice({
+            tone: 'err',
+            text: t('routing.publishRejectedHttp', { status: res.status }),
+          });
         }
       } catch {
-        setNotice({ tone: 'err', text: 'Failed to publish revision.' });
+        setNotice({ tone: 'err', text: t('routing.publishFailed') });
       } finally {
         setSaving(false);
       }
     },
-    [data, request, onUnauthenticated, refresh],
+    [data, request, onUnauthenticated, refresh, t],
   );
 
   if (status === 'unauthenticated') return <BoundaryCard kind="unauthenticated" />;
@@ -343,32 +355,35 @@ export function RoutingView({
   const stateByTarget = new Map(targetStates.map((s) => [s.targetKey, s]));
 
   return (
-    <section aria-label="Routing configuration" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('routing.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Routes &amp; Fallback Chains
+            {t('routing.v4Title')}
           </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
-            Configure multi-stage automatic fallback chains, stage strategies (Priority, Weighted,
-            Latency, Jev Choice), cooldown/circuit status, and immutable revisions.
-          </p>
+          <p className="text-xs text-muted-foreground sm:text-sm">{t('routing.v4Subtitle')}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {canWrite && data?.configuration && !draftRoutes ? (
             <Button
               variant="default"
               size="sm"
+              className="min-h-11 md:min-h-9"
               onClick={() => {
                 if (data.configuration) setDraftRoutes(toEditableRoutes(data.configuration));
               }}
             >
-              Edit multi-stage chain
+              {t('routing.editMultiStageChain')}
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={refresh}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full min-h-11 sm:w-auto md:min-h-9"
+            onClick={refresh}
+          >
             <RefreshCw className="size-4" aria-hidden="true" />
-            Refresh publication
+            {t('routing.refreshPublication')}
           </Button>
         </div>
       </div>
@@ -378,9 +393,7 @@ export function RoutingView({
       <Alert>
         <Info className="size-4" aria-hidden="true" />
         <AlertDescription>
-          <strong>Runtime readiness: unknown.</strong> Multi-stage failover automatically advances
-          on retryable 429, 5xx, and pre-content timeouts while stopping on 4xx client errors.
-          Publication records an immutable revision pointer.
+          <strong>{t('overview.runtimeReadinessUnknown')}.</strong> {t('routing.v4ReadinessNote')}
         </AlertDescription>
       </Alert>
 
@@ -394,16 +407,13 @@ export function RoutingView({
       {targetStates.length > 0 ? (
         <Card>
           <CardHeader className="border-b">
-            <CardTitle className="text-base">Cooldown &amp; Circuit Breaker Status</CardTitle>
-            <CardDescription>
-              Failure-cause-aware target state (Retry-After cooldowns, consecutive 5xx/timeout
-              circuits, and measured latency EMA).
-            </CardDescription>
+            <CardTitle className="text-base">{t('routing.cooldownShadcnTitle')}</CardTitle>
+            <CardDescription>{t('routing.cooldownDesc')}</CardDescription>
             {canWrite ? (
               <CardAction>
                 <Button variant="outline" size="sm" onClick={() => void resetTargetState()}>
                   <RotateCcw className="size-3.5" aria-hidden="true" />
-                  Reset all
+                  {t('routing.resetAllBtn')}
                 </Button>
               </CardAction>
             ) : null}
@@ -413,14 +423,16 @@ export function RoutingView({
               {targetStates.map((st) => (
                 <div
                   key={st.targetKey}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[#fafbfc] px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="m-0 truncate font-mono font-semibold">{st.targetKey}</p>
+                    <p className="m-0 truncate font-mono font-semibold text-foreground">
+                      {st.targetKey}
+                    </p>
                     <p className="m-0 text-muted-foreground">
                       {st.latencyEmaMs !== null
-                        ? `EMA ${st.latencyEmaMs}ms (${st.samples})`
-                        : 'No latency samples'}
+                        ? t('routing.emaSamples', { ms: st.latencyEmaMs, samples: st.samples })
+                        : t('routing.noLatencySamples')}
                       {st.reason ? ` · ${st.reason}` : ''}
                     </p>
                   </div>
@@ -429,25 +441,25 @@ export function RoutingView({
                       variant="outline"
                       className={
                         st.circuit === 'closed'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
                           : st.circuit === 'half-open'
-                            ? 'border-amber-200 bg-amber-50 text-amber-950'
-                            : 'border-rose-200 bg-rose-50 text-rose-900'
+                            ? 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                            : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
                       }
                     >
                       {st.circuit === 'closed'
-                        ? 'Healthy'
+                        ? t('routing.circuitHealthy')
                         : st.circuit === 'half-open'
-                          ? 'Probing'
+                          ? t('routing.circuitProbing')
                           : st.reason === 'rate-limit'
-                            ? 'Cooldown'
-                            : 'Circuit open'}
+                            ? t('routing.circuitCooldown')
+                            : t('routing.circuitOpen')}
                     </Badge>
                     {canWrite && st.circuit !== 'closed' ? (
                       <Button
                         variant="ghost"
                         size="sm"
-                        aria-label={`Reset ${st.targetKey}`}
+                        aria-label={t('routing.resetTargetAria', { target: st.targetKey })}
                         onClick={() => void resetTargetState(st.targetKey)}
                       >
                         <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -463,21 +475,17 @@ export function RoutingView({
 
       {/* Draft Multi-Stage Chain Editor */}
       {draftRoutes ? (
-        <Card className="border-[#b9c9ee] bg-[#fbfcff]">
+        <Card className="border-primary/40 bg-card">
           <CardHeader className="border-b">
-            <CardTitle className="text-base">Draft Multi-Stage Fallback Chain Editor</CardTitle>
-            <CardDescription>
-              Candidates sharing the same stage number form a stage lane governed by the selected
-              strategy. When a stage exhausts retryable targets, execution advances to the next
-              stage.
-            </CardDescription>
+            <CardTitle className="text-base">{t('routing.draftEditorTitle')}</CardTitle>
+            <CardDescription>{t('routing.draftEditorDesc')}</CardDescription>
             <CardAction className="flex gap-2">
               <Button variant="outline" size="sm" onClick={() => setDraftRoutes(null)}>
-                Discard draft
+                {t('routing.discardDraft')}
               </Button>
               <Button size="sm" disabled={saving} onClick={() => void saveDraftRevision()}>
                 <Save className="size-3.5" aria-hidden="true" />
-                {saving ? 'Saving…' : 'Save revision'}
+                {saving ? t('routing.saving') : t('routing.saveRevision')}
               </Button>
             </CardAction>
           </CardHeader>
@@ -503,17 +511,20 @@ export function RoutingView({
               return (
                 <div
                   key={route.id}
-                  className="flex flex-col gap-4 rounded-xl border border-border bg-white p-4"
+                  className="flex flex-col gap-4 rounded-xl border border-border bg-background p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Route className="size-4 text-[#2457c5]" aria-hidden="true" />
-                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
+                      <Route
+                        className="size-4 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                         {route.alias}
                       </code>
                       <fieldset
-                        aria-label="Route strategy"
-                        className="m-0 inline-flex border-0 rounded-lg bg-[#e9ecf1] p-0.5"
+                        aria-label={t('routing.routeStrategyAria')}
+                        className="m-0 inline-flex border-0 rounded-lg bg-muted p-0.5"
                       >
                         {STRATEGIES.map((st) => {
                           const active =
@@ -528,14 +539,17 @@ export function RoutingView({
                               onClick={() => updateRoute({ strategy: st.id })}
                               className={
                                 active
-                                  ? 'inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-[#16181d] shadow-xs'
-                                  : 'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-[#4a5260] hover:text-[#16181d]'
+                                  ? 'inline-flex items-center gap-1 rounded-md bg-card px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs'
+                                  : 'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
                               }
                             >
                               {st.id === 'jev-research' ? (
-                                <Sparkles className="size-3 text-[#5c38a8]" aria-hidden="true" />
+                                <Sparkles
+                                  className="size-3 text-violet-600 dark:text-violet-400"
+                                  aria-hidden="true"
+                                />
                               ) : null}
-                              {st.label}
+                              {t(st.labelKey)}
                             </button>
                           );
                         })}
@@ -567,7 +581,7 @@ export function RoutingView({
                         }
                       >
                         <FlaskConical className="size-3.5" aria-hidden="true" />
-                        Dry-run draft
+                        {t('routing.dryRunDraft')}
                       </Button>
                     ) : null}
                   </div>
@@ -576,7 +590,7 @@ export function RoutingView({
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div className="flex flex-col gap-1">
                       <Label htmlFor={`max-attempts-${route.id}`} className="text-xs">
-                        Max attempts
+                        {t('routing.maxAttempts')}
                       </Label>
                       <Input
                         id={`max-attempts-${route.id}`}
@@ -591,7 +605,7 @@ export function RoutingView({
                     </div>
                     <div className="flex flex-col gap-1">
                       <Label htmlFor={`total-timeout-${route.id}`} className="text-xs">
-                        Total budget (ms)
+                        {t('routing.totalBudgetMs')}
                       </Label>
                       <Input
                         id={`total-timeout-${route.id}`}
@@ -610,7 +624,7 @@ export function RoutingView({
                       <>
                         <div className="flex flex-col gap-1">
                           <Label htmlFor={`jev-minp-${route.id}`} className="text-xs">
-                            Jev min prob (0–1)
+                            {t('routing.jevMinProb')}
                           </Label>
                           <Input
                             id={`jev-minp-${route.id}`}
@@ -628,11 +642,11 @@ export function RoutingView({
                         </div>
                         <div className="flex flex-col gap-1">
                           <Label htmlFor={`jev-fall-${route.id}`} className="text-xs">
-                            Jev fallback
+                            {t('routing.jevFallback')}
                           </Label>
                           <select
                             id={`jev-fall-${route.id}`}
-                            className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                            className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
                             value={route.onUndecided}
                             onChange={(e) =>
                               updateRoute({
@@ -640,9 +654,9 @@ export function RoutingView({
                               })
                             }
                           >
-                            <option value="priority">Priority</option>
-                            <option value="weighted">Weighted</option>
-                            <option value="latency">Latency</option>
+                            <option value="priority">{t('routing.strategyPriority')}</option>
+                            <option value="weighted">{t('routing.strategyWeighted')}</option>
+                            <option value="latency">{t('routing.strategyLatency')}</option>
                           </select>
                         </div>
                       </>
@@ -650,18 +664,20 @@ export function RoutingView({
                   </div>
 
                   {/* Multi-Stage Pipeline Lanes */}
-                  <div className="flex gap-3 overflow-x-auto rounded-lg border border-border bg-[#f7f8fa] p-3">
+                  <div className="flex gap-3 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3">
                     {stages.map(([stageNum, stageCands], sIdx) => (
                       <div
                         key={stageNum}
-                        className="flex min-w-56 flex-col gap-2 rounded-lg border border-[#dde1e9] bg-[#f0f2f6] p-2.5"
+                        className="flex min-w-56 flex-col gap-2 rounded-lg border border-border bg-muted/60 p-2.5"
                       >
-                        <div className="flex items-center justify-between text-xs font-semibold">
+                        <div className="flex items-center justify-between text-xs font-semibold text-foreground">
                           <span>
-                            Stage {sIdx + 1} (prio {stageNum})
+                            {t('routing.stageLabel', { index: sIdx + 1, prio: stageNum })}
                           </span>
                           <Badge variant="secondary" className="text-[10px]">
-                            {stageCands.length} target{stageCands.length === 1 ? '' : 's'}
+                            {stageCands.length === 1
+                              ? t('routing.targetSingular', { count: stageCands.length })
+                              : t('routing.targetPlural', { count: stageCands.length })}
                           </Badge>
                         </div>
                         {stageCands.map((cand) => {
@@ -669,14 +685,16 @@ export function RoutingView({
                           return (
                             <div
                               key={cand.id}
-                              className="flex flex-col gap-2 rounded-md border border-[#d9dde6] bg-white p-2.5 text-xs"
+                              className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-xs"
                             >
                               <div className="flex items-center justify-between gap-1">
-                                <span className="truncate font-mono font-semibold">{cand.id}</span>
+                                <span className="truncate font-mono font-semibold text-foreground">
+                                  {cand.id}
+                                </span>
                                 {st && st.circuit !== 'closed' ? (
                                   <Badge
                                     variant="outline"
-                                    className="border-amber-200 bg-amber-50 text-amber-950 text-[10px]"
+                                    className="border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 text-[10px]"
                                   >
                                     <AlertTriangle className="size-2.5" aria-hidden="true" />
                                     {st.reason ?? st.circuit}
@@ -688,10 +706,10 @@ export function RoutingView({
                               </p>
                               <div className="grid grid-cols-2 gap-1.5">
                                 <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                                  Stage / Prio
+                                  {t('routing.colStagePrioShort')}
                                   <input
                                     type="number"
-                                    className="h-7 rounded border border-input px-1.5 font-mono text-xs text-foreground"
+                                    className="h-7 rounded border border-input bg-background px-1.5 font-mono text-xs text-foreground"
                                     value={cand.priority}
                                     onChange={(e) =>
                                       updateCandidate(cand.id, {
@@ -701,12 +719,12 @@ export function RoutingView({
                                   />
                                 </label>
                                 <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                                  Weight
+                                  {t('routing.colWeight')}
                                   <input
                                     type="number"
                                     min={1}
                                     max={1000}
-                                    className="h-7 rounded border border-input px-1.5 font-mono text-xs text-foreground"
+                                    className="h-7 rounded border border-input bg-background px-1.5 font-mono text-xs text-foreground"
                                     value={cand.weight}
                                     onChange={(e) =>
                                       updateCandidate(cand.id, {
@@ -724,7 +742,7 @@ export function RoutingView({
                                   type="button"
                                   variant="ghost"
                                   size="sm"
-                                  aria-label={`Move ${cand.id} to earlier stage`}
+                                  aria-label={t('routing.moveEarlierStageAria', { id: cand.id })}
                                   onClick={() =>
                                     updateCandidate(cand.id, { priority: cand.priority - 10 })
                                   }
@@ -735,7 +753,7 @@ export function RoutingView({
                                   type="button"
                                   variant="ghost"
                                   size="sm"
-                                  aria-label={`Move ${cand.id} to later stage`}
+                                  aria-label={t('routing.moveLaterStageAria', { id: cand.id })}
                                   onClick={() =>
                                     updateCandidate(cand.id, { priority: cand.priority + 10 })
                                   }
@@ -761,12 +779,13 @@ export function RoutingView({
         <CardHeader className="border-b flex flex-col gap-2 sm:grid">
           <CardTitle className="tabular-nums">
             {data
-              ? `Published revision: ${data.publication.revision ?? 'None'} · Generation ${data.publication.generation}`
-              : 'Loading publication…'}
+              ? t('routing.publishedRevisionColon', {
+                  revision: data.publication.revision ?? t('common.none'),
+                  generation: data.publication.generation,
+                })
+              : t('routing.loadingPublication')}
           </CardTitle>
-          <CardDescription>
-            Saved immutable revisions from POST /management/v1/routing-configurations/read.
-          </CardDescription>
+          <CardDescription>{t('routing.shadcnSavedRevisionsDesc')}</CardDescription>
           <CardAction className="flex flex-wrap items-center gap-2">
             {canWrite &&
             activeRevision !== null &&
@@ -777,20 +796,23 @@ export function RoutingView({
                 onClick={() => void publishRevision(activeRevision)}
               >
                 <Upload className="size-3.5" aria-hidden="true" />
-                Publish rev {activeRevision}
+                {t('routing.publishRev', { revision: activeRevision })}
               </Button>
             ) : null}
             {data?.publication.revision !== null && data?.publication.revision !== undefined ? (
               <Badge
                 variant="outline"
-                className="border-emerald-200 bg-emerald-50 text-emerald-900"
+                className="border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
               >
                 <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                Revision {data.publication.revision} published
+                {t('routing.revisionPublishedBadge', { revision: data.publication.revision })}
               </Badge>
             ) : (
-              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-950">
-                Unpublished
+              <Badge
+                variant="outline"
+                className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+              >
+                {t('common.unpublished')}
               </Badge>
             )}
           </CardAction>
@@ -806,8 +828,10 @@ export function RoutingView({
                   className="min-h-11 md:min-h-9"
                   onClick={() => setSelectedRevision(rev.revision)}
                 >
-                  Revision {rev.revision}
-                  {data?.publication.revision === rev.revision ? ' (published)' : ''}
+                  {t('routing.revisionLabel', { revision: rev.revision })}
+                  {data?.publication.revision === rev.revision
+                    ? t('routing.revisionPublishedSuffix')
+                    : ''}
                 </Button>
               ))}
             </div>
@@ -819,7 +843,7 @@ export function RoutingView({
               e.preventDefault();
               const trimmed = lookupInput.trim();
               if (!/^[1-9]\d*$/u.test(trimmed)) {
-                setLookupError('Enter a positive integer revision number.');
+                setLookupError(t('routing.errPositiveIntRevision'));
                 return;
               }
               setLookupError(null);
@@ -827,7 +851,7 @@ export function RoutingView({
             }}
           >
             <div className="flex flex-1 min-w-48 flex-col gap-1.5">
-              <Label htmlFor="routing-rev-lookup">Saved revision number</Label>
+              <Label htmlFor="routing-rev-lookup">{t('routing.savedRevisionNumber')}</Label>
               <Input
                 id="routing-rev-lookup"
                 className="min-h-11 md:min-h-9"
@@ -842,7 +866,7 @@ export function RoutingView({
               variant="outline"
               className="w-full min-h-11 sm:w-auto md:min-h-9"
             >
-              Read saved revision
+              {t('routing.readSavedRevision')}
             </Button>
           </form>
           {lookupError ? (
@@ -857,9 +881,11 @@ export function RoutingView({
         <>
           <Card>
             <CardHeader className="border-b">
-              <CardTitle>Registered destinations</CardTitle>
+              <CardTitle>{t('routing.registeredDestinations')}</CardTitle>
               <CardDescription>
-                Allowed upstream origins registered in revision {activeRevision ?? 'current'}.
+                {t('routing.shadcnDestinationsDesc', {
+                  revision: activeRevision ?? t('common.current'),
+                })}
               </CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -876,11 +902,13 @@ export function RoutingView({
                       variant="outline"
                       className={
                         provider.kind === 'openrouter'
-                          ? 'border-violet-200 bg-violet-50 text-violet-950'
-                          : 'border-sky-200 bg-sky-50 text-sky-950'
+                          ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
+                          : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
                       }
                     >
-                      {provider.kind === 'openrouter' ? 'OpenRouter' : `Direct (${provider.kind})`}
+                      {provider.kind === 'openrouter'
+                        ? 'OpenRouter'
+                        : t('routing.directParen', { kind: provider.kind })}
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground break-all">{provider.origin}</p>
@@ -891,11 +919,8 @@ export function RoutingView({
 
           <Card>
             <CardHeader className="border-b">
-              <CardTitle>Ordered route candidates</CardTitle>
-              <CardDescription>
-                Multi-stage routing table with transport, final inference providers, stage priority,
-                and live cooldown status.
-              </CardDescription>
+              <CardTitle>{t('routing.orderedRouteCandidates')}</CardTitle>
+              <CardDescription>{t('routing.v4RoutesDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {data.configuration.routes.map((route) => (
@@ -910,36 +935,40 @@ export function RoutingView({
                         variant="secondary"
                         className={
                           route.strategy === 'jev' || route.strategy === 'jev-research'
-                            ? 'bg-[#f0ebfb] text-[#5c38a8]'
+                            ? 'bg-violet-100 text-violet-900 dark:bg-violet-950/60 dark:text-violet-200'
                             : undefined
                         }
                       >
                         {route.strategy}
                       </Badge>
                       {route.policy?.maxAttempts ? (
-                        <Badge variant="outline">Max attempts: {route.policy.maxAttempts}</Badge>
+                        <Badge variant="outline">
+                          {t('routing.maxAttemptsBadge', { count: route.policy.maxAttempts })}
+                        </Badge>
                       ) : null}
                       <Badge variant="outline">
-                        Prompt sharing: {route.sharePrompt ? 'enabled' : 'disabled'}
+                        {route.sharePrompt
+                          ? t('routing.promptSharingEnabled')
+                          : t('routing.promptSharingDisabled')}
                       </Badge>
                     </div>
                     {onOpenPlayground ? (
                       <Button variant="outline" size="sm" onClick={() => onOpenPlayground(route)}>
                         <FlaskConical className="size-3.5" aria-hidden="true" />
-                        Test in Playground
+                        {t('routing.testInPlayground')}
                       </Button>
                     ) : null}
                   </div>
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Stage / Prio</TableHead>
-                        <TableHead>Candidate ID</TableHead>
-                        <TableHead>Weight</TableHead>
-                        <TableHead>Transport</TableHead>
-                        <TableHead>Final provider</TableHead>
-                        <TableHead>Upstream model</TableHead>
-                        <TableHead>Circuit</TableHead>
+                        <TableHead>{t('routing.colStagePrioShort')}</TableHead>
+                        <TableHead>{t('routing.colCandidateId')}</TableHead>
+                        <TableHead>{t('routing.colWeight')}</TableHead>
+                        <TableHead>{t('models.colTransport')}</TableHead>
+                        <TableHead>{t('models.colFinalProvider')}</TableHead>
+                        <TableHead>{t('models.colUpstreamModel')}</TableHead>
+                        <TableHead>{t('routing.colCircuit')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -960,8 +989,8 @@ export function RoutingView({
                                 variant="outline"
                                 className={
                                   cand.providerSlug
-                                    ? 'border-violet-200 bg-violet-50 text-violet-950'
-                                    : 'border-sky-200 bg-sky-50 text-sky-950'
+                                    ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
+                                    : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
                                 }
                               >
                                 {cand.providerId}
@@ -975,12 +1004,12 @@ export function RoutingView({
                                 variant="outline"
                                 className={
                                   !st || st.circuit === 'closed'
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                                    : 'border-amber-200 bg-amber-50 text-amber-950'
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                    : 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
                                 }
                               >
                                 {!st || st.circuit === 'closed'
-                                  ? 'Healthy'
+                                  ? t('routing.circuitHealthy')
                                   : (st.reason ?? st.circuit)}
                               </Badge>
                             </TableCell>

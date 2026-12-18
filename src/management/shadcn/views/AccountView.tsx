@@ -36,6 +36,7 @@ import {
   TableHeader,
   TableRow,
 } from '../components/ui/table.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface AccountViewProps {
@@ -59,8 +60,8 @@ interface ActiveSessionRow {
   readonly isCurrent: boolean;
 }
 
-function formatUtc(ms: number): string {
-  if (!Number.isFinite(ms)) return 'Unknown';
+function formatUtc(ms: number, unknownLabel: string): string {
+  if (!Number.isFinite(ms)) return unknownLabel;
   return `${new Date(ms).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
 }
 
@@ -78,6 +79,7 @@ export function AccountView({
   onOpenTokens,
   onUnauthenticated,
 }: AccountViewProps) {
+  const { t, tError } = useI18n();
   const [status, setStatus] = useState<'loading' | 'ready' | 'denied' | 'unavailable'>('loading');
   const [principal, setPrincipal] = useState<CurrentPrincipal | null>(null);
   const [tick, setTick] = useState(0);
@@ -102,7 +104,7 @@ export function AccountView({
     text: string;
   } | null>(null);
 
-  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const refresh = useCallback(() => setTick((tck) => tck + 1), []);
 
   const loadSessions = useCallback(async () => {
     if (!accountSessionsEnabled) {
@@ -165,25 +167,25 @@ export function AccountView({
     if (pwBusy) return;
     setPwNotice(null);
     if (!currentPassword) {
-      setPwNotice({ kind: 'error', text: 'Enter your current password.' });
+      setPwNotice({ kind: 'error', text: t('account.errEnterCurrentPassword') });
       return;
     }
     const bytes = utf8Bytes(newPassword);
     if (bytes < 12 || bytes > 1024 || newPassword.includes('\0')) {
       setPwNotice({
         kind: 'error',
-        text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+        text: t('account.errPasswordBytes'),
       });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPwNotice({ kind: 'error', text: 'New password confirmation does not match.' });
+      setPwNotice({ kind: 'error', text: t('account.errConfirmMismatch') });
       return;
     }
     if (newPassword === currentPassword) {
       setPwNotice({
         kind: 'error',
-        text: 'New password must be different from your current password.',
+        text: t('account.errSamePassword'),
       });
       return;
     }
@@ -211,11 +213,12 @@ export function AccountView({
         // Non-JSON response
       }
       if (!res.ok) {
-        const msg =
+        const code = typeof payload.error === 'string' ? payload.error : undefined;
+        const fallback =
           typeof payload.message === 'string'
             ? payload.message
-            : `Password change failed (HTTP ${res.status}).`;
-        setPwNotice({ kind: 'error', text: msg });
+            : t('account.passwordChangeFailedHttp', { status: res.status });
+        setPwNotice({ kind: 'error', text: tError(code, fallback) });
         return;
       }
       if (typeof payload.csrf === 'string' && payload.csrf) {
@@ -227,12 +230,12 @@ export function AccountView({
         kind: 'success',
         text:
           revokedOther > 0
-            ? `Password updated. Current session rotated and ${revokedOther} other session(s) signed out.`
-            : 'Password updated and current session rotated.',
+            ? t('account.passwordUpdatedRevoked', { count: revokedOther })
+            : t('account.passwordUpdated'),
       });
       await loadSessions();
     } catch {
-      setPwNotice({ kind: 'error', text: 'Password change request failed.' });
+      setPwNotice({ kind: 'error', text: t('account.passwordChangeRequestFailed') });
     } finally {
       setPwBusy(false);
     }
@@ -262,11 +265,12 @@ export function AccountView({
         // Non-JSON response
       }
       if (!res.ok) {
-        const msg =
+        const code = typeof payload.error === 'string' ? payload.error : undefined;
+        const fallback =
           typeof payload.message === 'string'
             ? payload.message
-            : `Session revocation failed (HTTP ${res.status}).`;
-        setSessionsNotice({ kind: 'error', text: msg });
+            : t('account.revokeFailedHttp', { status: res.status });
+        setSessionsNotice({ kind: 'error', text: tError(code, fallback) });
         return;
       }
       const count = typeof payload.revokedCount === 'number' ? payload.revokedCount : 0;
@@ -274,12 +278,12 @@ export function AccountView({
         kind: 'success',
         text:
           scope === 'others'
-            ? `Signed out ${count} other active session(s).`
-            : 'Revoked selected session.',
+            ? t('account.revokedOthersNotice', { count })
+            : t('account.revokedSingleNotice'),
       });
       await loadSessions();
     } catch {
-      setSessionsNotice({ kind: 'error', text: 'Session revocation request failed.' });
+      setSessionsNotice({ kind: 'error', text: t('account.revokeRequestFailed') });
     } finally {
       setSessionsBusy(false);
     }
@@ -291,17 +295,17 @@ export function AccountView({
   const otherSessionCount = sessions.filter((s) => !s.isCurrent).length;
 
   return (
-    <section aria-label="Account" className="flex flex-col gap-6">
+    <section aria-label={t('nav.account.label')} className="flex flex-col gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Account</h1>
-          <p className="text-sm text-muted-foreground">
-            Manage your authenticated principal, local password, and active management sessions.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+            {t('nav.account.label')}
+          </h1>
+          <p className="text-sm text-muted-foreground">{t('account.shadcnSubtitle')}</p>
         </div>
         <Button className="min-h-11 md:min-h-9" onClick={refresh}>
           <RefreshCw className="size-4" aria-hidden="true" />
-          Refresh account
+          {t('account.refreshAccount')}
         </Button>
       </div>
 
@@ -312,7 +316,7 @@ export function AccountView({
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2">
               <User className="size-4 text-muted-foreground" aria-hidden="true" />
-              Authenticated principal
+              {t('account.authenticatedPrincipal')}
             </CardTitle>
             {principal ? (
               <CardAction>
@@ -322,12 +326,14 @@ export function AccountView({
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             {status === 'loading' || !principal ? (
-              <p className="text-sm text-muted-foreground">Loading account identity…</p>
+              <p className="text-sm text-muted-foreground">{t('account.loadingIdentity')}</p>
             ) : (
               <>
                 <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-sm">
                   <div>
-                    <dt className="text-xs font-semibold text-muted-foreground">Principal ID</dt>
+                    <dt className="text-xs font-semibold text-muted-foreground">
+                      {t('account.fieldPrincipalId')}
+                    </dt>
                     <dd className="m-0 mt-1">
                       <code className="rounded bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
                         {principal.id}
@@ -335,26 +341,29 @@ export function AccountView({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-semibold text-muted-foreground">Principal kind</dt>
+                    <dt className="text-xs font-semibold text-muted-foreground">
+                      {t('account.fieldPrincipalKind')}
+                    </dt>
                     <dd className="m-0 mt-1 font-medium text-foreground">{principal.kind}</dd>
                   </div>
                   {authMethod ? (
                     <div>
-                      <dt className="text-xs font-semibold text-muted-foreground">Auth method</dt>
+                      <dt className="text-xs font-semibold text-muted-foreground">
+                        {t('account.fieldAuthMethod')}
+                      </dt>
                       <dd className="m-0 mt-1">
                         <Badge variant="secondary">
-                          {authMethod === 'sso' ? 'SSO' : 'Standard local'}
+                          {authMethod === 'sso' ? t('common.sso') : t('common.standardLocal')}
                         </Badge>
                       </dd>
                     </div>
                   ) : null}
                 </dl>
 
-                <Alert className="border-blue-200 bg-blue-50 text-blue-950">
+                <Alert className="border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
                   <ShieldCheck className="size-4" aria-hidden="true" />
-                  <AlertDescription className="text-blue-950">
-                    History uses explicit principal filters. Usage requires usage:ReadAll and audit
-                    requires audit:Read; Account identity does not grant either permission.
+                  <AlertDescription className="text-blue-950 dark:text-blue-200">
+                    {t('account.shadcnScopeNote')}
                   </AlertDescription>
                 </Alert>
 
@@ -365,7 +374,7 @@ export function AccountView({
                     onClick={() => onOpenHistory(principal.id)}
                   >
                     <History className="size-4" aria-hidden="true" />
-                    View history for this account
+                    {t('account.viewHistoryForAccount')}
                   </Button>
                   <Button
                     variant="outline"
@@ -373,7 +382,7 @@ export function AccountView({
                     onClick={() => onOpenTokens(principal.id)}
                   >
                     <KeyRound className="size-4" aria-hidden="true" />
-                    Prepare token for this account
+                    {t('account.prepareTokenForAccount')}
                   </Button>
                 </div>
               </>
@@ -385,27 +394,20 @@ export function AccountView({
           <CardHeader className="border-b">
             <CardTitle className="flex items-center gap-2">
               <Lock className="size-4 text-muted-foreground" aria-hidden="true" />
-              Change password
+              {t('account.changePasswordTitle')}
             </CardTitle>
-            <CardDescription>
-              Rotate your local management password and sign out other active sessions.
-            </CardDescription>
+            <CardDescription>{t('account.changePasswordDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             {authMethod === 'sso' ? (
               <Alert>
-                <AlertTitle>SSO-managed account</AlertTitle>
-                <AlertDescription>
-                  Password change is unavailable for SSO sessions or SSO-only accounts without a
-                  local password.
-                </AlertDescription>
+                <AlertTitle>{t('account.ssoManagedTitle')}</AlertTitle>
+                <AlertDescription>{t('account.shadcnSsoPasswordDetail')}</AlertDescription>
               </Alert>
             ) : !passwordChangeEnabled ? (
               <Alert>
-                <AlertTitle>Password change unavailable</AlertTitle>
-                <AlertDescription>
-                  Self-service password change is not enabled on this runtime.
-                </AlertDescription>
+                <AlertTitle>{t('account.passwordUnavailableTitle')}</AlertTitle>
+                <AlertDescription>{t('account.shadcnPasswordUnavailableDetail')}</AlertDescription>
               </Alert>
             ) : (
               <form className="flex flex-col gap-3" onSubmit={(e) => void handlePasswordSubmit(e)}>
@@ -415,7 +417,7 @@ export function AccountView({
                   </Alert>
                 ) : null}
                 <div className="space-y-1">
-                  <Label htmlFor="account-current-pw">Current password</Label>
+                  <Label htmlFor="account-current-pw">{t('account.currentPassword')}</Label>
                   <Input
                     id="account-current-pw"
                     type="password"
@@ -425,18 +427,18 @@ export function AccountView({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="account-new-pw">New password</Label>
+                  <Label htmlFor="account-new-pw">{t('account.newPassword')}</Label>
                   <Input
                     id="account-new-pw"
                     type="password"
                     autoComplete="new-password"
-                    placeholder="At least 12 UTF-8 bytes"
+                    placeholder={t('login.signupPasswordPlaceholder')}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="account-confirm-pw">Confirm new password</Label>
+                  <Label htmlFor="account-confirm-pw">{t('account.confirmNewPassword')}</Label>
                   <Input
                     id="account-confirm-pw"
                     type="password"
@@ -447,7 +449,7 @@ export function AccountView({
                 </div>
                 <div>
                   <Button type="submit" disabled={pwBusy} className="min-h-11 md:min-h-9">
-                    {pwBusy ? 'Updating password…' : 'Update password'}
+                    {pwBusy ? t('account.updatingPassword') : t('account.updatePassword')}
                   </Button>
                 </div>
               </form>
@@ -462,11 +464,9 @@ export function AccountView({
             <div>
               <CardTitle className="flex items-center gap-2">
                 <MonitorSmartphone className="size-4 text-muted-foreground" aria-hidden="true" />
-                Active sessions
+                {t('account.activeSessionsTitle')}
               </CardTitle>
-              <CardDescription>
-                Process-local sessions currently authenticated for your principal.
-              </CardDescription>
+              <CardDescription>{t('account.activeSessionsDesc')}</CardDescription>
             </div>
             {accountSessionsEnabled ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -477,7 +477,7 @@ export function AccountView({
                   onClick={() => void loadSessions()}
                 >
                   <RefreshCw className="size-3.5" aria-hidden="true" />
-                  Refresh sessions
+                  {t('account.refreshSessions')}
                 </Button>
                 <Button
                   variant="destructive"
@@ -486,7 +486,7 @@ export function AccountView({
                   onClick={() => void revokeSessions('others')}
                 >
                   <LogOut className="size-3.5" aria-hidden="true" />
-                  Sign out all other sessions
+                  {t('account.signOutOtherSessions')}
                 </Button>
               </div>
             ) : null}
@@ -499,27 +499,25 @@ export function AccountView({
             </Alert>
           ) : null}
           {!accountSessionsEnabled ? (
-            <p className="text-sm text-muted-foreground">
-              Active session inventory is not enabled on this runtime.
-            </p>
+            <p className="text-sm text-muted-foreground">{t('account.shadcnSessionsNotEnabled')}</p>
           ) : sessionsStatus === 'loading' ? (
-            <p className="text-sm text-muted-foreground">Loading active sessions…</p>
+            <p className="text-sm text-muted-foreground">{t('account.loadingSessions')}</p>
           ) : sessionsStatus === 'unavailable' ? (
             <Alert variant="destructive">
-              <AlertDescription>Could not load active sessions.</AlertDescription>
+              <AlertDescription>{t('account.couldNotLoadSessions')}</AlertDescription>
             </Alert>
           ) : sessions.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No active sessions found.</p>
+            <p className="text-sm text-muted-foreground">{t('account.noActiveSessionsFound')}</p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Session</TableHead>
-                  <TableHead>Method</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Last seen</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead>Action</TableHead>
+                  <TableHead>{t('account.colSession')}</TableHead>
+                  <TableHead>{t('account.colMethod')}</TableHead>
+                  <TableHead>{t('account.colCreated')}</TableHead>
+                  <TableHead>{t('account.colLastSeen')}</TableHead>
+                  <TableHead>{t('account.colExpires')}</TableHead>
+                  <TableHead>{t('account.colAction')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -528,15 +526,21 @@ export function AccountView({
                     <TableCell className="font-mono text-xs">{s.maskedId}</TableCell>
                     <TableCell>
                       <Badge variant="secondary">
-                        {s.authMethod === 'sso' ? 'SSO' : 'Standard'}
+                        {s.authMethod === 'sso' ? t('common.sso') : t('common.standard')}
                       </Badge>
                     </TableCell>
-                    <TableCell className="font-mono text-xs">{formatUtc(s.createdAt)}</TableCell>
-                    <TableCell className="font-mono text-xs">{formatUtc(s.lastSeenAt)}</TableCell>
-                    <TableCell className="font-mono text-xs">{formatUtc(s.expiresAt)}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatUtc(s.createdAt, t('common.unknown'))}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatUtc(s.lastSeenAt, t('common.unknown'))}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatUtc(s.expiresAt, t('common.unknown'))}
+                    </TableCell>
                     <TableCell>
                       {s.isCurrent ? (
-                        <Badge variant="secondary">Current</Badge>
+                        <Badge variant="secondary">{t('common.current')}</Badge>
                       ) : (
                         <Button
                           variant="outline"
@@ -544,7 +548,7 @@ export function AccountView({
                           disabled={sessionsBusy}
                           onClick={() => void revokeSessions('single', s.sessionId)}
                         >
-                          Revoke
+                          {t('common.revoke')}
                         </Button>
                       )}
                     </TableCell>

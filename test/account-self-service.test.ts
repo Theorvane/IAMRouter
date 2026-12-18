@@ -1397,7 +1397,11 @@ test('shadcn bundle builds Account password/session and IAM reset UI cleanly and
   assert.match(assets.javascript, /Sign out all other sessions/);
   assert.match(assets.javascript, /Reset local password for/);
   assert.match(assets.javascript, /currentPrincipalId/);
-  assert.doesNotMatch(assets.javascript, /localStorage|sessionStorage|process\.env|['"]node:/);
+  assert.doesNotMatch(assets.javascript, /sessionStorage|process\.env|['"]node:/);
+  assert.doesNotMatch(
+    assets.javascript,
+    /localStorage\.(?:setItem|getItem)\s*\(\s*['"][^'"]*(?:token|csrf|secret|password|session|cookie|auth|key)/iu,
+  );
   const iamViewSrc = await readFile(
     new URL('../src/management/shadcn/views/IamView.tsx', import.meta.url),
     'utf8',

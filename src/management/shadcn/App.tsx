@@ -5,14 +5,18 @@ import {
   KeyRound,
   LayoutDashboard,
   Route,
+  Settings,
   Shield,
   User,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
+import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
+import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { canViewShadcnNavItem } from './lib/iam-builder.ts';
+import { PreferencesProvider, useI18n } from './lib/preferences.tsx';
 import { cn } from './lib/utils.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { BoundaryCard } from './views/BoundaryCard.tsx';
@@ -22,6 +26,7 @@ import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
 import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
+import { SettingsView } from './views/SettingsView.tsx';
 import { TokensView } from './views/TokensView.tsx';
 
 export interface ShadcnPreviewBanner {
@@ -32,50 +37,63 @@ export interface ShadcnPreviewBanner {
 
 export interface ManagementShadcnAppProps {
   readonly request: CatalogRequest;
-  readonly initialView?: ShadcnNavView;
-  readonly preview?: ShadcnPreviewBanner;
+  readonly initialView?: ShadcnNavView | undefined;
+  readonly preview?: ShadcnPreviewBanner | undefined;
+  readonly initialLocale?: Locale | undefined;
+  readonly initialTheme?: ThemePreference | undefined;
+  readonly i18n?: I18nController | undefined;
+  readonly theme?: ThemeController | undefined;
 }
 
 const NAV_GROUPS: readonly {
-  readonly heading: string;
+  readonly headingKey: TranslationKey;
   readonly items: readonly {
     readonly id: ShadcnNavView;
-    readonly label: string;
+    readonly labelKey: TranslationKey;
     readonly route: string;
     readonly icon: typeof LayoutDashboard;
   }[];
 }[] = [
   {
-    heading: 'Overview',
-    items: [{ id: 'overview', label: 'Overview', route: '/overview', icon: LayoutDashboard }],
-  },
-  {
-    heading: 'Routing & Models',
+    headingKey: 'nav.group.overview',
     items: [
-      { id: 'models', label: 'Models', route: '/models', icon: Cpu },
-      { id: 'routing', label: 'Routing', route: '/routing', icon: Route },
-      { id: 'playground', label: 'Playground', route: '/playground', icon: FlaskConical },
+      { id: 'overview', labelKey: 'nav.overview.label', route: '/overview', icon: LayoutDashboard },
     ],
   },
   {
-    heading: 'Observability',
-    items: [{ id: 'history', label: 'Analytics & Logs', route: '/analytics', icon: History }],
+    headingKey: 'nav.group.routingModels',
+    items: [
+      { id: 'models', labelKey: 'nav.models.label', route: '/models', icon: Cpu },
+      { id: 'routing', labelKey: 'nav.routing.shortLabel', route: '/routing', icon: Route },
+      {
+        id: 'playground',
+        labelKey: 'nav.playground.label',
+        route: '/playground',
+        icon: FlaskConical,
+      },
+    ],
   },
   {
-    heading: 'Access',
+    headingKey: 'nav.group.observability',
+    items: [{ id: 'history', labelKey: 'nav.history.label', route: '/analytics', icon: History }],
+  },
+  {
+    headingKey: 'nav.group.access',
     items: [
-      { id: 'iam', label: 'IAM', route: '/iam', icon: Shield },
-      { id: 'tokens', label: 'Proxy Tokens', route: '/proxy-tokens', icon: KeyRound },
-      { id: 'account', label: 'Account', route: '/account', icon: User },
+      { id: 'iam', labelKey: 'nav.iam.label', route: '/iam', icon: Shield },
+      { id: 'tokens', labelKey: 'nav.tokens.label', route: '/proxy-tokens', icon: KeyRound },
+      { id: 'account', labelKey: 'nav.account.label', route: '/account', icon: User },
+      { id: 'settings', labelKey: 'nav.settings.label', route: '/settings', icon: Settings },
     ],
   },
 ];
 
-export function ManagementShadcnApp({
+function ManagementShadcnShell({
   request,
   initialView = 'overview',
   preview,
-}: ManagementShadcnAppProps) {
+}: Pick<ManagementShadcnAppProps, 'request' | 'initialView' | 'preview'>) {
+  const { t } = useI18n();
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
@@ -198,11 +216,11 @@ export function ManagementShadcnApp({
   }
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-white text-[#16181d]">
+    <div className="flex min-h-screen w-full flex-col bg-background text-foreground">
       {preview ? (
         <section
-          aria-label="Preview environment notice"
-          className="w-full border-b border-amber-300 bg-amber-50 text-amber-950"
+          aria-label={t('shell.previewAria')}
+          className="w-full border-b border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
         >
           <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px] leading-snug sm:px-6 sm:py-2 sm:text-xs">
             <p className="m-0">
@@ -215,15 +233,17 @@ export function ManagementShadcnApp({
 
       <div className="flex min-h-screen flex-1 flex-col md:flex-row">
         {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
-        <aside className="w-full border-b border-[#e5e7ed] bg-[#fafbfc] px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
-          <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-[#edeff3] md:px-2 md:pb-3">
+        <aside className="w-full border-b border-border bg-card px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
+          <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-border md:px-2 md:pb-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <IamRouterIcon size={26} className="shrink-0" />
               <div className="leading-tight min-w-0">
-                <p className="m-0 text-[15px] font-bold tracking-tight text-[#16181d] truncate">
+                <p className="m-0 text-[15px] font-bold tracking-tight text-foreground truncate">
                   IAMRouter
                 </p>
-                <p className="m-0 hidden text-[11px] text-[#5f6776] md:block">Management console</p>
+                <p className="m-0 hidden text-[11px] text-muted-foreground md:block">
+                  {t('shell.consoleSubtitle')}
+                </p>
               </div>
             </div>
             {preview?.principalLabel ? (
@@ -237,13 +257,13 @@ export function ManagementShadcnApp({
           </div>
 
           <nav
-            aria-label="Management operations"
+            aria-label={t('shell.navOperationsAria')}
             className="og-no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto pt-1 md:flex-1 md:flex-col md:items-stretch md:gap-0.5 md:overflow-y-auto md:pt-2"
           >
             {visibleGroups.map((group) => (
-              <div key={group.heading} className="contents md:block md:mb-2">
-                <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider uppercase text-[#5f6776] md:block">
-                  {group.heading}
+              <div key={group.headingKey} className="contents md:block md:mb-2">
+                <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider uppercase text-muted-foreground md:block">
+                  {t(group.headingKey)}
                 </p>
                 {group.items.map((item) => {
                   const active = view === item.id;
@@ -252,6 +272,7 @@ export function ManagementShadcnApp({
                     <button
                       key={item.id}
                       type="button"
+                      data-nav-view={item.id}
                       aria-pressed={active}
                       onClick={(e) => {
                         setView(item.id);
@@ -262,20 +283,20 @@ export function ManagementShadcnApp({
                         });
                       }}
                       className={cn(
-                        'inline-flex shrink-0 items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#2457c5] md:w-full',
+                        'inline-flex shrink-0 items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full',
                         active
-                          ? 'bg-[#e9edf6] font-semibold text-[#16181d]'
-                          : 'text-[#363b46] hover:bg-[#eff1f5] hover:text-[#16181d]',
+                          ? 'bg-accent font-semibold text-accent-foreground'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                       )}
                     >
                       <Icon
                         className={cn(
                           'size-4 shrink-0',
-                          active ? 'text-[#2457c5]' : 'text-[#757d8c]',
+                          active ? 'text-[#2457c5] dark:text-blue-400' : 'text-muted-foreground',
                         )}
                         aria-hidden="true"
                       />
-                      <span className="whitespace-nowrap">{item.label}</span>
+                      <span className="whitespace-nowrap">{t(item.labelKey)}</span>
                     </button>
                   );
                 })}
@@ -283,17 +304,17 @@ export function ManagementShadcnApp({
             ))}
           </nav>
 
-          <div className="hidden border-t border-[#e5e7ed] pt-3 px-2 md:flex md:items-center md:justify-between md:gap-2">
+          <div className="hidden border-t border-border pt-3 px-2 md:flex md:items-center md:justify-between md:gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#27304a] text-xs font-semibold text-white">
+              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
                 {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
               </span>
               <div className="min-w-0 leading-tight">
-                <p className="m-0 truncate font-mono text-xs font-semibold text-[#16181d]">
-                  {preview?.principalLabel ?? 'Active session'}
+                <p className="m-0 truncate font-mono text-xs font-semibold text-foreground">
+                  {preview?.principalLabel ?? t('shell.activeSession')}
                 </p>
-                <p className="m-0 text-[11px] text-[#5f6776]">
-                  {isAdmin ? 'Administrator' : 'Member'}
+                <p className="m-0 text-[11px] text-muted-foreground">
+                  {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
                 </p>
               </div>
             </div>
@@ -302,21 +323,24 @@ export function ManagementShadcnApp({
 
         {/* Main Workspace */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7ed] bg-white/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
+          <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-[15px] font-semibold tracking-tight text-[#16181d]">
-                {currentMeta?.label ?? 'Overview'}
+              <span className="text-[15px] font-semibold tracking-tight text-foreground">
+                {currentMeta ? t(currentMeta.labelKey) : t('nav.overview.label')}
               </span>
               {currentMeta ? (
-                <span className="rounded-md border border-[#e5e7ed] bg-[#f7f8fa] px-2 py-0.5 font-mono text-[11px] text-[#5f6776]">
+                <span className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                   /management{currentMeta.route}
                 </span>
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#e5e7ed] bg-white px-2.5 py-1 text-xs font-semibold text-[#16181d]">
-                <span className="size-2 rounded-full bg-[#1c8a4b]" aria-hidden="true" />
-                {isAdmin ? 'Admin console' : 'Member console'}
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-semibold text-foreground">
+                <span
+                  className="size-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                  aria-hidden="true"
+                />
+                {isAdmin ? t('shell.adminConsole') : t('shell.memberConsole')}
               </span>
             </div>
           </header>
@@ -365,6 +389,8 @@ export function ManagementShadcnApp({
                 currentPrincipalId={currentPrincipalId}
                 onUnauthenticated={handleUnauthenticated}
               />
+            ) : view === 'settings' ? (
+              <SettingsView />
             ) : (
               <AccountView
                 request={sessionRequest}
@@ -384,14 +410,33 @@ export function ManagementShadcnApp({
               />
             )}
 
-            <footer className="mt-auto rounded-lg border border-[#e5e7ed] bg-[#fafbfc] px-4 py-2.5 text-xs text-[#5f6776]">
-              Switching screens clears displayed tokens and cancels local requests. A pending
-              mutation may still complete; verify its outcome before resubmitting. Clearing does not
-              revoke tokens.
+            <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+              {t('shell.footerNotice')}
             </footer>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+export function ManagementShadcnApp({
+  request,
+  initialView = 'overview',
+  preview,
+  initialLocale,
+  initialTheme,
+  i18n,
+  theme,
+}: ManagementShadcnAppProps) {
+  return (
+    <PreferencesProvider
+      i18n={i18n}
+      theme={theme}
+      initialLocale={initialLocale}
+      initialTheme={initialTheme}
+    >
+      <ManagementShadcnShell request={request} initialView={initialView} preview={preview} />
+    </PreferencesProvider>
   );
 }
