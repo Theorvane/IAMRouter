@@ -40,6 +40,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/proxy-tokens/revoke', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/provider-accounts', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/provider-accounts/write', { method: 'POST', maxBytes: 16384 }],
+  ['/management/v1/providers/catalog', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/iam/users', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/iam/users/write', { method: 'POST', maxBytes: 65536 }],
   ['/management/v1/iam/groups', { method: 'GET', maxBytes: 0 }],

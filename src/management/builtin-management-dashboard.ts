@@ -368,6 +368,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let playgroundJevMode = 'ok';
   let playgroundFailures: Record<string, string> = {};
   let playgroundResult: Load<Json> = { state: 'idle' };
+  let overviewUsageMode: 'all' | 'free' = 'all';
+  let overviewQuotaFilter: 'all' | 'free' = 'all';
+  let overviewQuotaSort: 'low' | 'high' = 'low';
+  let providerCatalog: Load<Json[]> = { state: 'idle' };
+  let providerCatalogFilter: 'all' | 'free_tier' | 'account_plan' | 'standard' = 'all';
+  let providerCatalogSearch = '';
+  let providerDraftKind = 'openai';
+  let providerDraftOrigin = '';
+  let providerDraftAccountId = '';
+  let providerDraftLabel = '';
+  let providerDraftAccountIdentifier = '';
+  let providerDraftKeyless = false;
+  let providerDraftQuotaLimit = '';
+  let providerDraftQuotaUnit = 'RPD';
+  let providerDraftQuotaReset = 'midnight_utc';
   let providerAccounts: Load<Json[]> = { state: 'idle' };
   let providerFilter = { search: '', kind: '' };
   let providerNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
@@ -943,6 +958,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const rev = num(publication.data.revision);
       if (rev !== undefined) void loadPublishedConfiguration(rev);
       else publishedConfig = { state: 'ready', data: undefined };
+    }
+    render();
+  }
+  async function loadProviderCatalog() {
+    const started = epoch;
+    providerCatalog = { state: 'loading' };
+    const result = await read('/management/v1/providers/catalog');
+    if (!current(started) || result.state === 'idle') return;
+    if (result.state === 'ready') {
+      providerCatalog = { state: 'ready', data: list(obj(result.data)?.data) };
+    } else {
+      providerCatalog = { state: 'ready', data: [] };
     }
     render();
   }
@@ -1673,6 +1700,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         void loadRoutingTraces();
     }
     if (next === 'providers') {
+      if (providerCatalog.state === 'idle') void loadProviderCatalog();
       if (session?.capabilities.providerAccounts && providerAccounts.state === 'idle')
         void loadProviderAccounts();
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
@@ -1970,11 +1998,363 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           : tr('overview.standardLifetime', '15 min idle · 8 h absolute.'),
       ),
     );
+    const compactCount = (n: number): string => {
+      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/u, '')}M`;
+      if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+      return integer(n);
+    };
+    const formatDurationShort = (ms: number): string => {
+      const sec = Math.max(1, Math.ceil(ms / 1000));
+      if (sec < 60) return `${sec}s`;
+      const totalMin = Math.ceil(sec / 60);
+      if (totalMin < 60) return `${totalMin}m`;
+      const hours = Math.floor(totalMin / 60);
+      const mins = totalMin % 60;
+      if (hours < 24) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+      return `${Math.ceil(hours / 24)}d`;
+    };
+    const formatResetNote = (
+      resetAtMs: number | undefined,
+      cooldownUntilMs: number | undefined,
+      resetPolicy: string | undefined,
+    ): string => {
+      const nowMs = env.now();
+      const formatResetPart = () => {
+        if (resetPolicy === 'midnight_utc' || resetPolicy === 'midnight_pt') {
+          if (cooldownUntilMs && cooldownUntilMs > nowMs) {
+            return tr('overview.remainingQuota.midnightReset', 'Resets at midnight');
+          }
+        }
+        if (resetAtMs === undefined)
+          return tr('overview.remainingQuota.midnightReset', 'Resets at midnight');
+        const diff = Math.max(1000, resetAtMs - nowMs);
+        const sec = Math.ceil(diff / 1000);
+        if (sec < 60)
+          return tr('overview.remainingQuota.resetInSec', 'Resets in {{sec}}s', { sec });
+        const totalMin = Math.ceil(sec / 60);
+        if (totalMin < 60)
+          return tr('overview.remainingQuota.resetInMin', 'Resets in {{min}}m', { min: totalMin });
+        const hours = Math.floor(totalMin / 60);
+        const mins = totalMin % 60;
+        if (hours < 48) {
+          return tr('overview.remainingQuota.resetInHourMin', 'Resets in {{hours}}h {{min}}m', {
+            hours,
+            min: mins,
+          });
+        }
+        return tr('overview.remainingQuota.resetInDays', 'Resets in {{days}}d', {
+          days: Math.ceil(hours / 24),
+        });
+      };
+      const resetText = formatResetPart();
+      if (cooldownUntilMs !== undefined && cooldownUntilMs > nowMs) {
+        return tr(
+          'overview.remainingQuota.cooldownWithReset',
+          'Cooldown ends in {{cooldown}} · {{reset}}',
+          {
+            cooldown: formatDurationShort(cooldownUntilMs - nowMs),
+            reset: resetText,
+          },
+        );
+      }
+      return resetText;
+    };
+
+    const freeTierKinds = new Set([
+      'google',
+      'openrouter',
+      'groq',
+      'cerebras',
+      'nvidia',
+      'mistral',
+      'cohere',
+      'cloudflare',
+      'huggingface',
+      'ollama',
+      'zhipu',
+      'puter',
+      'pollinations',
+      'kilo',
+      'ovh',
+      'aihorde',
+      'llm7',
+      'routeway',
+      'requesty',
+      'navy',
+      'xkiro',
+      'sealion',
+      'iteracompute',
+      'onomeo',
+      'siliconflow',
+      'longcat',
+      'modelscope',
+      'unorouter',
+      'orcarouter',
+      'cheapllm',
+      'llmkiwi',
+      'powertokens',
+      'bazaarlink',
+      'aion',
+      'typhoon',
+      'zro',
+      'electronhub',
+      'opencode',
+      'codex',
+    ]);
+
+    const ovDataForBar = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
+    const ovProviderUsage = obj(ovDataForBar?.providerUsage);
+    const ovFreePool = obj(ovProviderUsage?.freePool);
+
+    const buildUsageBarBody = (): DashboardNode => {
+      if (overviewUsageMode === 'free') {
+        const poolCap = num(ovFreePool?.totalCapacity) ?? 0;
+        const poolUsed = num(ovFreePool?.totalUsed) ?? 0;
+        const poolPct = num(ovFreePool?.usedPct) ?? 0;
+        const poolUnit = str(ovFreePool?.unit) ?? 'RPD';
+        const poolProviders = list(ovFreePool?.providers);
+        const figure = el('div', 'dash-bar-frame');
+        const header = el(
+          'div',
+          'dash-bar-meta mono',
+          text(
+            'span',
+            undefined,
+            tr('overview.usageBar.summaryFreeLabel', 'Used vs. free capacity'),
+          ),
+          text(
+            'strong',
+            undefined,
+            tr(
+              'overview.usageBar.summaryFreeValue',
+              '{{used}} / {{capacity}} {{unit}} ({{pct}}%)',
+              {
+                used: integer(poolUsed),
+                capacity: integer(poolCap),
+                unit: poolUnit,
+                pct: poolPct,
+              },
+            ),
+          ),
+        );
+        const track = el('div', 'ov-stacked-track');
+        const chart = svg('svg', {
+          viewBox: '0 0 1000 14',
+          preserveAspectRatio: 'none',
+          class: 'dash-bar',
+          role: 'img',
+          'aria-label': tr(
+            'overview.usageBar.freeBarAria',
+            'Free-tier usage {{used}} of {{capacity}} {{unit}} ({{pct}}%)',
+            { used: integer(poolUsed), capacity: integer(poolCap), unit: poolUnit, pct: poolPct },
+          ),
+        });
+        if (poolCap > 0 && poolProviders.length > 0) {
+          let x = 0;
+          const active = poolProviders.filter((p) => (num(p.used) ?? 0) > 0);
+          active.forEach((p, idx) => {
+            const pUsed = num(p.used) ?? 0;
+            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
+            const rawWidth = Math.round((pUsed / poolCap) * 1000);
+            const width = Math.max(2, Math.min(rawWidth, 1000 - x));
+            if (width <= 0) return;
+            const rect = svg('rect', {
+              x: String(x),
+              y: '0',
+              width: String(width),
+              height: '14',
+              rx: '2',
+              class: `seg seg-${slot}`,
+            });
+            const tip = svg('title', {});
+            tip.textContent = tr(
+              'overview.usageBar.freeTooltip',
+              '{{provider}}: {{used}} {{unit}} ({{pct}}% of free pool)',
+              {
+                provider: str(p.displayName) ?? str(p.providerId) ?? '?',
+                used: integer(pUsed),
+                unit: poolUnit,
+                pct: Math.round((pUsed / poolCap) * 100),
+              },
+            );
+            rect.append(tip);
+            chart.append(rect);
+            x += width + (idx < active.length - 1 ? 2 : 0);
+          });
+        }
+        track.append(chart);
+        figure.append(header, track);
+        if (poolCap === 0 || poolProviders.length === 0) {
+          figure.append(
+            text(
+              'p',
+              'dash-muted',
+              tr(
+                'overview.usageBar.freeEmpty',
+                'No quota-limited free-tier provider accounts configured yet.',
+              ),
+            ),
+          );
+        } else {
+          const legend = el('ul', 'ov-legend-grid');
+          for (let i = 0; i < poolProviders.length; i++) {
+            const p = poolProviders[i];
+            if (!p) continue;
+            const pUsed = num(p.used) ?? 0;
+            const pct = poolCap > 0 ? Math.round((pUsed / poolCap) * 100) : 0;
+            const slot = num(p.colorSlot) ?? (i % 8) + 1;
+            const name = str(p.displayName) ?? str(p.providerId) ?? '?';
+            legend.append(
+              el(
+                'li',
+                'ov-leg-item',
+                el(
+                  'div',
+                  'ov-leg-left',
+                  el('span', `swatch swatch-${slot}`),
+                  text('span', 'ov-leg-name', name),
+                ),
+                el(
+                  'div',
+                  'ov-leg-val',
+                  text('strong', undefined, `${compactCount(pUsed)} ${poolUnit}`),
+                  ` ${pct}%`,
+                ),
+              ),
+            );
+          }
+          figure.append(legend);
+        }
+        return panel('dash-bar-panel', figure);
+      }
+
+      // All usage mode: preserve exact providerBar SVG geometry + add Free / Pay-as-you-go tier pills
+      const node = providerBar(usageRows);
+      const legendItems = ovProviderUsage ? list(ovProviderUsage.providers) : [];
+      if (legendItems.length > 0 && usageRows.length === 0) {
+        const totTok = num(ovProviderUsage?.totalTokens) ?? 0;
+        const totReq = num(ovProviderUsage?.totalRequests) ?? 0;
+        if (totTok > 0) {
+          const figure = el('div', 'dash-bar-frame');
+          const header = el(
+            'div',
+            'dash-bar-meta mono',
+            text(
+              'span',
+              undefined,
+              tr('overview.usageBar.summaryAllLabel', 'Total recorded usage'),
+            ),
+            text(
+              'strong',
+              undefined,
+              tr('overview.usageBar.summaryAllValue', '{{tokens}} tokens · {{requests}} reqs', {
+                tokens: compactCount(totTok),
+                requests: integer(totReq),
+              }),
+            ),
+          );
+          const track = el('div', 'ov-stacked-track');
+          const chart = svg('svg', {
+            viewBox: '0 0 1000 14',
+            preserveAspectRatio: 'none',
+            class: 'dash-bar',
+            role: 'img',
+            'aria-label': tr(
+              'overview.providerBar.aria',
+              'Observed tokens by inference provider, {{tokens}} total',
+              { tokens: integer(totTok) },
+            ),
+          });
+          let x = 0;
+          const gap = legendItems.length > 1 ? 2 : 0;
+          const avail = 1000 - gap * (legendItems.length - 1);
+          legendItems.forEach((p, idx) => {
+            const pTok = num(p.tokens) ?? 0;
+            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
+            const width =
+              idx === legendItems.length - 1
+                ? Math.max(0, 1000 - x)
+                : Math.max(1, Math.round((pTok / totTok) * avail));
+            const rect = svg('rect', {
+              x: String(x),
+              y: '0',
+              width: String(width),
+              height: '14',
+              rx: '2',
+              class: `seg seg-${slot}`,
+            });
+            chart.append(rect);
+            x += width + gap;
+          });
+          track.append(chart);
+          const legend = el('ul', 'ov-legend-grid');
+          legendItems.forEach((p, idx) => {
+            const pTok = num(p.tokens) ?? 0;
+            const pct = Math.round((pTok / totTok) * 100);
+            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
+            const isFree =
+              p.isFreeTier === true || freeTierKinds.has((str(p.providerId) ?? '').toLowerCase());
+            const tierLabel = isFree
+              ? tr('overview.usageBar.badgeFree', 'Free')
+              : tr('overview.usageBar.badgePayg', 'Pay-as-you-go');
+            legend.append(
+              el(
+                'li',
+                'ov-leg-item',
+                el(
+                  'div',
+                  'ov-leg-left',
+                  el('span', `swatch swatch-${slot}`),
+                  text('span', 'ov-leg-name', str(p.displayName) ?? str(p.providerId) ?? '?'),
+                  text('span', isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill', tierLabel),
+                ),
+                el('div', 'ov-leg-val', text('strong', undefined, compactCount(pTok)), ` ${pct}%`),
+              ),
+            );
+          });
+          figure.append(header, track, legend);
+          return panel('dash-bar-panel', figure);
+        }
+      }
+      return node;
+    };
+
+    const umodeAllBtn = button(tr('overview.usageBar.modeAll', 'All usage'), '', () => {
+      overviewUsageMode = 'all';
+      render();
+    });
+    umodeAllBtn.setAttribute('data-overview-umode', 'all');
+    umodeAllBtn.setAttribute('aria-pressed', overviewUsageMode === 'all' ? 'true' : 'false');
+    const umodeFreeBtn = button(tr('overview.usageBar.modeFree', 'Free only'), '', () => {
+      overviewUsageMode = 'free';
+      render();
+    });
+    umodeFreeBtn.setAttribute('data-overview-umode', 'free');
+    umodeFreeBtn.setAttribute('aria-pressed', overviewUsageMode === 'free' ? 'true' : 'false');
+    const umodeSeg = el('div', 'dash-seg', umodeAllBtn, umodeFreeBtn);
+    umodeSeg.setAttribute('role', 'group');
+    umodeSeg.setAttribute('aria-label', tr('overview.usageBar.modeAria', 'Usage view filter'));
+
     const barCard = card(
-      tr('overview.providerBar.title', 'Observed tokens by inference provider'),
+      tr('overview.usageBar.title', 'Token Usage by Provider'),
       liveReadTag,
-      overviewUsage.state === 'ready'
-        ? providerBar(usageRows)
+      el(
+        'div',
+        'ov-card-head',
+        text(
+          'p',
+          'ov-card-sub',
+          overviewUsageMode === 'all'
+            ? tr('overview.usageBar.subAll', 'Share of actual usage recorded across all providers')
+            : tr(
+                'overview.usageBar.subFree',
+                'Used volume against total available free-tier capacity',
+              ),
+        ),
+        umodeSeg,
+      ),
+      overviewUsage.state === 'ready' || ovProviderUsage !== undefined
+        ? buildUsageBarBody()
         : overviewUsage.state === 'error'
           ? errorState(overviewUsage.status, usageSubj)
           : loadingState(),
@@ -1987,6 +2367,214 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ),
       ),
     );
+
+    const ovProviderQuotas = list(ovDataForBar?.providerQuotas);
+    const remainingQuotaCard =
+      ovDataForBar !== undefined
+        ? (() => {
+            const freeAccountOnlyCount = ovProviderQuotas.filter(
+              (q) => str(q.kind) === 'free' || str(q.kind) === 'account',
+            ).length;
+            const visibleQuotas = ovProviderQuotas
+              .filter(
+                (q) =>
+                  overviewQuotaFilter === 'all' ||
+                  str(q.kind) === 'free' ||
+                  str(q.kind) === 'account',
+              )
+              .sort((a, b) => {
+                const pa = num(a.remainingPct) ?? 0;
+                const pb = num(b.remainingPct) ?? 0;
+                return overviewQuotaSort === 'low' ? pa - pb : pb - pa;
+              });
+
+            const fAllBtn = button(
+              tr('overview.remainingQuota.filterAll', 'All limited ({{count}})', {
+                count: ovProviderQuotas.length,
+              }),
+              '',
+              () => {
+                overviewQuotaFilter = 'all';
+                render();
+              },
+            );
+            fAllBtn.setAttribute('data-quota-filter', 'all');
+            fAllBtn.setAttribute('aria-pressed', overviewQuotaFilter === 'all' ? 'true' : 'false');
+            const fFreeBtn = button(
+              tr('overview.remainingQuota.filterFree', 'Free & Account only ({{count}})', {
+                count: freeAccountOnlyCount,
+              }),
+              '',
+              () => {
+                overviewQuotaFilter = 'free';
+                render();
+              },
+            );
+            fFreeBtn.setAttribute('data-quota-filter', 'free');
+            fFreeBtn.setAttribute(
+              'aria-pressed',
+              overviewQuotaFilter === 'free' ? 'true' : 'false',
+            );
+            const filterSeg = el('div', 'dash-seg', fAllBtn, fFreeBtn);
+            filterSeg.setAttribute('role', 'group');
+            filterSeg.setAttribute(
+              'aria-label',
+              tr('overview.remainingQuota.filterAria', 'Quota filter'),
+            );
+
+            const sLowBtn = button(
+              tr('overview.remainingQuota.sortLow', 'Lowest remaining'),
+              '',
+              () => {
+                overviewQuotaSort = 'low';
+                render();
+              },
+            );
+            sLowBtn.setAttribute('data-quota-sort', 'low');
+            sLowBtn.setAttribute('aria-pressed', overviewQuotaSort === 'low' ? 'true' : 'false');
+            const sHighBtn = button(
+              tr('overview.remainingQuota.sortHigh', 'Most remaining'),
+              '',
+              () => {
+                overviewQuotaSort = 'high';
+                render();
+              },
+            );
+            sHighBtn.setAttribute('data-quota-sort', 'high');
+            sHighBtn.setAttribute('aria-pressed', overviewQuotaSort === 'high' ? 'true' : 'false');
+            const sortSeg = el('div', 'dash-seg', sLowBtn, sHighBtn);
+            sortSeg.setAttribute('role', 'group');
+            sortSeg.setAttribute(
+              'aria-label',
+              tr('overview.remainingQuota.sortAria', 'Quota sort'),
+            );
+
+            const listNode =
+              visibleQuotas.length === 0
+                ? emptyState(
+                    tr('common.empty', 'Empty'),
+                    ovProviderQuotas.length === 0
+                      ? tr(
+                          'overview.remainingQuota.empty',
+                          'No quota-limited provider accounts configured. Unlimited pay-as-you-go APIs are excluded.',
+                        )
+                      : tr(
+                          'overview.remainingQuota.emptyFiltered',
+                          'No free or account-plan providers match this filter.',
+                        ),
+                  )
+                : el(
+                    'div',
+                    'quota-bar-list',
+                    ...visibleQuotas.map((q) => {
+                      const st = str(q.status) ?? 'ok';
+                      const stCls = st === 'out' ? 'is-out' : st === 'warn' ? 'is-warn' : 'is-ok';
+                      const stText =
+                        st === 'out'
+                          ? tr('overview.remainingQuota.statusOut', 'Cooldown')
+                          : st === 'warn'
+                            ? tr('overview.remainingQuota.statusWarn', 'Low')
+                            : tr('overview.remainingQuota.statusOk', 'Available');
+                      const pct = Math.min(100, Math.max(0, num(q.remainingPct) ?? 0));
+                      const remain = num(q.remaining) ?? 0;
+                      const limit = num(q.limit) ?? 0;
+                      const unit = str(q.unit) ?? 'RPD';
+                      const label = str(q.label) ?? str(q.displayName) ?? str(q.accountId) ?? '?';
+                      const acctId = str(q.accountId) ?? '';
+                      const resetText = formatResetNote(
+                        num(q.resetAtMs),
+                        num(q.cooldownUntilMs),
+                        str(q.resetPolicy),
+                      );
+
+                      const barSvg = svg('svg', {
+                        viewBox: '0 0 1000 8',
+                        preserveAspectRatio: 'none',
+                        class: 'quota-track-svg',
+                        role: 'img',
+                        'aria-label': tr(
+                          'overview.remainingQuota.barAria',
+                          '{{label}}: {{remaining}} of {{limit}} {{unit}} remaining ({{pct}}%)',
+                          {
+                            label,
+                            remaining: compactCount(remain),
+                            limit: compactCount(limit),
+                            unit,
+                            pct,
+                          },
+                        ),
+                      });
+                      if (pct > 0) {
+                        barSvg.append(
+                          svg('rect', {
+                            x: '0',
+                            y: '0',
+                            width: String(Math.round(pct * 10)),
+                            height: '8',
+                            rx: '4',
+                            class: `quota-fill ${stCls}`,
+                          }),
+                        );
+                      }
+
+                      const row = el(
+                        'div',
+                        'quota-bar-row',
+                        el(
+                          'div',
+                          'quota-row-label',
+                          el(
+                            'div',
+                            'quota-row-title',
+                            text('span', undefined, label),
+                            text('span', `quota-status ${stCls}`, stText),
+                          ),
+                          text('div', 'quota-row-meta', acctId),
+                        ),
+                        el(
+                          'div',
+                          'quota-track-wrap',
+                          el('div', 'quota-track', barSvg),
+                          text('div', 'quota-reset-note', resetText),
+                        ),
+                        el(
+                          'div',
+                          `quota-num ${stCls}`,
+                          `${compactCount(remain)} / ${compactCount(limit)} ${unit}`,
+                          text(
+                            'small',
+                            'quota-num-sub',
+                            tr('overview.remainingQuota.pctRemaining', '{{pct}}% remaining', {
+                              pct,
+                            }),
+                          ),
+                        ),
+                      );
+                      row.setAttribute('data-quota-account', acctId);
+                      return row;
+                    }),
+                  );
+
+            return card(
+              tr('overview.remainingQuota.title', 'Remaining Quota (Quota-Limited Providers)'),
+              tr('common.tagLiveRead', 'LIVE READ'),
+              el(
+                'div',
+                'ov-card-head',
+                text(
+                  'p',
+                  'ov-card-sub',
+                  tr(
+                    'overview.remainingQuota.subtitle',
+                    'Remaining limit and reset schedule per free-tier or capped account',
+                  ),
+                ),
+                el('div', 'ov-controls', filterSeg, sortSeg),
+              ),
+              listNode,
+            );
+          })()
+        : null;
     const recent =
       overviewUsage.state === 'ready'
         ? usageRows.length === 0
@@ -2587,8 +3175,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (richKpis) overviewCards.push(richKpis);
     else overviewCards.push(el('div', 'dash-kpis', usageKpi, quota, modelCount, sessionKpi));
     if (topModelsCard) overviewCards.push(topModelsCard);
+    overviewCards.push(barCard);
+    if (remainingQuotaCard) overviewCards.push(remainingQuotaCard);
     overviewCards.push(
-      barCard,
       el(
         'div',
         'dash-grid-2',
@@ -4327,6 +4916,298 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function renderProviders(): DashboardNode[] {
     const caps = session?.capabilities;
     const cards: DashboardNode[] = [];
+    const fallbackCatalog: readonly Json[] = [
+      {
+        kind: 'openai',
+        name: 'OpenAI',
+        category: 'standard',
+        billingTier: 'payg',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: null,
+      },
+      {
+        kind: 'anthropic',
+        name: 'Anthropic',
+        category: 'standard',
+        billingTier: 'payg',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: null,
+      },
+      {
+        kind: 'google',
+        name: 'Google AI Studio',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 1500, resetPolicy: 'midnight_pt' },
+      },
+      {
+        kind: 'openrouter',
+        name: 'OpenRouter',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 50, resetPolicy: 'midnight_utc' },
+      },
+      {
+        kind: 'groq',
+        name: 'Groq',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 1000, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'cerebras',
+        name: 'Cerebras',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'TPD', limit: 1000000, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'nvidia',
+        name: 'NVIDIA NIM',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPM', limit: 40, resetPolicy: 'rolling_1m' },
+      },
+      {
+        kind: 'mistral',
+        name: 'Mistral',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'TPD', limit: 500000, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'cohere',
+        name: 'Cohere',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 1000, resetPolicy: 'monthly_utc' },
+      },
+      {
+        kind: 'cloudflare',
+        name: 'Cloudflare Workers AI',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'account_id_token',
+        keylessAllowed: false,
+        requiresAccountId: true,
+        defaultQuota: { unit: 'NEURONS_DAY', limit: 10000, resetPolicy: 'midnight_utc' },
+      },
+      {
+        kind: 'huggingface',
+        name: 'HuggingFace Router',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'oauth_token',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 300, resetPolicy: 'monthly_utc' },
+      },
+      {
+        kind: 'ollama',
+        name: 'Ollama Cloud',
+        category: 'free_tier',
+        billingTier: 'account',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'account_session',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'REQ_5H', limit: 100, resetPolicy: 'rolling_5h' },
+      },
+      {
+        kind: 'puter',
+        name: 'Puter',
+        category: 'account_plan',
+        billingTier: 'account',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'account_session',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 500, resetPolicy: 'monthly_utc' },
+      },
+      {
+        kind: 'kilo',
+        name: 'Kilo Gateway',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'keyless_or_api_key',
+        keylessAllowed: true,
+        defaultQuota: { unit: 'RPH', limit: 200, resetPolicy: 'rolling_1h' },
+      },
+      {
+        kind: 'ovh',
+        name: 'OVH AI Endpoints',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'keyless_or_api_key',
+        keylessAllowed: true,
+        defaultQuota: { unit: 'RPD', limit: 120, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'aihorde',
+        name: 'AI Horde',
+        category: 'free_tier',
+        billingTier: 'free',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'keyless_or_api_key',
+        keylessAllowed: true,
+        defaultQuota: { unit: 'RPD', limit: 200, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'opencode',
+        name: 'OpenCode Zen',
+        category: 'account_plan',
+        billingTier: 'account',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'oauth_device',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'RPD', limit: 200, resetPolicy: 'rolling_24h' },
+      },
+      {
+        kind: 'codex',
+        name: 'Codex Account',
+        category: 'account_plan',
+        billingTier: 'account',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'oauth_device',
+        keylessAllowed: false,
+        defaultQuota: { unit: 'REQ_5H', limit: 100, resetPolicy: 'rolling_5h' },
+      },
+      {
+        kind: 'custom',
+        name: 'Custom (OpenAI-compatible)',
+        category: 'custom',
+        billingTier: 'payg',
+        defaultOrigin: '',
+        signupUrl: '',
+        authMechanism: 'api_key',
+        keylessAllowed: false,
+        defaultQuota: null,
+      },
+    ];
+    const catalogEntries =
+      providerCatalog.state === 'ready' && providerCatalog.data.length > 0
+        ? providerCatalog.data
+        : fallbackCatalog;
+
+    const authModeLabel = (mode: string): string => {
+      if (mode === 'oauth_token') return tr('providers.auth.oauth_token', 'OAuth / Access Token');
+      if (mode === 'oauth_device')
+        return tr('providers.auth.oauth_device', 'OAuth / Device Account');
+      if (mode === 'account_session')
+        return tr('providers.auth.account_session', 'Account Session Token');
+      if (mode === 'account_id_token')
+        return tr('providers.auth.account_id_token', 'Account ID + API Token');
+      if (mode === 'keyless_or_api_key')
+        return tr('providers.auth.keyless_or_api_key', 'Keyless or API Key');
+      return tr('providers.auth.api_key', 'API Key');
+    };
+    const authGuideText = (mode: string): string => {
+      if (mode === 'oauth_token')
+        return tr(
+          'providers.guide.oauth_token',
+          'Sign in to the provider portal, create a personal/OAuth access token, and paste it below. Stored write-only encrypted.',
+        );
+      if (mode === 'oauth_device')
+        return tr(
+          'providers.guide.oauth_device',
+          'Complete sign-in / device authorization in the provider account portal and paste the resulting session token below.',
+        );
+      if (mode === 'account_session')
+        return tr(
+          'providers.guide.account_session',
+          'Use a dedicated free account session token from the provider dashboard. Stored write-only encrypted and never returned on read.',
+        );
+      if (mode === 'account_id_token')
+        return tr(
+          'providers.guide.account_id_token',
+          'Enter both your provider Account ID and API Token. Both values are combined and encrypted together inside the envelope store.',
+        );
+      if (mode === 'keyless_or_api_key')
+        return tr(
+          'providers.guide.keyless_or_api_key',
+          'Works anonymously without an API key, or paste an optional key to raise rate limits.',
+        );
+      return tr(
+        'providers.guide.api_key',
+        'Generate an API key in the provider portal and paste it below. Stored write-only encrypted (AES-256-GCM).',
+      );
+    };
+    const resetPolicyLabel = (policy: string): string => {
+      if (policy === 'midnight_pt') return tr('providers.reset.midnight_pt', 'Midnight PT');
+      if (policy === 'rolling_24h') return tr('providers.reset.rolling_24h', 'Rolling 24h');
+      if (policy === 'rolling_5h') return tr('providers.reset.rolling_5h', 'Rolling 5h');
+      if (policy === 'rolling_1h') return tr('providers.reset.rolling_1h', 'Rolling 1h');
+      if (policy === 'rolling_1m') return tr('providers.reset.rolling_1m', 'Rolling 1m');
+      if (policy === 'weekly_utc') return tr('providers.reset.weekly_utc', 'Weekly (UTC)');
+      if (policy === 'monthly_utc') return tr('providers.reset.monthly_utc', 'Monthly (UTC)');
+      return tr('providers.reset.midnight_utc', 'Midnight UTC');
+    };
+
+    const quotaUnitOptions = [
+      'RPD',
+      'TPD',
+      'RPM',
+      'RPH',
+      'REQ_5H',
+      'TPM_MONTH',
+      'NEURONS_DAY',
+      'CREDITS',
+    ] as const;
+    const resetPolicyOptions = [
+      'midnight_utc',
+      'midnight_pt',
+      'rolling_24h',
+      'rolling_5h',
+      'rolling_1h',
+      'rolling_1m',
+      'weekly_utc',
+      'monthly_utc',
+    ] as const;
+
     if (!caps?.providerAccounts) {
       cards.push(
         card(
@@ -4342,6 +5223,171 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ),
       );
     } else {
+      const allAccounts = providerAccounts.state === 'ready' ? providerAccounts.data : [];
+      const connectedByKind = new Map<string, number>();
+      for (const acct of allAccounts) {
+        const k = str(acct.providerKind) ?? '';
+        connectedByKind.set(k, (connectedByKind.get(k) ?? 0) + 1);
+      }
+
+      // 1. Native Provider Catalog & Quick Connect card
+      const catCounts = {
+        all: catalogEntries.length,
+        free_tier: catalogEntries.filter((e) => str(e.category) === 'free_tier').length,
+        account_plan: catalogEntries.filter(
+          (e) =>
+            str(e.category) === 'account_plan' ||
+            str(e.authMechanism) === 'oauth_token' ||
+            str(e.authMechanism) === 'oauth_device' ||
+            str(e.authMechanism) === 'account_session',
+        ).length,
+        standard: catalogEntries.filter(
+          (e) => str(e.category) === 'standard' || str(e.category) === 'custom',
+        ).length,
+      };
+      const catFilterBtn = (
+        val: 'all' | 'free_tier' | 'account_plan' | 'standard',
+        label: string,
+      ) => {
+        const b = button(label, '', () => {
+          providerCatalogFilter = val;
+          render();
+        });
+        b.setAttribute('data-catalog-filter', val);
+        b.setAttribute('aria-pressed', providerCatalogFilter === val ? 'true' : 'false');
+        return b;
+      };
+      const catSeg = el(
+        'div',
+        'dash-seg',
+        catFilterBtn(
+          'all',
+          tr('providers.catalogFilterAll', 'All ({{count}})', { count: catCounts.all }),
+        ),
+        catFilterBtn(
+          'free_tier',
+          tr('providers.catalogFilterFree', 'Free tier ({{count}})', {
+            count: catCounts.free_tier,
+          }),
+        ),
+        catFilterBtn(
+          'account_plan',
+          tr('providers.catalogFilterAccount', 'Account / OAuth ({{count}})', {
+            count: catCounts.account_plan,
+          }),
+        ),
+        catFilterBtn(
+          'standard',
+          tr('providers.catalogFilterStandard', 'Standard API ({{count}})', {
+            count: catCounts.standard,
+          }),
+        ),
+      );
+      const catSearchInput = input(
+        providerCatalogSearch,
+        tr('providers.catalogSearchPlaceholder', 'Filter catalog by provider name or auth mode…'),
+        'search',
+      );
+      catSearchInput.addEventListener('input', () => {
+        providerCatalogSearch = catSearchInput.value;
+        render();
+      });
+      const cq = providerCatalogSearch.trim().toLowerCase();
+      const visibleCatalog = catalogEntries.filter((e) => {
+        const cat = str(e.category) ?? '';
+        const auth = str(e.authMechanism) ?? 'api_key';
+        if (providerCatalogFilter === 'free_tier' && cat !== 'free_tier') return false;
+        if (
+          providerCatalogFilter === 'account_plan' &&
+          cat !== 'account_plan' &&
+          auth !== 'oauth_token' &&
+          auth !== 'oauth_device' &&
+          auth !== 'account_session'
+        )
+          return false;
+        if (providerCatalogFilter === 'standard' && cat !== 'standard' && cat !== 'custom')
+          return false;
+        if (
+          cq &&
+          !(str(e.name) ?? '').toLowerCase().includes(cq) &&
+          !(str(e.kind) ?? '').toLowerCase().includes(cq) &&
+          !auth.toLowerCase().includes(cq)
+        )
+          return false;
+        return true;
+      });
+      const selectCatalogProvider = (entry: Json) => {
+        const kind = str(entry.kind) ?? 'openai';
+        const dq = obj(entry.defaultQuota);
+        providerDraftKind = kind;
+        providerDraftOrigin = str(entry.defaultOrigin) ?? '';
+        providerDraftAccountId = `acct-${kind}-01`;
+        providerDraftLabel = str(entry.name) ?? kind;
+        providerDraftAccountIdentifier = '';
+        providerDraftKeyless = entry.keylessAllowed === true;
+        providerDraftQuotaLimit = dq && num(dq.limit) !== undefined ? String(num(dq.limit)) : '';
+        providerDraftQuotaUnit = str(dq?.unit) ?? 'RPD';
+        providerDraftQuotaReset = str(dq?.resetPolicy) ?? 'midnight_utc';
+        providerNotice = undefined;
+        render();
+      };
+
+      const catalogGrid = el(
+        'div',
+        'prov-catalog-grid',
+        ...visibleCatalog.slice(0, 24).map((entry) => {
+          const kind = str(entry.kind) ?? '';
+          const name = str(entry.name) ?? kind;
+          const auth = str(entry.authMechanism) ?? 'api_key';
+          const dq = obj(entry.defaultQuota);
+          const connected = connectedByKind.get(kind) ?? 0;
+          const isFree = str(entry.billingTier) === 'free' || str(entry.billingTier) === 'account';
+          const connectBtn = button(
+            tr('providers.connectAction', 'Connect'),
+            'inline-switch-btn',
+            () => selectCatalogProvider(entry),
+          );
+          connectBtn.setAttribute('data-action', `pa-catalog-connect:${kind}`);
+          const tile = el(
+            'div',
+            providerDraftKind === kind ? 'prov-catalog-card is-selected' : 'prov-catalog-card',
+            el(
+              'div',
+              'prov-catalog-head',
+              text('span', 'prov-catalog-name', name),
+              text(
+                'span',
+                isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill',
+                isFree
+                  ? tr('overview.usageBar.badgeFree', 'Free')
+                  : tr('overview.usageBar.badgePayg', 'Pay-as-you-go'),
+              ),
+            ),
+            text('span', 'prov-catalog-meta', authModeLabel(auth)),
+            text(
+              'span',
+              'prov-catalog-meta mono',
+              dq && num(dq.limit) !== undefined
+                ? `${integer(num(dq.limit) ?? 0)} ${str(dq.unit) ?? 'RPD'}`
+                : tr('providers.unlimitedLabel', 'Unlimited (PAYG)'),
+            ),
+            el(
+              'div',
+              'prov-catalog-foot',
+              connected > 0
+                ? badge(
+                    tr('providers.connectedCount', '{{count}} connected', { count: connected }),
+                    'pass',
+                  )
+                : text('span', 'prov-catalog-meta mono', kind),
+              connectBtn,
+            ),
+          );
+          return tile;
+        }),
+      );
+
+      // 2. Connected Accounts Table
       const accountsBody: Child[] = [notice(providerNotice)];
       if (providerAccounts.state === 'loading' || providerAccounts.state === 'idle') {
         accountsBody.push(loadingState());
@@ -4350,7 +5396,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           errorState(providerAccounts.status, tr('subject.providerAccounts', 'provider accounts')),
         );
       } else if (providerAccounts.state === 'ready') {
-        const allAccounts = providerAccounts.data;
         const searchInput = input(
           providerFilter.search,
           tr('providers.searchPlaceholder', 'Search account ID or label'),
@@ -4361,13 +5406,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           render();
         });
         const kindFilter = el('select', 'input');
-        for (const [val, lbl] of [
-          ['', tr('providers.allProviders', 'All providers')],
-          ['openai', 'OpenAI'],
-          ['anthropic', 'Anthropic'],
-          ['google', 'Google Gemini'],
-          ['openrouter', 'OpenRouter'],
-        ] as const) {
+        const allOpt = text('option', undefined, tr('providers.allProviders', 'All providers'));
+        allOpt.setAttribute('value', '');
+        kindFilter.append(allOpt);
+        for (const entry of catalogEntries) {
+          const val = str(entry.kind) ?? '';
+          const lbl = str(entry.name) ?? val;
           const opt = text('option', undefined, lbl);
           opt.setAttribute('value', val);
           kindFilter.append(opt);
@@ -4429,7 +5473,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   tr('providers.colAccountId', 'Account ID'),
                   tr('providers.colProvider', 'Provider'),
                   tr('providers.colLabel', 'Label'),
-                  tr('providers.colOrigin', 'Origin'),
+                  tr('providers.colAuth', 'Auth mode'),
+                  tr('providers.colQuota', 'Quota & tier'),
                   tr('providers.colStatus', 'Status'),
                   tr('providers.colCredential', 'Credential'),
                   tr('providers.colUpdated', 'Updated'),
@@ -4440,6 +5485,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   const enabled = acct.enabled === true;
                   const configured = acct.credentialConfigured === true;
                   const keyVer = str(acct.credentialKeyVersion);
+                  const authMode = str(acct.authMechanism) ?? 'api_key';
+                  const quotaLimit = num(acct.quotaLimit);
+                  const quotaUnit = str(acct.quotaUnit) ?? 'RPD';
+                  const cooldownUntil = num(acct.cooldownUntilMs);
+                  const inCooldown = cooldownUntil !== undefined && cooldownUntil > env.now();
+
                   const toggleBtn = button(
                     enabled ? tr('common.disable', 'Disable') : tr('common.enable', 'Enable'),
                     'inline-switch-btn',
@@ -4484,7 +5535,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   );
                   rotateBtn.setAttribute('data-action', `pa-rotate:${accountId}`);
                   const editBtn = button(
-                    tr('providers.editLabel', 'Edit label'),
+                    tr('providers.editQuota', 'Edit & quota'),
                     'inline-switch-btn',
                     () => {
                       editingAccountId = accountId;
@@ -4494,11 +5545,60 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     },
                   );
                   editBtn.setAttribute('data-action', `pa-edit:${accountId}`);
+                  const rowActions: DashboardNode[] = [toggleBtn, rotateBtn, editBtn];
+                  if (inCooldown) {
+                    const clearCdBtn = button(
+                      tr('providers.clearCooldown', 'Clear cooldown'),
+                      'inline-switch-btn',
+                      async () => {
+                        const res = await mutate('/management/v1/provider-accounts/write', {
+                          action: 'set-cooldown',
+                          accountId,
+                          cooldownUntilMs: null,
+                        });
+                        if (res.state === 'idle') return;
+                        providerNotice =
+                          res.state === 'ready'
+                            ? {
+                                tone: 'pass',
+                                text: tr(
+                                  'providers.cooldownClearedNotice',
+                                  'Cleared cooldown for {{accountId}}.',
+                                  { accountId },
+                                ),
+                              }
+                            : {
+                                tone: 'error',
+                                text: statusMessage(
+                                  res.status,
+                                  tr('subject.providerAccountUpdate', 'provider account update'),
+                                ).detail,
+                              };
+                        void loadProviderAccounts();
+                      },
+                    );
+                    clearCdBtn.setAttribute('data-action', `pa-clear-cooldown:${accountId}`);
+                    rowActions.push(clearCdBtn);
+                  }
                   return [
                     mono(accountId),
                     badge(str(acct.providerKind) ?? '?', 'secure'),
                     text('span', undefined, str(acct.label) ?? ''),
-                    mono(str(acct.origin) ?? ''),
+                    text('span', 'dash-muted', authModeLabel(authMode)),
+                    el(
+                      'div',
+                      'dash-actions',
+                      quotaLimit !== undefined
+                        ? mono(`${integer(quotaLimit)} ${quotaUnit}`)
+                        : text(
+                            'span',
+                            'dash-muted',
+                            tr('providers.unlimitedLabel', 'Unlimited (PAYG)'),
+                          ),
+                      ...(inCooldown
+                        ? [badge(tr('providers.cooldownActive', 'In cooldown'), 'error')]
+                        : []),
+                    ),
                     badge(
                       enabled ? tr('common.enabled', 'Enabled') : tr('common.disabled', 'Disabled'),
                       enabled ? 'pass' : 'muted',
@@ -4512,7 +5612,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       configured ? 'pass' : 'dashed',
                     ),
                     mono(utc(acct.updatedAtMs)),
-                    el('div', 'dash-actions', toggleBtn, rotateBtn, editBtn),
+                    el('div', 'dash-actions', ...rowActions),
                   ];
                 }),
               ),
@@ -4608,19 +5708,48 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (editingAccountId) {
           const targetId = editingAccountId;
           const currentRow = allAccounts.find((a) => str(a.accountId) === targetId);
-          const labelInput = input(
+          const editLabelInput = input(
             str(currentRow?.label) ?? '',
             tr('providers.displayLabelPlaceholder', 'Display label'),
           );
-          labelInput.setAttribute('data-field', 'pa-edit-label');
+          editLabelInput.setAttribute('data-field', 'pa-edit-label');
+          const editQuotaLimitInput = input(
+            num(currentRow?.quotaLimit) !== undefined ? String(num(currentRow?.quotaLimit)) : '',
+            tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
+          );
+          editQuotaLimitInput.setAttribute('data-field', 'pa-edit-quota-limit');
+          const editQuotaUnitSelect = el('select', 'input');
+          for (const u of quotaUnitOptions) {
+            const opt = text('option', undefined, u);
+            opt.setAttribute('value', u);
+            editQuotaUnitSelect.append(opt);
+          }
+          editQuotaUnitSelect.value = str(currentRow?.quotaUnit) ?? 'RPD';
+          const editQuotaResetSelect = el('select', 'input');
+          for (const rp of resetPolicyOptions) {
+            const opt = text('option', undefined, resetPolicyLabel(rp));
+            opt.setAttribute('value', rp);
+            editQuotaResetSelect.append(opt);
+          }
+          editQuotaResetSelect.value = str(currentRow?.quotaResetPolicy) ?? 'midnight_utc';
           const editForm = el(
             'form',
             'dash-form',
-            field(
-              tr('providers.updateLabelFor', 'Update label for {{accountId}}', {
-                accountId: targetId,
-              }),
-              labelInput,
+            el(
+              'div',
+              'dash-filter-row',
+              field(
+                tr('providers.updateLabelFor', 'Update label for {{accountId}}', {
+                  accountId: targetId,
+                }),
+                editLabelInput,
+              ),
+              field(
+                tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
+                editQuotaLimitInput,
+              ),
+              field(tr('providers.quotaUnitLabel', 'Quota unit'), editQuotaUnitSelect),
+              field(tr('providers.quotaResetLabel', 'Reset policy'), editQuotaResetSelect),
             ),
             el(
               'div',
@@ -4634,7 +5763,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           );
           editForm.addEventListener('submit', async (event) => {
             event.preventDefault();
-            const label = labelInput.value.trim();
+            const label = editLabelInput.value.trim();
             if (!label) {
               providerNotice = {
                 tone: 'error',
@@ -4643,12 +5772,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               render();
               return;
             }
-            const res = await mutate('/management/v1/provider-accounts/write', {
+            const rawLim = editQuotaLimitInput.value.trim();
+            const parsedLim = rawLim === '' ? null : Number(rawLim);
+            const payload: Record<string, unknown> = {
               action: 'update',
               accountId: targetId,
               label,
               enabled: currentRow?.enabled === true,
-            });
+            };
+            if (parsedLim === null) {
+              payload.quotaLimit = null;
+              payload.quotaUnit = null;
+              payload.quotaResetPolicy = null;
+            } else if (Number.isSafeInteger(parsedLim) && parsedLim > 0) {
+              payload.quotaLimit = parsedLim;
+              payload.quotaUnit = editQuotaUnitSelect.value;
+              payload.quotaResetPolicy = editQuotaResetSelect.value;
+            }
+            const res = await mutate('/management/v1/provider-accounts/write', payload);
             editingAccountId = undefined;
             if (res.state === 'idle') return;
             providerNotice =
@@ -4674,37 +5815,111 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
       }
 
-      const acctIdInput = input('', tr('providers.accountIdPlaceholder', 'e.g. openai-prod'));
+      // 3. Connect Provider Account Form (native onboarding + quota caps)
+      const selectedEntry =
+        catalogEntries.find((e) => str(e.kind) === providerDraftKind) ?? catalogEntries[0];
+      const selectedAuth = str(selectedEntry?.authMechanism) ?? 'api_key';
+      const selectedNeedsAccountId = selectedEntry?.requiresAccountId === true;
+      const selectedKeylessAllowed = selectedEntry?.keylessAllowed === true;
+      const selectedPortalUrl = str(selectedEntry?.signupUrl) ?? '';
+
+      const acctIdInput = input(
+        providerDraftAccountId,
+        tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
+      );
       acctIdInput.setAttribute('data-field', 'pa-account-id');
       const kindSelect = el('select', 'input');
       kindSelect.setAttribute('data-field', 'pa-kind');
-      for (const [val, lbl] of [
-        ['openai', 'OpenAI'],
-        ['anthropic', 'Anthropic'],
-        ['google', 'Google Gemini'],
-        ['openrouter', 'OpenRouter'],
-      ] as const) {
+      for (const entry of catalogEntries) {
+        const val = str(entry.kind) ?? '';
+        const lbl = str(entry.name) ?? val;
         const opt = text('option', undefined, lbl);
         opt.setAttribute('value', val);
         kindSelect.append(opt);
       }
-      kindSelect.value = 'openai';
-      const labelInput = input('', tr('providers.labelPlaceholder', 'e.g. OpenAI Production'));
+      kindSelect.value = providerDraftKind;
+      kindSelect.addEventListener('change', () => {
+        const nextEntry = catalogEntries.find((e) => str(e.kind) === kindSelect.value);
+        if (nextEntry) {
+          selectCatalogProvider(nextEntry);
+        } else {
+          providerDraftKind = kindSelect.value;
+          render();
+        }
+      });
+      const labelInput = input(
+        providerDraftLabel,
+        tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
+      );
       labelInput.setAttribute('data-field', 'pa-label');
       const originInput = input(
-        '',
+        providerDraftOrigin,
         tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
       );
       originInput.setAttribute('data-field', 'pa-origin');
+      const acctIdentifierInput = input(
+        providerDraftAccountIdentifier,
+        tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
+      );
+      acctIdentifierInput.setAttribute('data-field', 'pa-account-identifier');
       const keyInput = input(
         '',
         tr('providers.keyPlaceholder', 'Write-only provider API key'),
         'password',
       );
       keyInput.setAttribute('data-field', 'pa-credential');
+
+      const quotaLimitInput = input(
+        providerDraftQuotaLimit,
+        tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
+      );
+      quotaLimitInput.setAttribute('data-field', 'pa-quota-limit');
+      const quotaUnitSelect = el('select', 'input');
+      quotaUnitSelect.setAttribute('data-field', 'pa-quota-unit');
+      for (const u of quotaUnitOptions) {
+        const opt = text('option', undefined, u);
+        opt.setAttribute('value', u);
+        quotaUnitSelect.append(opt);
+      }
+      quotaUnitSelect.value = providerDraftQuotaUnit;
+      const quotaResetSelect = el('select', 'input');
+      quotaResetSelect.setAttribute('data-field', 'pa-quota-reset');
+      for (const rp of resetPolicyOptions) {
+        const opt = text('option', undefined, resetPolicyLabel(rp));
+        opt.setAttribute('value', rp);
+        quotaResetSelect.append(opt);
+      }
+      quotaResetSelect.value = providerDraftQuotaReset;
+
+      const onboardNodes: Child[] = [
+        text('strong', undefined, authModeLabel(selectedAuth)),
+        text('span', undefined, authGuideText(selectedAuth)),
+      ];
+      if (selectedPortalUrl) {
+        const portalLink = text(
+          'a',
+          'prov-portal-link',
+          `${tr('providers.getCredentialLink', 'Open provider portal')} ↗`,
+        );
+        portalLink.setAttribute('href', selectedPortalUrl);
+        portalLink.setAttribute('target', '_blank');
+        portalLink.setAttribute('rel', 'noopener noreferrer');
+        onboardNodes.push(portalLink);
+      }
+
+      const keylessCheckbox = el('input');
+      keylessCheckbox.type = 'checkbox';
+      keylessCheckbox.setAttribute('data-field', 'pa-keyless');
+      if (providerDraftKeyless) keylessCheckbox.setAttribute('checked', 'checked');
+      keylessCheckbox.addEventListener('change', () => {
+        providerDraftKeyless = !providerDraftKeyless;
+        render();
+      });
+
       const createForm = el(
         'form',
         'dash-form',
+        el('div', 'prov-onboard-box', ...onboardNodes),
         el(
           'div',
           'dash-filter-row',
@@ -4721,6 +5936,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             tr('providers.httpsOriginHint', 'Strict HTTPS origin only; no trailing slash or path.'),
           ),
         ),
+        ...(selectedNeedsAccountId
+          ? [
+              field(
+                tr('providers.accountIdentifierLabel', 'Provider Account ID'),
+                acctIdentifierInput,
+              ),
+            ]
+          : []),
+        ...(selectedKeylessAllowed
+          ? [
+              el(
+                'label',
+                'dash-actions',
+                keylessCheckbox,
+                text(
+                  'span',
+                  undefined,
+                  tr('providers.keylessToggleLabel', 'Connect anonymously (no API key required)'),
+                ),
+              ),
+            ]
+          : []),
         field(
           tr('providers.apiKeyLabel', 'Provider API key (write-only)'),
           keyInput,
@@ -4728,6 +5965,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'providers.apiKeyHint',
             'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
           ),
+        ),
+        el(
+          'div',
+          'dash-filter-row',
+          field(
+            tr('providers.quotaLimitLabel', 'Quota limit (blank = unlimited)'),
+            quotaLimitInput,
+          ),
+          field(tr('providers.quotaUnitLabel', 'Quota unit'), quotaUnitSelect),
+          field(tr('providers.quotaResetLabel', 'Reset policy'), quotaResetSelect),
         ),
         text(
           'button',
@@ -4742,9 +5989,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const providerKind = kindSelect.value;
         const label = labelInput.value.trim();
         const originVal = originInput.value.trim();
+        const accountIdentifier = acctIdentifierInput.value.trim();
         const credential = keyInput.value;
+        const entryOnSubmit = catalogEntries.find((e) => str(e.kind) === providerKind);
+        const isKeylessSubmit =
+          entryOnSubmit?.keylessAllowed === true && providerDraftKeyless && !credential;
         keyInput.value = '';
-        if (!accountId || !label || !originVal || !credential) {
+        if (!accountId || !label || !originVal || (!isKeylessSubmit && !credential)) {
           providerNotice = {
             tone: 'error',
             text: tr(
@@ -4755,20 +6006,58 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           render();
           return;
         }
-        const res = await mutate('/management/v1/provider-accounts/write', {
+        if (
+          entryOnSubmit?.requiresAccountId === true &&
+          !accountIdentifier &&
+          !credential.includes(':')
+        ) {
+          providerNotice = {
+            tone: 'error',
+            text: tr(
+              'providers.errAccountIdentifierRequired',
+              'Enter both the provider Account ID and API token.',
+            ),
+          };
+          render();
+          return;
+        }
+        const payload: Record<string, unknown> = {
           action: 'create',
           accountId,
           providerKind,
           label,
           origin: originVal,
           enabled: true,
-          credential,
-        });
+        };
+        if (isKeylessSubmit) {
+          payload.keyless = true;
+        } else {
+          payload.credential = credential;
+        }
+        if (accountIdentifier) {
+          payload.accountIdentifier = accountIdentifier;
+        }
+        const rawLim = quotaLimitInput.value.trim();
+        if (rawLim !== '') {
+          const parsedLim = Number(rawLim);
+          if (Number.isSafeInteger(parsedLim) && parsedLim > 0) {
+            payload.quotaLimit = parsedLim;
+            payload.quotaUnit = quotaUnitSelect.value;
+            payload.quotaResetPolicy = quotaResetSelect.value;
+          }
+        }
+        const res = await mutate('/management/v1/provider-accounts/write', payload);
         if (res.state === 'idle') return;
         if (res.state === 'ready') {
           acctIdInput.value = '';
           labelInput.value = '';
           originInput.value = '';
+          acctIdentifierInput.value = '';
+          providerDraftAccountId = '';
+          providerDraftLabel = '';
+          providerDraftOrigin = '';
+          providerDraftAccountIdentifier = '';
+          providerDraftQuotaLimit = '';
           providerNotice = {
             tone: 'pass',
             text: tr(
@@ -4790,6 +6079,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
       });
 
+      cards.push(
+        card(
+          tr('providers.catalogTitle', 'Native provider catalog & quick connect'),
+          tr('common.tagLiveRead', 'LIVE READ'),
+          el(
+            'div',
+            'ov-card-head',
+            text(
+              'p',
+              'ov-card-sub',
+              tr(
+                'providers.catalogSubtitle',
+                'Select a built-in free-tier, OAuth/account-session, or standard provider to prefill its HTTPS origin, onboarding flow, and default quota.',
+              ),
+            ),
+            catSeg,
+          ),
+          catSearchInput,
+          catalogGrid,
+        ),
+      );
       cards.push(
         card(
           tr('providers.title', 'Provider accounts & encrypted credentials'),

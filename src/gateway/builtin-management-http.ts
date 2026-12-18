@@ -93,6 +93,7 @@ type DomainRoute =
   | 'token-revoke'
   | 'provider-accounts-list'
   | 'provider-accounts-write'
+  | 'providers-catalog'
   | 'iam-users-list'
   | 'iam-users-write'
   | 'iam-groups-list'
@@ -125,6 +126,7 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/proxy-tokens/revoke': 'token-revoke',
   '/management/v1/provider-accounts': 'provider-accounts-list',
   '/management/v1/provider-accounts/write': 'provider-accounts-write',
+  '/management/v1/providers/catalog': 'providers-catalog',
   '/management/v1/iam/users': 'iam-users-list',
   '/management/v1/iam/users/write': 'iam-users-write',
   '/management/v1/iam/groups': 'iam-groups-list',
@@ -1256,6 +1258,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'token-list' &&
           domain !== 'model-detail' &&
           domain !== 'provider-accounts-list' &&
+          domain !== 'providers-catalog' &&
           domain !== 'iam-users-list' &&
           domain !== 'iam-groups-list' &&
           domain !== 'iam-roles-list' &&
@@ -2206,7 +2209,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             }
             result = { kind: 'json', status: 200, body: enriched };
           }
-        } else if (domain === 'provider-accounts-list')
+        } else if (domain === 'providers-catalog') result = operations.listProviderCatalog();
+        else if (domain === 'provider-accounts-list')
           result = await operations.listProviderAccounts(actor, requestId);
         else if (domain === 'provider-accounts-write') {
           let body: Record<string, unknown> | undefined;

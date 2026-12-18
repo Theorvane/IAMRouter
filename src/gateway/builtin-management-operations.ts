@@ -15,6 +15,7 @@ import {
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import {
   type DryRunRouteInput,
   executeRoutingDryRun,
@@ -643,9 +644,22 @@ export function createBuiltinManagementOperations(
       if (!iam?.writesEnabled) return { status: 'not_found' };
       return iam.changeOwnPassword(input);
     },
+    listProviderCatalog(): OperationResult {
+      return {
+        kind: 'json',
+        status: 200,
+        body: { object: 'list', data: PROVIDER_CATALOG },
+      };
+    },
     async overview(actor: BuiltinManagementActor, requestId: string): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const res = await readOverviewSummary(ports.client, actor, ports.now());
+      const now = ports.now();
+      const res = await readOverviewSummary(
+        ports.client,
+        actor,
+        now,
+        targetStateStore.snapshot(now),
+      );
       if (res.status === 'ok') return { kind: 'json', status: 200, body: res.body };
       if (res.status === 'denied') {
         const audited = iam

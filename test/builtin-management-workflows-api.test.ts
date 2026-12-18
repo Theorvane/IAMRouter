@@ -122,7 +122,7 @@ function createSyntheticEncryptedProviderPort(clock: () => number) {
       const ts = clock();
       if (mutation.action === 'create') {
         if (rows.has(mutation.accountId)) return { status: 'conflict' };
-        const sealed = encrypt(mutation.credential, `${mutation.accountId}:v1`);
+        const sealed = encrypt(mutation.credential ?? 'anonymous', `${mutation.accountId}:v1`);
         const meta: RedactedProviderAccount = {
           accountId: mutation.accountId,
           providerKind: mutation.providerKind,
@@ -157,8 +157,19 @@ function createSyntheticEncryptedProviderPort(clock: () => number) {
         existing.meta = { ...existing.meta, enabled: mutation.enabled, updatedAtMs: ts };
         return { status: 'ok', account: existing.meta };
       }
+      if (mutation.action === 'set-cooldown') {
+        existing.meta = {
+          ...existing.meta,
+          cooldownUntilMs: mutation.cooldownUntilMs,
+          updatedAtMs: ts,
+        };
+        return { status: 'ok', account: existing.meta };
+      }
       const nextVersion = existing.version + 1;
-      const sealed = encrypt(mutation.credential, `${mutation.accountId}:v${nextVersion}`);
+      const sealed = encrypt(
+        mutation.credential ?? 'anonymous',
+        `${mutation.accountId}:v${nextVersion}`,
+      );
       existing.ciphertext = sealed.ciphertext;
       existing.nonce = sealed.nonce;
       existing.tag = sealed.tag;

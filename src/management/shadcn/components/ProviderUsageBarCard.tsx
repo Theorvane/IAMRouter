@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react';
+import { useState } from 'react';
 import type { UsageRecord } from '../../../usage/record-usage.ts';
-import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
 import {
@@ -13,10 +13,13 @@ import {
 } from '../ds/card.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import {
+  buildFreeCapacitySegments,
   buildProviderUsageSummary,
+  buildProviderUsageSummaryFromOverview,
   formatCompactTokens,
   STACKED_BAR_VIEWBOX_WIDTH,
 } from '../lib/provider-usage.ts';
+import type { OverviewProviderUsagePayload } from '../lib/quota-types.ts';
 
 export type ProviderUsageState =
   | { readonly state: 'loading' }
@@ -25,35 +28,70 @@ export type ProviderUsageState =
 
 export interface ProviderUsageBarCardProps {
   readonly usage: ProviderUsageState;
+  readonly overviewProviderUsage?: OverviewProviderUsagePayload | undefined;
   readonly onOpenHistory: () => void;
 }
 
-export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarCardProps) {
+export function ProviderUsageBarCard({
+  usage,
+  overviewProviderUsage,
+  onOpenHistory,
+}: ProviderUsageBarCardProps) {
   const { t } = useI18n();
-  const summary = usage.state === 'ready' ? buildProviderUsageSummary(usage.data) : null;
+  const [mode, setMode] = useState<'all' | 'free'>('all');
+
+  const summary =
+    overviewProviderUsage && overviewProviderUsage.providers.length > 0
+      ? buildProviderUsageSummaryFromOverview(overviewProviderUsage.providers)
+      : usage.state === 'ready'
+        ? buildProviderUsageSummary(usage.data)
+        : null;
+
+  const freePool = overviewProviderUsage?.freePool;
+  const freeSegments =
+    freePool && freePool.totalCapacity > 0
+      ? buildFreeCapacitySegments(freePool.providers, freePool.totalCapacity)
+      : [];
 
   return (
-    <Card className="gap-3.5 py-4 sm:gap-5 sm:py-6">
-      <CardHeader className="flex flex-col gap-2 border-b px-4 pb-3.5 sm:grid sm:gap-3 sm:px-6 sm:pb-5">
+    <Card className="gap-3.5 py-4 sm:gap-5 sm:py-6" data-card="provider-usage-bar">
+      <CardHeader className="flex flex-col gap-3 border-b px-4 pb-3.5 sm:flex-row sm:items-start sm:justify-between sm:px-6 sm:pb-5">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <CardTitle className="text-base">{t('overview.providerBar.shadcnTitle')}</CardTitle>
-            <Badge variant="secondary" className="text-[11px] sm:text-xs">
-              {t('overview.currentPageBadge')}
-            </Badge>
-            <Badge variant="outline" className="text-[11px] sm:text-xs">
-              {t('overview.providerBar.quotaCapPending')}
-            </Badge>
-          </div>
+          <CardTitle className="text-base">{t('overview.usageBar.title')}</CardTitle>
           <CardDescription className="text-xs sm:text-sm">
-            {t('overview.providerBar.shadcnSubtitle')}
+            {mode === 'all' ? t('overview.usageBar.subAll') : t('overview.usageBar.subFree')}
           </CardDescription>
         </div>
-        <CardAction className="hidden sm:block sm:self-auto">
+        <CardAction className="flex flex-wrap items-center gap-2 sm:self-auto">
+          <fieldset
+            aria-label={t('overview.usageBar.modeAria')}
+            className="m-0 inline-flex w-fit items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
+          >
+            {(
+              [
+                { value: 'all', label: t('overview.usageBar.modeAll') },
+                { value: 'free', label: t('overview.usageBar.modeFree') },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={mode === opt.value}
+                onClick={() => setMode(opt.value)}
+                className={
+                  mode === opt.value
+                    ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                    : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                }
+              >
+                {opt.label}
+              </button>
+            ))}
+          </fieldset>
           <Button
             variant="outline"
             size="sm"
-            className="min-h-11 md:min-h-9"
+            className="hidden min-h-9 sm:inline-flex"
             onClick={onOpenHistory}
           >
             {t('overview.shadcn.openHistory')}
@@ -62,59 +100,133 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
         </CardAction>
       </CardHeader>
 
-      <CardContent className="flex flex-col gap-3 px-4 sm:gap-4 sm:px-6">
-        {usage.state === 'loading' ? (
+      <CardContent className="flex flex-col gap-3.5 px-4 sm:px-6">
+        {mode === 'free' ? (
+          freePool && freePool.totalCapacity > 0 && freeSegments.length > 0 ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs tabular-nums">
+                <span className="text-muted-foreground">
+                  {t('overview.usageBar.summaryFreeLabel')}
+                </span>
+                <strong className="font-semibold text-foreground">
+                  {t('overview.usageBar.summaryFreeValue', {
+                    used: freePool.totalUsed.toLocaleString('en-US'),
+                    capacity: freePool.totalCapacity.toLocaleString('en-US'),
+                    unit: freePool.unit,
+                    pct: freePool.usedPct,
+                  })}
+                </strong>
+              </div>
+
+              {/* 100% bar track = total free capacity; filled colored segments = used volume; unfilled track = remaining */}
+              <div className="overflow-hidden rounded-full bg-track">
+                <svg
+                  viewBox={`0 0 ${STACKED_BAR_VIEWBOX_WIDTH} 14`}
+                  preserveAspectRatio="none"
+                  className="block h-3.5 w-full"
+                  role="img"
+                  aria-label={t('overview.usageBar.freeBarAria', {
+                    used: freePool.totalUsed.toLocaleString('en-US'),
+                    capacity: freePool.totalCapacity.toLocaleString('en-US'),
+                    unit: freePool.unit,
+                    pct: freePool.usedPct,
+                  })}
+                >
+                  {freeSegments
+                    .filter((seg) => seg.width > 0)
+                    .map((seg) => (
+                      <rect
+                        key={seg.providerId}
+                        x={seg.x}
+                        y={0}
+                        width={seg.width}
+                        height={14}
+                        rx={2}
+                        className={seg.fillClass}
+                      >
+                        <title>
+                          {t('overview.usageBar.freeTooltip', {
+                            provider: seg.label,
+                            used: seg.used.toLocaleString('en-US'),
+                            unit: freePool.unit,
+                            pct: seg.pctOfCapacity,
+                          })}
+                        </title>
+                      </rect>
+                    ))}
+                </svg>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 text-xs tabular-nums sm:grid-cols-2 lg:grid-cols-4">
+                {freeSegments.map((seg) => (
+                  <div
+                    key={seg.providerId}
+                    className="flex items-center justify-between gap-2 min-w-0 rounded-lg border border-border bg-track/70 px-2.5 py-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`size-2.5 rounded-xs shrink-0 ${seg.swatchClass}`}
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold text-foreground truncate">{seg.label}</span>
+                    </div>
+                    <span className="text-muted-foreground shrink-0">
+                      <strong className="font-semibold text-foreground">
+                        {formatCompactTokens(seg.used)} {freePool.unit}
+                      </strong>{' '}
+                      {seg.pctOfCapacity}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <div
+                aria-hidden="true"
+                className="h-3.5 w-full rounded-full border border-dashed border-input bg-track/60"
+              />
+              <p className="text-xs text-muted-foreground">{t('overview.usageBar.freeEmpty')}</p>
+            </div>
+          )
+        ) : usage.state === 'loading' && !summary ? (
           <div className="space-y-2">
             <div
               aria-hidden="true"
-              className="h-3 w-full rounded-full border border-dashed border-input bg-muted/60"
+              className="h-3.5 w-full rounded-full border border-dashed border-input bg-muted/60"
             />
             <p className="text-xs text-muted-foreground">{t('overview.providerBar.loading')}</p>
           </div>
-        ) : usage.state === 'denied' ? (
+        ) : usage.state === 'denied' && !summary ? (
           <Alert variant="destructive">
             <AlertTitle>{t('overview.shadcn.usageDeniedTitle')}</AlertTitle>
             <AlertDescription>{t('overview.providerBar.deniedDesc')}</AlertDescription>
           </Alert>
-        ) : usage.state === 'unavailable' ? (
+        ) : usage.state === 'unavailable' && !summary ? (
           <Alert variant="destructive">
             <AlertTitle>{t('overview.shadcn.usageUnavailableTitle')}</AlertTitle>
             <AlertDescription>{t('overview.shadcn.usageUnavailableDesc')}</AlertDescription>
           </Alert>
         ) : summary && summary.segments.length > 0 ? (
           <>
-            {/* FreeLLMAPI-inspired header telemetry line */}
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs tabular-nums">
               <span className="text-muted-foreground">
-                <span className="font-semibold text-foreground">
-                  {summary.totalTokens.toLocaleString('en-US')}
-                </span>{' '}
-                {t('overview.providerBar.observedTokensLabel')}
-                <span className="mx-1.5">·</span>
-                <span className="font-medium text-foreground">{summary.segments.length}</span>{' '}
-                {summary.segments.length === 1
-                  ? t('overview.providerBar.providerSingular')
-                  : t('overview.providerBar.providerPlural')}
-                <span className="mx-1.5">·</span>
-                {summary.reportedRecords}{' '}
-                {summary.reportedRecords === 1
-                  ? t('overview.providerBar.reportedRecordSingular')
-                  : t('overview.providerBar.reportedRecordPlural')}
+                {t('overview.usageBar.summaryAllLabel')}
               </span>
-              <span className="text-muted-foreground">
-                {t('overview.providerBar.totalAvailableQuota')}{' '}
-                <span className="font-medium text-foreground">
-                  {t('overview.providerBar.pendingApi')}
-                </span>
-              </span>
+              <strong className="font-semibold text-foreground">
+                {t('overview.usageBar.summaryAllValue', {
+                  tokens: formatCompactTokens(summary.totalTokens),
+                  requests: summary.totalRequests.toLocaleString('en-US'),
+                })}
+              </strong>
             </div>
 
             {/* CSP-strict horizontal stacked bar: pure SVG geometry + Tailwind fill classes (zero style="") */}
-            <div className="overflow-hidden rounded-full bg-muted">
+            <div className="overflow-hidden rounded-full bg-track">
               <svg
-                viewBox={`0 0 ${STACKED_BAR_VIEWBOX_WIDTH} 12`}
+                viewBox={`0 0 ${STACKED_BAR_VIEWBOX_WIDTH} 14`}
                 preserveAspectRatio="none"
-                className="block h-3 w-full"
+                className="block h-3.5 w-full"
                 role="img"
                 aria-label={t('overview.providerBar.aria', {
                   tokens: summary.totalTokens.toLocaleString('en-US'),
@@ -126,7 +238,8 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
                     x={seg.x}
                     y={0}
                     width={seg.width}
-                    height={12}
+                    height={14}
+                    rx={2}
                     className={seg.fillClass}
                   >
                     <title>
@@ -141,34 +254,37 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
               </svg>
             </div>
 
-            {/* FreeLLMAPI-inspired compact multi-column provider legend */}
-            <div className="grid grid-cols-2 gap-2 text-xs tabular-nums lg:grid-cols-4 lg:gap-x-4">
+            {/* Compact legend items with Free vs Pay-as-you-go badges */}
+            <div className="grid grid-cols-1 gap-2.5 text-xs tabular-nums sm:grid-cols-2 lg:grid-cols-4">
               {summary.segments.map((seg) => (
                 <div
                   key={seg.providerId}
-                  className="flex items-center gap-2 min-w-0 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2"
+                  className="flex items-center justify-between gap-2 min-w-0 rounded-lg border border-border bg-track/70 px-2.5 py-2"
                 >
-                  <span
-                    className={`size-2.5 rounded-sm shrink-0 ${seg.swatchClass}`}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-foreground truncate">{seg.label}</span>
-                      <span className="font-mono text-foreground shrink-0">
-                        {formatCompactTokens(seg.totalTokens)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                      <span className="truncate">
-                        {seg.requestCount}{' '}
-                        {seg.requestCount === 1
-                          ? t('overview.providerBar.reqSingular')
-                          : t('overview.providerBar.reqPlural')}
-                      </span>
-                      <span className="font-mono shrink-0">{seg.sharePct}%</span>
-                    </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`size-2.5 rounded-xs shrink-0 ${seg.swatchClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="font-semibold text-foreground truncate">{seg.label}</span>
+                    <span
+                      className={
+                        seg.isFreeTier
+                          ? 'rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-semibold text-brand shrink-0'
+                          : 'rounded-full border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground shrink-0'
+                      }
+                    >
+                      {seg.isFreeTier
+                        ? t('overview.usageBar.badgeFree')
+                        : t('overview.usageBar.badgePayg')}
+                    </span>
                   </div>
+                  <span className="text-muted-foreground shrink-0">
+                    <strong className="font-semibold text-foreground">
+                      {formatCompactTokens(seg.totalTokens)}
+                    </strong>{' '}
+                    {Math.round(seg.sharePct)}%
+                  </span>
                 </div>
               ))}
             </div>
@@ -198,7 +314,7 @@ export function ProviderUsageBarCard({ usage, onOpenHistory }: ProviderUsageBarC
           <div className="space-y-2">
             <div
               aria-hidden="true"
-              className="h-3 w-full rounded-full border border-dashed border-input bg-muted/40"
+              className="h-3.5 w-full rounded-full border border-dashed border-input bg-muted/40"
             />
             <p className="text-xs text-muted-foreground">
               {t('overview.providerBar.empty')}
