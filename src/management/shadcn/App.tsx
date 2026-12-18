@@ -137,7 +137,7 @@ function ManagementShadcnShell({
   const sessionRequest = useCallback<CatalogRequest>(
     (path, init) => {
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (method !== 'POST' || !csrfRef.current) {
+      if ((method !== 'POST' && method !== 'PUT' && method !== 'DELETE') || !csrfRef.current) {
         return request(path, init);
       }
       const headers = new Headers(init?.headers);
@@ -372,6 +372,10 @@ function ManagementShadcnShell({
                   canWrite={canWriteRouting}
                   jevChoiceEnabled={jevChoiceEnabled}
                   {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
+                  onJevStatusChanged={(next) => {
+                    setJevChoiceEnabled(next.active);
+                    setJevChoiceOrigin(next.origin ?? undefined);
+                  }}
                   onOpenPlayground={(draft) => {
                     setPlaygroundDraft(draft);
                     setView('playground');
@@ -384,6 +388,7 @@ function ManagementShadcnShell({
                   initialDraftRoute={playgroundDraft}
                   jevChoiceEnabled={jevChoiceEnabled}
                   {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
+                  onConfigureJev={() => setView('routing')}
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : view === 'providers' ? (

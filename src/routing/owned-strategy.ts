@@ -48,6 +48,7 @@ export const administratorPriorityStrategy: RoutingStrategy = Object.freeze({
 });
 
 export interface JevChoiceRequest {
+  readonly model?: string;
   readonly state: {
     readonly candidates: readonly StrategyCandidate[];
     readonly prompt?: string;
@@ -62,6 +63,8 @@ export interface JevStrategyConfig {
   readonly enabled?: boolean;
   /** This endpoint's observed license excludes commercial/production use. */
   readonly environment?: 'research' | 'production';
+  /** Optional Jev decision model override; omitted when blank to use server default. */
+  readonly model?: string;
   readonly sharePrompt?: boolean;
   readonly promptText?: string;
   readonly requestState?: JevRequestState;
@@ -99,6 +102,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
   const {
     enabled,
     environment,
+    model,
     sharePrompt,
     promptText,
     requestState,
@@ -114,6 +118,8 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
   const timeoutMs = config.timeoutMs ?? 3000;
   const now = config.now ?? Date.now;
   const instruction = buildJevInstruction(question);
+  const trimmedModel =
+    typeof model === 'string' && model.trim().length > 0 ? model.trim() : undefined;
 
   async function runDetailed(
     candidates: readonly StrategyCandidate[],
@@ -123,7 +129,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       environment !== 'research' ||
       !Number.isSafeInteger(timeoutMs) ||
       timeoutMs < 1 ||
-      timeoutMs > 3000
+      timeoutMs > 30_000
     ) {
       return {
         jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy },
@@ -205,6 +211,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
         };
         const response = await fetchDecision(
           {
+            ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
             state,
             instruction,
             options,

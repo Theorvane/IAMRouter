@@ -88,6 +88,10 @@ type DomainRoute =
   | 'routing-state'
   | 'routing-state-reset'
   | 'routing-traces'
+  | 'routing-jev-read'
+  | 'routing-jev-write'
+  | 'routing-jev-delete'
+  | 'routing-jev-test'
   | 'token-list'
   | 'token-issue'
   | 'token-revoke'
@@ -121,6 +125,7 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/routing/state': 'routing-state',
   '/management/v1/routing/state/reset': 'routing-state-reset',
   '/management/v1/routing/traces': 'routing-traces',
+  '/management/v1/routing/jev/test': 'routing-jev-test',
   '/management/v1/proxy-tokens/list': 'token-list',
   '/management/v1/proxy-tokens': 'token-issue',
   '/management/v1/proxy-tokens/revoke': 'token-revoke',
@@ -397,6 +402,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
     ...(ports.iamWrites ? { iamWrites: ports.iamWrites } : {}),
     ...(ports.jevChoice ? { jevChoice: ports.jevChoice } : {}),
+    ...(ports.jevConfig ? { jevConfig: ports.jevConfig } : {}),
+    ...(ports.jevFetcher ? { jevFetcher: ports.jevFetcher } : {}),
+    ...(ports.jevResolveHost ? { jevResolveHost: ports.jevResolveHost } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
     ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
   });
@@ -1202,8 +1210,14 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         '/management/v1/models': 'models',
       };
       const domain: DomainRoute | undefined =
-        domainRoutes[url.pathname] ??
-        (url.pathname.startsWith(modelDetailPrefix) ? 'model-detail' : undefined);
+        url.pathname === '/management/v1/routing/jev'
+          ? request.method === 'PUT'
+            ? 'routing-jev-write'
+            : request.method === 'DELETE'
+              ? 'routing-jev-delete'
+              : 'routing-jev-read'
+          : (domainRoutes[url.pathname] ??
+            (url.pathname.startsWith(modelDetailPrefix) ? 'model-detail' : undefined));
       const route =
         domain === 'model-detail' ? 'models' : domain ? 'session' : routes[url.pathname];
       if (!route) return error(404);
@@ -1232,7 +1246,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         ((domain === 'routing-dry-run' ||
           domain === 'routing-state' ||
           domain === 'routing-state-reset' ||
-          domain === 'routing-traces') &&
+          domain === 'routing-traces' ||
+          domain === 'routing-jev-read' ||
+          domain === 'routing-jev-write' ||
+          domain === 'routing-jev-delete' ||
+          domain === 'routing-jev-test') &&
           !operations.wired('routing-runtime')) ||
         ((domain === 'routing-read' ||
           domain === 'routing-create' ||
@@ -1267,9 +1285,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'iam-catalog' &&
           domain !== 'account-sessions-list' &&
           domain !== 'routing-state' &&
-          domain !== 'routing-traces');
+          domain !== 'routing-traces' &&
+          domain !== 'routing-jev-read');
+      const expectedMethod =
+        domain === 'routing-jev-write'
+          ? 'PUT'
+          : domain === 'routing-jev-delete'
+            ? 'DELETE'
+            : mutation
+              ? 'POST'
+              : 'GET';
       if (
-        request.method !== (mutation ? 'POST' : 'GET') ||
+        request.method !== expectedMethod ||
         (url.search && (!queryRoute || url.search.length > 2049)) ||
         url.hash ||
         request.signal.aborted ||
@@ -2116,6 +2143,27 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           );
           return commit(error(domainAuditOk ? 403 : 503));
         }
+        if (domain === 'routing-jev-read' && !operations.authorizeJevConfigRead(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const jevAuditOk = await operations.auditJevConfigDenied(actor, requestId, 'read');
+          return commit(error(jevAuditOk ? 403 : 503));
+        }
+        if (
+          (domain === 'routing-jev-write' ||
+            domain === 'routing-jev-delete' ||
+            domain === 'routing-jev-test') &&
+          !operations.authorizeJevConfigWrite(actor)
+        ) {
+          await audit('denied', principalId, policy.policyVersions);
+          const jevOp =
+            domain === 'routing-jev-write'
+              ? 'write'
+              : domain === 'routing-jev-delete'
+                ? 'delete'
+                : 'test';
+          const jevAuditOk = await operations.auditJevConfigDenied(actor, requestId, jevOp);
+          return commit(error(jevAuditOk ? 403 : 503));
+        }
         if (domain === 'routing-dry-run') {
           try {
             preReadDryRunBody = await json(request, 65536);
@@ -2254,6 +2302,39 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           result = await operations.routingState(actor, requestId);
         } else if (domain === 'routing-traces') {
           result = await operations.routingTraces(actor, url.search, requestId);
+        } else if (domain === 'routing-jev-read') {
+          result = await operations.readJevConfig(actor, requestId);
+        } else if (domain === 'routing-jev-write') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = await json(request, 16384);
+          } catch {
+            body = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          result =
+            body === undefined
+              ? { kind: 'error', status: 400 }
+              : await operations.writeJevConfig(actor, requestId, body);
+        } else if (domain === 'routing-jev-delete') {
+          result = await operations.deleteJevConfig(actor, requestId);
+        } else if (domain === 'routing-jev-test') {
+          const contentLength = request.headers.get('content-length');
+          let body: Record<string, unknown> | undefined;
+          if (request.body === null || contentLength === '0') {
+            body = {};
+          } else {
+            try {
+              body = await json(request, 16384);
+            } catch {
+              body = undefined;
+            }
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          result =
+            body === undefined
+              ? { kind: 'error', status: 400 }
+              : await operations.testJevConfig(actor, requestId, body, request.signal);
         } else if (domain === 'routing-dry-run') {
           result =
             preReadDryRunBody === undefined
@@ -2348,6 +2429,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           { action: 'audit:Read', resource: 'principal:*' },
           { action: 'audit:Read', resource: `principal:${principalId}` },
         ]).effect === 'Allow';
+      const jevSession =
+        operation === 'session' ? await operations.resolveJevSessionState() : undefined;
       let data: unknown = {
         principalId: found.session.principalId,
         ...(operation === 'session'
@@ -2355,10 +2438,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               csrf: found.session.csrf,
               ...(found.session.sessionId ? { sessionId: found.session.sessionId } : {}),
               authMethod: found.session.authMethod,
-              capabilities: operations.capabilities,
-              ...(routingRead && operations.jevChoiceMetadata
-                ? { jevChoice: operations.jevChoiceMetadata }
-                : {}),
+              capabilities: {
+                ...operations.capabilities,
+                jevChoice: jevSession?.active ?? operations.capabilities.jevChoice,
+              },
+              ...(routingRead && jevSession?.metadata ? { jevChoice: jevSession.metadata } : {}),
               permissions: {
                 isAdmin: iamWrite,
                 iamRead,

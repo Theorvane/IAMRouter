@@ -3787,6 +3787,41 @@ body {
   }
 }
 
+.dash-jev-config-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dash-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .dash-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dash-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ds-ink);
+  cursor: pointer;
+}
+
+.dash-checkbox-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ds-brand);
+  cursor: pointer;
+}
+
 /* ---------- High-contrast Dark Theme (Login + v4 Console) ---------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -4339,6 +4374,10 @@ body {
 
 :root[data-theme="dark"] .prov-switch-thumb {
   background-color: #fafafa;
+}
+
+:root[data-theme="dark"] .dash-checkbox-row {
+  color: #f4f4f5;
 }
 
 :root[data-theme="dark"] .prov-modal-backdrop {

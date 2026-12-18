@@ -16,6 +16,7 @@ import { readOverviewSummary, resolveOverviewScope } from '../management/overvie
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
+import type { ProviderAddressResolver } from '../providers/public-endpoint-network.ts';
 import {
   type DryRunRouteInput,
   executeRoutingDryRun,
@@ -29,6 +30,7 @@ import {
   type RoutingTraceStore,
   redactRoutingTraceForSelf,
 } from '../routing/routing-trace.ts';
+import { executeJevConnectionTest } from '../routing/sanhouse-choice.ts';
 import {
   createRoutingTargetStateStore,
   type RoutingTargetStateStore,
@@ -36,9 +38,20 @@ import {
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
-import type {
-  ManagementJevChoiceMetadata,
-  ManagementJevChoicePort,
+import {
+  DEFAULT_JEV_TIMEOUT_MS,
+  type JevConfigAuditContext,
+  type JevConfigAuditOperation,
+  type ManagementJevConfigStorePort,
+  parseJevConfigTestInput,
+  parseJevConfigWriteInput,
+  type RedactedJevConfig,
+  type StoredJevConfigRecord,
+} from './builtin-management-jev-config.ts';
+import {
+  createConfiguredJevChoiceClient,
+  type ManagementJevChoiceMetadata,
+  type ManagementJevChoicePort,
 } from './builtin-management-jev-custody.ts';
 import {
   type BuiltinManagementProviderAccountsPort,
@@ -73,8 +86,14 @@ export interface BuiltinManagementWritePorts {
   readonly providerAccounts?: BuiltinManagementProviderAccountsPort;
   /** Opt-in AWS IAM administration writer role for users, groups, roles, policies, and role sessions. */
   readonly iamWrites?: { readonly connection: MigrationConnection };
-  /** Opt-in Jev decision API client for management routing dry-run evaluation. */
+  /** Opt-in Jev decision API client for management routing dry-run evaluation (env/file fallback). */
   readonly jevChoice?: ManagementJevChoicePort;
+  /** Opt-in AES-256-GCM encrypted Jev configuration store for live DB overrides and hot-reload. */
+  readonly jevConfig?: ManagementJevConfigStorePort;
+  /** Optional custom fetch implementation for DB-configured Jev calls & connection tests. */
+  readonly jevFetcher?: typeof fetch;
+  /** Optional custom DNS resolver for SSRF checks on DB-configured Jev calls & connection tests. */
+  readonly jevResolveHost?: ProviderAddressResolver;
   /** Optional shared routing target cooldown/circuit state store for dry-run & console inspection. */
   readonly targetStateStore?: RoutingTargetStateStore;
   /** Optional shared non-secret per-attempt routing trace store for console inspection. */
@@ -353,6 +372,95 @@ export function createBuiltinManagementOperations(
       })
     : undefined;
 
+  function projectRedactedJevConfig(stored: StoredJevConfigRecord | undefined): {
+    readonly config: RedactedJevConfig;
+    readonly active: boolean;
+    readonly metadata: ManagementJevChoiceMetadata | undefined;
+    readonly stored?: StoredJevConfigRecord;
+  } {
+    const writable = ports.jevConfig !== undefined;
+    const envFallbackAvailable = ports.jevChoice !== undefined;
+    if (stored !== undefined) {
+      const active = stored.enabled && stored.tokenConfigured;
+      const config: RedactedJevConfig = {
+        enabled: stored.enabled,
+        endpointUrl: stored.endpointUrl,
+        origin: stored.origin,
+        model: stored.model,
+        timeoutMs: stored.timeoutMs,
+        defaultSharePrompt: stored.defaultSharePrompt,
+        tokenConfigured: stored.tokenConfigured,
+        tokenUpdatedAt: stored.tokenUpdatedAt,
+        updatedAt: stored.updatedAt,
+        source: 'database',
+        writable,
+        envFallbackAvailable,
+      };
+      const metadata: ManagementJevChoiceMetadata | undefined = active
+        ? Object.freeze({
+            configured: true as const,
+            origin: stored.origin,
+            source: 'database' as const,
+            ...(stored.model ? { model: stored.model } : {}),
+          })
+        : undefined;
+      return { config, active, metadata, stored };
+    }
+    if (ports.jevChoice !== undefined) {
+      const config: RedactedJevConfig = {
+        enabled: true,
+        endpointUrl: `${ports.jevChoice.origin}/v1/decisions`,
+        origin: ports.jevChoice.origin,
+        model: null,
+        timeoutMs: DEFAULT_JEV_TIMEOUT_MS,
+        defaultSharePrompt: false,
+        tokenConfigured: true,
+        tokenUpdatedAt: null,
+        updatedAt: null,
+        source: 'environment',
+        writable,
+        envFallbackAvailable,
+      };
+      return {
+        config,
+        active: true,
+        metadata: writable
+          ? Object.freeze({
+              configured: true as const,
+              origin: ports.jevChoice.origin,
+              source: 'environment' as const,
+            })
+          : jevChoiceMetadata,
+      };
+    }
+    return {
+      config: {
+        enabled: false,
+        endpointUrl: null,
+        origin: null,
+        model: null,
+        timeoutMs: DEFAULT_JEV_TIMEOUT_MS,
+        defaultSharePrompt: false,
+        tokenConfigured: false,
+        tokenUpdatedAt: null,
+        updatedAt: null,
+        source: 'unconfigured',
+        writable,
+        envFallbackAvailable,
+      },
+      active: false,
+      metadata: undefined,
+    };
+  }
+
+  async function resolveEffectiveJevState(auditCtx?: JevConfigAuditContext) {
+    let stored: StoredJevConfigRecord | undefined;
+    if (ports.jevConfig) {
+      stored = await ports.jevConfig.get(auditCtx);
+    }
+    return projectRedactedJevConfig(stored);
+  }
+
   // Bounded concurrency & sliding-window rate guard for live Jev dry-run evaluations.
   const maxLiveJevGlobalInFlight = 4;
   const maxLiveJevPerPrincipalInFlight = 2;
@@ -412,6 +520,20 @@ export function createBuiltinManagementOperations(
 
   return {
     jevChoiceMetadata,
+    async resolveJevSessionState(): Promise<{
+      readonly active: boolean;
+      readonly metadata: ManagementJevChoiceMetadata | undefined;
+    }> {
+      if (!ports.jevConfig) {
+        return { active: ports.jevChoice !== undefined, metadata: jevChoiceMetadata };
+      }
+      try {
+        const effective = await resolveEffectiveJevState();
+        return { active: effective.active, metadata: effective.metadata };
+      } catch {
+        return { active: ports.jevChoice !== undefined, metadata: jevChoiceMetadata };
+      }
+    },
     capabilities: Object.freeze({
       usage: usage !== undefined,
       audit: history !== undefined,
@@ -429,6 +551,7 @@ export function createBuiltinManagementOperations(
       routingState: ports.connection !== undefined,
       routingTraces: ports.connection !== undefined,
       jevChoice: ports.jevChoice !== undefined,
+      jevConfigWrites: ports.jevConfig !== undefined,
     }),
     wired(
       domain:
@@ -702,7 +825,11 @@ export function createBuiltinManagementOperations(
         | 'routing:dry-run'
         | 'routing:state:read'
         | 'routing:state:reset'
-        | 'routing:traces:read',
+        | 'routing:traces:read'
+        | 'routing:jev:read'
+        | 'routing:jev:write'
+        | 'routing:jev:delete'
+        | 'routing:jev:test',
       targetId = actor.id,
     ): Promise<boolean> {
       if (!iam) return true;
@@ -942,6 +1069,245 @@ export function createBuiltinManagementOperations(
         }).effect === 'Allow'
       );
     },
+    authorizeJevConfigRead(actor: BuiltinManagementActor): boolean {
+      if (!ports.connection) return true;
+      return (
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:ReadConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow'
+      );
+    },
+    authorizeJevConfigWrite(actor: BuiltinManagementActor): boolean {
+      if (!ports.connection) return true;
+      return (
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:WriteConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow'
+      );
+    },
+    async auditJevConfigDenied(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: JevConfigAuditOperation,
+    ): Promise<boolean> {
+      const ctx: JevConfigAuditContext = {
+        actorId: actor.id,
+        requestId,
+        policyVersions: actor.policyVersions,
+      };
+      if (ports.jevConfig?.auditEvent) {
+        try {
+          await ports.jevConfig.auditEvent(ctx, operation, 'denied');
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return await this.auditDomainDenial(actor, requestId, `routing:jev:${operation}`);
+    },
+    async readJevConfig(
+      actor: BuiltinManagementActor,
+      requestId: string,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      if (!this.authorizeJevConfigRead(actor)) {
+        const ok = await this.auditJevConfigDenied(actor, requestId, 'read');
+        return { kind: 'error', status: ok ? 403 : 503 };
+      }
+      try {
+        const effective = await resolveEffectiveJevState({
+          actorId: actor.id,
+          requestId,
+          policyVersions: actor.policyVersions,
+        });
+        return { kind: 'json', status: 200, body: effective.config };
+      } catch {
+        return { kind: 'error', status: 503 };
+      }
+    },
+    async writeJevConfig(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      input: Record<string, unknown>,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      if (!this.authorizeJevConfigWrite(actor)) {
+        const ok = await this.auditJevConfigDenied(actor, requestId, 'write');
+        return { kind: 'error', status: ok ? 403 : 503 };
+      }
+      if (!ports.jevConfig) {
+        return { kind: 'json', status: 503, body: { error: 'jev_config_storage_unavailable' } };
+      }
+      const ctx: JevConfigAuditContext = {
+        actorId: actor.id,
+        requestId,
+        policyVersions: actor.policyVersions,
+      };
+      const parsed = parseJevConfigWriteInput(input);
+      if (!parsed.ok) {
+        if (ports.jevConfig.auditEvent) {
+          await ports.jevConfig.auditEvent(ctx, 'write', 'invalid').catch(() => undefined);
+        }
+        return {
+          kind: 'json',
+          status: 400,
+          body: { error: 'invalid_request', message: parsed.message },
+        };
+      }
+      try {
+        const saved = await ports.jevConfig.put(ctx, parsed.data);
+        return { kind: 'json', status: 200, body: projectRedactedJevConfig(saved).config };
+      } catch {
+        return { kind: 'error', status: 503 };
+      }
+    },
+    async deleteJevConfig(
+      actor: BuiltinManagementActor,
+      requestId: string,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      if (!this.authorizeJevConfigWrite(actor)) {
+        const ok = await this.auditJevConfigDenied(actor, requestId, 'delete');
+        return { kind: 'error', status: ok ? 403 : 503 };
+      }
+      if (!ports.jevConfig) {
+        return { kind: 'json', status: 503, body: { error: 'jev_config_storage_unavailable' } };
+      }
+      const ctx: JevConfigAuditContext = {
+        actorId: actor.id,
+        requestId,
+        policyVersions: actor.policyVersions,
+      };
+      try {
+        const removed = await ports.jevConfig.remove(ctx);
+        const fallback = projectRedactedJevConfig(undefined).config;
+        return {
+          kind: 'json',
+          status: 200,
+          body: { ...fallback, deleted: removed.deleted },
+        };
+      } catch {
+        return { kind: 'error', status: 503 };
+      }
+    },
+    async testJevConfig(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      input: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      if (!this.authorizeJevConfigWrite(actor)) {
+        const ok = await this.auditJevConfigDenied(actor, requestId, 'test');
+        return { kind: 'error', status: ok ? 403 : 503 };
+      }
+      const ctx: JevConfigAuditContext = {
+        actorId: actor.id,
+        requestId,
+        policyVersions: actor.policyVersions,
+      };
+      const parsed = parseJevConfigTestInput(input);
+      if (!parsed.ok) {
+        if (ports.jevConfig?.auditEvent) {
+          await ports.jevConfig.auditEvent(ctx, 'test', 'invalid').catch(() => undefined);
+        }
+        return {
+          kind: 'json',
+          status: 400,
+          body: { error: 'invalid_request', message: parsed.message },
+        };
+      }
+      const nowMs = ports.now();
+      const slot = acquireLiveJevSlot(actor.id, nowMs);
+      if (!slot.ok) {
+        if (ports.jevConfig?.auditEvent) {
+          await ports.jevConfig.auditEvent(ctx, 'test', 'unavailable').catch(() => undefined);
+        }
+        return {
+          kind: 'json',
+          status: 429,
+          body: {
+            ok: false,
+            latencyMs: 0,
+            status: 429,
+            modelUsed: null,
+            error: slot.reason === 'rate-limited' ? 'rate_limited' : 'concurrency_limited',
+          },
+        };
+      }
+      try {
+        const effective = await resolveEffectiveJevState();
+        const endpointUrl = parsed.data.endpointUrl ?? effective.config.endpointUrl;
+        if (!endpointUrl) {
+          if (ports.jevConfig?.auditEvent) {
+            await ports.jevConfig.auditEvent(ctx, 'test', 'invalid').catch(() => undefined);
+          }
+          return {
+            kind: 'json',
+            status: 200,
+            body: {
+              ok: false,
+              latencyMs: 0,
+              status: null,
+              modelUsed: null,
+              error: 'endpoint_not_configured',
+            },
+          };
+        }
+        const model = parsed.data.model !== undefined ? parsed.data.model : effective.config.model;
+        const timeoutMs = parsed.data.timeoutMs ?? effective.config.timeoutMs;
+        let token: string | undefined = parsed.data.token;
+        if (token === undefined && parsed.data.clearToken !== true) {
+          if (effective.config.source === 'database' && ports.jevConfig) {
+            token = await ports.jevConfig.resolveToken().catch(() => undefined);
+          } else if (effective.config.source === 'environment' && ports.jevChoice?.resolveToken) {
+            token = await ports.jevChoice.resolveToken().catch(() => undefined);
+          }
+        }
+        if (!token) {
+          if (ports.jevConfig?.auditEvent) {
+            await ports.jevConfig.auditEvent(ctx, 'test', 'error').catch(() => undefined);
+          }
+          return {
+            kind: 'json',
+            status: 200,
+            body: {
+              ok: false,
+              latencyMs: 0,
+              status: null,
+              modelUsed: null,
+              error: 'token_not_configured',
+            },
+          };
+        }
+        const testResult = await executeJevConnectionTest({
+          endpointUrl,
+          token,
+          model,
+          timeoutMs,
+          ...(ports.jevFetcher ? { fetcher: ports.jevFetcher } : {}),
+          ...(ports.jevResolveHost ? { resolveHost: ports.jevResolveHost } : {}),
+          ...(signal ? { signal } : {}),
+          now: ports.now,
+        });
+        if (ports.jevConfig?.auditEvent) {
+          await ports.jevConfig.auditEvent(ctx, 'test', testResult.ok ? 'allowed' : 'error');
+        }
+        return { kind: 'json', status: 200, body: testResult };
+      } catch {
+        return { kind: 'error', status: 503 };
+      } finally {
+        slot.release();
+      }
+    },
     authorizeRoutingTraces(actor: BuiltinManagementActor): {
       readonly allowed: boolean;
       readonly canReadAll: boolean;
@@ -1130,11 +1496,19 @@ export function createBuiltinManagementOperations(
       const targetStatesMap = targetStateStore.snapshotMap(now);
       let liveJevDecision: JevDecisionSummary | undefined;
       const isJevRoute = routeToRun.strategy === 'jev' || routeToRun.strategy === 'jev-research';
+      let effectiveJev: Awaited<ReturnType<typeof resolveEffectiveJevState>> | undefined;
+      if (isJevRoute && routeToRun.research?.enabled === true) {
+        try {
+          effectiveJev = await resolveEffectiveJevState();
+        } catch {
+          effectiveJev = projectRedactedJevConfig(undefined);
+        }
+      }
       const shouldRunLiveJev =
         isJevRoute &&
         routeToRun.research?.enabled === true &&
         (req.liveJev === true ||
-          (ports.jevChoice !== undefined &&
+          (effectiveJev?.active === true &&
             req.simulatedJev === undefined &&
             req.liveJev !== false));
       if (shouldRunLiveJev) {
@@ -1151,6 +1525,21 @@ export function createBuiltinManagementOperations(
           minProbability: routeToRun.research?.minProbability ?? 0.7,
           minMargin: routeToRun.research?.minMargin ?? 0.2,
         };
+        const jevConfigStore = ports.jevConfig;
+        const activeJevClient: ManagementJevChoicePort | undefined =
+          effectiveJev?.config.source === 'database'
+            ? effectiveJev.active && effectiveJev.stored && jevConfigStore
+              ? createConfiguredJevChoiceClient({
+                  endpointUrl: effectiveJev.stored.endpointUrl,
+                  resolveToken: () => jevConfigStore.resolveToken(),
+                  model: effectiveJev.stored.model,
+                  timeoutMs: effectiveJev.stored.timeoutMs,
+                  defaultSharePrompt: effectiveJev.stored.defaultSharePrompt,
+                  ...(ports.jevFetcher ? { fetcher: ports.jevFetcher } : {}),
+                  ...(ports.jevResolveHost ? { resolveHost: ports.jevResolveHost } : {}),
+                })
+              : undefined
+            : ports.jevChoice;
         if (!pool.routeAllowed || pool.candidates.length <= 1) {
           liveJevDecision = {
             outcome: 'single-candidate',
@@ -1160,13 +1549,19 @@ export function createBuiltinManagementOperations(
             fallbackReason: 'single-candidate',
             mode: 'live',
           };
-        } else if (!ports.jevChoice) {
+        } else if (!activeJevClient) {
+          const disabledReason =
+            effectiveJev?.config.source === 'database'
+              ? effectiveJev.config.enabled
+                ? 'jev-token-missing'
+                : 'disabled'
+              : 'jev-not-configured';
           liveJevDecision = {
             outcome: 'disabled',
             choice: null,
             thresholds,
             fallbackStrategy: pool.fallbackStrategy,
-            fallbackReason: 'jev-not-configured',
+            fallbackReason: disabledReason,
             mode: 'live',
           };
         } else {
@@ -1182,7 +1577,7 @@ export function createBuiltinManagementOperations(
             };
           } else {
             try {
-              liveJevDecision = await ports.jevChoice.decide({
+              liveJevDecision = await activeJevClient.decide({
                 route: routeToRun,
                 candidates: pool.candidates,
                 ...(req.promptText !== undefined ? { promptText: req.promptText } : {}),
@@ -1253,14 +1648,21 @@ export function createBuiltinManagementOperations(
         return { kind: 'error', status: auditOk ? 403 : 503 };
       }
       const now = ports.now();
+      const effectiveJev = await resolveEffectiveJevState().catch(() =>
+        projectRedactedJevConfig(undefined),
+      );
       return {
         kind: 'json',
         status: 200,
         body: {
           now,
           targets: targetStateStore.snapshot(now),
-          capabilities: { jevChoice: ports.jevChoice !== undefined },
-          jev: jevChoiceMetadata ?? { configured: false },
+          capabilities: { jevChoice: effectiveJev.active },
+          jev:
+            effectiveJev.metadata ??
+            (ports.jevConfig
+              ? { configured: false, source: effectiveJev.config.source }
+              : { configured: false }),
         },
       };
     },
@@ -1298,14 +1700,21 @@ export function createBuiltinManagementOperations(
       } else {
         targetStateStore.resetAll(now);
       }
+      const effectiveJev = await resolveEffectiveJevState().catch(() =>
+        projectRedactedJevConfig(undefined),
+      );
       return {
         kind: 'json',
         status: 200,
         body: {
           now,
           targets: targetStateStore.snapshot(now),
-          capabilities: { jevChoice: ports.jevChoice !== undefined },
-          jev: jevChoiceMetadata ?? { configured: false },
+          capabilities: { jevChoice: effectiveJev.active },
+          jev:
+            effectiveJev.metadata ??
+            (ports.jevConfig
+              ? { configured: false, source: effectiveJev.config.source }
+              : { configured: false }),
         },
       };
     },

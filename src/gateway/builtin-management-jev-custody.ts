@@ -2,11 +2,13 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
+import type { ProviderAddressResolver } from '../providers/public-endpoint-network.ts';
 import type { DryRunRouteInput } from '../routing/dry-run.ts';
 import { createJevStrategy, type StrategyCandidate } from '../routing/owned-strategy.ts';
 import type { JevDecisionSummary, StageFallbackStrategy } from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
+  createValidatedJevTransport,
   DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES,
   DEFAULT_SANHOUSE_MIN_MARGIN,
   DEFAULT_SANHOUSE_MIN_PROBABILITY,
@@ -14,6 +16,10 @@ import {
   SANHOUSE_DECISIONS_URL,
   validateSanhouseEndpoint,
 } from '../routing/sanhouse-choice.ts';
+import {
+  DEFAULT_JEV_TIMEOUT_MS,
+  normalizeJevEndpointUrl,
+} from './builtin-management-jev-config.ts';
 
 export const APPROVED_JEV_ORIGIN = new URL(SANHOUSE_DECISIONS_URL).origin;
 const maxJevTokenFileBytes = 8192;
@@ -25,11 +31,15 @@ const custodyUnavailable = () => new Error('Management Jev custody unavailable')
 export interface ManagementJevChoiceMetadata {
   readonly configured: true;
   readonly origin: string;
+  readonly source?: 'database' | 'environment';
+  readonly model?: string;
 }
 
 export interface ManagementJevChoicePort {
   readonly origin: string;
   readonly credentialRef?: string;
+  /** Internal on-demand secret resolver used only for server-side test connection; never exposed over HTTP. */
+  readonly resolveToken?: () => Promise<string | undefined>;
   readonly decide: (input: {
     readonly route: DryRunRouteInput;
     readonly candidates: readonly StrategyCandidate[];
@@ -230,6 +240,13 @@ export function createProtectedJevChoiceClient(
   const port: ManagementJevChoicePort = {
     origin,
     ...(config.credentialRef !== undefined ? { credentialRef: config.credentialRef } : {}),
+    resolveToken: async () => {
+      try {
+        return await readProtectedJevToken(config.tokenFile);
+      } catch {
+        return undefined;
+      }
+    },
     validateStartup: async () => {
       await validateProtectedJevTokenFile(config.tokenFile);
     },
@@ -266,6 +283,124 @@ export function createProtectedJevChoiceClient(
         environment: 'research',
         sharePrompt: route.research?.sharePrompt === true,
         ...(route.research?.sharePrompt === true && promptText !== undefined ? { promptText } : {}),
+        ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
+        fallbackStrategy,
+        timeoutMs,
+        ...(signal ? { signal } : {}),
+        now,
+        fetchDecision: transport,
+        decodeDecision: (response, options) =>
+          decodeSanhouseResearchDecision(response, options, {
+            minProbability,
+            minMargin,
+            fallbackStrategy,
+          }),
+      });
+
+      const selection = await strategy.selectDetailed?.(candidates);
+      const decision = selection?.jevDecision;
+      if (!decision) {
+        return {
+          outcome: 'error',
+          choice: null,
+          thresholds,
+          fallbackStrategy,
+          fallbackReason: 'jev-error',
+          mode: 'live',
+        };
+      }
+      const fallbackReason =
+        decision.outcome === 'selected'
+          ? undefined
+          : (decision.fallbackReason ??
+            (decision.outcome === 'timeout'
+              ? 'timeout'
+              : decision.outcome === 'low-confidence'
+                ? 'below-threshold'
+                : decision.outcome === 'error'
+                  ? 'jev-error'
+                  : decision.outcome));
+      return {
+        ...decision,
+        thresholds: decision.thresholds ?? thresholds,
+        ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+        mode: 'live',
+      };
+    },
+  };
+  return Object.freeze(port);
+}
+
+/**
+ * Constructs a dynamic ManagementJevChoicePort from a DB-backed configuration record
+ * with SSRF-validated public HTTPS endpoint, on-demand decrypted token resolution,
+ * optional model override, configurable timeout, and default prompt-sharing setting.
+ */
+export function createConfiguredJevChoiceClient(config: {
+  readonly endpointUrl: string;
+  readonly resolveToken: () => Promise<string | undefined>;
+  readonly model?: string | null;
+  readonly timeoutMs?: number;
+  readonly defaultSharePrompt?: boolean;
+  readonly fetcher?: typeof fetch;
+  readonly resolveHost?: ProviderAddressResolver;
+  readonly maxResponseBytes?: number;
+}): ManagementJevChoicePort {
+  const normalized = normalizeJevEndpointUrl(config.endpointUrl);
+  const configuredTimeoutMs = config.timeoutMs ?? DEFAULT_JEV_TIMEOUT_MS;
+  const defaultSharePrompt = config.defaultSharePrompt === true;
+  const configuredModel =
+    typeof config.model === 'string' && config.model.trim().length > 0
+      ? config.model.trim()
+      : undefined;
+
+  const transport = createValidatedJevTransport({
+    endpointUrl: normalized.endpointUrl,
+    resolveSecret: config.resolveToken,
+    ...(config.fetcher ? { fetcher: config.fetcher } : {}),
+    ...(config.resolveHost ? { resolveHost: config.resolveHost } : {}),
+    ...(config.maxResponseBytes !== undefined ? { maxResponseBytes: config.maxResponseBytes } : {}),
+  });
+
+  const port: ManagementJevChoicePort = {
+    origin: normalized.origin,
+    resolveToken: config.resolveToken,
+    async decide({ route, candidates, promptText, signal, now }): Promise<JevDecisionSummary> {
+      const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
+      const minProbability = route.research?.minProbability ?? DEFAULT_SANHOUSE_MIN_PROBABILITY;
+      const minMargin = route.research?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
+      const thresholds = { minProbability, minMargin };
+      const timeoutMs = route.research?.timeoutMs ?? configuredTimeoutMs;
+      const sharePrompt =
+        route.research?.sharePrompt !== undefined ? route.research.sharePrompt : defaultSharePrompt;
+
+      if (route.research?.enabled !== true) {
+        return {
+          outcome: 'disabled',
+          choice: null,
+          thresholds,
+          fallbackStrategy,
+          fallbackReason: 'disabled',
+          mode: 'live',
+        };
+      }
+      if (candidates.length <= 1) {
+        return {
+          outcome: 'single-candidate',
+          choice: null,
+          thresholds,
+          fallbackStrategy,
+          fallbackReason: 'single-candidate',
+          mode: 'live',
+        };
+      }
+
+      const strategy = createJevStrategy({
+        enabled: true,
+        environment: 'research',
+        ...(configuredModel !== undefined ? { model: configuredModel } : {}),
+        sharePrompt,
+        ...(sharePrompt && promptText !== undefined ? { promptText } : {}),
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,

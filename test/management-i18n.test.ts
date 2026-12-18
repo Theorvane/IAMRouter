@@ -722,7 +722,10 @@ test('review 6403085068 regressions: P2 OS theme preservation, PreferencesProvid
     i18n: dashboardI18n,
     theme,
     initialView: 'account',
-    async request(path: string, init?: { readonly method: 'POST'; readonly body: unknown }) {
+    async request(
+      path: string,
+      init?: { readonly method: 'POST' | 'PUT' | 'DELETE'; readonly body?: unknown },
+    ) {
       const jsonRes = (status: number, payload: unknown) =>
         new Response(JSON.stringify(payload), {
           status,

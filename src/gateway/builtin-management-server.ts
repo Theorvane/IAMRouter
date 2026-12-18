@@ -2,12 +2,13 @@ import { createServer, type Server } from 'node:http';
 import { managementOrigin } from './builtin-management-http.ts';
 
 interface RouteLimit {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly maxBytes: number;
   readonly allowEmptyBody?: boolean;
   readonly bodyKind?: 'json' | 'form';
   /** Bounded printable-ASCII query string; every other route rejects any query. */
   readonly query?: boolean;
+  readonly deadlineMs?: number;
 }
 
 const maxQueryBytes = 2048;
@@ -31,10 +32,14 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/routing-configurations/read', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/routing-configurations/create', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/routing-configurations/publish', { method: 'POST', maxBytes: 4096 }],
-  ['/management/v1/routing/dry-run', { method: 'POST', maxBytes: 65536 }],
+  ['/management/v1/routing/dry-run', { method: 'POST', maxBytes: 65536, deadlineMs: 35000 }],
   ['/management/v1/routing/state', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/routing/state/reset', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/routing/traces', { method: 'GET', maxBytes: 0, query: true }],
+  [
+    '/management/v1/routing/jev/test',
+    { method: 'POST', maxBytes: 16384, allowEmptyBody: true, bodyKind: 'json', deadlineMs: 35000 },
+  ],
   ['/management/v1/proxy-tokens', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/proxy-tokens/list', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/proxy-tokens/revoke', { method: 'POST', maxBytes: 4096 }],
@@ -74,12 +79,32 @@ function validContentType(kind: 'json' | 'form', value: string | undefined): boo
   );
 }
 
+const multiMethodRoutes = new Map<string, Readonly<Record<string, RouteLimit>>>([
+  [
+    '/management/v1/routing/jev',
+    {
+      GET: { method: 'GET', maxBytes: 0 },
+      PUT: { method: 'PUT', maxBytes: 16384, bodyKind: 'json' },
+      DELETE: { method: 'DELETE', maxBytes: 4096, allowEmptyBody: true, bodyKind: 'json' },
+    },
+  ],
+]);
+
 /** Resolve the raw request target to a route without normalization ambiguity. */
-function resolveRoute(origin: string, target: string): RouteLimit | undefined {
+function resolveRoute(
+  origin: string,
+  target: string,
+  method: string | undefined,
+): RouteLimit | undefined {
   const mark = target.indexOf('?');
   const path = mark < 0 ? target : target.slice(0, mark);
   const search = mark < 0 ? '' : target.slice(mark);
-  const route = routeLimits.get(path) ?? (modelDetailPattern.test(path) ? modelDetail : undefined);
+  const multi = multiMethodRoutes.get(path);
+  const route = multi
+    ? method
+      ? multi[method]
+      : undefined
+    : (routeLimits.get(path) ?? (modelDetailPattern.test(path) ? modelDetail : undefined));
   if (!route) return undefined;
   if (search) {
     if (
@@ -114,27 +139,28 @@ export function createBuiltinManagementServer(
   const host = new URL(origin).host;
   let pending = 0;
   const server = createServer(
-    { maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 },
+    { maxHeaderSize: 8192, requestTimeout: 35000, headersTimeout: 10000 },
     async (incoming, outgoing) => {
       let counted = false;
       const abort = new AbortController();
       const cancel = () => abort.abort();
       outgoing.once('close', cancel);
+      const path = incoming.url ?? '';
+      const route = resolveRoute(origin, path, incoming.method);
       const deadline = setTimeout(() => {
         cancel();
         incoming.destroy();
-      }, 15000);
+      }, route?.deadlineMs ?? 15000);
       try {
         const counts = new Map<string, number>();
         for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
           const name = incoming.rawHeaders[index]?.toLowerCase() ?? '';
           counts.set(name, (counts.get(name) ?? 0) + 1);
         }
-        const path = incoming.url ?? '';
-        const route = resolveRoute(origin, path);
         const length = incoming.headers['content-length'];
         const contentType = incoming.headers['content-type'];
-        const mutation = incoming.method === 'POST';
+        const mutation =
+          incoming.method === 'POST' || incoming.method === 'PUT' || incoming.method === 'DELETE';
 
         let bodyValid = false;
         let expectedBytes = 0;
