@@ -295,8 +295,8 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(css?.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.equal(css?.headers.get('content-security-policy'), expectedCsp);
   const cssSource = (await css?.text()) ?? '';
-  // Deck design tokens (#1182): dark stage canvas, deck purple accent, square corners.
-  assert.match(cssSource, /--bg-canvas:\s*#f6f3fa;/u);
+  // Neutral white/zinc light canvas with deck purple highlight accent (#1182, #1186).
+  assert.match(cssSource, /--bg-canvas:\s*#fafafa;/u);
   assert.match(cssSource, /--ds-brand:\s*#773ed5;/u);
   assert.match(cssSource, /--radius-card:\s*12px;/u);
   assert.match(cssSource, /\.canvas-glows/u);

@@ -7,16 +7,17 @@ import { managementStylesheet } from '../src/management/builtin-management-css.t
 const ds = new URL('../src/management/shadcn/ds/', import.meta.url);
 const shadcn = new URL('../src/management/shadcn/', import.meta.url);
 
-/** Deck colour tokens shared by the built-in console and the Radix design system (#1182). */
+/** Neutral white/zinc + purple accent colour tokens shared by built-in console and Radix design system (#1182, #1186). */
 const sharedTokens: Readonly<Record<string, string>> = {
   '--ds-brand': '#773ed5',
   '--ds-brand-strong': '#5f2fb0',
-  '--ds-brand-soft': '#f2ecfc',
-  '--ds-ink': '#282331',
-  '--ds-ink-muted': '#6e667b',
-  '--ds-line': '#ddd5ea',
-  '--ds-surface-stage': '#17141d',
-  '--ds-surface-sunken': '#f6f3fa',
+  '--ds-brand-soft': '#f5f0ff',
+  '--ds-ink': '#18181b',
+  '--ds-ink-muted': '#71717a',
+  '--ds-line': '#e4e4e7',
+  '--ds-surface-stage': '#18181b',
+  '--ds-surface-sunken': '#fafafa',
+  '--ds-surface-track': '#f4f4f5',
 };
 
 function declares(css: string, token: string, value: string) {
@@ -262,7 +263,15 @@ function darkValue(css: string, token: string): string {
   return value[1] ?? '';
 }
 
-test('dark mode uses neutral surfaces with purple kept as an accent', async () => {
+function lightValue(css: string, token: string): string {
+  const block = /:root\s*\{([^}]*)\}/u.exec(css);
+  assert.ok(block, 'light :root theme block must exist');
+  const value = new RegExp(`${token}:\\s*(#[0-9a-f]{6})`, 'iu').exec(block[1] ?? '');
+  assert.ok(value, `light theme must declare ${token}`);
+  return value[1] ?? '';
+}
+
+test('light and dark modes both use neutral surfaces/borders with purple reserved for highlights', async () => {
   const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
   const neutral = [
     '--ds-ink',
@@ -271,14 +280,18 @@ test('dark mode uses neutral surfaces with purple kept as an accent', async () =
     '--ds-surface-stage',
     '--ds-surface-sunken',
     '--ds-surface-rail',
+    '--ds-surface-track',
     '--ds-line',
     '--ds-line-strong',
   ];
   for (const css of [tokens, managementStylesheet]) {
     for (const token of neutral) {
-      const value = darkValue(css, token);
-      assert.ok(chroma(value) <= 10, `dark ${token} must be a neutral grey, got ${value}`);
+      const light = lightValue(css, token);
+      assert.ok(chroma(light) <= 10, `light ${token} must be a neutral white/grey, got ${light}`);
+      const dark = darkValue(css, token);
+      assert.ok(chroma(dark) <= 10, `dark ${token} must be a neutral grey, got ${dark}`);
     }
+    assert.ok(chroma(lightValue(css, '--ds-brand')) > 100, 'light brand stays the purple accent');
     assert.ok(chroma(darkValue(css, '--ds-brand')) > 100, 'dark brand stays the purple accent');
   }
 });

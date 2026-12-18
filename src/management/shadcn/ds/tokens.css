@@ -1,36 +1,37 @@
-/* IAMRouter colour tokens (#1182).
+/* IAMRouter colour tokens (#1182, neutral light/dark surfaces #1186).
  *
- * Colour palette taken from the owner's presentation deck: one purple accent, ink text,
- * lavender tints, hairline lines and a dark stage colour. Only colours are themed; component
- * geometry (radius, borders, shadows, spacing) stays the shadcn/ui default. The built-in
+ * Crisp neutral white/zinc surfaces and borders in both Light and Dark themes, keeping the
+ * deck purple strictly as a restrained accent (primary buttons, active navigation icon,
+ * focus rings, and selected highlight pills). Only colours are themed; component geometry
+ * (radius, borders, shadows, spacing) stays the shadcn/ui default. The built-in
  * /management stylesheet declares the same --ds-* colour names and values.
  */
 :root {
-  /* Brand */
+  /* Brand (purple accent reserved for highlights only) */
   --ds-brand: #773ed5;
   --ds-brand-strong: #5f2fb0;
-  --ds-brand-soft: #f2ecfc;
+  --ds-brand-soft: #f5f0ff;
   --ds-brand-line: #c7aef0;
   --ds-brand-bright: #a772f8;
 
-  /* Ink */
-  --ds-ink: #282331;
-  --ds-ink-muted: #6e667b;
-  --ds-ink-subtle: #8f879c;
+  /* Ink (neutral zinc) */
+  --ds-ink: #18181b;
+  --ds-ink-muted: #71717a;
+  --ds-ink-subtle: #a1a1aa;
   --ds-ink-inverse: #ffffff;
 
-  /* Surfaces, from the deck stage to raised slides */
-  --ds-surface-stage: #17141d;
-  --ds-surface-overlay: #201c29;
+  /* Surfaces (crisp white cards on neutral zinc canvas) */
+  --ds-surface-stage: #18181b;
+  --ds-surface-overlay: #27272a;
   --ds-surface: #ffffff;
-  --ds-surface-rail: #faf8fd;
-  --ds-surface-sunken: #f6f3fa;
-  --ds-surface-track: #f1edf6;
+  --ds-surface-rail: #fafafa;
+  --ds-surface-sunken: #fafafa;
+  --ds-surface-track: #f4f4f5;
 
-  /* Lines */
-  --ds-line: #ddd5ea;
-  --ds-line-soft: #ebe5f3;
-  --ds-line-strong: #cfc4e0;
+  /* Lines (neutral zinc) */
+  --ds-line: #e4e4e7;
+  --ds-line-soft: #f4f4f5;
+  --ds-line-strong: #d4d4d8;
 
   /* Semantic status */
   --ds-success: #0f6234;

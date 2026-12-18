@@ -44,11 +44,11 @@
   --popover-foreground: var(--ds-ink);
   --primary: var(--ds-brand);
   --primary-foreground: var(--ds-ink-inverse);
-  --secondary: var(--ds-surface-sunken);
+  --secondary: var(--ds-surface-track);
   --secondary-foreground: var(--ds-ink);
-  --muted: var(--ds-surface-sunken);
+  --muted: var(--ds-surface-track);
   --muted-foreground: var(--ds-ink-muted);
-  --accent: var(--ds-brand-soft);
+  --accent: var(--ds-surface-track);
   --accent-foreground: var(--ds-ink);
   --destructive: var(--ds-danger);
   --destructive-foreground: var(--ds-ink-inverse);
