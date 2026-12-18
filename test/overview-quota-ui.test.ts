@@ -9,6 +9,7 @@ import {
 } from '../src/management/builtin-management-dashboard.ts';
 import { createI18n } from '../src/management/i18n/index.ts';
 import { buildFreeCapacitySegments } from '../src/management/shadcn/lib/provider-usage.ts';
+import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
 const flush = async () => {
@@ -628,4 +629,288 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   assert.match(koHtml, /여유/u);
   assert.match(koHtml, /네이티브 공급자 카탈로그/u);
   assert.doesNotMatch(koHtml, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/iu);
+  // P3: WCAG AA contrast classes + full catalog without silent 24-item truncation
+  assert.match(enHtml, /text-rose-800 dark:text-rose-300/u);
+  assert.match(enHtml, /text-amber-800 dark:text-amber-300/u);
+  assert.match(enHtml, /text-emerald-800 dark:text-emerald-300/u);
+  assert.match(enHtml, /Codex Account/u, 'providers past index 24 must not be truncated');
+  assert.match(enHtml, /Custom \(OpenAI-compatible\)/u, 'last catalog entry must render');
+
+  // P3: Exhausted (remaining === 0, no cooldown) renders distinct Exhausted / 소진됨 badge
+  const exhaustedOverview = {
+    ...SAMPLE_OVERVIEW,
+    providerQuotas: [
+      {
+        ...SAMPLE_OVERVIEW.providerQuotas[0],
+        accountId: 'acct-exhausted-01',
+        label: 'Groq Exhausted',
+        remaining: 0,
+        remainingPct: 0,
+        cooldownUntilMs: null,
+        status: 'out',
+      },
+    ],
+  };
+  const exEnHtml = renderAll('en', exhaustedOverview);
+  const exKoHtml = renderAll('ko', exhaustedOverview);
+  assert.match(exEnHtml, /Exhausted/u);
+  assert.match(exKoHtml, /소진됨/u);
+});
+
+test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar with real usage rows, Exhausted badge, full catalog, quota validation, Cloudflare rotation, keyless draft preservation', async () => {
+  const root = new FakeNode('div');
+  const writes: unknown[] = [];
+
+  const overviewWithExhausted = {
+    ...SAMPLE_OVERVIEW,
+    providerUsage: {
+      ...SAMPLE_OVERVIEW.providerUsage,
+      freePool: {
+        ...SAMPLE_OVERVIEW.providerUsage.freePool,
+        otherUnitCount: 2,
+      },
+    },
+    providerQuotas: [
+      ...SAMPLE_OVERVIEW.providerQuotas,
+      {
+        accountId: 'acct-exhausted-only',
+        providerKind: 'cerebras',
+        displayName: 'Cerebras Inference',
+        label: 'Cerebras Exhausted',
+        kind: 'free',
+        used: 1000,
+        remaining: 0,
+        limit: 1000,
+        remainingPct: 0,
+        unit: 'RPD',
+        resetPolicy: 'midnight_utc',
+        resetAtMs: NOW + 7_200_000,
+        cooldownUntilMs: null,
+        status: 'out',
+      },
+    ],
+  };
+
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    root,
+    now: () => NOW,
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    async request(path, init) {
+      if (path === '/management/v1/overview') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => overviewWithExhausted,
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      if (path.startsWith('/management/v1/usage')) {
+        // Non-empty usage rows: P2-3 ensures All usage still renders finalized v6 stacked bar!
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            object: 'list',
+            data: [
+              {
+                requestId: 'r1',
+                attemptId: 'a1',
+                modelAlias: 'gemini/flash',
+                actualInferenceProviderId: 'google',
+                outcome: 'succeeded',
+                occurredAt: NOW - 10_000,
+                usage: { status: 'reported', totalTokens: 88400 },
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/providers/catalog') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ object: 'list', data: PROVIDER_CATALOG }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/provider-accounts') {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            object: 'list',
+            data: [
+              {
+                accountId: 'acct-cf-01',
+                providerKind: 'cloudflare',
+                label: 'Cloudflare Edge',
+                origin: 'https://api.cloudflare.com',
+                enabled: true,
+                authMechanism: 'account_id_token',
+                billingTier: 'free',
+                quotaUnit: 'NEURONS_DAY',
+                quotaLimit: 10000,
+                quotaResetPolicy: 'midnight_utc',
+                cooldownUntilMs: null,
+                credentialConfigured: true,
+                credentialKeyVersion: 'wk-1',
+                credentialUpdatedAtMs: NOW,
+                updatedAtMs: NOW,
+              },
+            ],
+          }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      if (path === '/management/v1/provider-accounts/write') {
+        writes.push(init?.body);
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ account: { credentialKeyVersion: 'wk-2' } }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [] }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    },
+  };
+
+  const dashboard = mountManagementDashboard(env);
+  dashboard.open({
+    principalId: 'human:owner',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+      overview: true,
+      providerAccounts: true,
+    },
+  });
+  await flush();
+
+  // P2-3: All usage mode with non-empty usageRows renders v6 stacked bar + legend + Free/Pay-as-you-go pills
+  assert.ok(
+    all(root).some((n) => n.attributes.class === 'ov-stacked-track'),
+    'expected v6 ov-stacked-track even when /management/v1/usage returns real rows',
+  );
+  assert.ok(
+    all(root).some((n) => n.attributes.class === 'ov-legend-grid'),
+    'expected v6 ov-legend-grid in All usage mode',
+  );
+  const overviewText = textOf(root);
+  assert.match(overviewText, /Free/u);
+  assert.match(overviewText, /Pay-as-you-go/u);
+  // P3: Exhausted vs Cooldown distinction
+  assert.match(overviewText, /Exhausted/u);
+  assert.match(overviewText, /Cooldown/u);
+
+  // Switch to Free only mode and verify otherUnitCount note appears
+  const freeModeBtn = all(root).find((n) => n.attributes['data-overview-umode'] === 'free');
+  assert.ok(freeModeBtn);
+  freeModeBtn.fire('click');
+  await flush();
+  assert.match(textOf(root), /2 additional free-tier account/u);
+
+  // Switch to Providers view
+  const provNav = all(root).find((n) => n.attributes['data-view'] === 'providers');
+  assert.ok(provNav);
+  provNav.fire('click');
+  await flush();
+
+  // P3: All 42 catalog providers render without silent 24-item truncation
+  const catalogConnectBtns = all(root).filter((n) =>
+    (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'),
+  );
+  assert.equal(catalogConnectBtns.length, PROVIDER_CATALOG.length);
+
+  // P2-5: Cloudflare rotate form shows Account ID input, rejects empty Account ID, and sends accountIdentifier
+  const rotateBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-rotate:acct-cf-01');
+  assert.ok(rotateBtn);
+  rotateBtn.fire('click');
+  await flush();
+  const rotateIdentInput = all(root).find(
+    (n) => n.attributes['data-field'] === 'pa-rotate-account-identifier',
+  );
+  const rotateSecretInput = all(root).find(
+    (n) => n.attributes['data-field'] === 'pa-rotate-secret',
+  );
+  const rotateForm = all(root).find((n) => n.attributes['data-form'] === 'pa-rotate');
+  assert.ok(rotateIdentInput && rotateSecretInput && rotateForm);
+  rotateSecretInput.value = ':only-token';
+  rotateForm.fire('submit');
+  await flush();
+  assert.equal(writes.length, 0, 'Cloudflare rotation must reject :only-token without Account ID');
+  rotateIdentInput.value = 'cfacct1234567890';
+  rotateSecretInput.value = 'synthetic-cf-new-token';
+  rotateForm.fire('submit');
+  await flush();
+  assert.deepEqual(writes[0], {
+    action: 'rotate-credential',
+    accountId: 'acct-cf-01',
+    accountIdentifier: 'cfacct1234567890',
+    credential: 'synthetic-cf-new-token',
+  });
+
+  // P3: Toggling keyless checkbox on Kilo preserves unsaved typed inputs without full re-render wipe
+  const kiloBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-catalog-connect:kilo');
+  assert.ok(kiloBtn);
+  kiloBtn.fire('click');
+  await flush();
+  const labelInput = all(root).find((n) => n.attributes['data-field'] === 'pa-label');
+  const quotaInput = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
+  const keylessBox = all(root).find((n) => n.attributes['data-field'] === 'pa-keyless');
+  const createForm = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
+  assert.ok(labelInput && quotaInput && keylessBox && createForm);
+  labelInput.value = 'My Custom Kilo Label';
+  labelInput.fire('input');
+  keylessBox.fire('change');
+  keylessBox.fire('change');
+  assert.equal(labelInput.value, 'My Custom Kilo Label');
+
+  // P2-4: Invalid quota limit ("0") shows validation error and aborts submit
+  quotaInput.value = '0';
+  quotaInput.fire('input');
+  createForm.fire('submit');
+  await flush();
+  assert.equal(writes.length, 1, 'invalid quota limit must abort create submission');
+  assert.match(textOf(root), /positive whole number/i);
+
+  // P2-4: Blank quota limit on create sends explicit quotaLimit: null
+  const quotaInputAfter = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
+  const createFormAfter = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
+  assert.ok(quotaInputAfter && createFormAfter);
+  quotaInputAfter.value = '';
+  quotaInputAfter.fire('input');
+  createFormAfter.fire('submit');
+  await flush();
+  assert.equal(writes.length, 2);
+  const blankQuotaPayload = writes[1] as Record<string, unknown>;
+  assert.equal(blankQuotaPayload.quotaLimit, null);
+  assert.equal(blankQuotaPayload.quotaUnit, null);
+  assert.equal(blankQuotaPayload.quotaResetPolicy, null);
 });

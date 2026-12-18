@@ -3377,17 +3377,17 @@ body {
 
 .quota-status.is-ok {
   background-color: rgba(16, 185, 129, 0.14);
-  color: #0f766e;
+  color: #065f46;
 }
 
 .quota-status.is-warn {
   background-color: rgba(245, 158, 11, 0.16);
-  color: #b45309;
+  color: #92400e;
 }
 
 .quota-status.is-out {
   background-color: rgba(244, 63, 94, 0.16);
-  color: #be123c;
+  color: #9f1239;
 }
 
 .quota-track-wrap {
@@ -3427,9 +3427,9 @@ body {
   white-space: nowrap;
 }
 
-.quota-num.is-ok { color: #0f766e; }
-.quota-num.is-warn { color: #b45309; }
-.quota-num.is-out { color: #be123c; }
+.quota-num.is-ok { color: #065f46; }
+.quota-num.is-warn { color: #92400e; }
+.quota-num.is-out { color: #9f1239; }
 
 .quota-num-sub {
   display: block;
@@ -4015,17 +4015,17 @@ body {
 
 :root[data-theme="dark"] .quota-status.is-ok,
 :root[data-theme="dark"] .quota-num.is-ok {
-  color: #10b981;
+  color: #6ee7b7;
 }
 
 :root[data-theme="dark"] .quota-status.is-warn,
 :root[data-theme="dark"] .quota-num.is-warn {
-  color: #f59e0b;
+  color: #fcd34d;
 }
 
 :root[data-theme="dark"] .quota-status.is-out,
 :root[data-theme="dark"] .quota-num.is-out {
-  color: #f43f5e;
+  color: #fda4af;
 }
 
 :root[data-theme="dark"] .prov-catalog-card {

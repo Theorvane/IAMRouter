@@ -125,6 +125,7 @@ export interface OverviewSummaryPayload {
       readonly totalCapacity: number;
       readonly totalUsed: number;
       readonly usedPct: number;
+      readonly otherUnitCount: number;
       readonly providers: readonly OverviewFreeCapacityItem[];
     };
   };
@@ -259,7 +260,8 @@ export function resolveOverviewPermissions(actor: BuiltinManagementActor): Overv
   const canReadUsage = readSelfUsage.effect === 'Allow';
   const canReadQuota =
     readSelfQuota.reason !== 'explicit-deny' && (readSelfQuota.effect === 'Allow' || canReadUsage);
-  const canReadProviderQuotas = readRoutingDecision.effect === 'Allow';
+  // Org-wide providerQuotas must not be evaluated against self-scoped personal usage.
+  const canReadProviderQuotas = false;
   if (canReadUsage || readSelfQuota.effect === 'Allow') {
     return { scope: 'self', canReadUsage, canReadQuota, canReadProviderQuotas };
   }
@@ -659,14 +661,21 @@ export async function readOverviewSummary(
           const resetAtMs = computeNextResetMs(resetPolicy, now);
           const sameKindCount = countPerKind.get(providerKind) ?? 1;
           const isTokenUnit = isTokenQuotaUnit(quotaUnit);
+          const isRequestUnit =
+            quotaUnit === 'RPD' ||
+            quotaUnit === 'RPM' ||
+            quotaUnit === 'RPH' ||
+            quotaUnit === 'REQ_5H';
 
           let used = 0;
-          for (const u of parsedUsageRows) {
-            if (u.occurredAt < windowStartMs) continue;
-            const exactAccountMatch = u.candidateId === accountId;
-            const kindMatch = sameKindCount === 1 && u.providerKey === providerKind;
-            if (!exactAccountMatch && !kindMatch) continue;
-            used += isTokenUnit ? u.totalTokens : 1;
+          if (isTokenUnit || isRequestUnit) {
+            for (const u of parsedUsageRows) {
+              if (u.occurredAt < windowStartMs) continue;
+              const exactAccountMatch = u.candidateId === accountId;
+              const kindMatch = sameKindCount === 1 && u.providerKey === providerKind;
+              if (!exactAccountMatch && !kindMatch) continue;
+              used += isTokenUnit ? u.totalTokens : 1;
+            }
           }
 
           const dbCooldown = hasQuotaCols ? safeInt(row.cooldown_until_ms) : null;
@@ -733,6 +742,7 @@ export async function readOverviewSummary(
     const poolRows = rpdFreeRows.length > 0 ? rpdFreeRows : freeQuotaRows;
     const poolUnit: QuotaUnit = poolRows[0]?.unit ?? 'RPD';
     const matchingPoolRows = poolRows.filter((q) => q.unit === poolUnit);
+    const otherUnitCount = Math.max(0, freeQuotaRows.length - matchingPoolRows.length);
 
     const freePoolMap = new Map<
       string,
@@ -823,6 +833,7 @@ export async function readOverviewSummary(
             totalCapacity: freePoolTotalCapacity,
             totalUsed: freePoolTotalUsed,
             usedPct: freePoolUsedPct,
+            otherUnitCount,
             providers: freePoolProviders,
           },
         },

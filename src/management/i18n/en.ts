@@ -804,6 +804,7 @@ export const en = {
   'providers.rotateConfirmCopy':
     'Rotate write-only encrypted credential for {{accountId}}. The submitted key is encrypted server-side and never displayed again.',
   'providers.rotateFieldLabel': 'New provider API key (write-only)',
+  'providers.rotateAccountIdentifierLabel': 'Provider Account ID (required for rotation)',
   'providers.confirmKeyRotation': 'Confirm key rotation',
   'providers.errEmptyKey': 'Enter a non-empty provider key.',
   'providers.rotatedNotice':
@@ -813,6 +814,8 @@ export const en = {
   'providers.updateLabelFor': 'Update label for {{accountId}}',
   'providers.saveLabel': 'Save label',
   'providers.errEmptyLabel': 'Enter a non-empty label.',
+  'providers.errInvalidQuotaLimit':
+    'Quota limit must be a positive whole number or left blank for unlimited.',
   'providers.updatedMetadataNotice': 'Updated metadata for {{accountId}}.',
   'providers.accountIdPlaceholder': 'e.g. openai-prod',
   'providers.labelPlaceholder': 'e.g. OpenAI Production',
@@ -1732,6 +1735,8 @@ export const en = {
   'overview.usageBar.badgeAccount': 'Account',
   'overview.usageBar.badgeCapped': 'Capped',
   'overview.usageBar.freeEmpty': 'No quota-limited free-tier provider accounts configured yet.',
+  'overview.usageBar.otherUnitsNote':
+    '{{count}} additional free-tier account(s) with other quota units (TPD/RPM/neurons) are listed in Remaining Quota below.',
   'overview.usageBar.freeBarAria': 'Free-tier usage {{used}} of {{capacity}} {{unit}} ({{pct}}%)',
   'overview.usageBar.freeTooltip': '{{provider}}: {{used}} {{unit}} ({{pct}}% of free pool)',
   'overview.remainingQuota.title': 'Remaining Quota (Quota-Limited Providers)',
@@ -1746,6 +1751,7 @@ export const en = {
   'overview.remainingQuota.statusOk': 'Available',
   'overview.remainingQuota.statusWarn': 'Low',
   'overview.remainingQuota.statusOut': 'Cooldown',
+  'overview.remainingQuota.statusExhausted': 'Exhausted',
   'overview.remainingQuota.pctRemaining': '{{pct}}% remaining',
   'overview.remainingQuota.empty':
     'No quota-limited provider accounts configured. Unlimited pay-as-you-go APIs are excluded.',

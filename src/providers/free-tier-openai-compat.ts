@@ -1,9 +1,20 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { normalizeAssistantResponse } from './assistant-response.ts';
 import { normalizeChatUsage } from './chat-usage.ts';
 import type { ChatCompletion } from './direct-chat.ts';
 import { getProviderCatalogEntry, type ProviderAccountKind } from './provider-catalog.ts';
+import {
+  isPublicProviderAddress,
+  type ProviderAddressResolver,
+} from './public-endpoint-network.ts';
 import { parseRetryAfterSeconds } from './retry-after.ts';
+
+export const CLOUDFLARE_ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
+
+const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const ALLOWED_OPENAI_COMPAT_PROTOCOLS = new Set(['openai', 'openai_compat', 'cloudflare_compat']);
 
 export interface ProviderRateLimitObservation {
   readonly limitRequests?: number;
@@ -19,7 +30,9 @@ export interface OpenAiCompatibleProviderAdapterConfig {
   readonly credentialRef: string;
   readonly resolveSecret: (credentialRef: string) => Promise<string | undefined>;
   readonly fetcher?: typeof fetch;
+  readonly resolveHost?: ProviderAddressResolver;
   readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
 }
 
 export interface OpenAiCompatibleInvokeInput {
@@ -39,6 +52,61 @@ export interface OpenAiCompatibleInvokeInput {
 export interface OpenAiCompatibleInvokeResult {
   readonly completion: ChatCompletion;
   readonly rateLimit?: ProviderRateLimitObservation;
+}
+
+/**
+ * Validates that an origin is a canonical HTTPS origin pointing only to a public host
+ * (rejecting loopback, RFC1918 private, link-local/metadata, IPv6 ULA/link-local/loopback,
+ * localhost, and local/internal hostnames).
+ */
+export function isSafePublicHttpsOrigin(origin: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.origin !== origin ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  const bareHost =
+    rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  const trimmedHost = bareHost.replace(/\.+$/u, '');
+  if (!trimmedHost) return false;
+  if (
+    trimmedHost === 'localhost' ||
+    trimmedHost.endsWith('.localhost') ||
+    trimmedHost.endsWith('.local') ||
+    trimmedHost.endsWith('.internal')
+  ) {
+    return false;
+  }
+  const ipFamily = isIP(trimmedHost);
+  if (ipFamily !== 0) {
+    return isPublicProviderAddress(trimmedHost);
+  }
+  // Reject bare single-label hostnames (e.g. "metadata", "redis") that resolve only inside private networks.
+  if (!trimmedHost.includes('.')) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidCloudflareCombinedCredential(raw: string): boolean {
+  const trimmed = raw.trim();
+  const sep = trimmed.indexOf(':');
+  if (sep <= 0) return false;
+  const accountId = trimmed.slice(0, sep);
+  const token = trimmed.slice(sep + 1);
+  return (
+    CLOUDFLARE_ACCOUNT_ID_PATTERN.test(accountId) && token.length > 0 && !/[\p{Cc}\s]/u.test(token)
+  );
 }
 
 function parseNumericHeader(raw: string | null): number | undefined {
@@ -108,20 +176,10 @@ export function parseRateLimitObservation(
 }
 
 function validateOrigin(origin: string, expectedOrigin: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    throw new Error('Invalid provider origin');
+  if (!isSafePublicHttpsOrigin(origin)) {
+    throw new Error('Invalid or non-public provider origin');
   }
-  if (
-    parsed.protocol !== 'https:' ||
-    parsed.origin !== origin ||
-    parsed.username ||
-    parsed.password
-  ) {
-    throw new Error('Invalid provider origin');
-  }
+  const parsed = new URL(origin);
   if (expectedOrigin && parsed.origin !== expectedOrigin) {
     throw new Error('Provider origin does not match approved catalog origin');
   }
@@ -134,8 +192,49 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
+  const declared = parseNumericHeader(response.headers.get('content-length'));
+  if (declared !== undefined && declared > maxBytes) {
+    throw new DirectProviderFailure('other', true, true);
+  }
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new DirectProviderFailure('other', true, true);
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf));
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new DirectProviderFailure('other', true, true);
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(combined));
+}
+
 /**
  * Origin-pinned OpenAI-compatible transport adapter for cataloged free-tier and custom providers.
+ * Enforces public HTTPS origins, protocol allowlist, redirect blocking, and bounded responses.
  * Never forwards caller-supplied URLs and never leaks decrypted credentials in errors.
  */
 export function createOpenAiCompatibleProviderAdapter(
@@ -145,9 +244,22 @@ export function createOpenAiCompatibleProviderAdapter(
   if (!catalogEntry) {
     throw new Error('Unsupported provider kind');
   }
+  if (!ALLOWED_OPENAI_COMPAT_PROTOCOLS.has(catalogEntry.protocol)) {
+    throw new Error(`Provider protocol ${catalogEntry.protocol} is not OpenAI-compatible`);
+  }
   const pinnedOrigin = validateOrigin(config.origin, catalogEntry.defaultOrigin);
+  const pinnedHostname = new URL(pinnedOrigin).hostname;
   const fetcher = config.fetcher ?? fetch;
   const timeoutMs = config.timeoutMs ?? 60_000;
+  const maxResponseBytes = Math.max(
+    1024,
+    Math.floor(config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES),
+  );
+  const resolveHost: ProviderAddressResolver | undefined =
+    config.resolveHost ??
+    (config.fetcher === undefined
+      ? (hostname) => lookup(hostname, { all: true, verbatim: true })
+      : undefined);
 
   return {
     readonlyCatalogEntry: catalogEntry,
@@ -161,6 +273,24 @@ export function createOpenAiCompatibleProviderAdapter(
       const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
       try {
+        // Resolve DNS and verify every resolved IP is public before opening any connection.
+        if (resolveHost) {
+          const answers = await resolveHost(pinnedHostname);
+          if (
+            !Array.isArray(answers) ||
+            answers.length === 0 ||
+            answers.some(
+              (a) =>
+                !a ||
+                typeof a.address !== 'string' ||
+                isIP(a.address) !== a.family ||
+                !isPublicProviderAddress(a.address),
+            )
+          ) {
+            throw new DirectProviderFailure('other', false, false);
+          }
+        }
+
         const rawSecret = await config.resolveSecret(config.credentialRef);
         const trimmedSecret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
 
@@ -168,12 +298,12 @@ export function createOpenAiCompatibleProviderAdapter(
         let bearerToken: string | undefined;
 
         if (catalogEntry.authMechanism === 'account_id_token') {
-          const sep = trimmedSecret.indexOf(':');
-          const accountId = sep > 0 ? trimmedSecret.slice(0, sep).trim() : '';
-          const token = sep > 0 ? trimmedSecret.slice(sep + 1).trim() : '';
-          if (!/^[A-Za-z0-9_-]{8,64}$/u.test(accountId) || !token || /[\p{Cc}\s]/u.test(token)) {
+          if (!isValidCloudflareCombinedCredential(trimmedSecret)) {
             throw new DirectProviderFailure('other', false, false);
           }
+          const sep = trimmedSecret.indexOf(':');
+          const accountId = trimmedSecret.slice(0, sep);
+          const token = trimmedSecret.slice(sep + 1);
           targetPath = `${catalogEntry.apiBasePath.replace('{accountId}', accountId)}/chat/completions`;
           bearerToken = token;
         } else if (
@@ -220,9 +350,14 @@ export function createOpenAiCompatibleProviderAdapter(
           method: 'POST',
           headers,
           body: JSON.stringify(body),
+          redirect: 'error',
           signal,
         });
         responseStarted = true;
+
+        if (response.status >= 300 && response.status < 400) {
+          throw new DirectProviderFailure('other', true, true, undefined, response.status);
+        }
 
         const rateLimit = parseRateLimitObservation(response.headers, nowMs);
         if (!response.ok) {
@@ -241,7 +376,7 @@ export function createOpenAiCompatibleProviderAdapter(
           );
         }
 
-        const parsed = asRecord(await response.json());
+        const parsed = asRecord(await readBoundedResponseJson(response, maxResponseBytes));
         const choices = Array.isArray(parsed?.choices) ? parsed.choices : undefined;
         const first = asRecord(choices?.[0]);
         const finish = first?.finish_reason;

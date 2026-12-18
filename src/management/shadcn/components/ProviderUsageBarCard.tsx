@@ -179,6 +179,11 @@ export function ProviderUsageBarCard({
                   </div>
                 ))}
               </div>
+              {freePool.otherUnitCount && freePool.otherUnitCount > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {t('overview.usageBar.otherUnitsNote', { count: freePool.otherUnitCount })}
+                </p>
+              ) : null}
             </>
           ) : (
             <div className="space-y-2">

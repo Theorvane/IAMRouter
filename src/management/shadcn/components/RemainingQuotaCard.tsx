@@ -153,12 +153,13 @@ export function RemainingQuotaCard({ quotas, observedAtMs }: RemainingQuotaCardP
           <div className="flex flex-col divide-y divide-border/60" data-slot="quota-bar-list">
             {visible.map((row) => {
               const pct = Math.min(100, Math.max(0, row.remainingPct));
+              const inCooldown = row.cooldownUntilMs !== null && row.cooldownUntilMs > nowMs;
               const statusBadgeClass =
                 row.status === 'out'
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  ? 'bg-rose-500/15 text-rose-800 dark:text-rose-300'
                   : row.status === 'warn'
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400';
+                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300';
               const fillClass =
                 row.status === 'out'
                   ? 'fill-rose-500'
@@ -167,13 +168,15 @@ export function RemainingQuotaCard({ quotas, observedAtMs }: RemainingQuotaCardP
                     : 'fill-emerald-500';
               const numClass =
                 row.status === 'out'
-                  ? 'text-rose-600 dark:text-rose-400'
+                  ? 'text-rose-800 dark:text-rose-300'
                   : row.status === 'warn'
-                    ? 'text-amber-700 dark:text-amber-400'
-                    : 'text-emerald-700 dark:text-emerald-400';
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-emerald-800 dark:text-emerald-300';
               const statusText =
                 row.status === 'out'
-                  ? t('overview.remainingQuota.statusOut')
+                  ? inCooldown
+                    ? t('overview.remainingQuota.statusOut')
+                    : t('overview.remainingQuota.statusExhausted')
                   : row.status === 'warn'
                     ? t('overview.remainingQuota.statusWarn')
                     : t('overview.remainingQuota.statusOk');

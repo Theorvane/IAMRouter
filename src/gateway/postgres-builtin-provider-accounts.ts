@@ -1,3 +1,7 @@
+import {
+  CLOUDFLARE_ACCOUNT_ID_PATTERN,
+  isValidCloudflareCombinedCredential,
+} from '../providers/free-tier-openai-compat.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import { createEncryptedProviderStore } from '../storage/encrypted-provider-storage.ts';
@@ -117,10 +121,18 @@ function encodeCredentialForStorage(input: {
   const secret = input.credential;
   if (!secret) return undefined;
   if (catalog.requiresAccountId) {
-    if (input.accountIdentifier) {
-      return `${input.accountIdentifier.trim()}:${secret}`;
+    if (input.accountIdentifier !== undefined) {
+      const accountId = input.accountIdentifier.trim();
+      const combined = `${accountId}:${secret}`;
+      if (
+        !CLOUDFLARE_ACCOUNT_ID_PATTERN.test(accountId) ||
+        !isValidCloudflareCombinedCredential(combined)
+      ) {
+        return undefined;
+      }
+      return combined;
     }
-    if (secret.includes(':')) {
+    if (isValidCloudflareCombinedCredential(secret)) {
       return secret;
     }
     return undefined;
@@ -149,18 +161,11 @@ function resolveQuotaConfiguration(
 
   const quotaLimit =
     input.quotaLimit !== undefined ? input.quotaLimit : (defaultQuota?.limit ?? null);
-  const quotaUnit =
-    quotaLimit === null
-      ? null
-      : input.quotaUnit !== undefined
-        ? input.quotaUnit
-        : (defaultQuota?.unit ?? 'RPD');
+  const quotaUnit = quotaLimit === null ? null : (input.quotaUnit ?? defaultQuota?.unit ?? 'RPD');
   const quotaResetPolicy =
     quotaLimit === null
       ? null
-      : input.quotaResetPolicy !== undefined
-        ? input.quotaResetPolicy
-        : (defaultQuota?.resetPolicy ?? 'midnight_utc');
+      : (input.quotaResetPolicy ?? defaultQuota?.resetPolicy ?? 'midnight_utc');
 
   let billingTier: ProviderBillingTier = input.billingTier ?? defaultTier;
   if (billingTier === 'payg' && quotaLimit !== null) {

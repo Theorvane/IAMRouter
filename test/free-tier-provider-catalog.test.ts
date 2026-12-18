@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createOpenAiCompatibleProviderAdapter,
+  isSafePublicHttpsOrigin,
+  isValidCloudflareCombinedCredential,
   parseRateLimitObservation,
 } from '../src/providers/free-tier-openai-compat.ts';
 import {
@@ -348,4 +350,140 @@ test('OpenAI-compatible free-tier adapter pins origin, handles API key / Cloudfl
   assert.equal(parsed?.limitTokens, 500000);
   assert.equal(parsed?.remainingTokens, 420000);
   assert.equal(parsed?.resetAtMs, 1_700_000_000_000 + 5_400_000);
+});
+
+test('review 6405761728 P1: SSRF blocking, DNS validation, protocol gating, redirect blocking, response size cap, and Cloudflare credential checks', async () => {
+  // 1. Private / loopback / metadata / link-local / localhost origins are rejected
+  for (const badOrigin of [
+    'https://127.0.0.1',
+    'https://127.0.0.1:8443',
+    'https://169.254.169.254',
+    'https://10.0.0.1',
+    'https://172.16.0.1',
+    'https://192.168.1.1',
+    'https://[::1]',
+    'https://[fe80::1]',
+    'https://[fc00::1]',
+    'https://localhost',
+    'https://api.localhost',
+    'https://service.local',
+    'https://metadata.internal',
+    'https://intranet',
+    'http://api.example.com',
+  ]) {
+    assert.equal(isSafePublicHttpsOrigin(badOrigin), false, `expected reject for ${badOrigin}`);
+    assert.throws(() =>
+      createOpenAiCompatibleProviderAdapter({
+        providerKind: 'custom',
+        origin: badOrigin,
+        credentialRef: 'provider-account:ssrf',
+        resolveSecret: async () => 'synthetic-key',
+      }),
+    );
+  }
+  assert.equal(isSafePublicHttpsOrigin('https://api.example.com'), true);
+
+  // 2. Non-OpenAI-compatible protocols are rejected at adapter creation time
+  for (const nonOpenAiKind of ['puter', 'aihorde', 'anthropic', 'google'] as const) {
+    const entry = getProviderCatalogEntry(nonOpenAiKind);
+    assert.ok(entry);
+    assert.throws(
+      () =>
+        createOpenAiCompatibleProviderAdapter({
+          providerKind: nonOpenAiKind,
+          origin: entry.defaultOrigin,
+          credentialRef: `provider-account:${nonOpenAiKind}`,
+          resolveSecret: async () => 'synthetic-key',
+        }),
+      /OpenAI-compatible/i,
+    );
+  }
+
+  // 3. DNS rebinding / private IP resolution fails closed
+  const rebindAdapter = createOpenAiCompatibleProviderAdapter({
+    providerKind: 'custom',
+    origin: 'https://rebind.example.test',
+    credentialRef: 'provider-account:rebind',
+    resolveSecret: async () => 'synthetic-key',
+    resolveHost: async () => [{ address: '169.254.169.254', family: 4 }],
+    fetcher: async () => {
+      throw new Error('fetcher must not be called when DNS resolves to private IP');
+    },
+  });
+  await assert.rejects(
+    () =>
+      rebindAdapter.invoke(
+        {
+          modelAlias: 'custom/rebind',
+          upstreamModelId: 'm1',
+          messages: [{ role: 'user', content: 'hi' }],
+          maxTokens: 16,
+        },
+        1_700_000_000_000,
+      ),
+    (err: unknown) => err instanceof DirectProviderFailure && err.category === 'other',
+  );
+
+  // 4. Redirects are explicitly blocked (redirect: 'error' + 3xx rejected)
+  let capturedRedirect: string | undefined;
+  const redirectAdapter = createOpenAiCompatibleProviderAdapter({
+    providerKind: 'custom',
+    origin: 'https://public.example.test',
+    credentialRef: 'provider-account:redirect',
+    resolveSecret: async () => 'synthetic-key',
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetcher: async (_input, init) => {
+      capturedRedirect = init?.redirect;
+      return new Response('', {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+      });
+    },
+  });
+  await assert.rejects(
+    () =>
+      redirectAdapter.invoke(
+        {
+          modelAlias: 'custom/redir',
+          upstreamModelId: 'm1',
+          messages: [{ role: 'user', content: 'hi' }],
+          maxTokens: 16,
+        },
+        1_700_000_000_000,
+      ),
+    (err: unknown) => err instanceof DirectProviderFailure && err.httpStatus === 302,
+  );
+  assert.equal(capturedRedirect, 'error');
+
+  // 5. Oversized response body is capped and rejected
+  const oversizedAdapter = createOpenAiCompatibleProviderAdapter({
+    providerKind: 'custom',
+    origin: 'https://public.example.test',
+    credentialRef: 'provider-account:big',
+    resolveSecret: async () => 'synthetic-key',
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    maxResponseBytes: 128,
+    fetcher: async () => new Response('x'.repeat(256), { status: 200 }),
+  });
+  await assert.rejects(
+    () =>
+      oversizedAdapter.invoke(
+        {
+          modelAlias: 'custom/big',
+          upstreamModelId: 'm1',
+          messages: [{ role: 'user', content: 'hi' }],
+          maxTokens: 16,
+        },
+        1_700_000_000_000,
+      ),
+    (err: unknown) => err instanceof DirectProviderFailure && err.category === 'other',
+  );
+
+  // 6. Cloudflare combined credential validation rejects :only-token and malformed account IDs
+  assert.equal(isValidCloudflareCombinedCredential(':only-token'), false);
+  assert.equal(isValidCloudflareCombinedCredential('a.bc:token'), false);
+  assert.equal(isValidCloudflareCombinedCredential('short:token'), false);
+  assert.equal(isValidCloudflareCombinedCredential('cfacct1234567890:'), false);
+  assert.equal(isValidCloudflareCombinedCredential('cfacct1234567890:tok en'), false);
+  assert.equal(isValidCloudflareCombinedCredential('cfacct1234567890:valid-token-value'), true);
 });

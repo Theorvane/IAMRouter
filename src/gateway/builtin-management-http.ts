@@ -2051,6 +2051,16 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             () => !request.signal.aborted && sessions.get(newKey) === rotated && alive(rotated),
           );
         }
+        if (domain === 'providers-catalog' && !operations.authorizeProviderCatalog(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'providers:catalog:read',
+            'routing-configuration:organization',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
         if (domain === 'provider-accounts-list' || domain === 'provider-accounts-write') {
           const providerOperation = domain === 'provider-accounts-list' ? 'list' : 'write';
           if (!operations.authorizeProviderAccounts(actor, providerOperation)) {
@@ -2209,7 +2219,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             }
             result = { kind: 'json', status: 200, body: enriched };
           }
-        } else if (domain === 'providers-catalog') result = operations.listProviderCatalog();
+        } else if (domain === 'providers-catalog')
+          result = await operations.listProviderCatalog(actor, requestId);
         else if (domain === 'provider-accounts-list')
           result = await operations.listProviderAccounts(actor, requestId);
         else if (domain === 'provider-accounts-write') {

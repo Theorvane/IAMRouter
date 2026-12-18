@@ -2224,14 +2224,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             );
           }
           figure.append(legend);
+          const otherUnitCount = num(ovFreePool?.otherUnitCount) ?? 0;
+          if (otherUnitCount > 0) {
+            figure.append(
+              text(
+                'p',
+                'dash-muted',
+                tr(
+                  'overview.usageBar.otherUnitsNote',
+                  '{{count}} additional free-tier account(s) with other quota units (TPD/RPM/neurons) are listed in Remaining Quota below.',
+                  { count: otherUnitCount },
+                ),
+              ),
+            );
+          }
         }
         return panel('dash-bar-panel', figure);
       }
 
-      // All usage mode: preserve exact providerBar SVG geometry + add Free / Pay-as-you-go tier pills
-      const node = providerBar(usageRows);
+      // All usage mode: render finalized v6 stacked bar + Free / Pay-as-you-go tier pills whenever overview summary provides breakdown
       const legendItems = ovProviderUsage ? list(ovProviderUsage.providers) : [];
-      if (legendItems.length > 0 && usageRows.length === 0) {
+      if (legendItems.length > 0) {
         const totTok = num(ovProviderUsage?.totalTokens) ?? 0;
         const totReq = num(ovProviderUsage?.totalRequests) ?? 0;
         if (totTok > 0) {
@@ -2316,7 +2329,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           return panel('dash-bar-panel', figure);
         }
       }
-      return node;
+      return providerBar(usageRows);
     };
 
     const umodeAllBtn = button(tr('overview.usageBar.modeAll', 'All usage'), '', () => {
@@ -2468,10 +2481,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     'quota-bar-list',
                     ...visibleQuotas.map((q) => {
                       const st = str(q.status) ?? 'ok';
+                      const cdUntil = num(q.cooldownUntilMs);
+                      const inCooldown = cdUntil !== undefined && cdUntil > env.now();
                       const stCls = st === 'out' ? 'is-out' : st === 'warn' ? 'is-warn' : 'is-ok';
                       const stText =
                         st === 'out'
-                          ? tr('overview.remainingQuota.statusOut', 'Cooldown')
+                          ? inCooldown
+                            ? tr('overview.remainingQuota.statusOut', 'Cooldown')
+                            : tr('overview.remainingQuota.statusExhausted', 'Exhausted')
                           : st === 'warn'
                             ? tr('overview.remainingQuota.statusWarn', 'Low')
                             : tr('overview.remainingQuota.statusOk', 'Available');
@@ -5335,7 +5352,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const catalogGrid = el(
         'div',
         'prov-catalog-grid',
-        ...visibleCatalog.slice(0, 24).map((entry) => {
+        ...visibleCatalog.map((entry) => {
           const kind = str(entry.kind) ?? '';
           const name = str(entry.name) ?? kind;
           const auth = str(entry.authMechanism) ?? 'api_key';
@@ -5618,8 +5635,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               ),
         );
 
+        const isValidAcctIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
+        const isValidCombinedCred = (value: string): boolean => {
+          const idx = value.indexOf(':');
+          if (idx <= 0 || idx === value.length - 1) return false;
+          const id = value.slice(0, idx);
+          const token = value.slice(idx + 1);
+          return isValidAcctIdent(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
+        };
+
         if (rotatingAccountId) {
           const targetId = rotatingAccountId;
+          const rotatingRow = allAccounts.find((a) => str(a.accountId) === targetId);
+          const rotatingEntry = catalogEntries.find(
+            (e) => str(e.kind) === str(rotatingRow?.providerKind),
+          );
+          const rotateNeedsAccountId = rotatingEntry?.requiresAccountId === true;
+          const rotateAcctIdentInput = input(
+            '',
+            tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
+          );
+          rotateAcctIdentInput.setAttribute('data-field', 'pa-rotate-account-identifier');
           const secretInput = input(
             '',
             tr('providers.rotatePlaceholder', 'Paste replacement provider API key'),
@@ -5638,6 +5674,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 { accountId: targetId },
               ),
             ),
+            ...(rotateNeedsAccountId
+              ? [
+                  field(
+                    tr(
+                      'providers.rotateAccountIdentifierLabel',
+                      'Provider Account ID (required for rotation)',
+                    ),
+                    rotateAcctIdentInput,
+                  ),
+                ]
+              : []),
             field(
               tr('providers.rotateFieldLabel', 'New provider API key (write-only)'),
               secretInput,
@@ -5652,6 +5699,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               ),
               button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
                 secretInput.value = '';
+                rotateAcctIdentInput.value = '';
                 rotatingAccountId = undefined;
                 render();
               }),
@@ -5661,6 +5709,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           rotateForm.addEventListener('submit', async (event) => {
             event.preventDefault();
             const credential = secretInput.value;
+            const rotateAcctIdent = rotateAcctIdentInput.value.trim();
             secretInput.value = '';
             if (!credential) {
               providerNotice = {
@@ -5670,11 +5719,32 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               render();
               return;
             }
-            const res = await mutate('/management/v1/provider-accounts/write', {
+            if (
+              rotateNeedsAccountId &&
+              !(
+                (rotateAcctIdent !== '' && isValidAcctIdent(rotateAcctIdent)) ||
+                (rotateAcctIdent === '' && isValidCombinedCred(credential))
+              )
+            ) {
+              providerNotice = {
+                tone: 'error',
+                text: tr(
+                  'providers.errAccountIdentifierRequired',
+                  'Enter both the provider Account ID and API token.',
+                ),
+              };
+              render();
+              return;
+            }
+            const rotatePayload: Record<string, unknown> = {
               action: 'rotate-credential',
               accountId: targetId,
               credential,
-            });
+            };
+            if (rotateAcctIdent) {
+              rotatePayload.accountIdentifier = rotateAcctIdent;
+            }
+            const res = await mutate('/management/v1/provider-accounts/write', rotatePayload);
             rotatingAccountId = undefined;
             if (res.state === 'idle') return;
             const updatedVer = str(
@@ -5773,18 +5843,29 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               return;
             }
             const rawLim = editQuotaLimitInput.value.trim();
-            const parsedLim = rawLim === '' ? null : Number(rawLim);
             const payload: Record<string, unknown> = {
               action: 'update',
               accountId: targetId,
               label,
               enabled: currentRow?.enabled === true,
             };
-            if (parsedLim === null) {
+            if (rawLim === '') {
               payload.quotaLimit = null;
               payload.quotaUnit = null;
               payload.quotaResetPolicy = null;
-            } else if (Number.isSafeInteger(parsedLim) && parsedLim > 0) {
+            } else {
+              const parsedLim = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
+              if (!Number.isSafeInteger(parsedLim) || parsedLim <= 0) {
+                providerNotice = {
+                  tone: 'error',
+                  text: tr(
+                    'providers.errInvalidQuotaLimit',
+                    'Quota limit must be a positive whole number or left blank for unlimited.',
+                  ),
+                };
+                render();
+                return;
+              }
               payload.quotaLimit = parsedLim;
               payload.quotaUnit = editQuotaUnitSelect.value;
               payload.quotaResetPolicy = editQuotaResetSelect.value;
@@ -5828,6 +5909,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
       );
       acctIdInput.setAttribute('data-field', 'pa-account-id');
+      acctIdInput.addEventListener('input', () => {
+        providerDraftAccountId = acctIdInput.value;
+      });
       const kindSelect = el('select', 'input');
       kindSelect.setAttribute('data-field', 'pa-kind');
       for (const entry of catalogEntries) {
@@ -5852,16 +5936,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
       );
       labelInput.setAttribute('data-field', 'pa-label');
+      labelInput.addEventListener('input', () => {
+        providerDraftLabel = labelInput.value;
+      });
       const originInput = input(
         providerDraftOrigin,
         tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
       );
       originInput.setAttribute('data-field', 'pa-origin');
+      originInput.addEventListener('input', () => {
+        providerDraftOrigin = originInput.value;
+      });
       const acctIdentifierInput = input(
         providerDraftAccountIdentifier,
         tr('providers.accountIdentifierPlaceholder', 'e.g. Cloudflare 32-char account ID'),
       );
       acctIdentifierInput.setAttribute('data-field', 'pa-account-identifier');
+      acctIdentifierInput.addEventListener('input', () => {
+        providerDraftAccountIdentifier = acctIdentifierInput.value;
+      });
       const keyInput = input(
         '',
         tr('providers.keyPlaceholder', 'Write-only provider API key'),
@@ -5874,6 +5967,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
       );
       quotaLimitInput.setAttribute('data-field', 'pa-quota-limit');
+      quotaLimitInput.addEventListener('input', () => {
+        providerDraftQuotaLimit = quotaLimitInput.value;
+      });
       const quotaUnitSelect = el('select', 'input');
       quotaUnitSelect.setAttribute('data-field', 'pa-quota-unit');
       for (const u of quotaUnitOptions) {
@@ -5882,6 +5978,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         quotaUnitSelect.append(opt);
       }
       quotaUnitSelect.value = providerDraftQuotaUnit;
+      quotaUnitSelect.addEventListener('change', () => {
+        providerDraftQuotaUnit = quotaUnitSelect.value;
+      });
       const quotaResetSelect = el('select', 'input');
       quotaResetSelect.setAttribute('data-field', 'pa-quota-reset');
       for (const rp of resetPolicyOptions) {
@@ -5890,12 +5989,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         quotaResetSelect.append(opt);
       }
       quotaResetSelect.value = providerDraftQuotaReset;
+      quotaResetSelect.addEventListener('change', () => {
+        providerDraftQuotaReset = quotaResetSelect.value;
+      });
 
       const onboardNodes: Child[] = [
         text('strong', undefined, authModeLabel(selectedAuth)),
         text('span', undefined, authGuideText(selectedAuth)),
       ];
-      if (selectedPortalUrl) {
+      if (selectedPortalUrl?.startsWith(`https:${'//'}`)) {
         const portalLink = text(
           'a',
           'prov-portal-link',
@@ -5913,7 +6015,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (providerDraftKeyless) keylessCheckbox.setAttribute('checked', 'checked');
       keylessCheckbox.addEventListener('change', () => {
         providerDraftKeyless = !providerDraftKeyless;
-        render();
       });
 
       const createForm = el(
@@ -6006,10 +6107,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           render();
           return;
         }
+        const isValidAcctIdentCreate = (value: string): boolean =>
+          /^[A-Za-z0-9_-]{8,64}$/u.test(value);
+        const isValidCombinedCredCreate = (value: string): boolean => {
+          const idx = value.indexOf(':');
+          if (idx <= 0 || idx === value.length - 1) return false;
+          const id = value.slice(0, idx);
+          const token = value.slice(idx + 1);
+          return isValidAcctIdentCreate(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
+        };
         if (
           entryOnSubmit?.requiresAccountId === true &&
-          !accountIdentifier &&
-          !credential.includes(':')
+          !(
+            (accountIdentifier !== '' && isValidAcctIdentCreate(accountIdentifier)) ||
+            (accountIdentifier === '' && isValidCombinedCredCreate(credential))
+          )
         ) {
           providerNotice = {
             tone: 'error',
@@ -6020,6 +6132,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           };
           render();
           return;
+        }
+        const rawLim = quotaLimitInput.value.trim();
+        let parsedLim: number | null = null;
+        if (rawLim !== '') {
+          const candidate = /^[1-9][0-9]*$/u.test(rawLim) ? Number(rawLim) : Number.NaN;
+          if (!Number.isSafeInteger(candidate) || candidate <= 0) {
+            providerNotice = {
+              tone: 'error',
+              text: tr(
+                'providers.errInvalidQuotaLimit',
+                'Quota limit must be a positive whole number or left blank for unlimited.',
+              ),
+            };
+            render();
+            return;
+          }
+          parsedLim = candidate;
         }
         const payload: Record<string, unknown> = {
           action: 'create',
@@ -6037,14 +6166,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (accountIdentifier) {
           payload.accountIdentifier = accountIdentifier;
         }
-        const rawLim = quotaLimitInput.value.trim();
-        if (rawLim !== '') {
-          const parsedLim = Number(rawLim);
-          if (Number.isSafeInteger(parsedLim) && parsedLim > 0) {
-            payload.quotaLimit = parsedLim;
-            payload.quotaUnit = quotaUnitSelect.value;
-            payload.quotaResetPolicy = quotaResetSelect.value;
-          }
+        if (parsedLim === null) {
+          payload.quotaLimit = null;
+          payload.quotaUnit = null;
+          payload.quotaResetPolicy = null;
+        } else {
+          payload.quotaLimit = parsedLim;
+          payload.quotaUnit = quotaUnitSelect.value;
+          payload.quotaResetPolicy = quotaResetSelect.value;
         }
         const res = await mutate('/management/v1/provider-accounts/write', payload);
         if (res.state === 'idle') return;

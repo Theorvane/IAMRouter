@@ -448,6 +448,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
             totalCapacity: number;
             totalUsed: number;
             usedPct: number;
+            otherUnitCount: number;
             providers: { providerId: string; used: number; limit: number }[];
           };
         };
@@ -499,6 +500,151 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       assert.equal(orQuota.status, 'out');
       assert.equal(orQuota.cooldownUntilMs, now + 42_000);
 
+      // Strict IAM isolation: member without routing:ReadConfiguration is denied on /providers/catalog (403 + durable audit)
+      const memberCatalogRes = await httpCall(port, '/management/v1/providers/catalog', {
+        cookie: member.cookie,
+      });
+      assert.equal(memberCatalogRes.status, 403);
+      const catalogDenialAudit = await db.query(
+        `SELECT operation, outcome, actor_id FROM iam_management_audit WHERE operation = 'providers:catalog:read' AND outcome = 'denied'`,
+      );
+      assert.ok(
+        catalogDenialAudit.rows.length >= 1,
+        'denied /providers/catalog request must record durable denial audit',
+      );
+
+      // P1 SSRF & origin pinning: non-canonical origin for catalog provider and private/loopback origin for custom are rejected (400)
+      const badGroqOriginRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-groq-ssrf',
+        providerKind: 'groq',
+        label: 'Groq Spoofed Origin',
+        origin: 'https://169.254.169.254',
+        enabled: true,
+        credential: 'synthetic-groq-key',
+      });
+      assert.equal(badGroqOriginRes.status, 400);
+
+      const badCustomLoopbackRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-custom-loopback',
+        providerKind: 'custom',
+        label: 'Custom Loopback',
+        origin: 'https://127.0.0.1',
+        enabled: true,
+        credential: 'synthetic-custom-key',
+      });
+      assert.equal(badCustomLoopbackRes.status, 400);
+
+      // P2-5 Cloudflare accountIdentifier validation & :only-token rejection
+      const badCfIdentRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-cf-bad-ident',
+        providerKind: 'cloudflare',
+        label: 'Bad CF Ident',
+        origin: 'https://api.cloudflare.com',
+        enabled: true,
+        accountIdentifier: 'a.bc',
+        credential: 'synthetic-cf-token',
+      });
+      assert.equal(badCfIdentRes.status, 400);
+
+      const badCfColonOnlyRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-cf-colon-only',
+        providerKind: 'cloudflare',
+        label: 'Bad CF Colon Only',
+        origin: 'https://api.cloudflare.com',
+        enabled: true,
+        credential: ':only-token',
+      });
+      assert.equal(badCfColonOnlyRes.status, 400);
+
+      // P2-5 Cloudflare credential rotation supports accountIdentifier cleanly and rejects :only-token
+      const badCfRotateRes = await createAccount({
+        action: 'rotate-credential',
+        accountId: 'acct-cf-01',
+        credential: ':only-token',
+      });
+      assert.equal(badCfRotateRes.status, 400);
+
+      const goodCfRotateRes = await createAccount({
+        action: 'rotate-credential',
+        accountId: 'acct-cf-01',
+        accountIdentifier: 'cfaccount987654',
+        credential: 'synthetic-cf-rotated-token',
+      });
+      assert.equal(goodCfRotateRes.status, 200, goodCfRotateRes.text);
+      assert.equal(
+        await encStore.read('provider-account:acct-cf-01'),
+        'cfaccount987654:synthetic-cf-rotated-token',
+      );
+
+      // P2-4 Explicit quotaLimit: null on create honors unlimited without re-applying catalog default
+      const unlimitedGroqRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-groq-unlim',
+        providerKind: 'groq',
+        label: 'Groq Unlimited Override',
+        origin: 'https://api.groq.com',
+        enabled: true,
+        credential: 'synthetic-groq-unlim',
+        quotaLimit: null,
+        quotaUnit: null,
+        quotaResetPolicy: null,
+      });
+      assert.equal(unlimitedGroqRes.status, 201, unlimitedGroqRes.text);
+      const unlimitedGroqBody = JSON.parse(unlimitedGroqRes.text) as {
+        account: {
+          quotaLimit: number | null;
+          quotaUnit: string | null;
+          quotaResetPolicy: string | null;
+        };
+      };
+      assert.equal(unlimitedGroqBody.account.quotaLimit, null);
+      assert.equal(unlimitedGroqBody.account.quotaUnit, null);
+      assert.equal(unlimitedGroqBody.account.quotaResetPolicy, null);
+
+      // P2-4 Updating unlimited PAYG with quotaLimit only defaults quotaUnit & quotaResetPolicy (never null)
+      const capAnthropicRes = await createAccount({
+        action: 'update',
+        accountId: 'acct-anthropic-payg',
+        label: 'Anthropic Capped',
+        enabled: true,
+        quotaLimit: 25_000,
+      });
+      assert.equal(capAnthropicRes.status, 200, capAnthropicRes.text);
+      const capAnthropicBody = JSON.parse(capAnthropicRes.text) as {
+        account: {
+          billingTier: string;
+          quotaLimit: number | null;
+          quotaUnit: string | null;
+          quotaResetPolicy: string | null;
+        };
+      };
+      assert.equal(capAnthropicBody.account.billingTier, 'capped');
+      assert.equal(capAnthropicBody.account.quotaLimit, 25_000);
+      assert.equal(capAnthropicBody.account.quotaUnit, 'RPD');
+      assert.equal(capAnthropicBody.account.quotaResetPolicy, 'midnight_utc');
+      // Revert Anthropic back to unlimited PAYG for the remaining assertions below
+      const revertAnthropicRes = await createAccount({
+        action: 'update',
+        accountId: 'acct-anthropic-payg',
+        label: 'Anthropic Pay-as-you-go',
+        enabled: true,
+        quotaLimit: null,
+        quotaUnit: null,
+        quotaResetPolicy: null,
+      });
+      assert.equal(revertAnthropicRes.status, 200, revertAnthropicRes.text);
+
+      // P3 multi-unit freePool reports otherUnitCount (Cloudflare NEURONS_DAY + Kilo RPH = 2) and does not count requests as neurons
+      assert.equal(adminOverview.providerUsage.freePool.otherUnitCount, 2);
+      const cfQuota = adminOverview.providerQuotas.find((q) => q.accountId === 'acct-cf-01');
+      assert.ok(cfQuota);
+      assert.equal(cfQuota.unit, 'NEURONS_DAY');
+      assert.equal(cfQuota.used, 0);
+
       // Strict IAM isolation: member sees ONLY their own 1,200 tokens and ZERO org providerQuotas
       const memberOverviewRes = await httpCall(port, '/management/v1/overview', {
         cookie: member.cookie,
@@ -510,6 +656,52 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       assert.equal(memberOverview.providerUsage.totalRequests, 1);
       assert.deepEqual(memberOverview.providerQuotas, []);
       assert.equal(memberOverview.providerUsage.freePool.totalCapacity, 0);
+
+      // P2-6 Scope mismatch guard: self-scoped principal with routing:ReadConfiguration (without usage:ReadAll) MUST NOT get org providerQuotas
+      const routingReaderPrincipal = 'human:routing-reader';
+      const routingReaderPassword = 'Routing-Reader-Password-12345!';
+      await db.exec(`INSERT INTO iam_principals VALUES ('${routingReaderPrincipal}','human',true)`);
+      await store.enroll(
+        'quota.routing.reader',
+        routingReaderPrincipal,
+        await hashManagementPassword(routingReaderPassword),
+        'v1',
+      );
+      await db.query('INSERT INTO iam_policies VALUES ($1,$2,$3::jsonb)', [
+        'pol-routing-reader',
+        'v1',
+        JSON.stringify([
+          {
+            effect: 'Allow',
+            actions: ['usage:ReadSelf', 'reservations:ReadSelf'],
+            resources: [`principal:${routingReaderPrincipal}`],
+          },
+          {
+            effect: 'Allow',
+            actions: ['routing:ReadConfiguration'],
+            resources: ['routing-configuration:organization'],
+          },
+        ]),
+      ]);
+      await db.query('INSERT INTO iam_principal_policies VALUES ($1,$2)', [
+        routingReaderPrincipal,
+        'pol-routing-reader',
+      ]);
+      const rrSession = await login(port, 'quota.routing.reader', routingReaderPassword);
+      // Routing reader CAN read /providers/catalog (has routing:ReadConfiguration)
+      const rrCatalogRes = await httpCall(port, '/management/v1/providers/catalog', {
+        cookie: rrSession.cookie,
+      });
+      assert.equal(rrCatalogRes.status, 200);
+      // Routing reader MUST NOT get org-wide providerQuotas mixed with self-scoped usage
+      const rrOverviewRes = await httpCall(port, '/management/v1/overview', {
+        cookie: rrSession.cookie,
+      });
+      assert.equal(rrOverviewRes.status, 200);
+      const rrOverview = JSON.parse(rrOverviewRes.text) as typeof adminOverview;
+      assert.equal(rrOverview.scope, 'self');
+      assert.deepEqual(rrOverview.providerQuotas, []);
+      assert.equal(rrOverview.providerUsage.freePool.totalCapacity, 0);
     } finally {
       await runtime.close();
     }

@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 import {
+  CLOUDFLARE_ACCOUNT_ID_PATTERN,
+  isSafePublicHttpsOrigin,
+  isValidCloudflareCombinedCredential,
+} from '../providers/free-tier-openai-compat.ts';
+import {
   getProviderCatalogEntry,
   PROVIDER_ACCOUNT_KINDS,
   PROVIDER_AUTH_MECHANISMS,
@@ -120,12 +125,7 @@ const accountIdSchema = z
   .min(1)
   .max(64)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u);
-const accountIdentifierSchema = z
-  .string()
-  .trim()
-  .min(4)
-  .max(64)
-  .regex(/^[A-Za-z0-9._-]+$/u);
+const accountIdentifierSchema = z.string().trim().regex(CLOUDFLARE_ACCOUNT_ID_PATTERN);
 const labelSchema = z
   .string()
   .trim()
@@ -182,6 +182,21 @@ const createActionSchema = z
       ctx.addIssue({ code: 'custom', message: 'Unsupported providerKind' });
       return;
     }
+    // Pin non-custom catalog providers to their canonical HTTPS origin; require public HTTPS origin for custom.
+    if (entry.defaultOrigin) {
+      if (data.origin !== entry.defaultOrigin) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Origin must match the canonical catalog origin for this provider',
+        });
+      }
+    } else if (!isSafePublicHttpsOrigin(data.origin)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Custom provider origin must be a public HTTPS host',
+      });
+    }
+
     if (data.keyless === true) {
       if (!entry.keylessAllowed) {
         ctx.addIssue({ code: 'custom', message: 'Provider does not support keyless mode' });
@@ -189,8 +204,19 @@ const createActionSchema = z
     } else if (!data.credential) {
       ctx.addIssue({ code: 'custom', message: 'Credential is required' });
     }
-    if (entry.requiresAccountId && !data.accountIdentifier && !data.credential?.includes(':')) {
-      ctx.addIssue({ code: 'custom', message: 'Account identifier is required for this provider' });
+
+    if (entry.requiresAccountId) {
+      if (data.accountIdentifier) {
+        const token = data.credential?.trim() ?? '';
+        if (!token || /[\p{Cc}\s]/u.test(token)) {
+          ctx.addIssue({ code: 'custom', message: 'Valid API token is required' });
+        }
+      } else if (!data.credential || !isValidCloudflareCombinedCredential(data.credential)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Valid provider Account ID and API token are required',
+        });
+      }
     }
   });
 

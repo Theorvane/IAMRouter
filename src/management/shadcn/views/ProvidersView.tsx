@@ -72,11 +72,32 @@ export function ProvidersView({
   // Inline rotate / edit states
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [rotateSecret, setRotateSecret] = useState('');
+  const [rotateAccountIdentifier, setRotateAccountIdentifier] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [editQuotaLimit, setEditQuotaLimit] = useState('');
   const [editQuotaUnit, setEditQuotaUnit] = useState<QuotaUnit>('RPD');
   const [editQuotaReset, setEditQuotaReset] = useState<QuotaResetPolicy>('midnight_utc');
+
+  const parseQuotaInput = (
+    raw: string,
+  ): { readonly ok: true; readonly value: number | null } | { readonly ok: false } => {
+    const trimmed = raw.trim();
+    if (trimmed === '') return { ok: true, value: null };
+    if (!/^[1-9][0-9]*$/u.test(trimmed)) return { ok: false };
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return { ok: false };
+    return { ok: true, value: parsed };
+  };
+
+  const isValidAccountIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
+  const isValidCombinedSecret = (value: string): boolean => {
+    const idx = value.indexOf(':');
+    if (idx <= 0 || idx === value.length - 1) return false;
+    const id = value.slice(0, idx);
+    const token = value.slice(idx + 1);
+    return isValidAccountIdent(id) && token.length > 0 && !/[\s\r\n]/u.test(token);
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -91,6 +112,8 @@ export function ProvidersView({
         if (Array.isArray(body.data) && body.data.length > 0) {
           setCatalog(body.data);
         }
+      } else {
+        setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${catRes.status})` });
       }
       if (providerAccountsEnabled) {
         const acctRes = await request('/management/v1/provider-accounts', { cache: 'no-store' });
@@ -103,14 +126,19 @@ export function ProvidersView({
           if (Array.isArray(body.data)) {
             setAccounts(body.data);
           }
+        } else {
+          setNotice({
+            tone: 'error',
+            text: `${t('common.unavailable')} (HTTP ${acctRes.status})`,
+          });
         }
       }
     } catch {
-      // keep existing state
+      setNotice({ tone: 'error', text: t('common.unavailable') });
     } finally {
       setLoading(false);
     }
-  }, [request, providerAccountsEnabled, onUnauthenticated]);
+  }, [request, providerAccountsEnabled, onUnauthenticated, t]);
 
   useEffect(() => {
     void loadData();
@@ -257,8 +285,19 @@ export function ProvidersView({
       setNotice({ tone: 'error', text: t('providers.errAllFieldsRequired') });
       return;
     }
-    if (selectedEntry?.requiresAccountId && !trimmedAcctId && !rawSecret.includes(':')) {
+    if (
+      selectedEntry?.requiresAccountId &&
+      !(
+        (trimmedAcctId !== '' && isValidAccountIdent(trimmedAcctId)) ||
+        (trimmedAcctId === '' && isValidCombinedSecret(rawSecret))
+      )
+    ) {
       setNotice({ tone: 'error', text: t('providers.errAccountIdentifierRequired') });
+      return;
+    }
+    const parsedQuota = parseQuotaInput(quotaLimit);
+    if (!parsedQuota.ok) {
+      setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
       return;
     }
     setSubmitting(true);
@@ -273,14 +312,14 @@ export function ProvidersView({
         ...(isKeylessSubmit ? { keyless: true } : { credential: rawSecret }),
         ...(trimmedAcctId ? { accountIdentifier: trimmedAcctId } : {}),
       };
-      const rawLim = quotaLimit.trim();
-      if (rawLim !== '') {
-        const parsed = Number(rawLim);
-        if (Number.isSafeInteger(parsed) && parsed > 0) {
-          payload.quotaLimit = parsed;
-          payload.quotaUnit = quotaUnit;
-          payload.quotaResetPolicy = quotaResetPolicy;
-        }
+      if (parsedQuota.value === null) {
+        payload.quotaLimit = null;
+        payload.quotaUnit = null;
+        payload.quotaResetPolicy = null;
+      } else {
+        payload.quotaLimit = parsedQuota.value;
+        payload.quotaUnit = quotaUnit;
+        payload.quotaResetPolicy = quotaResetPolicy;
       }
       const res = await postWrite(payload);
       if (!res) return;
@@ -314,6 +353,8 @@ export function ProvidersView({
         }),
       });
       await loadData();
+    } else {
+      setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
     }
   };
 
@@ -330,25 +371,45 @@ export function ProvidersView({
         text: t('providers.cooldownClearedNotice', { accountId: acct.accountId }),
       });
       await loadData();
+    } else {
+      setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
     }
   };
+
+  const rotatingAccount = rotatingId ? accounts.find((a) => a.accountId === rotatingId) : undefined;
+  const rotatingCatalogEntry = rotatingAccount
+    ? catalog.find((c) => c.kind === rotatingAccount.providerKind)
+    : undefined;
 
   const handleRotate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rotatingId) return;
     const secret = rotateSecret;
+    const trimmedAcctIdent = rotateAccountIdentifier.trim();
     setRotateSecret('');
     if (!secret) {
       setNotice({ tone: 'error', text: t('providers.errEmptyKey') });
+      return;
+    }
+    if (
+      rotatingCatalogEntry?.requiresAccountId &&
+      !(
+        (trimmedAcctIdent !== '' && isValidAccountIdent(trimmedAcctIdent)) ||
+        (trimmedAcctIdent === '' && isValidCombinedSecret(secret))
+      )
+    ) {
+      setNotice({ tone: 'error', text: t('providers.errAccountIdentifierRequired') });
       return;
     }
     const res = await postWrite({
       action: 'rotate-credential',
       accountId: rotatingId,
       credential: secret,
+      ...(trimmedAcctIdent ? { accountIdentifier: trimmedAcctIdent } : {}),
     });
     const targetId = rotatingId;
     setRotatingId(null);
+    setRotateAccountIdentifier('');
     if (!res) return;
     if (res.ok) {
       setNotice({
@@ -359,6 +420,8 @@ export function ProvidersView({
         }),
       });
       await loadData();
+    } else {
+      setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
     }
   };
 
@@ -371,24 +434,25 @@ export function ProvidersView({
       setNotice({ tone: 'error', text: t('providers.errEmptyLabel') });
       return;
     }
-    const rawLim = editQuotaLimit.trim();
+    const parsedQuota = parseQuotaInput(editQuotaLimit);
+    if (!parsedQuota.ok) {
+      setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
+      return;
+    }
     const payload: Record<string, unknown> = {
       action: 'update',
       accountId: editingId,
       label: trimmed,
       enabled: existing?.enabled ?? true,
     };
-    if (rawLim === '') {
+    if (parsedQuota.value === null) {
       payload.quotaLimit = null;
       payload.quotaUnit = null;
       payload.quotaResetPolicy = null;
     } else {
-      const parsed = Number(rawLim);
-      if (Number.isSafeInteger(parsed) && parsed > 0) {
-        payload.quotaLimit = parsed;
-        payload.quotaUnit = editQuotaUnit;
-        payload.quotaResetPolicy = editQuotaReset;
-      }
+      payload.quotaLimit = parsedQuota.value;
+      payload.quotaUnit = editQuotaUnit;
+      payload.quotaResetPolicy = editQuotaReset;
     }
     const targetId = editingId;
     const res = await postWrite(payload);
@@ -400,6 +464,8 @@ export function ProvidersView({
         text: t('providers.updatedMetadataNotice', { accountId: targetId }),
       });
       await loadData();
+    } else {
+      setNotice({ tone: 'error', text: `${t('common.unavailable')} (HTTP ${res.status})` });
     }
   };
 
@@ -485,7 +551,7 @@ export function ProvidersView({
             placeholder={t('providers.catalogSearchPlaceholder')}
           />
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {visibleCatalog.slice(0, 24).map((entry) => {
+            {visibleCatalog.map((entry) => {
               const connected = connectedByKind.get(entry.kind) ?? 0;
               const isFree = entry.billingTier === 'free' || entry.billingTier === 'account';
               const isSelected = entry.kind === kind;
@@ -612,6 +678,8 @@ export function ProvidersView({
                             type="button"
                             onClick={() => {
                               setRotatingId(acct.accountId);
+                              setRotateAccountIdentifier('');
+                              setRotateSecret('');
                               setEditingId(null);
                             }}
                           >
@@ -659,6 +727,19 @@ export function ProvidersView({
               <p className="text-xs text-muted-foreground">
                 {t('providers.rotateConfirmCopy', { accountId: rotatingId })}
               </p>
+              {rotatingCatalogEntry?.requiresAccountId ? (
+                <Field
+                  label={t('providers.rotateAccountIdentifierLabel')}
+                  htmlFor="shadcn-pa-rotate-acct-ident"
+                >
+                  <Input
+                    id="shadcn-pa-rotate-acct-ident"
+                    value={rotateAccountIdentifier}
+                    onChange={(e) => setRotateAccountIdentifier(e.target.value)}
+                    placeholder={t('providers.accountIdentifierPlaceholder')}
+                  />
+                </Field>
+              ) : null}
               <Field label={t('providers.rotateFieldLabel')} htmlFor="shadcn-pa-rotate-secret">
                 <Input
                   id="shadcn-pa-rotate-secret"
@@ -678,6 +759,7 @@ export function ProvidersView({
                   size="sm"
                   onClick={() => {
                     setRotateSecret('');
+                    setRotateAccountIdentifier('');
                     setRotatingId(null);
                   }}
                 >
@@ -773,7 +855,7 @@ export function ProvidersView({
                   <span className="text-muted-foreground">
                     {authGuide(selectedEntry.authMechanism)}
                   </span>
-                  {selectedEntry.signupUrl ? (
+                  {selectedEntry.signupUrl?.startsWith('https://') ? (
                     <a
                       href={selectedEntry.signupUrl}
                       target="_blank"

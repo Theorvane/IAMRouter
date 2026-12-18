@@ -54,6 +54,7 @@ export interface OverviewProviderUsagePayload {
     readonly totalCapacity: number;
     readonly totalUsed: number;
     readonly usedPct: number;
+    readonly otherUnitCount?: number;
     readonly providers: readonly OverviewFreeCapacityItem[];
   };
 }

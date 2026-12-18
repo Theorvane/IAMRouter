@@ -796,6 +796,7 @@ export const ko: LocaleDictionary = {
   'providers.rotateConfirmCopy':
     '{{accountId}}의 쓰기 전용 암호화 자격 증명을 교체합니다. 제출한 키는 서버 측에서 암호화되며 다시 표시되지 않습니다.',
   'providers.rotateFieldLabel': '새 공급자 API 키 (쓰기 전용)',
+  'providers.rotateAccountIdentifierLabel': '공급자 계정 ID (교체 시 필수)',
   'providers.confirmKeyRotation': '키 교체 확인',
   'providers.errEmptyKey': '비어 있지 않은 공급자 키를 입력하세요.',
   'providers.rotatedNotice':
@@ -805,6 +806,8 @@ export const ko: LocaleDictionary = {
   'providers.updateLabelFor': '{{accountId}} 라벨 수정',
   'providers.saveLabel': '라벨 저장',
   'providers.errEmptyLabel': '비어 있지 않은 라벨을 입력하세요.',
+  'providers.errInvalidQuotaLimit':
+    '할당량 상한은 양의 정수이거나 무제한인 경우 비워 두어야 합니다.',
   'providers.updatedMetadataNotice': '{{accountId}} 메타데이터를 업데이트했습니다.',
   'providers.accountIdPlaceholder': '예: openai-prod',
   'providers.labelPlaceholder': '예: OpenAI Production',
@@ -1710,6 +1713,8 @@ export const ko: LocaleDictionary = {
   'overview.usageBar.badgeAccount': '계정',
   'overview.usageBar.badgeCapped': '상한',
   'overview.usageBar.freeEmpty': '할당량이 설정된 무료 프로바이더 계정이 아직 없습니다.',
+  'overview.usageBar.otherUnitsNote':
+    '다른 단위(TPD/RPM/뉴런 등)의 무료 계정 {{count}}개는 아래 남은 할당량 목록에 표시됩니다.',
   'overview.usageBar.freeBarAria':
     '무료 프로바이더 사용량 {{used}} / {{capacity}} {{unit}} ({{pct}}%)',
   'overview.usageBar.freeTooltip': '{{provider}}: {{used}} {{unit}} (무료 전체의 {{pct}}%)',
@@ -1725,6 +1730,7 @@ export const ko: LocaleDictionary = {
   'overview.remainingQuota.statusOk': '여유',
   'overview.remainingQuota.statusWarn': '주의',
   'overview.remainingQuota.statusOut': '쿨다운',
+  'overview.remainingQuota.statusExhausted': '소진됨',
   'overview.remainingQuota.pctRemaining': '{{pct}}% 남음',
   'overview.remainingQuota.empty':
     '할당량이 제한된 프로바이더 계정이 없습니다. 무제한 종량제 API는 제외됩니다.',
