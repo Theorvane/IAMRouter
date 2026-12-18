@@ -3575,6 +3575,22 @@ body {
   color: #e4e4e7;
 }
 
+:root[data-theme="dark"] .dash-kpi,
+:root[data-theme="dark"] .dash-table-wrap {
+  background-color: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+:root[data-theme="dark"] .dash-kpis {
+  background-color: var(--ds-surface);
+  border-color: var(--ds-line);
+}
+
+:root[data-theme="dark"] .iam-chip-rm:hover {
+  background-color: var(--ds-surface-track);
+  color: var(--ds-ink);
+}
+
 :root[data-theme="dark"] .v4-seg {
   background-color: #0d0d10;
   border-color: var(--v4-line);

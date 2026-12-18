@@ -363,3 +363,48 @@ test('login emblem: the icon fills its circle in both themes', () => {
   assert.match(svg, /width:\s*100%;/u);
   assert.match(svg, /height:\s*100%;/u);
 });
+
+test('built-in dark theme leaves no light-only surface behind', () => {
+  const start = managementStylesheet.indexOf('/* ---------- High-contrast Dark Theme');
+  const end = managementStylesheet.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(start > 0 && end > start, 'dark section and system fallback must exist');
+  const base = managementStylesheet.slice(0, start);
+  const dark = managementStylesheet.slice(start, end);
+  const darkSelectors = new Set<string>();
+  for (const rule of dark.matchAll(/([^{}]+)\{[^}]*\}/gu))
+    for (const sel of (rule[1] ?? '').split(','))
+      darkSelectors.add(sel.trim().replace(':root[data-theme="dark"] ', ''));
+  // Verified in headless Chrome: broader dark rules already give these a dark surface,
+  // or (selected tab dot) the light fill sits on the brand pill by design.
+  const coveredElsewhere = new Set([
+    '.tab-btn[aria-selected="true"] .tab-dot',
+    '.console .btn-secondary',
+    '.console .btn-secondary:hover:not(:disabled)',
+    '.console .inline-switch-btn',
+    '.console .inline-switch-btn:hover:not(:disabled)',
+    '.console .inline-switch-btn.is-danger',
+    '.console .input',
+    '.console .badge-muted',
+    '.dash-progress',
+    '.dash-progress::-webkit-progress-bar',
+    '.v4-cmp.is-deny',
+    '.v4-cmp.is-allow',
+    '.v4-pkl-row.is-attached',
+    '.v4-pubbar .btn-primary',
+    '.v4-pubbar .btn-primary:hover:not(:disabled)',
+  ]);
+  const missing: string[] = [];
+  for (const rule of base.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
+    const bg = /background(?:-color)?:\s*(#[0-9a-f]{3,6}|white)\b/iu.exec(rule[2] ?? '')?.[1];
+    if (!bg) continue;
+    const hex = bg.toLowerCase() === 'white' || bg.length === 4 ? '#ffffff' : bg;
+    const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+    if (0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0) <= 200) continue;
+    for (const raw of (rule[1] ?? '').replace(/\/\*[\s\S]*?\*\//gu, '').split(',')) {
+      const sel = raw.trim();
+      if (!sel || sel.startsWith(':root') || sel === 'html' || sel === 'body') continue;
+      if (!darkSelectors.has(sel) && !coveredElsewhere.has(sel)) missing.push(sel);
+    }
+  }
+  assert.deepEqual(missing, [], 'light surfaces without a dark rule');
+});
