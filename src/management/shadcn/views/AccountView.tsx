@@ -14,9 +14,9 @@ import {
   type CurrentPrincipal,
   createCurrentPrincipalClient,
 } from '../../current-principal-client.ts';
-import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -24,18 +24,11 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface AccountViewProps {
@@ -292,20 +285,19 @@ export function AccountView({
 
   return (
     <section aria-label="Account" className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Account</h1>
-          <p className="text-sm text-muted-foreground">
-            Manage your authenticated principal, local password, and active management sessions.
-          </p>
-        </div>
-        <Button className="min-h-11 md:min-h-9" onClick={refresh}>
-          <RefreshCw className="size-4" aria-hidden="true" />
-          Refresh account
-        </Button>
-      </div>
-
-      <Separator />
+      <PageHeader
+        eyebrow="Access"
+        title="Account"
+        description={
+          <>Manage your authenticated principal, local password, and active management sessions.</>
+        }
+        actions={
+          <Button className="min-h-11 md:min-h-9" onClick={refresh}>
+            <RefreshCw className="size-4" aria-hidden="true" />
+            Refresh account
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
@@ -329,7 +321,7 @@ export function AccountView({
                   <div>
                     <dt className="text-xs font-semibold text-muted-foreground">Principal ID</dt>
                     <dd className="m-0 mt-1">
-                      <code className="rounded bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
+                      <code className=" bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
                         {principal.id}
                       </code>
                     </dd>
@@ -350,9 +342,9 @@ export function AccountView({
                   ) : null}
                 </dl>
 
-                <Alert className="border-blue-200 bg-blue-50 text-blue-950">
+                <Alert variant="brand">
                   <ShieldCheck className="size-4" aria-hidden="true" />
-                  <AlertDescription className="text-blue-950">
+                  <AlertDescription>
                     History uses explicit principal filters. Usage requires usage:ReadAll and audit
                     requires audit:Read; Account identity does not grant either permission.
                   </AlertDescription>

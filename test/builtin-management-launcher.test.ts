@@ -297,7 +297,7 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   const cssSource = (await css?.text()) ?? '';
   // Deck design tokens (#1182): dark stage canvas, deck purple accent, square corners.
   assert.match(cssSource, /--bg-canvas:\s*#17141d;/u);
-  assert.match(cssSource, /--deck-p:\s*#773ed5;/u);
+  assert.match(cssSource, /--ds-brand:\s*#773ed5;/u);
   assert.match(cssSource, /--radius-card:\s*0;/u);
   assert.match(cssSource, /\.canvas-glows/u);
   assert.match(cssSource, /\.form-panel/u);

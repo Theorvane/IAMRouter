@@ -1,12 +1,6 @@
 import { AlertTriangle, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
-import { Button } from '../components/ui/button.tsx';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-} from '../components/ui/card.tsx';
+import { Button } from '../ds/button.tsx';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader } from '../ds/card.tsx';
 
 export type BoundaryKind = 'unauthenticated' | 'denied' | 'expired' | 'unavailable' | 'loading';
 
@@ -57,7 +51,7 @@ export function BoundaryCard({ kind, onRetry }: BoundaryCardProps) {
         : kind === 'unavailable'
           ? AlertTriangle
           : RefreshCw;
-  const accentClass = entry.tone === 'danger' ? 'border-t-red-700' : 'border-t-blue-700';
+  const accentClass = entry.tone === 'danger' ? 'border-t-danger' : 'border-t-brand';
 
   return (
     <section aria-label={entry.title} className="mx-auto my-12 w-full max-w-md px-4">

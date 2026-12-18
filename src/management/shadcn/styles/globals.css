@@ -1,5 +1,7 @@
 @import "tailwindcss" source("../");
+@import "../ds/tokens.css";
 
+/* shadcn/ui variable contract mapped onto the IAMRouter design system tokens (#1182). */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -20,46 +22,35 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --font-sans:
-    "Apple SD Gothic Neo", "Pretendard", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius-sm: var(--ds-radius);
+  --radius-md: var(--ds-radius);
+  --radius-lg: var(--ds-radius);
+  --radius-xl: var(--ds-radius);
+  --font-sans: var(--ds-font-sans);
+  --font-mono: var(--ds-font-mono);
 }
 
-/* Deck design tokens (#1182): the owner's presentation deck palette on shadcn/ui
-   variables. Strict CSP: self-hosted, no external fonts or CDNs. Square corners. */
 :root {
   --radius: 0rem;
-  --deck-p: #773ed5;
-  --deck-p-deep: #5f2fb0;
-  --deck-dark: #282331;
-  --deck-mut: #6e667b;
-  --deck-light: #f2ecfc;
-  --deck-line: #ddd5ea;
-  --deck-track: #f1edf6;
-  --background: #ffffff;
-  --foreground: #282331;
-  --card: #ffffff;
-  --card-foreground: #282331;
-  --popover: #ffffff;
-  --popover-foreground: #282331;
-  --primary: #773ed5;
-  --primary-foreground: #ffffff;
-  --secondary: #f6f3fa;
-  --secondary-foreground: #282331;
-  --muted: #f6f3fa;
-  --muted-foreground: #6e667b;
-  --accent: #f2ecfc;
-  --accent-foreground: #282331;
-  --destructive: #b02a22;
-  --destructive-foreground: #ffffff;
-  --border: #ddd5ea;
-  --input: #cfc4e0;
-  --ring: #773ed5;
+  --background: var(--ds-surface);
+  --foreground: var(--ds-ink);
+  --card: var(--ds-surface);
+  --card-foreground: var(--ds-ink);
+  --popover: var(--ds-surface);
+  --popover-foreground: var(--ds-ink);
+  --primary: var(--ds-brand);
+  --primary-foreground: var(--ds-ink-inverse);
+  --secondary: var(--ds-surface-sunken);
+  --secondary-foreground: var(--ds-ink);
+  --muted: var(--ds-surface-sunken);
+  --muted-foreground: var(--ds-ink-muted);
+  --accent: var(--ds-brand-soft);
+  --accent-foreground: var(--ds-ink);
+  --destructive: var(--ds-danger);
+  --destructive-foreground: var(--ds-ink-inverse);
+  --border: var(--ds-line);
+  --input: var(--ds-line-strong);
+  --ring: var(--ds-brand);
 }
 
 @layer base {
@@ -84,6 +75,10 @@
   summary {
     cursor: pointer;
   }
+  :focus-visible {
+    outline: 2px solid var(--ds-brand);
+    outline-offset: 2px;
+  }
 }
 
 .og-no-scrollbar {
@@ -93,86 +88,4 @@
 
 .og-no-scrollbar::-webkit-scrollbar {
   display: none;
-}
-
-/* Deck component layer (#1182) */
-[data-slot="card"],
-[data-slot="card"] *,
-[data-slot="button"],
-[data-slot="badge"],
-[data-slot="input"],
-[data-slot="alert"],
-[data-slot="tabs-list"],
-[data-slot="tabs-trigger"],
-select,
-textarea {
-  border-radius: 0 !important;
-}
-
-[data-slot="card"] {
-  border-top: 4px solid var(--deck-p);
-  box-shadow: none;
-}
-
-[data-slot="card-title"] {
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--deck-dark);
-}
-
-[data-slot="table-head"] {
-  color: var(--deck-p);
-  font-weight: 700;
-}
-
-[data-slot="table-header"] [data-slot="table-row"] {
-  border-bottom: 3px solid var(--deck-p);
-}
-
-[data-slot="table-row"] {
-  border-color: var(--deck-line);
-}
-
-[data-slot="alert"] {
-  border-left: 6px solid var(--deck-p);
-  background-color: var(--deck-light);
-}
-
-[data-slot="tabs-list"] {
-  background-color: var(--deck-light);
-}
-
-[data-slot="tabs-trigger"][data-state="active"]:not(.rounded-none) {
-  box-shadow: inset 0 -3px 0 var(--deck-p);
-}
-
-nav[aria-label="Management operations"] > div > p {
-  color: var(--deck-p);
-  font-weight: 700;
-}
-
-nav[aria-label="Management operations"] button {
-  border-radius: 0;
-}
-
-nav[aria-label="Management operations"] button[aria-pressed="true"] {
-  box-shadow: inset 0 -3px 0 var(--deck-p);
-}
-
-@media (min-width: 48rem) {
-  nav[aria-label="Management operations"] button[aria-pressed="true"] {
-    box-shadow: inset 3px 0 0 var(--deck-p);
-  }
-}
-
-@media (min-width: 48rem) {
-  .og-deck-brand {
-    border-bottom: 2px solid var(--deck-p);
-  }
-}
-
-.og-deck-title {
-  font-size: 1.125rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
 }

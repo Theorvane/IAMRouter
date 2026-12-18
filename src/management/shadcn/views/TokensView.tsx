@@ -3,19 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { issueManagementToken } from '../../token-issue-client.ts';
 import { revokeManagementToken } from '../../token-revoke-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { createSingleFlightGuard } from '../lib/single-flight.ts';
 
 export interface TokensViewProps {
@@ -139,21 +133,20 @@ export function TokensView({
 
   return (
     <section aria-label="Proxy tokens" className="flex flex-col gap-4 sm:gap-6">
-      <div className="space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-          Proxy tokens
-        </h1>
-        <p className="text-xs text-muted-foreground sm:text-sm">
-          Issue ephemeral proxy tokens (shown once) or revoke by non-secret credential ID. Active
-          token inventory listing is pending backend API support.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Access"
+        title="Proxy tokens"
+        description={
+          <>
+            Issue ephemeral proxy tokens (shown once) or revoke by non-secret credential ID. Active
+            token inventory listing is pending backend API support.
+          </>
+        }
+      />
 
-      <Separator />
-
-      <Alert className="border-blue-200 bg-blue-50 text-blue-950">
+      <Alert variant="brand">
         <ShieldAlert className="size-4" aria-hidden="true" />
-        <AlertDescription className="text-blue-950">
+        <AlertDescription>
           Server enforces IAM permission, mandatory audit, and maximum lifetime caps (30 days human
           / 90 days service). Clearing displayed secrets does not revoke tokens.
         </AlertDescription>
@@ -221,7 +214,7 @@ export function TokensView({
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="flex flex-col gap-3 border-0 border-l-[length:var(--ds-rule-callout)] border-l-warning bg-warning-soft p-3 text-xs text-ink">
                 <p className="font-semibold">
                   Confirm issuance for <code className="font-mono">{principalId.trim()}</code>{' '}
                   (expiry {expiresAt.trim()})?
@@ -253,7 +246,7 @@ export function TokensView({
               </p>
             ) : null}
             {issuedSecret ? (
-              <div className="flex flex-col gap-2 rounded-lg bg-zinc-900 p-3 text-zinc-50 font-mono text-xs break-all">
+              <div className="flex flex-col gap-2 bg-stage p-3 text-ink-inverse font-mono text-xs break-all">
                 <div className="flex items-center justify-between gap-2">
                   <span>Credential ID: {issuedSecret.credentialId}</span>
                   <Button
@@ -318,7 +311,7 @@ export function TokensView({
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-950">
+              <div className="flex flex-col gap-3 border-0 border-l-[length:var(--ds-rule-callout)] border-l-danger bg-danger-soft p-3 text-xs text-ink">
                 <p className="font-semibold">
                   Confirm revocation for credential{' '}
                   <code className="font-mono">{credentialId.trim()}</code>?

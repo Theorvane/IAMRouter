@@ -6,9 +6,9 @@ import { createSsoAuditClient } from '../../audit-client.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
 import { summarizeUsageOutcomes } from '../../usage-page-summary.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -16,10 +16,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface HistoryViewProps {
@@ -148,45 +148,44 @@ export function HistoryView({
 
   return (
     <section aria-label="Usage and audit history" className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Usage and audit history
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
+      <PageHeader
+        eyebrow="Observability"
+        title="Usage and audit history"
+        description={
+          <>
             Paginated authorized records from GET /management/v1/usage and /management/v1/audit with
             explicit applied-scope filters.
-          </p>
-        </div>
-        <div
-          role="tablist"
-          aria-label="History mode"
-          className="grid w-full grid-cols-2 items-center gap-1 rounded-lg border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
-        >
-          <Button
-            role="tab"
-            aria-selected={tab === 'usage'}
-            variant={tab === 'usage' ? 'default' : 'ghost'}
-            size="sm"
-            className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
-            onClick={() => setTab('usage')}
+          </>
+        }
+        actions={
+          <div
+            role="tablist"
+            aria-label="History mode"
+            className="grid w-full grid-cols-2 items-center gap-1 border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
           >
-            Usage
-          </Button>
-          <Button
-            role="tab"
-            aria-selected={tab === 'audit'}
-            variant={tab === 'audit' ? 'default' : 'ghost'}
-            size="sm"
-            className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
-            onClick={() => setTab('audit')}
-          >
-            Audit
-          </Button>
-        </div>
-      </div>
-
-      <Separator />
+            <Button
+              role="tab"
+              aria-selected={tab === 'usage'}
+              variant={tab === 'usage' ? 'default' : 'ghost'}
+              size="sm"
+              className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
+              onClick={() => setTab('usage')}
+            >
+              Usage
+            </Button>
+            <Button
+              role="tab"
+              aria-selected={tab === 'audit'}
+              variant={tab === 'audit' ? 'default' : 'ghost'}
+              size="sm"
+              className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
+              onClick={() => setTab('audit')}
+            >
+              Audit
+            </Button>
+          </div>
+        }
+      />
 
       <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
         <CardHeader className="flex flex-col gap-2.5 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
@@ -288,7 +287,7 @@ export function HistoryView({
               </CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+              <div className=" border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Estimated cost</p>
                 <p className="text-base font-semibold tabular-nums">
                   {sumCosts(usageRows, 'estimatedCost')}
@@ -297,7 +296,7 @@ export function HistoryView({
                   Coverage: {estimatedCoverage} of {usageRows.length} records
                 </p>
               </div>
-              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+              <div className=" border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Reported cost</p>
                 <p className="text-base font-semibold tabular-nums">
                   {sumCosts(usageRows, 'upstreamBilledCost')}
@@ -306,7 +305,7 @@ export function HistoryView({
                   Coverage: {reportedCoverage} of {usageRows.length} records
                 </p>
               </div>
-              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+              <div className=" border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Usage availability</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Reported: {usageRows.filter((r) => r.usage.status === 'reported').length} ·
@@ -317,7 +316,7 @@ export function HistoryView({
                   {usageRows.filter((r) => r.usage.status === 'invalid').length}
                 </p>
               </div>
-              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+              <div className=" border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Recorded outcomes</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Distinct requests: {outcomes.requests}
@@ -327,7 +326,7 @@ export function HistoryView({
                   {outcomes.unknown}
                 </p>
               </div>
-              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+              <div className=" border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Accounting flags</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Possibly billed: {usageRows.filter((r) => r.possiblyBilled).length}
@@ -349,15 +348,15 @@ export function HistoryView({
                 <Card key={`${row.requestId}-${row.attemptId}`} className="gap-3 py-4">
                   <CardHeader>
                     <div className="flex flex-wrap items-center gap-2">
-                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
+                      <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
                         {row.modelAlias}
                       </code>
                       <Badge
                         variant="outline"
                         className={
                           row.outcome === 'succeeded'
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                            : 'border-amber-300 bg-amber-50 text-amber-950'
+                            ? 'border-success/30 bg-success-soft text-success'
+                            : 'border-warning/30 bg-warning-soft text-warning'
                         }
                       >
                         {row.outcome}
@@ -365,7 +364,7 @@ export function HistoryView({
                       {row.possiblyBilled ? (
                         <Badge
                           variant="outline"
-                          className="border-amber-300 bg-amber-50 text-amber-950"
+                          className="border-warning/30 bg-warning-soft text-warning"
                         >
                           Possibly billed
                         </Badge>
@@ -426,7 +425,7 @@ export function HistoryView({
                 <CardHeader>
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary">{ev.kind}</Badge>
-                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
+                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs">
                       {ev.requestId ?? 'no-request-id'}
                     </code>
                   </div>

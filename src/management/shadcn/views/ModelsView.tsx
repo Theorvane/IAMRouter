@@ -5,9 +5,9 @@ import {
   type CatalogRequest,
   createSsoManagementCatalogClient,
 } from '../../catalog-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -15,11 +15,12 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { NativeSelect, NativeSelectOption } from '../components/ui/native-select.tsx';
-import { Separator } from '../components/ui/separator.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { NativeSelect, NativeSelectOption } from '../ds/select.tsx';
+import { Separator } from '../ds/separator.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface ModelsViewProps {
@@ -141,25 +142,26 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
   if (selectedId) {
     return (
       <section aria-label="Model detail" className="flex flex-col gap-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              Models available to your identity
-            </h1>
-            <p className="text-sm text-muted-foreground">
+        <PageHeader
+          eyebrow="Routing & models"
+          title="Models available to your identity"
+          description={
+            <>
               Authorized model publication metadata. Informational only; not live provider
               capability, health, or permission to execute.
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            className="min-h-11 md:min-h-9"
-            onClick={() => setSelectedId(null)}
-          >
-            <ArrowLeft className="size-4" aria-hidden="true" />
-            Back to models
-          </Button>
-        </div>
+            </>
+          }
+          actions={
+            <Button
+              variant="outline"
+              className="min-h-11 md:min-h-9"
+              onClick={() => setSelectedId(null)}
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Back to models
+            </Button>
+          }
+        />
         <Separator />
         {detail.kind === 'loading' ? (
           <Alert>
@@ -254,7 +256,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                 ).map(([term, val]) => (
                   <div
                     key={term}
-                    className="flex flex-col gap-1 rounded-lg border border-border bg-background p-3"
+                    className="flex flex-col gap-1 border border-border bg-background p-3"
                   >
                     <dt className="text-xs font-semibold text-muted-foreground">{term}</dt>
                     <dd className="m-0 font-medium text-foreground tabular-nums break-words whitespace-pre-wrap">
@@ -272,23 +274,22 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
 
   return (
     <section aria-label="Models" className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Models available to your identity
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
+      <PageHeader
+        eyebrow="Routing & models"
+        title="Models available to your identity"
+        description={
+          <>
             Authorized model publication metadata. Informational only; not live provider capability,
             health, or permission to execute.
-          </p>
-        </div>
-        <Button className="w-full min-h-11 sm:w-auto md:min-h-9" onClick={loadList}>
-          <RefreshCw className="size-4" aria-hidden="true" />
-          Refresh models
-        </Button>
-      </div>
-
-      <Separator />
+          </>
+        }
+        actions={
+          <Button className="w-full min-h-11 sm:w-auto md:min-h-9" onClick={loadList}>
+            <RefreshCw className="size-4" aria-hidden="true" />
+            Refresh models
+          </Button>
+        }
+      />
 
       <Card className="py-4 sm:py-6">
         <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
@@ -387,7 +388,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
           <AlertDescription>Loading authorized model publications…</AlertDescription>
         </Alert>
       ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-input bg-card p-10 text-center">
+        <div className="flex flex-col items-center justify-center gap-2 border border-dashed border-input bg-card p-10 text-center">
           <Search className="size-6 text-muted-foreground" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">No models match the active filters.</p>
           <p className="text-xs text-muted-foreground">

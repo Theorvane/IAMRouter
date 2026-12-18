@@ -1,13 +1,8 @@
 import { ArrowRight } from 'lucide-react';
 import type { UsageRecord } from '../../../usage/record-usage.ts';
-import {
-  buildProviderUsageSummary,
-  formatCompactTokens,
-  STACKED_BAR_VIEWBOX_WIDTH,
-} from '../lib/provider-usage.ts';
-import { Alert, AlertDescription, AlertTitle } from './ui/alert.tsx';
-import { Badge } from './ui/badge.tsx';
-import { Button } from './ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription, AlertTitle } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -15,7 +10,12 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from './ui/card.tsx';
+} from '../ds/card.tsx';
+import {
+  buildProviderUsageSummary,
+  formatCompactTokens,
+  STACKED_BAR_VIEWBOX_WIDTH,
+} from '../lib/provider-usage.ts';
 
 export type ProviderUsageState =
   | { readonly state: 'loading' }

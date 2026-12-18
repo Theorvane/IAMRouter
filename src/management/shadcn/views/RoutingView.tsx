@@ -2,9 +2,9 @@ import { CheckCircle2, Info, RefreshCw, Route } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import type { ConfigurationRead } from '../../owned-configuration-client.ts';
-import { Alert, AlertDescription } from '../components/ui/alert.tsx';
-import { Badge } from '../components/ui/badge.tsx';
-import { Button } from '../components/ui/button.tsx';
+import { Badge } from '../ds/badge.tsx';
+import { Button } from '../ds/button.tsx';
+import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
   Card,
   CardAction,
@@ -12,18 +12,11 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-} from '../components/ui/card.tsx';
-import { Input } from '../components/ui/input.tsx';
-import { Label } from '../components/ui/label.tsx';
-import { Separator } from '../components/ui/separator.tsx';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.tsx';
+} from '../ds/card.tsx';
+import { Label } from '../ds/field.tsx';
+import { Input } from '../ds/input.tsx';
+import { PageHeader } from '../ds/page-header.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
 import { loadRoutingViewState, type RoutingRevisionSummary } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
@@ -89,26 +82,23 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
 
   return (
     <section aria-label="Routing configuration" className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Routing configuration
-          </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">
-            Inspect saved immutable revisions, registered destinations, and publication state.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          className="w-full min-h-11 sm:w-auto md:min-h-9"
-          onClick={refresh}
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
-          Refresh publication
-        </Button>
-      </div>
-
-      <Separator />
+      <PageHeader
+        eyebrow="Routing & models"
+        title="Routing configuration"
+        description={
+          <>Inspect saved immutable revisions, registered destinations, and publication state.</>
+        }
+        actions={
+          <Button
+            variant="outline"
+            className="w-full min-h-11 sm:w-auto md:min-h-9"
+            onClick={refresh}
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            Refresh publication
+          </Button>
+        }
+      />
 
       <Alert>
         <Info className="size-4" aria-hidden="true" />
@@ -130,15 +120,12 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
           </CardDescription>
           <CardAction>
             {data?.publication.revision !== null && data?.publication.revision !== undefined ? (
-              <Badge
-                variant="outline"
-                className="border-emerald-200 bg-emerald-50 text-emerald-900"
-              >
+              <Badge variant="outline" className="border-success/30 bg-success-soft text-success">
                 <CheckCircle2 className="size-3.5" aria-hidden="true" />
                 Revision {data.publication.revision} published
               </Badge>
             ) : (
-              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-950">
+              <Badge variant="outline" className="border-warning/30 bg-warning-soft text-warning">
                 Unpublished
               </Badge>
             )}
@@ -215,10 +202,10 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
               {data.configuration.providers.map((provider) => (
                 <div
                   key={provider.id}
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-background p-4"
+                  className="flex flex-col gap-2 border border-border bg-background p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                       {provider.id}
                     </code>
                     <Badge
@@ -226,7 +213,7 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
                       className={
                         provider.kind === 'openrouter'
                           ? 'border-violet-200 bg-violet-50 text-violet-950'
-                          : 'border-sky-200 bg-sky-50 text-sky-950'
+                          : 'border-info/30 bg-info-soft text-info'
                       }
                     >
                       {provider.kind === 'openrouter' ? 'OpenRouter' : `Direct (${provider.kind})`}
@@ -250,7 +237,7 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
                 <div key={route.id} className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Route className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                       {route.alias}
                     </code>
                     <Badge variant="secondary">{route.strategy}</Badge>
@@ -282,7 +269,7 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
                               className={
                                 cand.providerSlug
                                   ? 'border-violet-200 bg-violet-50 text-violet-950'
-                                  : 'border-sky-200 bg-sky-50 text-sky-950'
+                                  : 'border-info/30 bg-info-soft text-info'
                               }
                             >
                               {cand.providerId}

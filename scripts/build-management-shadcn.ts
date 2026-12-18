@@ -76,6 +76,13 @@ export async function buildManagementShadcnAssets(
       tsconfig: resolve(root, 'tsconfig.ui.json'),
       charset: 'utf8',
       define: { 'process.env.NODE_ENV': '"production"' },
+      // Strict CSP (style-src 'self'): replace the style-injecting scroll-lock helpers used by
+      // Radix modal layers with the design system's class-based shims (#1182).
+      alias: {
+        // Directory alias so the `react-remove-scroll-bar/constants` subpath resolves too.
+        'react-remove-scroll-bar': resolve(root, 'src/management/shadcn/ds/csp/remove-scroll-bar'),
+        'react-style-singleton': resolve(root, 'src/management/shadcn/ds/csp/style-singleton.ts'),
+      },
       write: false,
       sourcemap: false,
       legalComments: 'none',
