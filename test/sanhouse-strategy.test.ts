@@ -3,8 +3,12 @@ import { test } from 'node:test';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import {
   createSanhouseTransport,
+  createValidatedJevTransport,
   DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES,
   decodeSanhouseResearchChoice,
+  executeJevConnectionTest,
+  MAX_JEV_WIRE_STATE_CHARS,
+  serializeJevDecisionWireBody,
   validateSanhouseEndpoint,
 } from '../src/routing/sanhouse-choice.ts';
 
@@ -476,4 +480,166 @@ test('createJevStrategy bounds legacy promptText length and evaluates resolveReq
   });
   assert.deepEqual(await boundedLegacy.select(candidates), { candidateId: 'a' });
   assert.equal(seenPrompt.length <= 8000, true);
+});
+
+test('Sanhouse and validated Jev transports serialize state as bounded JSON string with exact 3 keys when model is blank (#1192)', async () => {
+  const strictSanhouseBodies: Record<string, unknown>[] = [];
+  const strictSanhouseFetcher: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    strictSanhouseBodies.push(body);
+    const keys = Object.keys(body).sort();
+    // Mirror live https://jev.sanhouse.kr/v1/decisions validation: exact 3 keys + string state
+    if (
+      keys.length !== 3 ||
+      keys[0] !== 'instruction' ||
+      keys[1] !== 'options' ||
+      keys[2] !== 'state' ||
+      typeof body.state !== 'string' ||
+      body.state.length === 0 ||
+      typeof body.instruction !== 'string' ||
+      !Array.isArray(body.options)
+    ) {
+      return new Response(
+        JSON.stringify({ detail: 'exactly bounded state, instruction, distinct options required' }),
+        { status: 422, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    const opts = body.options as string[];
+    return new Response(
+      JSON.stringify({
+        ...observed,
+        model: 'dhtocks/malkuth-2b',
+        index: 0,
+        choice: opts[0],
+        probabilities: [0.95, 0.05],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  // 1. createSanhouseTransport
+  const sanhouseTransport = createSanhouseTransport({
+    credentialRef: 'secret/jev',
+    resolveSecret: async () => 'fixture-key',
+    fetcher: strictSanhouseFetcher,
+  });
+  const sanhouseRes = (await sanhouseTransport(
+    { state: { candidates }, instruction: 'Choose', options: ['a', 'b'] },
+    new AbortController().signal,
+  )) as { choice: string };
+  assert.equal(sanhouseRes.choice, 'a');
+  assert.equal(typeof strictSanhouseBodies[0]?.state, 'string');
+  assert.deepEqual(Object.keys(strictSanhouseBodies[0] ?? {}).sort(), [
+    'instruction',
+    'options',
+    'state',
+  ]);
+  assert.deepEqual(
+    (JSON.parse(String(strictSanhouseBodies[0]?.state)) as { candidates: unknown[] }).candidates
+      .length,
+    2,
+  );
+
+  // 2. createValidatedJevTransport with blank model
+  const validatedTransport = createValidatedJevTransport({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    resolveSecret: async () => 'fixture-key',
+    fetcher: strictSanhouseFetcher,
+  });
+  const validatedRes = (await validatedTransport(
+    { state: { candidates }, instruction: 'Choose', options: ['a', 'b'] },
+    new AbortController().signal,
+  )) as { choice: string };
+  assert.equal(validatedRes.choice, 'a');
+  assert.equal(typeof strictSanhouseBodies[1]?.state, 'string');
+  assert.deepEqual(Object.keys(strictSanhouseBodies[1] ?? {}).sort(), [
+    'instruction',
+    'options',
+    'state',
+  ]);
+
+  // 3. executeJevConnectionTest with blank model returns ok: true + upstream response.model in modelUsed
+  const testRes = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    token: 'fixture-key',
+    model: '   ',
+    timeoutMs: 2000,
+    fetcher: strictSanhouseFetcher,
+  });
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.status, 200);
+  assert.equal(testRes.modelUsed, 'dhtocks/malkuth-2b');
+  assert.equal(testRes.error, null);
+  assert.equal(typeof strictSanhouseBodies[2]?.state, 'string');
+  assert.deepEqual(Object.keys(strictSanhouseBodies[2] ?? {}).sort(), [
+    'instruction',
+    'options',
+    'state',
+  ]);
+
+  // 4. Explicit model override sends top-level model alongside stringified state (for custom Jev servers)
+  const customBodies: Record<string, unknown>[] = [];
+  const customRes = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.custom.example/v1/decisions',
+    token: 'fixture-key',
+    model: 'custom/jev-override-v1',
+    timeoutMs: 2000,
+    fetcher: async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      customBodies.push(body);
+      return new Response(
+        JSON.stringify({
+          ...observed,
+          model: String(body.model),
+          index: 0,
+          choice: 'probe-fast',
+          probabilities: [0.95, 0.05],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(customRes.ok, true);
+  assert.equal(customRes.modelUsed, 'custom/jev-override-v1');
+  assert.equal(typeof customBodies[0]?.state, 'string');
+  assert.deepEqual(Object.keys(customBodies[0] ?? {}).sort(), [
+    'instruction',
+    'model',
+    'options',
+    'state',
+  ]);
+  assert.equal(customBodies[0]?.model, 'custom/jev-override-v1');
+
+  // 5. Explicit model override against a strict 3-key endpoint honestly surfaces HTTP 422
+  const strictWithModel = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    token: 'fixture-key',
+    model: 'custom/jev-override-v1',
+    timeoutMs: 2000,
+    fetcher: strictSanhouseFetcher,
+  });
+  assert.equal(strictWithModel.ok, false);
+  assert.equal(strictWithModel.status, 422);
+  assert.equal(strictWithModel.error, 'upstream_http_422');
+
+  // 6. Direct serializer preserves already-stringified state without double-encoding and bounds oversized state safely
+  const preSerialized = JSON.parse(
+    serializeJevDecisionWireBody({
+      state: 'already-serialized-state',
+      instruction: 'Choose',
+      options: ['a', 'b'],
+      model: undefined,
+    }),
+  ) as Record<string, unknown>;
+  assert.equal(preSerialized.state, 'already-serialized-state');
+  assert.deepEqual(Object.keys(preSerialized).sort(), ['instruction', 'options', 'state']);
+
+  const oversized = JSON.parse(
+    serializeJevDecisionWireBody({
+      state: `${'x'.repeat(MAX_JEV_WIRE_STATE_CHARS - 1)}😀tail`,
+      instruction: 'Choose',
+      options: ['a', 'b'],
+    }),
+  ) as { state: string };
+  assert.equal(oversized.state.length, MAX_JEV_WIRE_STATE_CHARS - 1);
 });

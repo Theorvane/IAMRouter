@@ -309,7 +309,8 @@ test('owned gateway routes via mocked Sanhouse Jev across direct and OpenRouter 
       JSON.stringify(f.jevRequests[0]?.body).includes('private prompt never shared by default'),
       false,
     );
-    const state = f.jevRequests[0]?.body.state as {
+    assert.equal(typeof f.jevRequests[0]?.body.state, 'string');
+    const state = JSON.parse(String(f.jevRequests[0]?.body.state)) as {
       candidates: Array<{ id: string; description?: string }>;
       signals: Record<string, unknown>;
     };
@@ -394,7 +395,10 @@ test('owned gateway sends sanitized redacted messages when sharePrompt is true a
     });
     assert.equal(res.status, 200);
     assert.equal(f.jevRequests.length, 1);
-    const state = f.jevRequests[0]?.body.state as { messages?: Array<{ text: string }> };
+    assert.equal(typeof f.jevRequests[0]?.body.state, 'string');
+    const state = JSON.parse(String(f.jevRequests[0]?.body.state)) as {
+      messages?: Array<{ text: string }>;
+    };
     assert.ok(state.messages);
     assert.equal(state.messages[0]?.text.includes('Debug error using'), true);
     assert.equal(state.messages[0]?.text.includes(apiKey), false);
