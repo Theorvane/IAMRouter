@@ -2383,7 +2383,8 @@ export function IamView({
                                         >
                                           {IAM_CONDITION_KEYS.map((ck) => (
                                             <option key={ck.id} value={ck.id}>
-                                              {ck.id}
+                                              {ck.id} —{' '}
+                                              {tDynamic(`conditionKey.${ck.id}`, ck.label)}
                                             </option>
                                           ))}
                                           {!IAM_CONDITION_KEYS.some((k) => k.id === row.key) ? (
@@ -3009,7 +3010,9 @@ export function IamView({
                                     {st.effect}
                                   </span>
                                 </TableCell>
-                                <TableCell className="font-mono text-xs">{st.match}</TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {tDynamic(`iam.simMatch.${st.match}`, st.match)}
+                                </TableCell>
                               </TableRow>
                             ))}
                           </TableBody>

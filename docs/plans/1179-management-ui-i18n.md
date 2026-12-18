@@ -33,8 +33,8 @@
   - Translating repository documentation, commit messages, or server audit logs (all remain English per repository rules).
 - User-visible behavior and API or data contract:
   - No API route or JSON schema changes.
-  - Client-side `localStorage` stores only the non-secret UI locale preference (`iamrouter.locale` set to `'en'` or `'ko'`); no tokens, CSRF values, or credentials are ever stored in web storage.
-  - `<html lang="...">` reflects the active locale (`en` or `ko`).
+  - Client-side `localStorage` stores only non-secret UI preferences (`iamrouter.locale` set to `'en'` or `'ko'` and `iamrouter.theme` set to `'system'`, `'light'`, or `'dark'`); no tokens, CSRF values, or credentials are ever stored in web storage.
+  - `<html lang="...">`, `data-theme`, `data-theme-preference`, and `.dark` reflect the active locale and resolved theme.
 - Permission, secret, usage, and audit effects:
   - No changes to authentication, authorization, secret handling, usage accounting, or durable audit behavior.
   - Strict CSP and `textContent`-only rendering remain enforced across `/management`, `/management.js`, `/management.css`, and shadcn assets.
@@ -43,12 +43,13 @@
 
 - Proposed flow and affected components:
   - `src/management/i18n/types.ts`, `src/management/i18n/en.ts`, `src/management/i18n/ko.ts`, `src/management/i18n/core.ts`, `src/management/i18n/index.ts`: shared typed i18n module usable in Node, `esbuild` browser bundles, and React (`tsconfig.ui.json`).
-  - `src/management/builtin-management-browser.ts` & `src/management/builtin-management-css.ts`: embed the compiled `en`/`ko` dictionaries into `/management.js`, add the login language toggle, resolve/persist locale via `iamrouter.locale`, update `document.documentElement.lang`, localize login/signup/SSO/footer DOM elements safely via `textContent` and attributes without losing form inputs, and pass an `i18n` adapter into `mountManagementDashboard(env)`.
-  - `src/management/builtin-management-dashboard.ts`: accept optional `env.i18n`, add a self-contained translation helper `tr(key, fallback, vars)` so `mountManagementDashboard.toString()` remains fully self-contained with zero module-scope references and zero unsafe DOM sinks, add the header/sidebar/account language switcher, and localize all 8 sections and IAM Visual/JSON builder + Simulator.
-  - `src/management/shadcn/lib/i18n.tsx`: React context provider (`I18nProvider`), `useI18n()` hook, and reusable `LanguageSwitcher` component backed by `src/management/i18n/`.
-  - `src/management/shadcn/App.tsx`, `src/management/shadcn/components/ProviderUsageBarCard.tsx`, `src/management/shadcn/views/*.tsx`: integrate `I18nProvider`, `LanguageSwitcher`, and localized strings across every view.
-  - `test/builtin-management-launcher.test.ts`: refine the `/management.js` web-storage assertion to allow non-secret `iamrouter.locale` storage while continuing to forbid `sessionStorage`, unsafe HTML/eval sinks, and any secret storage.
-  - `test/management-i18n.test.ts`: comprehensive automated test suite covering dictionary parity, placeholder parity, key usage validation, locale resolution/persistence, `document.documentElement.lang`, and DOM rendering/switching in `en` and `ko` for both login and dashboard without losing state or introducing XSS sinks.
+  - `src/management/theme/index.ts`: shared System/Light/Dark theme controller persisting `iamrouter.theme`, listening to `prefers-color-scheme`, and updating `data-theme`, `data-theme-preference`, and `.dark`.
+  - `src/management/builtin-management-browser.ts` & `src/management/builtin-management-css.ts`: embed the compiled `en`/`ko` dictionaries into `/management.js`, add the subtle unauthenticated login language toggle, resolve/persist locale (`iamrouter.locale`) and theme (`iamrouter.theme`), add high-contrast `:root[data-theme="dark"]` CSS variables, localize login/signup/SSO/footer DOM elements safely via `textContent` and attributes without losing form inputs, and pass `i18n` and `theme` adapters into `mountManagementDashboard(env)`.
+  - `src/management/builtin-management-dashboard.ts`: accept optional `env.i18n` and `env.theme`, add self-contained translation helpers `tr`/`trErr` so `mountManagementDashboard.toString()` remains fully self-contained with zero module-scope references and zero unsafe DOM sinks, keep the console header and sidebar clean, add the dedicated Settings screen (`/settings`) with Language and Theme controls, and localize all 9 sections and IAM Visual/JSON builder + Simulator.
+  - `src/management/shadcn/lib/preferences.tsx` & `src/management/shadcn/views/SettingsView.tsx`: React context provider (`PreferencesProvider`), `useI18n()` / `useTheme()` hooks backed by `src/management/i18n/` and `src/management/theme/`, and the dedicated Settings screen (`/settings`).
+  - `src/management/shadcn/styles/globals.css`, `src/management/shadcn/App.tsx`, `src/management/shadcn/components/ProviderUsageBarCard.tsx`, `src/management/shadcn/views/*.tsx`: integrate `PreferencesProvider`, dark-mode OKLCH variables, `/settings` navigation entry, and localized strings across every view while keeping header and sidebar clean.
+  - `test/builtin-management-launcher.test.ts`, `test/management-shadcn-ui.test.ts`, `test/account-self-service.test.ts`: refine web-storage assertions to allow non-secret `iamrouter.locale`/`iamrouter.theme` storage while continuing to forbid `sessionStorage`, unsafe HTML/eval sinks, and any secret/token/CSRF storage.
+  - `test/management-i18n.test.ts`: comprehensive automated test suite covering dictionary parity, placeholder parity, static key usage and XSS-sink scans, locale/theme resolution and persistence, `document.documentElement` synchronization, DOM rendering/switching in `en` and `ko` without losing form state, React SSR verification, and review regression coverage.
 - Alternatives considered and reason for the choice:
   - *Third-party i18n library (e.g. `i18next`)*: rejected because `scripts/build-management-browser.ts` forbids external npm dependencies in browser builds and `/management.js` ships as a strict self-contained asset under 1 MiB. A zero-dependency typed module gives strict compile-time key checking, tiny bundle size, and exact CSP compliance.
   - *Separate dictionaries for built-in console and shadcn workspace*: rejected because it duplicates translations and invites drift. Sharing `src/management/i18n/` guarantees consistent terminology and single-point key/placeholder parity verification.
@@ -74,9 +75,9 @@
   - Unknown error codes fall back cleanly without leaking raw stack traces.
   - Existing tests (`test/builtin-management-dashboard-ui.test.ts`, `test/builtin-management-workflows-ui.test.ts`, `test/iam-policy-catalog-and-ui.test.ts`, `test/iam-ui-overview-icon.test.ts`, `test/management-shadcn-ui.test.ts`, `test/builtin-management-launcher.test.ts`) remain green.
 - Smallest implementation expected to make the tests pass:
-  - Step 1: Implement `src/management/i18n/` (`types.ts`, `en.ts`, `ko.ts`, `core.ts`, `index.ts`).
-  - Step 2: Wire login screen + CSS + built-in dashboard localization and language switchers.
-  - Step 3: Wire shadcn React `I18nProvider`, `LanguageSwitcher`, and all views/components.
+  - Step 1: Implement `src/management/i18n/` (`types.ts`, `en.ts`, `ko.ts`, `core.ts`, `index.ts`) and `src/management/theme/index.ts`.
+  - Step 2: Wire login screen + CSS dark mode + built-in dashboard localization and Settings screen.
+  - Step 3: Wire shadcn React `PreferencesProvider`, `SettingsView`, dark theme tokens, and all views/components.
 - Refactoring and full-check commands:
   - `npm run check`
   - `npm run management:build` (with reviewed entry)

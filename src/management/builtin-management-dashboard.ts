@@ -68,6 +68,7 @@ export interface DashboardI18n {
   getLocale(): 'en' | 'ko';
   setLocale(locale: 'en' | 'ko'): void;
   t(key: string, fallback: string, vars?: Record<string, string | number>): string;
+  translateDynamic?(key: string, fallback: string, vars?: Record<string, string | number>): string;
   translateErrorCode?(code: string | undefined): string | undefined;
   subscribe?(listener: (locale: 'en' | 'ko') => void): () => void;
 }
@@ -116,7 +117,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const doc = env.document;
   const svgNs = 'http://www.w3.org/2000/svg';
   function tr(key: string, fallback: string, vars?: Record<string, string | number>): string {
-    if (env.i18n) return env.i18n.t(key, fallback, vars);
+    if (env.i18n) {
+      if (typeof env.i18n.translateDynamic === 'function') {
+        return env.i18n.translateDynamic(key, fallback, vars);
+      }
+      return env.i18n.t(key, fallback, vars);
+    }
     if (!vars) return fallback;
     return fallback.replace(/\{\{(\w+)\}\}/gu, (match, name: string) =>
       Object.hasOwn(vars, name) ? String(vars[name]) : match,
@@ -5312,12 +5318,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           } else {
             accountPasswordNotice = {
               tone: 'error',
-              text:
+              text: trErr(
+                res.errorCode,
                 res.message ??
-                trErr(
-                  res.errorCode,
                   statusMessage(res.status, tr('subject.passwordChange', 'password change')).detail,
-                ),
+              ),
             };
             render();
           }
@@ -5386,13 +5391,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           } else {
             accountSessionsNotice = {
               tone: 'error',
-              text:
+              text: trErr(
+                res.errorCode,
                 res.message ??
-                trErr(
-                  res.errorCode,
                   statusMessage(res.status, tr('subject.sessionRevocation', 'session revocation'))
                     .detail,
-                ),
+              ),
             };
             render();
           }
@@ -5598,8 +5602,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       btn.setAttribute('aria-pressed', String(activeLocale === opt.id));
       btn.addEventListener('click', (event) => {
         event.preventDefault();
-        env.i18n?.setLocale(opt.id);
-        render();
+        if (env.i18n) {
+          env.i18n.setLocale(opt.id);
+          if (!env.i18n.subscribe) render();
+        } else {
+          render();
+        }
       });
       localeGroup.append(btn);
     }
@@ -5640,8 +5648,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       btn.setAttribute('aria-pressed', String(activeThemePref === opt.id));
       btn.addEventListener('click', (event) => {
         event.preventDefault();
-        env.theme?.setPreference(opt.id);
-        render();
+        if (env.theme) {
+          env.theme.setPreference(opt.id);
+          if (!env.theme.subscribe) render();
+        } else {
+          render();
+        }
       });
       themeGroup.append(btn);
     }
@@ -6976,13 +6988,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   } else {
                     iamNotice = {
                       tone: 'error',
-                      text:
+                      text: trErr(
+                        res.errorCode,
                         res.message ??
-                        trErr(
-                          res.errorCode,
                           statusMessage(res.status, tr('subject.passwordReset', 'password reset'))
                             .detail,
-                        ),
+                      ),
                     };
                     render();
                   }
@@ -9435,7 +9446,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   if (env.theme?.subscribe) {
     env.theme.subscribe(() => {
-      if (session) render();
+      if (session && view === 'settings') render();
     });
   }
 

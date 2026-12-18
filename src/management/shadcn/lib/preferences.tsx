@@ -1,7 +1,9 @@
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -10,6 +12,9 @@ import {
   createI18n,
   getBrowserI18n,
   type I18nController,
+  type I18nDocumentElement,
+  type I18nNavigator,
+  type I18nStorage,
   type Locale,
   type TranslationKey,
   type TranslationVars,
@@ -19,7 +24,10 @@ import {
   getBrowserTheme,
   type ResolvedTheme,
   type ThemeController,
+  type ThemeDocumentElement,
+  type ThemeMediaQueryList,
   type ThemePreference,
+  type ThemeStorage,
 } from '../../theme/index.ts';
 
 export interface PreferencesContextValue {
@@ -34,6 +42,34 @@ const PreferencesContext = createContext<PreferencesContextValue>({
   i18n: defaultI18n,
   theme: defaultTheme,
 });
+
+function readBrowserGlobals(): {
+  readonly storage: (I18nStorage & ThemeStorage) | undefined;
+  readonly navigator: I18nNavigator | undefined;
+  readonly documentElement: (I18nDocumentElement & ThemeDocumentElement) | undefined;
+  readonly matchMedia: ((query: string) => ThemeMediaQueryList) | undefined;
+} {
+  const g = globalThis as {
+    readonly localStorage?: I18nStorage & ThemeStorage;
+    readonly navigator?: I18nNavigator;
+    readonly document?: {
+      readonly documentElement?: I18nDocumentElement & ThemeDocumentElement;
+    };
+    readonly matchMedia?: (query: string) => ThemeMediaQueryList;
+  };
+  let storage: (I18nStorage & ThemeStorage) | undefined;
+  try {
+    storage = g.localStorage;
+  } catch {
+    storage = undefined;
+  }
+  return {
+    storage,
+    navigator: g.navigator,
+    documentElement: g.document?.documentElement,
+    matchMedia: typeof g.matchMedia === 'function' ? g.matchMedia.bind(g) : undefined,
+  };
+}
 
 export interface PreferencesProviderProps {
   readonly children: ReactNode;
@@ -52,17 +88,47 @@ export function PreferencesProvider({
 }: PreferencesProviderProps) {
   const [fallbackI18n] = useState<I18nController>(() => {
     if (injectedI18n) return injectedI18n;
-    if (initialLocale) return createI18n({ initialLocale });
+    if (initialLocale) {
+      const env = readBrowserGlobals();
+      return createI18n({
+        initialLocale,
+        storage: env.storage,
+        navigator: env.navigator,
+        documentElement: env.documentElement,
+      });
+    }
     return getBrowserI18n();
   });
-  const [fallbackTheme] = useState<ThemeController>(() => {
-    if (injectedTheme) return injectedTheme;
-    if (initialTheme) return createThemeController({ initialPreference: initialTheme });
-    return getBrowserTheme();
+
+  const [fallbackThemeState] = useState<{
+    readonly controller: ThemeController;
+    readonly owned: boolean;
+  }>(() => {
+    if (injectedTheme) return { controller: injectedTheme, owned: false };
+    if (initialTheme) {
+      const env = readBrowserGlobals();
+      return {
+        controller: createThemeController({
+          initialPreference: initialTheme,
+          storage: env.storage,
+          documentElement: env.documentElement,
+          matchMedia: env.matchMedia,
+        }),
+        owned: true,
+      };
+    }
+    return { controller: getBrowserTheme(), owned: false };
   });
 
+  useEffect(() => {
+    if (!fallbackThemeState.owned) return;
+    return () => {
+      fallbackThemeState.controller.dispose();
+    };
+  }, [fallbackThemeState]);
+
   const activeI18n = injectedI18n ?? fallbackI18n;
-  const activeTheme = injectedTheme ?? fallbackTheme;
+  const activeTheme = injectedTheme ?? fallbackThemeState.controller;
 
   const value = useMemo<PreferencesContextValue>(
     () => ({ i18n: activeI18n, theme: activeTheme }),
@@ -80,11 +146,9 @@ export function useI18n(): {
   readonly tError: (code: string | undefined, fallback: string) => string;
 } {
   const { i18n } = useContext(PreferencesContext);
-  const locale = useSyncExternalStore(
-    (cb) => i18n.subscribe(cb),
-    () => i18n.getLocale(),
-    () => i18n.getLocale(),
-  );
+  const subscribe = useCallback((cb: () => void) => i18n.subscribe(cb), [i18n]);
+  const getSnapshot = useCallback(() => i18n.getLocale(), [i18n]);
+  const locale = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo(
     () => ({
       locale,
@@ -105,11 +169,9 @@ export function useTheme(): {
   readonly setTheme: (next: ThemePreference) => void;
 } {
   const { theme } = useContext(PreferencesContext);
-  const snapshot = useSyncExternalStore(
-    (cb) => theme.subscribe(cb),
-    () => `${theme.getPreference()}:${theme.getResolved()}`,
-    () => `${theme.getPreference()}:${theme.getResolved()}`,
-  );
+  const subscribe = useCallback((cb: () => void) => theme.subscribe(cb), [theme]);
+  const getSnapshot = useCallback(() => `${theme.getPreference()}:${theme.getResolved()}`, [theme]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [preference, resolved] = snapshot.split(':') as [ThemePreference, ResolvedTheme];
   return useMemo(
     () => ({

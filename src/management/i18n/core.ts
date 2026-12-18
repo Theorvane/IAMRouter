@@ -56,10 +56,21 @@ export function interpolate(template: string, vars?: TranslationVars): string {
   );
 }
 
+function getDictionary(locale: Locale): Readonly<Record<string, string>> {
+  return Object.hasOwn(DICTIONARIES, locale)
+    ? (DICTIONARIES[locale] as Readonly<Record<string, string>>)
+    : (DICTIONARIES[DEFAULT_LOCALE] as Readonly<Record<string, string>>);
+}
+
 export function translate(locale: Locale, key: TranslationKey, vars?: TranslationVars): string {
-  const dict = DICTIONARIES[locale] ?? DICTIONARIES[DEFAULT_LOCALE];
-  const template = dict[key] ?? DICTIONARIES[DEFAULT_LOCALE][key];
-  return interpolate(template, vars);
+  const dict = getDictionary(locale);
+  const fallbackDict = DICTIONARIES[DEFAULT_LOCALE] as Readonly<Record<string, string>>;
+  const template = Object.hasOwn(dict, key)
+    ? dict[key]
+    : Object.hasOwn(fallbackDict, key)
+      ? fallbackDict[key]
+      : String(key);
+  return interpolate(template ?? String(key), vars);
 }
 
 export function translateDynamicKey(
@@ -68,7 +79,7 @@ export function translateDynamicKey(
   fallback: string,
   vars?: TranslationVars,
 ): string {
-  const dict = DICTIONARIES[locale] as Readonly<Record<string, string>>;
+  const dict = getDictionary(locale);
   const fallbackDict = DICTIONARIES[DEFAULT_LOCALE] as Readonly<Record<string, string>>;
   const template = Object.hasOwn(dict, key)
     ? dict[key]
@@ -81,7 +92,7 @@ export function translateDynamicKey(
 export function translateErrorCode(locale: Locale, code: string | undefined): string | undefined {
   if (!code) return undefined;
   const key = `error.code.${code}`;
-  const dict = DICTIONARIES[locale] as Readonly<Record<string, string>>;
+  const dict = getDictionary(locale);
   if (Object.hasOwn(dict, key)) {
     return dict[key];
   }
