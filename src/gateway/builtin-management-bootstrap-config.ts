@@ -7,6 +7,7 @@ import {
   type PostgresConnection,
 } from '../storage/postgres-connection.ts';
 import { managementOrigin } from './builtin-management-http.ts';
+import { isValidJevConfigStorePort } from './builtin-management-jev-config.ts';
 import {
   isValidJevChoicePort,
   type ProtectedJevChoiceCustodyConfig,
@@ -269,6 +270,21 @@ export function isValidJevChoiceBootstrapPort(value: unknown): boolean {
     return false;
   }
   return true;
+}
+
+/** Accepts either an injected jevConfig store or a managed PostgreSQL + wrapping-key config. */
+export function isValidJevConfigBootstrapPort(value: unknown): boolean {
+  if (isValidJevConfigStorePort(value)) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.openConnection === 'function' &&
+    typeof row.wrappingKeyFile === 'string' &&
+    row.wrappingKeyFile.length > 0 &&
+    row.wrappingKeyFile.length <= 4096 &&
+    !row.wrappingKeyFile.includes('\0') &&
+    isAbsolute(row.wrappingKeyFile)
+  );
 }
 
 /** Accepts either an injected providerAccounts port or a managed PostgreSQL + wrapping-key config. */

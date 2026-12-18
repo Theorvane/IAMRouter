@@ -8,6 +8,7 @@ import {
   type BuiltinManagementBootstrapSignupPort,
   isValidBootstrapSignupPort,
   isValidJevChoiceBootstrapPort,
+  isValidJevConfigBootstrapPort,
   isValidProviderAccountsBootstrapPort,
   isValidWriterPort,
 } from './builtin-management-bootstrap-config.ts';
@@ -16,6 +17,10 @@ import {
   createBuiltinManagementHandler,
   managementOrigin,
 } from './builtin-management-http.ts';
+import {
+  isValidJevConfigStorePort,
+  type ManagementJevConfigStorePort,
+} from './builtin-management-jev-config.ts';
 import {
   createProtectedJevChoiceClient,
   isValidJevChoicePort,
@@ -31,6 +36,7 @@ import { createBuiltinManagementServer } from './builtin-management-server.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 import { readProtectedWrappingKeyCustody } from './builtin-management-wrapping-key-custody.ts';
 import type { ManagementHealthPort } from './management-readback.ts';
+import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresBuiltinProviderAccountsPort } from './postgres-builtin-provider-accounts.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
@@ -61,6 +67,13 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   };
   /** Opt-in Jev decision API client or custody config for management dry-run evaluation. */
   readonly jevChoice?: ManagementJevChoicePort | ProtectedJevChoiceCustodyConfig;
+  /** Opt-in AES-256-GCM encrypted Jev configuration store (auto-wired from providerAccounts when tables exist). */
+  readonly jevConfig?:
+    | ManagementJevConfigStorePort
+    | {
+        readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
+        readonly wrappingKeyFile: string;
+      };
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
 }
@@ -90,6 +103,8 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management provider accounts configuration');
   if (ports.jevChoice !== undefined && !isValidJevChoiceBootstrapPort(ports.jevChoice))
     throw new Error('Invalid management Jev configuration');
+  if (ports.jevConfig !== undefined && !isValidJevConfigBootstrapPort(ports.jevConfig))
+    throw new Error('Invalid management Jev configuration');
   if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
     throw new Error('Invalid management health reader');
   const jevChoicePort: ManagementJevChoicePort | undefined =
@@ -112,6 +127,10 @@ export async function startBuiltinManagementRuntime(
   let providerWriter: PostgresConnection | undefined;
   let providerAccountsPort: BuiltinManagementProviderAccountsPort | undefined;
   let providerWrappingKeyFile: string | undefined;
+  let jevConfigWriter: PostgresConnection | undefined;
+  let jevConfigPort: ManagementJevConfigStorePort | undefined;
+  let jevConfigWrappingKeyFile: string | undefined;
+  let jevConfigExplicit = false;
   try {
     if (ports.tokenWrites) {
       tokenWriter = await ports.tokenWrites.openConnection();
@@ -139,6 +158,36 @@ export async function startBuiltinManagementRuntime(
         });
       }
     }
+    if (ports.jevConfig) {
+      jevConfigExplicit = true;
+      if (isValidJevConfigStorePort(ports.jevConfig)) {
+        jevConfigPort = ports.jevConfig;
+      } else {
+        jevConfigWrappingKeyFile = ports.jevConfig.wrappingKeyFile;
+        jevConfigWriter = await ports.jevConfig.openConnection();
+        writers.push(jevConfigWriter);
+        jevConfigPort = createPostgresBuiltinJevConfigStore({
+          connection: jevConfigWriter,
+          wrappingKeyFile: jevConfigWrappingKeyFile,
+          now: ports.now,
+        });
+      }
+    } else if (providerWriter && providerWrappingKeyFile) {
+      try {
+        await providerWriter.query('SELECT singleton FROM management_jev_config WHERE false', []);
+        await providerWriter.query(
+          'SELECT event_id FROM management_jev_config_audit WHERE false',
+          [],
+        );
+        jevConfigPort = createPostgresBuiltinJevConfigStore({
+          connection: providerWriter,
+          wrappingKeyFile: providerWrappingKeyFile,
+          now: ports.now,
+        });
+      } catch {
+        // Optional management-jev-config.sql not installed yet; stay in env/read-only mode.
+      }
+    }
   } catch {
     await Promise.allSettled([client.close(), ...writers.map((writer) => writer.close())]);
     throw new Error('Private management startup unavailable');
@@ -163,6 +212,7 @@ export async function startBuiltinManagementRuntime(
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
     ...(providerAccountsPort ? { providerAccounts: providerAccountsPort } : {}),
     ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
+    ...(jevConfigPort ? { jevConfig: jevConfigPort } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
     ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
   });
@@ -246,6 +296,18 @@ export async function startBuiltinManagementRuntime(
         [],
       );
       await providerWriter.query(
+        'SELECT credential_ref FROM provider_credential_envelopes WHERE false',
+        [],
+      );
+    }
+    if (jevConfigExplicit && jevConfigWriter && jevConfigWrappingKeyFile) {
+      await readProtectedWrappingKeyCustody(jevConfigWrappingKeyFile);
+      await jevConfigWriter.query('SELECT singleton FROM management_jev_config WHERE false', []);
+      await jevConfigWriter.query(
+        'SELECT event_id FROM management_jev_config_audit WHERE false',
+        [],
+      );
+      await jevConfigWriter.query(
         'SELECT credential_ref FROM provider_credential_envelopes WHERE false',
         [],
       );

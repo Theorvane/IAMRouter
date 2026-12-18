@@ -14,6 +14,7 @@ export interface DashboardEvent {
 export interface DashboardNode {
   textContent: string | null;
   value: string;
+  checked?: boolean;
   disabled: boolean;
   type: string;
   setAttribute(name: string, value: string): void;
@@ -54,10 +55,13 @@ export interface DashboardSession {
     readonly routingState?: boolean;
     readonly routingTraces?: boolean;
     readonly jevChoice?: boolean;
+    readonly jevConfigWrites?: boolean;
   };
   readonly jevChoice?: {
     readonly configured: boolean;
     readonly origin?: string;
+    readonly source?: 'database' | 'environment';
+    readonly model?: string;
   };
   readonly permissions?: {
     readonly isAdmin: boolean;
@@ -97,7 +101,7 @@ export interface DashboardEnv {
   /** Same-origin private request; the host adds markers and the session CSRF header. */
   readonly request: (
     path: string,
-    init?: { readonly method: 'POST'; readonly body: unknown },
+    init?: { readonly method: 'POST' | 'PUT' | 'DELETE'; readonly body?: unknown },
   ) => Promise<DashboardResponse>;
   readonly now: () => number;
   readonly unauthorized: () => void;
@@ -366,7 +370,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let draftSourceLabel: string | undefined;
   let showRawJson = false;
   let routingStates: Load<Json[]> = { state: 'idle' };
-  let routingStateJev: { configured: boolean; origin?: string } | null = null;
+  let routingStateJev: { configured: boolean; origin?: string; source?: string } | null = null;
+  let jevConfigLoad: Load<Json> = { state: 'idle' };
+  let jevForm = {
+    enabled: false,
+    endpointUrl: '',
+    token: '',
+    clearToken: false,
+    model: '',
+    timeoutMs: '3000',
+    defaultSharePrompt: false,
+  };
+  let jevFormSynced = false;
+  let jevSaving = false;
+  let jevTesting = false;
+  let jevResetting = false;
+  let jevNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
+  let jevTestResult:
+    | {
+        readonly ok: boolean;
+        readonly latencyMs: number;
+        readonly status: number | null;
+        readonly modelUsed: string | null;
+        readonly error: string | null;
+      }
+    | undefined;
   let routingTraces: Load<Json[]> = { state: 'idle' };
   let playgroundAlias = '';
   let playgroundUseDraft = false;
@@ -678,12 +706,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
 
   // ---------- data ----------
-  async function read(path: string, body?: unknown): Promise<Settled> {
+  async function read(
+    path: string,
+    body?: unknown,
+    methodOverride?: 'POST' | 'PUT' | 'DELETE',
+  ): Promise<Settled> {
     const started = epoch;
     try {
       const response = await env.request(
         path,
-        body === undefined ? undefined : { method: 'POST', body },
+        methodOverride !== undefined
+          ? { method: methodOverride, ...(body !== undefined ? { body } : {}) }
+          : body === undefined
+            ? undefined
+            : { method: 'POST', body },
       );
       if (started !== epoch) return { state: 'idle' };
       if (response.status === 401) {
@@ -847,6 +883,191 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         candidates,
       };
     });
+  }
+  function syncJevFormFromPayload(payload: Json) {
+    jevForm = {
+      enabled: payload.enabled === true,
+      endpointUrl: str(payload.endpointUrl) ?? str(payload.origin) ?? '',
+      token: '',
+      clearToken: false,
+      model: str(payload.model) ?? '',
+      timeoutMs: String(num(payload.timeoutMs) ?? 3000),
+      defaultSharePrompt: payload.defaultSharePrompt === true,
+    };
+    jevFormSynced = true;
+    const active = payload.enabled === true && payload.tokenConfigured === true;
+    const jevOrigin = str(payload.origin);
+    const jevSource = str(payload.source);
+    routingStateJev = {
+      configured: active,
+      ...(jevOrigin ? { origin: jevOrigin } : {}),
+      ...(jevSource ? { source: jevSource } : {}),
+    };
+    if (active && !playgroundJevModeUserSet) {
+      playgroundJevMode = 'live';
+    } else if (!active && playgroundJevMode === 'live') {
+      playgroundJevMode = 'ok';
+    }
+  }
+  async function loadJevConfig(forceFormSync = false) {
+    if (session?.capabilities.routingState === false) return;
+    const started = epoch;
+    jevConfigLoad = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/routing/jev');
+    if (!current(started) || result.state === 'idle') return;
+    if (result.state === 'ready') {
+      const payload = obj(result.data);
+      if (payload && typeof payload.source === 'string') {
+        jevConfigLoad = { state: 'ready', data: payload };
+        if (!jevFormSynced || forceFormSync) {
+          syncJevFormFromPayload(payload);
+        }
+      } else {
+        jevConfigLoad = { state: 'idle' };
+      }
+    } else {
+      jevConfigLoad = result;
+    }
+    render();
+  }
+  async function saveJevConfig() {
+    if (jevSaving) return;
+    const endpoint = jevForm.endpointUrl.trim();
+    if (!endpoint) {
+      jevNotice = {
+        tone: 'error',
+        text: tr(
+          'routing.jevConfig.endpointRequired',
+          'Enter a public HTTPS endpoint URL before saving.',
+        ),
+      };
+      render();
+      return;
+    }
+    const timeoutVal = Number.parseInt(jevForm.timeoutMs, 10);
+    if (!Number.isSafeInteger(timeoutVal) || timeoutVal < 500 || timeoutVal > 30000) {
+      jevNotice = {
+        tone: 'error',
+        text: tr(
+          'routing.jevConfig.timeoutRangeError',
+          'Timeout must be an integer between 500 and 30000 ms.',
+        ),
+      };
+      render();
+      return;
+    }
+    jevSaving = true;
+    jevNotice = undefined;
+    render();
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: jevForm.enabled,
+        endpointUrl: endpoint,
+        model: jevForm.model.trim() || null,
+        timeoutMs: timeoutVal,
+        defaultSharePrompt: jevForm.defaultSharePrompt,
+        ...(jevForm.token.trim() ? { token: jevForm.token.trim() } : {}),
+        ...(jevForm.clearToken ? { clearToken: true } : {}),
+      };
+      const result = await mutateMethod('PUT', '/management/v1/routing/jev', payload);
+      if (result.state === 'idle') return;
+      if (result.state === 'ready') {
+        const data = obj(result.data) ?? {};
+        jevConfigLoad = { state: 'ready', data };
+        syncJevFormFromPayload(data);
+        jevNotice = {
+          tone: 'pass',
+          text: tr(
+            'routing.jevConfig.savedNotice',
+            'Jev Choice configuration saved and activated.',
+          ),
+        };
+      } else {
+        jevNotice = {
+          tone: 'error',
+          text:
+            result.message ??
+            tr('routing.jevConfig.saveFailed', 'Could not save Jev Choice configuration.'),
+        };
+      }
+    } finally {
+      jevSaving = false;
+      render();
+    }
+  }
+  async function testJevConnection() {
+    if (jevTesting) return;
+    jevTesting = true;
+    jevTestResult = undefined;
+    jevNotice = undefined;
+    render();
+    try {
+      const timeoutVal = Number.parseInt(jevForm.timeoutMs, 10);
+      const body: Record<string, unknown> = {
+        ...(jevForm.endpointUrl.trim() ? { endpointUrl: jevForm.endpointUrl.trim() } : {}),
+        ...(jevForm.token.trim() ? { token: jevForm.token.trim() } : {}),
+        ...(jevForm.clearToken ? { clearToken: true } : {}),
+        model: jevForm.model.trim() || null,
+        ...(Number.isSafeInteger(timeoutVal) && timeoutVal >= 500 && timeoutVal <= 30000
+          ? { timeoutMs: timeoutVal }
+          : {}),
+      };
+      const result = await mutateMethod('POST', '/management/v1/routing/jev/test', body);
+      if (result.state === 'idle') return;
+      if (result.state === 'ready') {
+        const data = obj(result.data) ?? {};
+        jevTestResult = {
+          ok: data.ok === true,
+          latencyMs: num(data.latencyMs) ?? 0,
+          status: num(data.status) ?? null,
+          modelUsed: str(data.modelUsed) ?? null,
+          error: str(data.error) ?? null,
+        };
+      } else {
+        jevNotice = {
+          tone: 'error',
+          text:
+            result.message ?? tr('routing.jevConfig.testFailed', 'Connection test request failed.'),
+        };
+      }
+    } finally {
+      jevTesting = false;
+      render();
+    }
+  }
+  async function resetJevConfig() {
+    if (jevResetting) return;
+    jevResetting = true;
+    jevNotice = undefined;
+    jevTestResult = undefined;
+    render();
+    try {
+      const result = await mutateMethod('DELETE', '/management/v1/routing/jev');
+      if (result.state === 'idle') return;
+      if (result.state === 'ready') {
+        const data = obj(result.data) ?? {};
+        jevConfigLoad = { state: 'ready', data };
+        syncJevFormFromPayload(data);
+        jevNotice = {
+          tone: 'pass',
+          text: tr(
+            'routing.jevConfig.resetNotice',
+            'Database override removed; reverted to fallback configuration.',
+          ),
+        };
+      } else {
+        jevNotice = {
+          tone: 'error',
+          text:
+            result.message ??
+            tr('routing.jevConfig.resetFailed', 'Could not reset Jev Choice configuration.'),
+        };
+      }
+    } finally {
+      jevResetting = false;
+      render();
+    }
   }
   async function loadRoutingStates() {
     if (session?.capabilities.routingState === false) return;
@@ -1150,6 +1371,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     render();
     try {
       return await read(path, body);
+    } finally {
+      busy = false;
+    }
+  }
+  async function mutateMethod(
+    method: 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+  ): Promise<Settled> {
+    busy = true;
+    render();
+    try {
+      return await read(path, body, method);
     } finally {
       busy = false;
     }
@@ -1728,6 +1962,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       providerModalNotice = undefined;
       // Keep a notice produced while away until the tokens view has shown it.
       if (view === 'tokens') tokenNotice = undefined;
+      jevForm = { ...jevForm, token: '', clearToken: false };
+      jevNotice = undefined;
+      jevTestResult = undefined;
       routingNotice = undefined;
       providerNotice = undefined;
       accountPasswordNotice = undefined;
@@ -1741,6 +1978,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
       if (session?.capabilities.routingState && routingStates.state === 'idle')
         void loadRoutingStates();
+      if (jevConfigLoad.state === 'idle') void loadJevConfig();
     }
     if (next === 'playground') {
       if (publication.state === 'idle') void loadPublication();
@@ -4006,52 +4244,266 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ),
           ),
         );
-    const jevConfigured = caps.jevChoice === true || routingStateJev?.configured === true;
-    const jevOrigin = session?.jevChoice?.origin ?? routingStateJev?.origin;
-    const jev = card(
-      tr('routing.jevTitle', 'Decision routing / Jev'),
-      jevConfigured
-        ? tr('routing.jevTagConfigured', 'CONFIGURED')
-        : tr('common.tagReadOnlySlot', 'READ-ONLY SLOT'),
-      panel(
-        'dash-slot',
-        definitions([
-          [
-            tr('routing.fieldStrategy', 'Strategy'),
-            mono(jevConfigured ? 'jev-research' : 'administrator-priority'),
-          ],
-          [
-            tr('routing.fieldJevRouting', 'Jev decision routing'),
-            jevConfigured
-              ? badge(tr('routing.jevResearchConfigured', 'Research-only · configured'), 'pass')
-              : badge(tr('routing.jevResearchDisabled', 'Research-only · disabled'), 'dashed'),
-          ],
-          ...(jevConfigured && jevOrigin
-            ? [
-                [tr('routing.fieldJevEndpoint', 'Decision origin'), mono(jevOrigin)] as [
-                  string,
-                  Child,
-                ],
-              ]
-            : []),
-          [
-            tr('routing.fieldStatusDto', 'Status DTO'),
-            text(
-              'span',
-              'dash-muted',
-              jevConfigured
-                ? tr(
-                    'routing.jevStatusConfiguredNote',
-                    'Opt-in Jev Choice client is configured for research dry-run evaluation with automatic fallback on timeout, error, or low confidence.',
-                  )
-                : tr(
-                    'routing.jevStatusNote',
-                    'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
-                  ),
-            ),
-          ],
-        ]),
+    const jevData = jevConfigLoad.state === 'ready' ? jevConfigLoad.data : undefined;
+    const jevSource =
+      str(jevData?.source) ??
+      (caps.jevChoice || routingStateJev?.configured ? 'environment' : 'unconfigured');
+    const jevTokenConfigured = jevData ? jevData.tokenConfigured === true : caps.jevChoice === true;
+    const jevHasWritePerm = session?.permissions?.routingWrite === true;
+    const jevStorageWritable = jevData ? jevData.writable === true : caps.jevConfigWrites === true;
+    const jevWritable = jevStorageWritable && jevHasWritePerm;
+    const jevCanTest = jevHasWritePerm;
+    const jevConfigured =
+      jevData !== undefined
+        ? jevData.enabled === true && jevTokenConfigured
+        : caps.jevChoice === true || routingStateJev?.configured === true;
+    const jevOrigin = str(jevData?.origin) ?? session?.jevChoice?.origin ?? routingStateJev?.origin;
+    const jevSourceLabel =
+      jevSource === 'database'
+        ? tr('routing.jevConfig.sourceDatabase', 'Database')
+        : jevSource === 'environment'
+          ? tr('routing.jevConfig.sourceEnvironment', 'Environment')
+          : tr('routing.jevConfig.sourceUnconfigured', 'Unconfigured');
+
+    const jevEnableInput = el('input');
+    jevEnableInput.setAttribute('type', 'checkbox');
+    jevEnableInput.setAttribute('data-field', 'jev-enabled');
+    jevEnableInput.checked = jevForm.enabled;
+    if (!jevWritable) jevEnableInput.setAttribute('disabled', '');
+    jevEnableInput.addEventListener('change', () => {
+      jevForm = { ...jevForm, enabled: Boolean(jevEnableInput.checked) };
+      render();
+    });
+
+    const jevEndpointInput = input(
+      jevForm.endpointUrl,
+      tr('routing.jevConfig.endpointPlaceholder', 'jev.example.com/v1/decisions (public HTTPS)'),
+      'text',
+    );
+    jevEndpointInput.setAttribute('data-field', 'jev-endpoint-url');
+    if (!jevWritable) jevEndpointInput.setAttribute('disabled', '');
+    jevEndpointInput.addEventListener('input', () => {
+      jevForm = { ...jevForm, endpointUrl: jevEndpointInput.value };
+    });
+
+    const jevClearTokenInput = el('input');
+    jevClearTokenInput.setAttribute('type', 'checkbox');
+    jevClearTokenInput.setAttribute('data-field', 'jev-clear-token');
+    jevClearTokenInput.checked = jevForm.clearToken;
+    if (!jevWritable || !jevTokenConfigured) jevClearTokenInput.setAttribute('disabled', '');
+    jevClearTokenInput.addEventListener('change', () => {
+      const clear = Boolean(jevClearTokenInput.checked);
+      jevForm = { ...jevForm, clearToken: clear, ...(clear ? { token: '' } : {}) };
+      render();
+    });
+
+    const jevTokenInput = input(
+      jevForm.token,
+      jevTokenConfigured
+        ? tr('routing.jevConfig.tokenKeepPlaceholder', 'Leave blank to keep stored encrypted token')
+        : tr('routing.jevConfig.tokenPlaceholder', 'Paste Bearer token to set or rotate'),
+      'password',
+    );
+    jevTokenInput.setAttribute('data-field', 'jev-token');
+    jevTokenInput.setAttribute('autocomplete', 'off');
+    if (!jevWritable) jevTokenInput.setAttribute('disabled', '');
+    jevTokenInput.addEventListener('input', () => {
+      const hasTypedToken = jevTokenInput.value.trim().length > 0;
+      jevForm = {
+        ...jevForm,
+        token: jevTokenInput.value,
+        ...(hasTypedToken ? { clearToken: false } : {}),
+      };
+      if (hasTypedToken) {
+        jevClearTokenInput.checked = false;
+      }
+    });
+
+    const jevModelInput = input(
+      jevForm.model,
+      tr('routing.jevConfig.modelPlaceholder', 'Leave blank to use Jev server default'),
+      'text',
+    );
+    jevModelInput.setAttribute('data-field', 'jev-model');
+    if (!jevWritable) jevModelInput.setAttribute('disabled', '');
+    jevModelInput.addEventListener('input', () => {
+      jevForm = { ...jevForm, model: jevModelInput.value };
+    });
+
+    const jevTimeoutInput = input(jevForm.timeoutMs, '3000', 'number');
+    jevTimeoutInput.setAttribute('data-field', 'jev-timeout-ms');
+    jevTimeoutInput.setAttribute('min', '500');
+    jevTimeoutInput.setAttribute('max', '30000');
+    if (!jevWritable) jevTimeoutInput.setAttribute('disabled', '');
+    jevTimeoutInput.addEventListener('input', () => {
+      jevForm = { ...jevForm, timeoutMs: jevTimeoutInput.value };
+    });
+
+    const jevSharePromptInput = el('input');
+    jevSharePromptInput.setAttribute('type', 'checkbox');
+    jevSharePromptInput.setAttribute('data-field', 'jev-default-share-prompt');
+    jevSharePromptInput.checked = jevForm.defaultSharePrompt;
+    if (!jevWritable) jevSharePromptInput.setAttribute('disabled', '');
+    jevSharePromptInput.addEventListener('change', () => {
+      jevForm = { ...jevForm, defaultSharePrompt: Boolean(jevSharePromptInput.checked) };
+      render();
+    });
+
+    const jevSaveBtn = button(
+      jevSaving
+        ? tr('routing.jevConfig.savingBtn', 'Saving…')
+        : tr('routing.jevConfig.saveBtn', 'Save configuration'),
+      'btn-primary btn-compact',
+      () => void saveJevConfig(),
+    );
+    jevSaveBtn.setAttribute('data-action', 'jev-save');
+    if (!jevWritable || jevSaving) jevSaveBtn.disabled = true;
+
+    const jevTestBtn = button(
+      jevTesting
+        ? tr('routing.jevConfig.testingBtn', 'Testing…')
+        : tr('routing.jevConfig.testBtn', 'Test connection'),
+      'inline-switch-btn',
+      () => void testJevConnection(),
+    );
+    jevTestBtn.setAttribute('data-action', 'jev-test');
+    if (!jevCanTest || jevTesting) jevTestBtn.disabled = true;
+
+    const jevResetBtn =
+      jevSource === 'database' && jevWritable
+        ? (() => {
+            const b = button(
+              jevResetting
+                ? tr('routing.jevConfig.resettingBtn', 'Resetting…')
+                : tr('routing.jevConfig.resetBtn', 'Reset to environment'),
+              'inline-switch-btn',
+              () => void resetJevConfig(),
+            );
+            b.setAttribute('data-action', 'jev-reset');
+            if (jevResetting) b.disabled = true;
+            return b;
+          })()
+        : null;
+
+    const jevTestNode = jevTestResult
+      ? notice({
+          tone: jevTestResult.ok ? 'pass' : 'error',
+          text: jevTestResult.ok
+            ? jevTestResult.modelUsed
+              ? tr(
+                  'routing.jevConfig.testOkModel',
+                  'Connected ({{ms}} ms · HTTP {{status}} · model: {{model}})',
+                  {
+                    ms: jevTestResult.latencyMs,
+                    status: jevTestResult.status ?? 200,
+                    model: jevTestResult.modelUsed,
+                  },
+                )
+              : tr('routing.jevConfig.testOk', 'Connected ({{ms}} ms · HTTP {{status}})', {
+                  ms: jevTestResult.latencyMs,
+                  status: jevTestResult.status ?? 200,
+                })
+            : tr('routing.jevConfig.testError', 'Connection failed ({{error}} · {{ms}} ms)', {
+                error: jevTestResult.error ?? 'error',
+                ms: jevTestResult.latencyMs,
+              }),
+        })
+      : null;
+
+    const jevPanelBody = el(
+      'div',
+      'dash-jev-config-panel',
+      el(
+        'div',
+        'dash-actions',
+        badge(
+          jevConfigured
+            ? tr('routing.jevResearchConfigured', 'Research-only · configured')
+            : tr('routing.jevResearchDisabled', 'Research-only · disabled'),
+          jevConfigured ? 'pass' : 'dashed',
+        ),
+        badge(jevSourceLabel, jevSource === 'database' ? 'secure' : 'muted'),
+        badge(
+          jevTokenConfigured
+            ? tr('routing.jevConfig.tokenConfigured', 'Configured')
+            : tr('routing.jevConfig.tokenNotConfigured', 'Not configured'),
+          jevTokenConfigured ? 'pass' : 'muted',
+        ),
+        jevConfigured && jevOrigin ? mono(jevOrigin) : null,
       ),
+      text(
+        'p',
+        'dash-muted',
+        tr(
+          'routing.jevConfig.subtitle',
+          'Configure Jev decision routing directly with AES-256-GCM encrypted token storage and live hot-reload.',
+        ),
+      ),
+      notice(jevNotice),
+      jevTestNode,
+      jevConfigLoad.state === 'loading' && !jevFormSynced
+        ? loadingState()
+        : el(
+            'div',
+            'dash-form-grid',
+            el(
+              'label',
+              'dash-checkbox-row',
+              jevEnableInput,
+              text('span', undefined, tr('routing.jevConfig.enableLabel', 'Enable Jev Choice')),
+            ),
+            el(
+              'label',
+              'dash-checkbox-row',
+              jevSharePromptInput,
+              text(
+                'span',
+                undefined,
+                tr('routing.jevConfig.sharePromptLabel', 'Default Share Prompt'),
+              ),
+            ),
+            field(tr('routing.jevConfig.endpointLabel', 'Endpoint URL'), jevEndpointInput),
+            field(tr('routing.jevConfig.modelLabel', 'Decision Model (optional)'), jevModelInput),
+            field(tr('routing.jevConfig.tokenLabel', 'API Token (write-only)'), jevTokenInput),
+            field(tr('routing.jevConfig.timeoutLabel', 'Timeout (ms)'), jevTimeoutInput),
+            jevTokenConfigured && jevWritable
+              ? el(
+                  'label',
+                  'dash-checkbox-row',
+                  jevClearTokenInput,
+                  text(
+                    'span',
+                    undefined,
+                    tr('routing.jevConfig.clearTokenLabel', 'Clear stored token on save'),
+                  ),
+                )
+              : null,
+          ),
+      text(
+        'p',
+        'dash-muted',
+        !jevWritable
+          ? !jevHasWritePerm
+            ? tr(
+                'routing.jevConfig.readOnlyPermissionNote',
+                'You have read-only access. routing:WriteConfiguration is required to edit or test.',
+              )
+            : tr(
+                'routing.jevConfig.readOnlyStorageNote',
+                'Encrypted database storage is not wired on this runtime; showing read-only status.',
+              )
+          : tr(
+              'routing.jevConfig.tokenEncryptedNote',
+              'Stored write-only with AES-256-GCM envelope encryption. Never displayed again.',
+            ),
+      ),
+      el('div', 'dash-actions', jevSaveBtn, jevTestBtn, jevResetBtn),
+    );
+    jevPanelBody.setAttribute('data-panel', 'jev-config');
+    const jev = card(
+      tr('routing.jevConfig.title', 'Jev Choice Configuration'),
+      jevSourceLabel.toUpperCase(),
+      jevPanelBody,
     );
     const registryCard = caps.approvedRegistry
       ? card(
@@ -8000,6 +8452,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           'inline-switch-btn',
           () => void loadRoutingTraces(),
         ),
+        (() => {
+          const cfgBtn = button(
+            tr('playground.configureJev', 'Configure Jev'),
+            'inline-switch-btn',
+            () => navigate('routing'),
+          );
+          cfgBtn.setAttribute('data-action', 'playground-configure-jev');
+          return cfgBtn;
+        })(),
       ),
     );
 
@@ -12514,6 +12975,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     showRawJson = false;
     routingStates = { state: 'idle' };
     routingStateJev = null;
+    jevConfigLoad = { state: 'idle' };
+    jevForm = {
+      enabled: false,
+      endpointUrl: '',
+      token: '',
+      clearToken: false,
+      model: '',
+      timeoutMs: '3000',
+      defaultSharePrompt: false,
+    };
+    jevFormSynced = false;
+    jevSaving = false;
+    jevTesting = false;
+    jevResetting = false;
+    jevNotice = undefined;
+    jevTestResult = undefined;
     routingTraces = { state: 'idle' };
     playgroundAlias = '';
     playgroundUseDraft = false;
@@ -12584,6 +13061,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         void loadRevisions();
         if (next.capabilities.approvedRegistry) void loadRegistry();
         if (next.capabilities.routingState) void loadRoutingStates();
+        void loadJevConfig(true);
       } else if (view === 'playground') {
         if (next.capabilities.routingTraces) void loadRoutingTraces();
       } else if (view === 'providers') {
@@ -12608,6 +13086,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       secretEpoch++;
       issuedSecret = undefined;
       pendingIssue = undefined;
+      jevForm = { ...jevForm, token: '', clearToken: false };
       settingsAccountId = undefined;
       settingsDraft = undefined;
       deletingAccountId = undefined;

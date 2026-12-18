@@ -601,18 +601,21 @@ const script = `(function () {
   }
 
   function dashboardRequest(path, init) {
-    const post = Boolean(init && init.method === 'POST');
+    const method = init && typeof init.method === 'string' ? init.method.toUpperCase() : 'GET';
+    const isMutation = method === 'POST' || method === 'PUT' || method === 'DELETE';
+    const hasBody = isMutation && init && init.body !== undefined;
     return fetch(path, {
-      method: post ? 'POST' : 'GET',
+      method,
       mode:'same-origin',
       credentials:'same-origin',
       cache:'no-store',
       headers:{
         'x-iamrouter-management':'1',
         accept:'application/json',
-        ...(post?{'content-type':'application/json','x-csrf-token':csrf}:{}),
+        ...(isMutation ? {'x-csrf-token':csrf} : {}),
+        ...(hasBody ? {'content-type':'application/json'} : {}),
       },
-      ...(post?{body:JSON.stringify(init.body)}:{}),
+      ...(hasBody ? {body:JSON.stringify(init.body)} : {}),
     });
   }
 
@@ -732,12 +735,17 @@ const script = `(function () {
         routingState: caps.routingState === true,
         routingTraces: caps.routingTraces === true,
         jevChoice: caps.jevChoice === true,
+        jevConfigWrites: caps.jevConfigWrites === true,
       },
       ...(jevMeta && jevMeta.configured === true
         ? {
             jevChoice: {
               configured: true,
               ...(typeof jevMeta.origin === 'string' ? { origin: jevMeta.origin } : {}),
+              ...(jevMeta.source === 'database' || jevMeta.source === 'environment'
+                ? { source: jevMeta.source }
+                : {}),
+              ...(typeof jevMeta.model === 'string' ? { model: jevMeta.model } : {}),
             },
           }
         : {}),

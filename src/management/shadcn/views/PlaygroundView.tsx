@@ -4,6 +4,7 @@ import {
   FlaskConical,
   Play,
   RefreshCw,
+  Settings,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -147,6 +148,7 @@ export interface PlaygroundViewProps {
   readonly initialDraftRoute?: PlaygroundDraftRoute | null;
   readonly jevChoiceEnabled?: boolean;
   readonly jevChoiceOrigin?: string;
+  readonly onConfigureJev?: () => void;
   readonly onUnauthenticated: () => void;
 }
 
@@ -174,6 +176,7 @@ export function PlaygroundView({
   initialDraftRoute = null,
   jevChoiceEnabled = false,
   jevChoiceOrigin,
+  onConfigureJev,
   onUnauthenticated,
 }: PlaygroundViewProps) {
   const { t } = useI18n();
@@ -374,6 +377,12 @@ export function PlaygroundView({
               {jevChoiceEnabled ? t('routing.jevBadgeActive') : t('routing.jevBadgeDisabled')}
               {jevChoiceEnabled && jevChoiceOrigin ? ` · ${jevChoiceOrigin}` : ''}
             </Badge>
+            {onConfigureJev ? (
+              <Button variant="outline" size="sm" onClick={onConfigureJev}>
+                <Settings className="size-4" aria-hidden="true" />
+                {t('playground.configureJev')}
+              </Button>
+            ) : null}
             <Button variant="outline" size="sm" onClick={() => void loadContext()}>
               <RefreshCw className="size-4" aria-hidden="true" />
               {t('playground.refreshRoutesTraces')}
