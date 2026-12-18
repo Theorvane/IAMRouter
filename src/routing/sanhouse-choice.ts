@@ -51,7 +51,12 @@ export function decodeSanhouseResearchDecision(
   const minMargin = thresholds?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
   const fallbackStrategy: StageFallbackStrategy = thresholds?.fallbackStrategy ?? 'priority';
   if (!validUnitThreshold(minProbability) || !validUnitThreshold(minMargin)) {
-    return { outcome: 'error', choice: null, fallbackStrategy };
+    return {
+      outcome: 'error',
+      choice: null,
+      fallbackStrategy,
+      fallbackReason: 'invalid-thresholds',
+    };
   }
   if (
     !record(response) ||
@@ -76,6 +81,7 @@ export function decodeSanhouseResearchDecision(
       choice: null,
       thresholds: { minProbability, minMargin },
       fallbackStrategy,
+      fallbackReason: 'invalid-response',
     };
   }
   const probabilities: number[] = response.probabilities;
@@ -85,6 +91,7 @@ export function decodeSanhouseResearchDecision(
       choice: null,
       thresholds: { minProbability, minMargin },
       fallbackStrategy,
+      fallbackReason: 'invalid-response',
     };
   }
   const selected = probabilities[response.index];
@@ -111,6 +118,8 @@ export function decodeSanhouseResearchDecision(
       margin,
       thresholds: { minProbability, minMargin },
       fallbackStrategy,
+      fallbackReason: 'below-threshold',
+      probabilities_calibrated: false,
     };
   }
   return {
@@ -120,6 +129,7 @@ export function decodeSanhouseResearchDecision(
     margin,
     thresholds: { minProbability, minMargin },
     fallbackStrategy,
+    probabilities_calibrated: false,
   };
 }
 

@@ -70,6 +70,8 @@ interface EditableRoute {
 export interface RoutingViewProps {
   readonly request: CatalogRequest;
   readonly canWrite?: boolean;
+  readonly jevChoiceEnabled?: boolean;
+  readonly jevChoiceOrigin?: string;
   readonly onOpenPlayground?: (draftRoute: PlaygroundDraftRoute) => void;
   readonly onUnauthenticated: () => void;
 }
@@ -121,6 +123,8 @@ function groupByStage(candidates: readonly (Destination & { weight: number })[])
 export function RoutingView({
   request,
   canWrite = false,
+  jevChoiceEnabled = false,
+  jevChoiceOrigin,
   onOpenPlayground,
   onUnauthenticated,
 }: RoutingViewProps) {
@@ -138,6 +142,7 @@ export function RoutingView({
   // Phase 1 v4 multi-stage draft & live cooldown/circuit state
   const [draftRoutes, setDraftRoutes] = useState<EditableRoute[] | null>(null);
   const [targetStates, setTargetStates] = useState<readonly TargetStateItem[]>([]);
+  const [stateJev, setStateJev] = useState<{ configured: boolean; origin?: string } | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -150,8 +155,18 @@ export function RoutingView({
     try {
       const res = await request('/management/v1/routing/state', { cache: 'no-store' });
       if (res.ok) {
-        const body = (await res.json()) as { targets?: TargetStateItem[] };
+        const body = (await res.json()) as {
+          targets?: TargetStateItem[];
+          capabilities?: { jevChoice?: boolean };
+          jev?: { configured?: boolean; origin?: string };
+        };
         if (Array.isArray(body.targets)) setTargetStates(body.targets);
+        if (body.jev || body.capabilities) {
+          setStateJev({
+            configured: body.jev?.configured === true || body.capabilities?.jevChoice === true,
+            ...(typeof body.jev?.origin === 'string' ? { origin: body.jev.origin } : {}),
+          });
+        }
       }
     } catch {
       // Optional on read-only preview runtimes.
@@ -346,6 +361,8 @@ export function RoutingView({
 
   const activeRevision = selectedRevision ?? data?.publication.revision ?? null;
   const stateByTarget = new Map(targetStates.map((s) => [s.targetKey, s]));
+  const jevActive = stateJev?.configured ?? jevChoiceEnabled;
+  const effectiveJevOrigin = stateJev?.origin ?? jevChoiceOrigin;
 
   return (
     <section aria-label={t('routing.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
@@ -355,6 +372,18 @@ export function RoutingView({
         description={t('routing.v4Subtitle')}
         actions={
           <>
+            <Badge
+              variant="outline"
+              className={
+                jevActive
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-border bg-muted text-muted-foreground'
+              }
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              {jevActive ? t('routing.jevBadgeActive') : t('routing.jevBadgeDisabled')}
+              {jevActive && effectiveJevOrigin ? ` · ${effectiveJevOrigin}` : ''}
+            </Badge>
             {canWrite && data?.configuration && !draftRoutes ? (
               <Button
                 size="sm"

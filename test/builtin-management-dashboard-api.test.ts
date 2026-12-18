@@ -832,6 +832,7 @@ test('write routes are absent without writer ports and routing read is absent wi
       routingDryRun: false,
       routingState: false,
       routingTraces: false,
+      jevChoice: false,
     });
   } finally {
     await f.db.close();

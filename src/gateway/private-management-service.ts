@@ -1,5 +1,6 @@
 import {
   isValidBootstrapSignupPort,
+  isValidJevChoiceBootstrapPort,
   isValidProviderAccountsBootstrapPort,
   isValidWriterPort,
 } from './builtin-management-bootstrap-config.ts';
@@ -42,7 +43,8 @@ export function validBuiltinManagementPorts(
       (row.tokenWrites !== undefined && !isValidWriterPort(row.tokenWrites)) ||
       (row.routingWrites !== undefined && !isValidWriterPort(row.routingWrites, true)) ||
       (row.providerAccounts !== undefined &&
-        !isValidProviderAccountsBootstrapPort(row.providerAccounts))
+        !isValidProviderAccountsBootstrapPort(row.providerAccounts)) ||
+      (row.jevChoice !== undefined && !isValidJevChoiceBootstrapPort(row.jevChoice))
     )
       return false;
     if (row.sso !== undefined) {
