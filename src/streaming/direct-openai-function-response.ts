@@ -46,7 +46,11 @@ export function decodeDirectOpenAIFunctionPayload(
     throw new Error('Invalid direct OpenAI stream chunk');
   }
 }
-function fail(response: Response, category: DirectProviderFailureCategory): never {
+function fail(
+  response: Response,
+  category: DirectProviderFailureCategory,
+  contentDelivered = false,
+): never {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {
@@ -59,6 +63,7 @@ function fail(response: Response, category: DirectProviderFailureCategory): neve
     true,
     rejected ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined,
     response.status,
+    contentDelivered,
   );
 }
 
@@ -81,6 +86,7 @@ export async function consumeDirectOpenAIFunctionResponse(
   )
     return fail(response, 'other');
   const sequence = new OpenRouterFunctionStreamSequence();
+  let delivered = false;
   try {
     const fixedScope = Object.freeze({
       upstreamModelId: scope.upstreamModelId,
@@ -94,15 +100,17 @@ export async function consumeDirectOpenAIFunctionResponse(
         created = event.created;
       }
       sequence.accept(event);
-      if (event.kind === 'delta')
+      if (event.kind === 'delta') {
+        delivered = true;
         await waitForStreamOperation(Promise.resolve(onDelta(event)), signal);
+      }
       if (event.kind === 'done' || event.kind === 'error') break;
     }
     const result = sequence.finish();
-    if (result.status !== 'complete') return fail(response, 'other');
+    if (result.status !== 'complete') return fail(response, 'other', delivered);
     return result;
   } catch {
     sequence.discard();
-    return fail(response, 'other');
+    return fail(response, 'other', delivered);
   }
 }

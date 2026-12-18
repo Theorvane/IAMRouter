@@ -1256,7 +1256,7 @@ test('malformed stored registry provenance denies instead of substituting curren
   }
 });
 
-test('observed upstream status and safe retry hint retain both-base protocol without replay', async () => {
+test('observed upstream status and safe retry hint fail over across admitted candidates and retain both-base protocol', async () => {
   const f = await fixture();
   try {
     f.setFetcher(async (url) => {
@@ -1275,7 +1275,8 @@ test('observed upstream status and safe retry hint retain both-base protocol wit
       assert.equal(response.headers.get('retry-after'), '7');
       assert.equal((await response.text()).includes('PRIVATE'), false);
     }
-    assert.equal(f.contacts.length, 2);
+    // Two admitted candidates attempted per request across two requests (owner approval bb31ad4d).
+    assert.equal(f.contacts.length, 4);
   } finally {
     await f.close();
   }
@@ -1798,19 +1799,24 @@ test('proven pre-contact timeout can use another admitted slot, uncertain dispat
       throw new DOMException('PRIVATE TIMEOUT', 'TimeoutError');
     });
     assert.equal((await uncertain.call('/v1/chat/completions', requestBody())).status, 502);
-    assert.equal(uncertain.contacts.length, 1);
-    const row = (await uncertain.db.query('SELECT record FROM usage_records')).rows[0] as {
+    // Timeout before content delivery fails over to the remaining admitted candidate while retaining unknown liability.
+    assert.equal(uncertain.contacts.length, 2);
+    const rows = (await uncertain.db.query('SELECT record FROM usage_records ORDER BY attempt_id'))
+      .rows as {
       record: {
         outcome: string;
         latencyMs: unknown;
         actualInferenceProviderId: unknown;
         possiblyBilled: boolean;
+        possibleDuplicate: boolean;
       };
-    };
-    assert.equal(row.record.outcome, 'unknown');
-    assert.equal(row.record.latencyMs, null);
-    assert.equal(row.record.actualInferenceProviderId, null);
-    assert.equal(row.record.possiblyBilled, true);
+    }[];
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.record.outcome, 'unknown');
+    assert.equal(rows[0]?.record.latencyMs, null);
+    assert.equal(rows[0]?.record.actualInferenceProviderId, null);
+    assert.equal(rows[0]?.record.possiblyBilled, true);
+    assert.equal(rows[1]?.record.possibleDuplicate, true);
   } finally {
     await uncertain.close();
   }

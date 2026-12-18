@@ -1,7 +1,25 @@
-import { CheckCircle2, Info, RefreshCw, Route } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  FlaskConical,
+  Info,
+  RefreshCw,
+  RotateCcw,
+  Route,
+  Save,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import type { ConfigurationRead } from '../../owned-configuration-client.ts';
+import type {
+  ConfigurationDisplay,
+  ConfigurationRead,
+  ConfigurationRouteStrategy,
+  Destination,
+} from '../../owned-configuration-client.ts';
 import { Alert, AlertDescription } from '../components/ui/alert.tsx';
 import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -27,13 +45,92 @@ import {
 import { useI18n } from '../lib/preferences.tsx';
 import { loadRoutingViewState, type RoutingRevisionSummary } from '../lib/routing-loader.ts';
 import { BoundaryCard } from './BoundaryCard.tsx';
+import type { PlaygroundDraftRoute } from './PlaygroundView.tsx';
+
+interface TargetStateItem {
+  readonly targetKey: string;
+  readonly circuit: 'closed' | 'open' | 'half-open';
+  readonly blockedUntilMs: number | null;
+  readonly reason: string | null;
+  readonly strikes: number;
+  readonly consecutiveFailures: number;
+  readonly latencyEmaMs: number | null;
+  readonly samples: number;
+}
+
+interface EditableRoute {
+  id: string;
+  alias: string;
+  strategy: ConfigurationRouteStrategy;
+  maxAttempts: number;
+  totalTimeoutMs: number;
+  sharePrompt: boolean;
+  jevEnabled: boolean;
+  minProbability: number;
+  minMargin: number;
+  timeoutMs: number;
+  question: string;
+  onUndecided: 'priority' | 'weighted' | 'latency';
+  candidates: (Destination & { weight: number })[];
+}
 
 export interface RoutingViewProps {
   readonly request: CatalogRequest;
+  readonly canWrite?: boolean;
+  readonly onOpenPlayground?: (draftRoute: PlaygroundDraftRoute) => void;
   readonly onUnauthenticated: () => void;
 }
 
-export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
+const STRATEGIES: readonly {
+  readonly id: ConfigurationRouteStrategy;
+  readonly labelKey:
+    | 'routing.strategyPriority'
+    | 'routing.strategyWeighted'
+    | 'routing.strategyLatency'
+    | 'routing.strategyJevChoice';
+}[] = [
+  { id: 'priority', labelKey: 'routing.strategyPriority' },
+  { id: 'weighted', labelKey: 'routing.strategyWeighted' },
+  { id: 'latency', labelKey: 'routing.strategyLatency' },
+  { id: 'jev-research', labelKey: 'routing.strategyJevChoice' },
+];
+
+function toEditableRoutes(config: ConfigurationDisplay): EditableRoute[] {
+  return config.routes.map((r) => ({
+    id: r.id,
+    alias: r.alias,
+    strategy: r.strategy === 'administrator-priority' ? 'priority' : r.strategy,
+    maxAttempts: r.policy?.maxAttempts ?? Math.max(1, Math.min(4, r.candidates.length)),
+    totalTimeoutMs: r.policy?.totalTimeoutMs ?? 45_000,
+    sharePrompt: r.sharePrompt,
+    jevEnabled: Boolean(r.jevEnabled),
+    minProbability: r.minProbability ?? 0.7,
+    minMargin: r.minMargin ?? 0.2,
+    timeoutMs: r.timeoutMs ?? 3000,
+    question: r.question ?? '',
+    onUndecided: r.onUndecided ?? 'priority',
+    candidates: [...r.candidates]
+      .sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : 1))
+      .map((c) => ({ ...c, weight: c.weight ?? 1 })),
+  }));
+}
+
+function groupByStage(candidates: readonly (Destination & { weight: number })[]) {
+  const map = new Map<number, (Destination & { weight: number })[]>();
+  for (const cand of candidates) {
+    const bucket = map.get(cand.priority) ?? [];
+    bucket.push(cand);
+    map.set(cand.priority, bucket);
+  }
+  return [...map.entries()].sort(([a], [b]) => a - b);
+}
+
+export function RoutingView({
+  request,
+  canWrite = false,
+  onOpenPlayground,
+  onUnauthenticated,
+}: RoutingViewProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<
     'loading' | 'ready' | 'denied' | 'unavailable' | 'unauthenticated'
@@ -45,10 +142,28 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
+  // Phase 1 v4 multi-stage draft & live cooldown/circuit state
+  const [draftRoutes, setDraftRoutes] = useState<EditableRoute[] | null>(null);
+  const [targetStates, setTargetStates] = useState<readonly TargetStateItem[]>([]);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const refresh = useCallback(() => {
     setLookupError(null);
     setReloadTick((tck) => tck + 1);
   }, []);
+
+  const loadTargetStates = useCallback(async () => {
+    try {
+      const res = await request('/management/v1/routing/state', { cache: 'no-store' });
+      if (res.ok) {
+        const body = (await res.json()) as { targets?: TargetStateItem[] };
+        if (Array.isArray(body.targets)) setTargetStates(body.targets);
+      }
+    } catch {
+      // Optional on read-only preview runtimes.
+    }
+  }, [request]);
 
   useEffect(() => {
     if (reloadTick < 0) return;
@@ -76,36 +191,201 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
       setRevisions(res.revisions);
       setStatus('ready');
     });
+    void loadTargetStates();
 
     return () => {
       active = false;
       abort.abort();
     };
-  }, [request, onUnauthenticated, selectedRevision, reloadTick]);
+  }, [request, onUnauthenticated, selectedRevision, reloadTick, loadTargetStates]);
+
+  const resetTargetState = useCallback(
+    async (targetKey?: string) => {
+      try {
+        const res = await request('/management/v1/routing/state/reset', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(targetKey ? { targetKey } : {}),
+        });
+        if (res.status === 401) {
+          onUnauthenticated();
+          return;
+        }
+        if (res.ok) {
+          const body = (await res.json()) as { targets?: TargetStateItem[] };
+          if (Array.isArray(body.targets)) setTargetStates(body.targets);
+          setNotice({
+            tone: 'ok',
+            text: targetKey
+              ? t('routing.resetTargetNotice', { target: targetKey })
+              : t('routing.resetAllNotice'),
+          });
+        } else {
+          setNotice({ tone: 'err', text: t('routing.resetFailedHttp', { status: res.status }) });
+        }
+      } catch {
+        setNotice({ tone: 'err', text: t('routing.resetUnavailable') });
+      }
+    },
+    [request, onUnauthenticated, t],
+  );
+
+  const saveDraftRevision = useCallback(async () => {
+    if (!draftRoutes || !data?.configuration) return;
+    setSaving(true);
+    setNotice(null);
+    const configuration = {
+      schemaVersion: 1,
+      providers: data.configuration.providers.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        origin: p.origin,
+      })),
+      routes: draftRoutes.map((route) => {
+        const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
+        return {
+          id: route.id,
+          alias: route.alias,
+          strategy: route.strategy,
+          policy: {
+            maxAttempts: route.maxAttempts,
+            totalTimeoutMs: route.totalTimeoutMs,
+          },
+          candidates: route.candidates.map((c) => ({
+            id: c.id,
+            transportProviderId: c.transportProviderId,
+            providerId: c.providerId,
+            upstreamModelId: c.upstreamModelId,
+            providerSlug: c.providerSlug,
+            priority: c.priority,
+            weight: c.weight,
+            ...(c.description ? { description: c.description } : {}),
+          })),
+          research: {
+            enabled: isJev ? route.jevEnabled : false,
+            environment: 'research',
+            sharePrompt: route.sharePrompt,
+            ...(isJev
+              ? {
+                  minProbability: route.minProbability,
+                  minMargin: route.minMargin,
+                  timeoutMs: route.timeoutMs,
+                  onUndecided: route.onUndecided,
+                  ...(route.question.trim() ? { question: route.question.trim() } : {}),
+                }
+              : {}),
+          },
+        };
+      }),
+    };
+    try {
+      const res = await request('/management/v1/routing-configurations/create', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ configuration }),
+      });
+      if (res.status === 401) {
+        onUnauthenticated();
+        return;
+      }
+      if (res.status === 201) {
+        const created = (await res.json()) as { revision: number };
+        setDraftRoutes(null);
+        setSelectedRevision(created.revision);
+        setNotice({
+          tone: 'ok',
+          text: t('routing.savedImmutableNotice', { revision: created.revision }),
+        });
+        refresh();
+      } else {
+        setNotice({ tone: 'err', text: t('routing.saveRejectedHttp', { status: res.status }) });
+      }
+    } catch {
+      setNotice({ tone: 'err', text: t('routing.saveFailed') });
+    } finally {
+      setSaving(false);
+    }
+  }, [draftRoutes, data, request, onUnauthenticated, refresh, t]);
+
+  const publishRevision = useCallback(
+    async (revision: number) => {
+      if (!data) return;
+      setSaving(true);
+      setNotice(null);
+      try {
+        const res = await request('/management/v1/routing-configurations/publish', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({
+            revision,
+            expectedRevision: data.publication.revision,
+            expectedGeneration: data.publication.generation,
+          }),
+        });
+        if (res.status === 401) {
+          onUnauthenticated();
+          return;
+        }
+        if (res.ok) {
+          setNotice({ tone: 'ok', text: t('routing.publishedNoticeSimple', { revision }) });
+          refresh();
+        } else {
+          setNotice({
+            tone: 'err',
+            text: t('routing.publishRejectedHttp', { status: res.status }),
+          });
+        }
+      } catch {
+        setNotice({ tone: 'err', text: t('routing.publishFailed') });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [data, request, onUnauthenticated, refresh, t],
+  );
 
   if (status === 'unauthenticated') return <BoundaryCard kind="unauthenticated" />;
   if (status === 'denied') return <BoundaryCard kind="denied" />;
   if (status === 'unavailable') return <BoundaryCard kind="unavailable" onRetry={refresh} />;
 
   const activeRevision = selectedRevision ?? data?.publication.revision ?? null;
+  const stateByTarget = new Map(targetStates.map((s) => [s.targetKey, s]));
 
   return (
     <section aria-label={t('routing.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            {t('routing.shadcnTitle')}
+            {t('routing.v4Title')}
           </h1>
-          <p className="text-xs text-muted-foreground sm:text-sm">{t('routing.shadcnSubtitle')}</p>
+          <p className="text-xs text-muted-foreground sm:text-sm">{t('routing.v4Subtitle')}</p>
         </div>
-        <Button
-          variant="outline"
-          className="w-full min-h-11 sm:w-auto md:min-h-9"
-          onClick={refresh}
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
-          {t('routing.refreshPublication')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {canWrite && data?.configuration && !draftRoutes ? (
+            <Button
+              variant="default"
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onClick={() => {
+                if (data.configuration) setDraftRoutes(toEditableRoutes(data.configuration));
+              }}
+            >
+              {t('routing.editMultiStageChain')}
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full min-h-11 sm:w-auto md:min-h-9"
+            onClick={refresh}
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            {t('routing.refreshPublication')}
+          </Button>
+        </div>
       </div>
 
       <Separator />
@@ -113,11 +393,388 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
       <Alert>
         <Info className="size-4" aria-hidden="true" />
         <AlertDescription>
-          <strong>{t('overview.runtimeReadinessUnknown')}.</strong>{' '}
-          {t('routing.shadcnReadinessNote')}
+          <strong>{t('overview.runtimeReadinessUnknown')}.</strong> {t('routing.v4ReadinessNote')}
         </AlertDescription>
       </Alert>
 
+      {notice ? (
+        <Alert variant={notice.tone === 'err' ? 'destructive' : 'default'}>
+          <AlertDescription>{notice.text}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {/* Cooldown & Circuit Breaker Status Panel */}
+      {targetStates.length > 0 ? (
+        <Card>
+          <CardHeader className="border-b">
+            <CardTitle className="text-base">{t('routing.cooldownShadcnTitle')}</CardTitle>
+            <CardDescription>{t('routing.cooldownDesc')}</CardDescription>
+            {canWrite ? (
+              <CardAction>
+                <Button variant="outline" size="sm" onClick={() => void resetTargetState()}>
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  {t('routing.resetAllBtn')}
+                </Button>
+              </CardAction>
+            ) : null}
+          </CardHeader>
+          <CardContent className="pt-4">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {targetStates.map((st) => (
+                <div
+                  key={st.targetKey}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="m-0 truncate font-mono font-semibold text-foreground">
+                      {st.targetKey}
+                    </p>
+                    <p className="m-0 text-muted-foreground">
+                      {st.latencyEmaMs !== null
+                        ? t('routing.emaSamples', { ms: st.latencyEmaMs, samples: st.samples })
+                        : t('routing.noLatencySamples')}
+                      {st.reason ? ` · ${st.reason}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={
+                        st.circuit === 'closed'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                          : st.circuit === 'half-open'
+                            ? 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                            : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
+                      }
+                    >
+                      {st.circuit === 'closed'
+                        ? t('routing.circuitHealthy')
+                        : st.circuit === 'half-open'
+                          ? t('routing.circuitProbing')
+                          : st.reason === 'rate-limit'
+                            ? t('routing.circuitCooldown')
+                            : t('routing.circuitOpen')}
+                    </Badge>
+                    {canWrite && st.circuit !== 'closed' ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t('routing.resetTargetAria', { target: st.targetKey })}
+                        onClick={() => void resetTargetState(st.targetKey)}
+                      >
+                        <RotateCcw className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Draft Multi-Stage Chain Editor */}
+      {draftRoutes ? (
+        <Card className="border-primary/40 bg-card">
+          <CardHeader className="border-b">
+            <CardTitle className="text-base">{t('routing.draftEditorTitle')}</CardTitle>
+            <CardDescription>{t('routing.draftEditorDesc')}</CardDescription>
+            <CardAction className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setDraftRoutes(null)}>
+                {t('routing.discardDraft')}
+              </Button>
+              <Button size="sm" disabled={saving} onClick={() => void saveDraftRevision()}>
+                <Save className="size-3.5" aria-hidden="true" />
+                {saving ? t('routing.saving') : t('routing.saveRevision')}
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-5 pt-4">
+            {draftRoutes.map((route, routeIdx) => {
+              const stages = groupByStage(route.candidates);
+              const isJev = route.strategy === 'jev-research' || route.strategy === 'jev';
+              const updateRoute = (patch: Partial<EditableRoute>) => {
+                setDraftRoutes((prev) =>
+                  prev ? prev.map((r, i) => (i === routeIdx ? { ...r, ...patch } : r)) : null,
+                );
+              };
+              const updateCandidate = (
+                candId: string,
+                patch: Partial<Destination & { weight: number }>,
+              ) => {
+                updateRoute({
+                  candidates: route.candidates.map((c) =>
+                    c.id === candId ? { ...c, ...patch } : c,
+                  ),
+                });
+              };
+              return (
+                <div
+                  key={route.id}
+                  className="flex flex-col gap-4 rounded-xl border border-border bg-background p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Route
+                        className="size-4 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                        {route.alias}
+                      </code>
+                      <fieldset
+                        aria-label={t('routing.routeStrategyAria')}
+                        className="m-0 inline-flex border-0 rounded-lg bg-muted p-0.5"
+                      >
+                        {STRATEGIES.map((st) => {
+                          const active =
+                            route.strategy === st.id ||
+                            (st.id === 'jev-research' && route.strategy === 'jev') ||
+                            (st.id === 'priority' && route.strategy === 'administrator-priority');
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => updateRoute({ strategy: st.id })}
+                              className={
+                                active
+                                  ? 'inline-flex items-center gap-1 rounded-md bg-card px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs'
+                                  : 'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
+                              }
+                            >
+                              {st.id === 'jev-research' ? (
+                                <Sparkles
+                                  className="size-3 text-violet-600 dark:text-violet-400"
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              {t(st.labelKey)}
+                            </button>
+                          );
+                        })}
+                      </fieldset>
+                    </div>
+                    {onOpenPlayground ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          onOpenPlayground({
+                            id: route.id,
+                            alias: route.alias,
+                            strategy: route.strategy,
+                            candidates: route.candidates,
+                            policy: {
+                              maxAttempts: route.maxAttempts,
+                              totalTimeoutMs: route.totalTimeoutMs,
+                            },
+                            sharePrompt: route.sharePrompt,
+                            jevEnabled: route.jevEnabled,
+                            minProbability: route.minProbability,
+                            minMargin: route.minMargin,
+                            timeoutMs: route.timeoutMs,
+                            ...(route.question ? { question: route.question } : {}),
+                            onUndecided: route.onUndecided,
+                          })
+                        }
+                      >
+                        <FlaskConical className="size-3.5" aria-hidden="true" />
+                        {t('routing.dryRunDraft')}
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  {/* Route Policy Controls */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={`max-attempts-${route.id}`} className="text-xs">
+                        {t('routing.maxAttempts')}
+                      </Label>
+                      <Input
+                        id={`max-attempts-${route.id}`}
+                        type="number"
+                        min={1}
+                        max={32}
+                        value={route.maxAttempts}
+                        onChange={(e) =>
+                          updateRoute({ maxAttempts: Math.max(1, Number(e.target.value) || 1) })
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={`total-timeout-${route.id}`} className="text-xs">
+                        {t('routing.totalBudgetMs')}
+                      </Label>
+                      <Input
+                        id={`total-timeout-${route.id}`}
+                        type="number"
+                        min={1000}
+                        max={300000}
+                        value={route.totalTimeoutMs}
+                        onChange={(e) =>
+                          updateRoute({
+                            totalTimeoutMs: Math.max(1000, Number(e.target.value) || 45000),
+                          })
+                        }
+                      />
+                    </div>
+                    {isJev ? (
+                      <>
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor={`jev-minp-${route.id}`} className="text-xs">
+                            {t('routing.jevMinProb')}
+                          </Label>
+                          <Input
+                            id={`jev-minp-${route.id}`}
+                            type="number"
+                            step="0.05"
+                            min={0}
+                            max={1}
+                            value={route.minProbability}
+                            onChange={(e) =>
+                              updateRoute({
+                                minProbability: Math.min(1, Math.max(0, Number(e.target.value))),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor={`jev-fall-${route.id}`} className="text-xs">
+                            {t('routing.jevFallback')}
+                          </Label>
+                          <select
+                            id={`jev-fall-${route.id}`}
+                            className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                            value={route.onUndecided}
+                            onChange={(e) =>
+                              updateRoute({
+                                onUndecided: e.target.value as 'priority' | 'weighted' | 'latency',
+                              })
+                            }
+                          >
+                            <option value="priority">{t('routing.strategyPriority')}</option>
+                            <option value="weighted">{t('routing.strategyWeighted')}</option>
+                            <option value="latency">{t('routing.strategyLatency')}</option>
+                          </select>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {/* Multi-Stage Pipeline Lanes */}
+                  <div className="flex gap-3 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3">
+                    {stages.map(([stageNum, stageCands], sIdx) => (
+                      <div
+                        key={stageNum}
+                        className="flex min-w-56 flex-col gap-2 rounded-lg border border-border bg-muted/60 p-2.5"
+                      >
+                        <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+                          <span>
+                            {t('routing.stageLabel', { index: sIdx + 1, prio: stageNum })}
+                          </span>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {stageCands.length === 1
+                              ? t('routing.targetSingular', { count: stageCands.length })
+                              : t('routing.targetPlural', { count: stageCands.length })}
+                          </Badge>
+                        </div>
+                        {stageCands.map((cand) => {
+                          const st = stateByTarget.get(cand.id);
+                          return (
+                            <div
+                              key={cand.id}
+                              className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="truncate font-mono font-semibold text-foreground">
+                                  {cand.id}
+                                </span>
+                                {st && st.circuit !== 'closed' ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 text-[10px]"
+                                  >
+                                    <AlertTriangle className="size-2.5" aria-hidden="true" />
+                                    {st.reason ?? st.circuit}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <p className="m-0 truncate font-mono text-[11px] text-muted-foreground">
+                                {cand.providerId} / {cand.upstreamModelId}
+                              </p>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                                  {t('routing.colStagePrioShort')}
+                                  <input
+                                    type="number"
+                                    className="h-7 rounded border border-input bg-background px-1.5 font-mono text-xs text-foreground"
+                                    value={cand.priority}
+                                    onChange={(e) =>
+                                      updateCandidate(cand.id, {
+                                        priority: Number.parseInt(e.target.value, 10) || 0,
+                                      })
+                                    }
+                                  />
+                                </label>
+                                <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                                  {t('routing.colWeight')}
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={1000}
+                                    className="h-7 rounded border border-input bg-background px-1.5 font-mono text-xs text-foreground"
+                                    value={cand.weight}
+                                    onChange={(e) =>
+                                      updateCandidate(cand.id, {
+                                        weight: Math.max(
+                                          1,
+                                          Number.parseInt(e.target.value, 10) || 1,
+                                        ),
+                                      })
+                                    }
+                                  />
+                                </label>
+                              </div>
+                              <div className="flex items-center justify-end gap-1">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-label={t('routing.moveEarlierStageAria', { id: cand.id })}
+                                  onClick={() =>
+                                    updateCandidate(cand.id, { priority: cand.priority - 10 })
+                                  }
+                                >
+                                  <ArrowUp className="size-3" aria-hidden="true" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-label={t('routing.moveLaterStageAria', { id: cand.id })}
+                                  onClick={() =>
+                                    updateCandidate(cand.id, { priority: cand.priority + 10 })
+                                  }
+                                >
+                                  <ArrowDown className="size-3" aria-hidden="true" />
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Publication & Revision Controls */}
       <Card>
         <CardHeader className="border-b flex flex-col gap-2 sm:grid">
           <CardTitle className="tabular-nums">
@@ -129,7 +786,19 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
               : t('routing.loadingPublication')}
           </CardTitle>
           <CardDescription>{t('routing.shadcnSavedRevisionsDesc')}</CardDescription>
-          <CardAction>
+          <CardAction className="flex flex-wrap items-center gap-2">
+            {canWrite &&
+            activeRevision !== null &&
+            activeRevision !== data?.publication.revision ? (
+              <Button
+                size="sm"
+                disabled={saving}
+                onClick={() => void publishRevision(activeRevision)}
+              >
+                <Upload className="size-3.5" aria-hidden="true" />
+                {t('routing.publishRev', { revision: activeRevision })}
+              </Button>
+            ) : null}
             {data?.publication.revision !== null && data?.publication.revision !== undefined ? (
               <Badge
                 variant="outline"
@@ -251,58 +920,102 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
           <Card>
             <CardHeader className="border-b">
               <CardTitle>{t('routing.orderedRouteCandidates')}</CardTitle>
-              <CardDescription>{t('routing.shadcnRoutesDesc')}</CardDescription>
+              <CardDescription>{t('routing.v4RoutesDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {data.configuration.routes.map((route) => (
                 <div key={route.id} className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Route className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
-                      {route.alias}
-                    </code>
-                    <Badge variant="secondary">{route.strategy}</Badge>
-                    <Badge variant="outline">
-                      {route.sharePrompt
-                        ? t('routing.promptSharingEnabled')
-                        : t('routing.promptSharingDisabled')}
-                    </Badge>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Route className="size-4 text-muted-foreground" aria-hidden="true" />
+                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                        {route.alias}
+                      </code>
+                      <Badge
+                        variant="secondary"
+                        className={
+                          route.strategy === 'jev' || route.strategy === 'jev-research'
+                            ? 'bg-violet-100 text-violet-900 dark:bg-violet-950/60 dark:text-violet-200'
+                            : undefined
+                        }
+                      >
+                        {route.strategy}
+                      </Badge>
+                      {route.policy?.maxAttempts ? (
+                        <Badge variant="outline">
+                          {t('routing.maxAttemptsBadge', { count: route.policy.maxAttempts })}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="outline">
+                        {route.sharePrompt
+                          ? t('routing.promptSharingEnabled')
+                          : t('routing.promptSharingDisabled')}
+                      </Badge>
+                    </div>
+                    {onOpenPlayground ? (
+                      <Button variant="outline" size="sm" onClick={() => onOpenPlayground(route)}>
+                        <FlaskConical className="size-3.5" aria-hidden="true" />
+                        {t('routing.testInPlayground')}
+                      </Button>
+                    ) : null}
                   </div>
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>{t('models.colPriority')}</TableHead>
+                        <TableHead>{t('routing.colStagePrioShort')}</TableHead>
                         <TableHead>{t('routing.colCandidateId')}</TableHead>
+                        <TableHead>{t('routing.colWeight')}</TableHead>
                         <TableHead>{t('models.colTransport')}</TableHead>
                         <TableHead>{t('models.colFinalProvider')}</TableHead>
                         <TableHead>{t('models.colUpstreamModel')}</TableHead>
+                        <TableHead>{t('routing.colCircuit')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {route.candidates.map((cand) => (
-                        <TableRow key={cand.id}>
-                          <TableCell className="font-mono font-semibold">{cand.priority}</TableCell>
-                          <TableCell className="font-mono text-xs">{cand.id}</TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {cand.transportProviderId}
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              variant="outline"
-                              className={
-                                cand.providerSlug
-                                  ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
-                                  : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
-                              }
-                            >
-                              {cand.providerId}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs">
-                            {cand.upstreamModelId}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {route.candidates.map((cand) => {
+                        const st = stateByTarget.get(cand.id);
+                        return (
+                          <TableRow key={cand.id}>
+                            <TableCell className="font-mono font-semibold">
+                              {cand.priority}
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">{cand.id}</TableCell>
+                            <TableCell className="font-mono text-xs">{cand.weight ?? 1}</TableCell>
+                            <TableCell className="font-mono text-xs">
+                              {cand.transportProviderId}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  cand.providerSlug
+                                    ? 'border-violet-200 bg-violet-50 text-violet-950 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200'
+                                    : 'border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
+                                }
+                              >
+                                {cand.providerId}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">
+                              {cand.upstreamModelId}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  !st || st.circuit === 'closed'
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                    : 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                                }
+                              >
+                                {!st || st.circuit === 'closed'
+                                  ? t('routing.circuitHealthy')
+                                  : (st.reason ?? st.circuit)}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>

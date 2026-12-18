@@ -23,7 +23,11 @@ function record(value: unknown): Record<string, unknown> {
 function keys(value: Record<string, unknown>, allowed: readonly string[]): void {
   if (Object.keys(value).some((k) => !allowed.includes(k))) throw Error();
 }
-function fail(response: Response, category: DirectProviderFailureCategory = 'other'): never {
+function fail(
+  response: Response,
+  category: DirectProviderFailureCategory = 'other',
+  contentDelivered = false,
+): never {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {}
@@ -34,6 +38,7 @@ function fail(response: Response, category: DirectProviderFailureCategory = 'oth
     true,
     rejected ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined,
     response.status,
+    contentDelivered,
   );
 }
 /** Native Messages custom function consumer. Private call assembly is bounded and discarded on failure. */
@@ -56,6 +61,7 @@ export async function consumeDirectAnthropicFunctionResponse(
   )
     return fail(response);
   const sequence = new OpenRouterFunctionStreamSequence();
+  let delivered = false;
   try {
     const fixed = Object.freeze({
       upstreamModelId: scope.upstreamModelId,
@@ -91,6 +97,7 @@ export async function consumeDirectAnthropicFunctionResponse(
         ...fields,
       });
       sequence.accept(event);
+      delivered = true;
       await waitForStreamOperation(Promise.resolve(onDelta(event)), signal);
     };
     for await (const data of parseSseDataEvents(response.body, undefined, signal)) {
@@ -274,6 +281,6 @@ export async function consumeDirectAnthropicFunctionResponse(
     throw Error();
   } catch {
     sequence.discard();
-    return fail(response);
+    return fail(response, 'other', delivered);
   }
 }

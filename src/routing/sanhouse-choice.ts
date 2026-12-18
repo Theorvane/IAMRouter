@@ -1,4 +1,5 @@
 import type { JevChoiceRequest } from './owned-strategy.ts';
+import type { JevDecisionSummary, StageFallbackStrategy } from './routing-trace.ts';
 
 export const SANHOUSE_DECISIONS_URL = 'https://jev.sanhouse.kr/v1/decisions';
 export const DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES = 65536;
@@ -40,19 +41,18 @@ export function validateSanhouseEndpoint(endpoint: string): string {
   return url.href;
 }
 
-/** Consumer parser for Infra's historical observation, not a promised server schema.
- * Concentration thresholds are conservative heuristics, never calibrated correctness or IAM.
- * Probabilities are never re-normalized over filtered candidates. Exact IEEE-754 boundary
- * comparisons (e.g. 0.6 - 0.4 < 0.2) fail closed conservatively to deterministic fallback.
- */
-export function decodeSanhouseResearchChoice(
+/** Structured consumer parser returning non-secret probabilities and threshold outcome. */
+export function decodeSanhouseResearchDecision(
   response: unknown,
   options: readonly string[],
-  thresholds?: SanhouseDecodeThresholds,
-): string | undefined {
+  thresholds?: SanhouseDecodeThresholds & { readonly fallbackStrategy?: StageFallbackStrategy },
+): JevDecisionSummary {
   const minProbability = thresholds?.minProbability ?? DEFAULT_SANHOUSE_MIN_PROBABILITY;
   const minMargin = thresholds?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
-  if (!validUnitThreshold(minProbability) || !validUnitThreshold(minMargin)) return undefined;
+  const fallbackStrategy: StageFallbackStrategy = thresholds?.fallbackStrategy ?? 'priority';
+  if (!validUnitThreshold(minProbability) || !validUnitThreshold(minMargin)) {
+    return { outcome: 'error', choice: null, fallbackStrategy };
+  }
   if (
     !record(response) ||
     response.license !== 'CC-BY-NC-4.0' ||
@@ -70,18 +70,71 @@ export function decodeSanhouseResearchChoice(
     !response.probabilities.every(
       (p: unknown) => typeof p === 'number' && Number.isFinite(p) && p >= 0 && p <= 1,
     )
-  )
-    return undefined;
+  ) {
+    return {
+      outcome: 'error',
+      choice: null,
+      thresholds: { minProbability, minMargin },
+      fallbackStrategy,
+    };
+  }
   const probabilities: number[] = response.probabilities;
-  if (Math.abs(probabilities.reduce((sum, p) => sum + p, 0) - 1) > 0.00001) return undefined;
+  if (Math.abs(probabilities.reduce((sum, p) => sum + p, 0) - 1) > 0.00001) {
+    return {
+      outcome: 'error',
+      choice: null,
+      thresholds: { minProbability, minMargin },
+      fallbackStrategy,
+    };
+  }
   const selected = probabilities[response.index];
+  const scoredOptions = options
+    .map((candidateId, index) => ({
+      candidateId,
+      probability: probabilities[index] ?? 0,
+    }))
+    .sort((a, b) => b.probability - a.probability);
+  const runnerUp = probabilities.reduce(
+    (best, p, index) => (index === response.index ? best : Math.max(best, p)),
+    0,
+  );
+  const margin = selected === undefined ? null : selected - runnerUp;
   if (
     selected === undefined ||
     selected < minProbability ||
     probabilities.some((p, index) => index !== response.index && selected - p < minMargin)
-  )
-    return undefined;
-  return options[response.index];
+  ) {
+    return {
+      outcome: 'low-confidence',
+      choice: null,
+      options: scoredOptions,
+      margin,
+      thresholds: { minProbability, minMargin },
+      fallbackStrategy,
+    };
+  }
+  return {
+    outcome: 'selected',
+    choice: options[response.index] ?? null,
+    options: scoredOptions,
+    margin,
+    thresholds: { minProbability, minMargin },
+    fallbackStrategy,
+  };
+}
+
+/** Consumer parser for Infra's historical observation, not a promised server schema.
+ * Concentration thresholds are conservative heuristics, never calibrated correctness or IAM.
+ * Probabilities are never re-normalized over filtered candidates. Exact IEEE-754 boundary
+ * comparisons (e.g. 0.6 - 0.4 < 0.2) fail closed conservatively to deterministic fallback.
+ */
+export function decodeSanhouseResearchChoice(
+  response: unknown,
+  options: readonly string[],
+  thresholds?: SanhouseDecodeThresholds,
+): string | undefined {
+  const decision = decodeSanhouseResearchDecision(response, options, thresholds);
+  return decision.outcome === 'selected' && decision.choice !== null ? decision.choice : undefined;
 }
 
 async function readBoundedJson(

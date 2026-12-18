@@ -2770,6 +2770,112 @@ body {
   color: var(--v4-mut);
 }
 
+/* Phase 1 Multi-Stage Routing Pipeline & Playground Waterfall */
+.dash-pipe {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 14px;
+  border: 1px solid var(--v4-line);
+  border-radius: 10px;
+  background: #f9fafb;
+  margin-bottom: 12px;
+}
+
+.dash-stage-lane {
+  flex: 0 0 220px;
+  background: #f0f2f6;
+  border: 1px solid #dde1e9;
+  border-radius: 9px;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dash-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--v4-ink);
+}
+
+.dash-stage-card {
+  background: #ffffff;
+  border: 1px solid #d9dde6;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.dash-wf-row {
+  display: grid;
+  grid-template-columns: minmax(0, 160px) minmax(60px, 1fr) 64px;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  padding: 5px 0;
+}
+
+.dash-wf-track {
+  height: 10px;
+  border-radius: 4px;
+  background: #eef0f4;
+  overflow: hidden;
+  position: relative;
+}
+
+.dash-wf-svg {
+  display: block;
+  width: 100%;
+  height: 10px;
+}
+
+.dash-wf-fill {
+  fill: #1c8a4b;
+  background: #1c8a4b;
+}
+
+.dash-wf-fill.is-fail {
+  fill: #c5352c;
+  background: #c5352c;
+}
+
+.dash-wf-fill.is-jev {
+  fill: #5c38a8;
+  background: #5c38a8;
+}
+
+.dash-seg {
+  display: inline-flex;
+  background: #e9ecf1;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.dash-seg button {
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #4a5260;
+  cursor: pointer;
+}
+
+.dash-seg button[aria-pressed="true"] {
+  background: #ffffff;
+  color: #16181d;
+  box-shadow: 0 1px 2px rgba(20, 24, 36, 0.14);
+}
+
 /* ---------- High-contrast Dark Theme (Login + v4 Console) ---------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -3002,10 +3108,54 @@ body {
 :root[data-theme="dark"] .v4-tr1,
 :root[data-theme="dark"] .v4-pubbar,
 :root[data-theme="dark"] .iam-stmt-card,
-:root[data-theme="dark"] .iam-chip {
+:root[data-theme="dark"] .iam-chip,
+:root[data-theme="dark"] .dash-stage-card {
   background-color: #141a27;
   border-color: var(--v4-line);
   color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .dash-pipe {
+  background-color: #101520;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-stage-lane {
+  background-color: #171f2e;
+  border-color: var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-wf-track {
+  background-color: #202a3d;
+}
+
+:root[data-theme="dark"] .dash-wf-fill {
+  fill: #22c55e;
+  background: #22c55e;
+}
+
+:root[data-theme="dark"] .dash-wf-fill.is-fail {
+  fill: #ef4444;
+  background: #ef4444;
+}
+
+:root[data-theme="dark"] .dash-wf-fill.is-jev {
+  fill: #a78bfa;
+  background: #a78bfa;
+}
+
+:root[data-theme="dark"] .dash-seg {
+  background-color: #101520;
+  border: 1px solid var(--v4-line);
+}
+
+:root[data-theme="dark"] .dash-seg button {
+  color: #9aa6ba;
+}
+
+:root[data-theme="dark"] .dash-seg button[aria-pressed="true"] {
+  background-color: #202b40;
+  color: #f8fafc;
 }
 
 :root[data-theme="dark"] .v4-trh,
