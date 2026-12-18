@@ -670,7 +670,7 @@ export function IamView({
               <div
                 key={p.policyId}
                 className={cn(
-                  'flex items-start justify-between gap-3 border px-3 py-2 text-xs',
+                  'rounded-lg flex items-start justify-between gap-3 border px-3 py-2 text-xs',
                   attached ? 'border-brand-line bg-rail' : 'border-line bg-surface',
                 )}
               >
@@ -685,22 +685,22 @@ export function IamView({
                     </button>
                     <span
                       className={cn(
-                        ' px-1.5 py-0.5 text-[11px] font-semibold',
+                        'rounded px-1.5 py-0.5 text-[11px] font-semibold',
                         p.kind === 'managed' ? 'bg-brand-soft text-brand' : 'bg-sunken text-ink',
                       )}
                     >
                       {p.kind === 'managed' ? 'Managed' : 'Custom'}
                     </span>
-                    <span className=" bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                    <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink">
                       {p.version}
                     </span>
                     {allowCount > 0 ? (
-                      <span className=" bg-success-soft px-1.5 py-0.5 text-[11px] font-semibold text-success">
+                      <span className="rounded bg-success-soft px-1.5 py-0.5 text-[11px] font-semibold text-success">
                         {allowCount} Allow
                       </span>
                     ) : null}
                     {denyCount > 0 ? (
-                      <span className=" bg-danger-soft px-1.5 py-0.5 text-[11px] font-semibold text-danger">
+                      <span className="rounded bg-danger-soft px-1.5 py-0.5 text-[11px] font-semibold text-danger">
                         {denyCount} Deny
                       </span>
                     ) : null}
@@ -765,9 +765,9 @@ export function IamView({
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className=" border border-danger/30 bg-danger-soft p-3">
+          <div className="rounded-lg border border-danger/30 bg-danger-soft p-3">
             <div className="mb-2 flex items-center justify-between">
-              <span className=" bg-danger-soft px-2 py-0.5 text-xs font-semibold text-danger">
+              <span className="rounded bg-danger-soft px-2 py-0.5 text-xs font-semibold text-danger">
                 Explicit Deny ({denies.length})
               </span>
               <span className="text-[11px] text-ink-muted">Evaluated first</span>
@@ -791,9 +791,9 @@ export function IamView({
               </div>
             )}
           </div>
-          <div className=" border border-success/30 bg-success-soft p-3">
+          <div className="rounded-lg border border-success/30 bg-success-soft p-3">
             <div className="mb-2 flex items-center justify-between">
-              <span className=" bg-success-soft px-2 py-0.5 text-xs font-semibold text-success">
+              <span className="rounded bg-success-soft px-2 py-0.5 text-xs font-semibold text-success">
                 Allow ({allows.length})
               </span>
               <span className="text-[11px] text-ink-muted">Evaluated if no Deny</span>
@@ -935,7 +935,7 @@ export function IamView({
                         <TableCell>
                           <span
                             className={cn(
-                              ' px-2 py-0.5 text-xs font-semibold',
+                              'rounded px-2 py-0.5 text-xs font-semibold',
                               u.active
                                 ? 'bg-success-soft text-success'
                                 : 'bg-danger-soft text-danger',
@@ -1149,7 +1149,7 @@ export function IamView({
                               );
                             }}
                             className={cn(
-                              'inline-flex items-center gap-1 border px-2.5 py-1 font-mono text-xs',
+                              'rounded-md inline-flex items-center gap-1 border px-2.5 py-1 font-mono text-xs',
                               member
                                 ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                 : 'border-line-strong bg-surface text-ink',
@@ -1269,7 +1269,7 @@ export function IamView({
                             );
                           }}
                           className={cn(
-                            'inline-flex items-center gap-1 border px-2.5 py-1 font-mono text-xs',
+                            'rounded-md inline-flex items-center gap-1 border px-2.5 py-1 font-mono text-xs',
                             member
                               ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                               : 'border-line-strong bg-surface text-ink',
@@ -1375,7 +1375,7 @@ export function IamView({
                     >
                       Simulate as this role
                     </Button>
-                    <pre className="overflow-x-auto border border-line bg-rail p-3 font-mono text-xs">
+                    <pre className="rounded-lg overflow-x-auto border border-line bg-rail p-3 font-mono text-xs">
                       {JSON.stringify(selectedRole.trustPolicy ?? null, null, 2)}
                     </pre>
                   </CardContent>
@@ -1416,7 +1416,7 @@ export function IamView({
 
                 {/* Quick Create Custom Policy with Template Picker */}
                 <form
-                  className="grid grid-cols-1 gap-2.5 border border-line bg-sunken p-3 sm:grid-cols-4 sm:items-end"
+                  className="rounded-lg grid grid-cols-1 gap-2.5 border border-line bg-sunken p-3 sm:grid-cols-4 sm:items-end"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!newPolicyName.trim()) return;
@@ -1474,7 +1474,7 @@ export function IamView({
                       id="new-pol-tpl"
                       value={newPolicyTemplateId}
                       onChange={(e) => setNewPolicyTemplateId(e.target.value)}
-                      className="h-8 w-full border border-line-strong bg-surface px-2 text-xs"
+                      className="rounded-md h-8 w-full border border-line-strong bg-surface px-2 text-xs"
                     >
                       <SelectOption value="__blank__">Blank Allow Route</SelectOption>
                       {IAM_POLICY_TEMPLATES.map((t) => (
@@ -1538,7 +1538,7 @@ export function IamView({
                         <TableCell>
                           <span
                             className={cn(
-                              ' px-2 py-0.5 text-[11px] font-semibold',
+                              'rounded px-2 py-0.5 text-[11px] font-semibold',
                               p.kind === 'managed'
                                 ? 'bg-brand-soft text-brand'
                                 : 'bg-sunken text-ink',
@@ -1552,11 +1552,11 @@ export function IamView({
                             {p.document.Statement.slice(0, 2).map((s) => (
                               <span
                                 key={`${p.policyId}-${s.Effect}-${s.Sid ?? summarizeStatement(s)}`}
-                                className="inline-flex items-center gap-1 border border-line bg-surface px-1.5 py-0.5 text-[11px]"
+                                className="rounded inline-flex items-center gap-1 border border-line bg-surface px-1.5 py-0.5 text-[11px]"
                               >
                                 <span
                                   className={cn(
-                                    ' px-1 font-semibold',
+                                    'rounded px-1 font-semibold',
                                     s.Effect === 'Deny'
                                       ? 'bg-danger-soft text-danger'
                                       : 'bg-success-soft text-success',
@@ -1607,14 +1607,14 @@ export function IamView({
                   return (
                     <div
                       key={tpl.id}
-                      className="flex flex-col justify-between gap-2 border border-line bg-surface p-3"
+                      className="rounded-lg flex flex-col justify-between gap-2 border border-line bg-surface p-3"
                     >
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="font-mono text-xs font-semibold text-ink">{tpl.id}</span>
                           <span
                             className={cn(
-                              ' px-1.5 py-0.5 text-[10px] font-semibold',
+                              'rounded px-1.5 py-0.5 text-[10px] font-semibold',
                               isDeny
                                 ? 'bg-danger-soft text-danger'
                                 : 'bg-success-soft text-success',
@@ -1742,7 +1742,7 @@ export function IamView({
                       />
                       <span
                         className={cn(
-                          ' px-2 py-0.5 text-xs font-semibold',
+                          'rounded px-2 py-0.5 text-xs font-semibold',
                           editorErrors.length === 0
                             ? 'bg-success-soft text-success'
                             : 'bg-danger-soft text-danger',
@@ -1753,7 +1753,7 @@ export function IamView({
                           : `${editorErrors.length} error(s)`}
                       </span>
                       {readonlyPolicy ? (
-                        <span className=" bg-brand-soft px-2 py-0.5 text-xs font-semibold text-brand">
+                        <span className="rounded bg-brand-soft px-2 py-0.5 text-xs font-semibold text-brand">
                           Managed · Read-only
                         </span>
                       ) : null}
@@ -1842,13 +1842,13 @@ export function IamView({
                           <div
                             key={stmtKey}
                             className={cn(
-                              'flex flex-col gap-3 border border-line border-l-[3px] bg-surface p-3.5',
+                              'rounded-lg flex flex-col gap-3 border border-line border-l-[3px] bg-surface p-3.5',
                               stmt.Effect === 'Deny' ? 'border-l-danger' : 'border-l-success',
                             )}
                           >
                             {/* Statement Header */}
                             <div className="flex flex-wrap items-center gap-2">
-                              <div className="inline-flex bg-line p-0.5 text-xs font-semibold">
+                              <div className="rounded-lg inline-flex bg-line p-0.5 text-xs font-semibold">
                                 {(['Allow', 'Deny'] as const).map((eff) => (
                                   <button
                                     key={eff}
@@ -1856,7 +1856,7 @@ export function IamView({
                                     disabled={readonlyPolicy}
                                     onClick={() => patchStmt({ ...stmt, Effect: eff })}
                                     className={cn(
-                                      ' px-2.5 py-1',
+                                      'rounded-md px-2.5 py-1',
                                       stmt.Effect === eff
                                         ? eff === 'Allow'
                                           ? 'bg-success-soft text-success shadow-xs'
@@ -1934,7 +1934,7 @@ export function IamView({
                                   {actions.map((act, aIdx) => (
                                     <span
                                       key={act}
-                                      className="inline-flex items-center gap-1 border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs"
+                                      className="rounded-md inline-flex items-center gap-1 border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs"
                                     >
                                       {act}
                                       {!readonlyPolicy ? (
@@ -1972,7 +1972,7 @@ export function IamView({
                                 </div>
 
                                 {!readonlyPolicy && openActionPickerIdx === idx ? (
-                                  <div className="flex flex-col gap-2.5 border border-line bg-sunken p-3">
+                                  <div className="rounded-lg flex flex-col gap-2.5 border border-line bg-sunken p-3">
                                     <Input
                                       value={actionSearch}
                                       onChange={(e) => setActionSearch(e.target.value)}
@@ -1991,7 +1991,7 @@ export function IamView({
                                           })
                                         }
                                         className={cn(
-                                          ' border px-2 py-1 font-mono text-xs',
+                                          'rounded-md border px-2 py-1 font-mono text-xs',
                                           actions.includes('*')
                                             ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                             : 'border-line-strong bg-surface text-ink',
@@ -2055,7 +2055,7 @@ export function IamView({
                                                     })
                                                   }
                                                   className={cn(
-                                                    ' border px-2 py-0.5 font-mono text-xs',
+                                                    'rounded-md border px-2 py-0.5 font-mono text-xs',
                                                     on
                                                       ? 'border-brand bg-brand-soft font-semibold text-brand-strong'
                                                       : 'border-line-strong bg-surface text-ink',
@@ -2113,7 +2113,7 @@ export function IamView({
                                   {resources.map((resVal, rIdx) => (
                                     <span
                                       key={resVal}
-                                      className="inline-flex items-center gap-1 border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs"
+                                      className="rounded-md inline-flex items-center gap-1 border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs"
                                     >
                                       {resVal}
                                       {!readonlyPolicy ? (
@@ -2144,7 +2144,7 @@ export function IamView({
                                           <button
                                             key={preset.value}
                                             type="button"
-                                            className=" border border-line-strong bg-surface px-2 py-0.5 text-xs text-ink hover:border-brand"
+                                            className="rounded-md border border-line-strong bg-surface px-2 py-0.5 text-xs text-ink hover:border-brand"
                                             onClick={() =>
                                               patchStmt({
                                                 ...stmt,
@@ -2225,7 +2225,7 @@ export function IamView({
                                     return (
                                       <div
                                         key={`${row.op}-${row.key}`}
-                                        className="flex flex-wrap items-center gap-1.5 border border-line bg-sunken p-1.5"
+                                        className="rounded-lg flex flex-wrap items-center gap-1.5 border border-line bg-sunken p-1.5"
                                       >
                                         <Select
                                           disabled={readonlyPolicy}
@@ -2236,7 +2236,7 @@ export function IamView({
                                               op: e.target.value as ConditionOperator,
                                             })
                                           }
-                                          className="h-7 border border-line-strong bg-surface px-2 text-xs"
+                                          className="rounded h-7 border border-line-strong bg-surface px-2 text-xs"
                                         >
                                           {IAM_CONDITION_OPERATORS.map((op) => (
                                             <SelectOption key={op.id} value={op.id}>
@@ -2272,7 +2272,7 @@ export function IamView({
                                               val: km?.placeholder ?? row.val,
                                             });
                                           }}
-                                          className="h-7 border border-line-strong bg-surface px-2 font-mono text-xs"
+                                          className="rounded h-7 border border-line-strong bg-surface px-2 font-mono text-xs"
                                         >
                                           {IAM_CONDITION_KEYS.map((ck) => (
                                             <SelectOption key={ck.id} value={ck.id}>
@@ -2290,7 +2290,7 @@ export function IamView({
                                             onChange={(e) =>
                                               updateRow({ ...row, val: e.target.value })
                                             }
-                                            className="h-7 border border-line-strong bg-surface px-2 text-xs"
+                                            className="rounded h-7 border border-line-strong bg-surface px-2 text-xs"
                                           >
                                             <SelectOption value="true">true</SelectOption>
                                             <SelectOption value="false">false</SelectOption>
@@ -2372,7 +2372,7 @@ export function IamView({
 
                       {/* Quick Rule Blocks Bar */}
                       {!readonlyPolicy ? (
-                        <div className="flex flex-wrap items-center gap-1.5 border border-dashed border-line-strong bg-rail p-3">
+                        <div className="rounded-lg flex flex-wrap items-center gap-1.5 border border-dashed border-line-strong bg-rail p-3">
                           <span className="mr-1 text-xs font-semibold text-ink">
                             Quick rule blocks
                           </span>
@@ -2452,7 +2452,7 @@ export function IamView({
 
                   {/* v4 Sticky Save / Impact Preview Bar */}
                   {!readonlyPolicy ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 bg-brand px-4 py-3 text-ink-inverse">
+                    <div className="rounded-lg flex flex-wrap items-center justify-between gap-3 bg-brand px-4 py-3 text-ink-inverse">
                       <div>
                         <p className="m-0 text-xs font-semibold">
                           {editorJson !== editorBaseline
@@ -2524,14 +2524,14 @@ export function IamView({
                   ) : null}
 
                   {/* Attached Entities */}
-                  <div className=" border border-line bg-rail p-3">
+                  <div className="rounded-lg border border-line bg-rail p-3">
                     <p className="m-0 mb-2 text-xs font-semibold text-ink">Attached Entities</p>
                     <div className="flex flex-wrap gap-1.5">
                       {(selectedPolicy.attachedTo?.users ?? []).map((uid) => (
                         <button
                           key={`u-${uid}`}
                           type="button"
-                          className=" border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
+                          className="rounded-md border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
                           onClick={() => {
                             setSelectedUserId(uid);
                             setActiveTab('users');
@@ -2544,7 +2544,7 @@ export function IamView({
                         <button
                           key={`g-${gid}`}
                           type="button"
-                          className=" border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
+                          className="rounded-md border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
                           onClick={() => {
                             setSelectedGroupId(gid);
                             setActiveTab('groups');
@@ -2557,7 +2557,7 @@ export function IamView({
                         <button
                           key={`r-${rid}`}
                           type="button"
-                          className=" border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
+                          className="rounded-md border border-line-strong bg-surface px-2 py-0.5 font-mono text-xs text-brand hover:underline"
                           onClick={() => {
                             setSelectedRoleId(rid);
                             setActiveTab('roles');
@@ -2579,7 +2579,7 @@ export function IamView({
 
                   {/* Immutable Policy Versions & Rollback */}
                   {(selectedPolicy.versions?.length ?? 0) > 0 ? (
-                    <div className=" border border-line bg-surface p-3">
+                    <div className="rounded-lg border border-line bg-surface p-3">
                       <div className="mb-2 flex items-center justify-between">
                         <p className="m-0 text-xs font-semibold text-ink">Policy Versions</p>
                         <span className="font-mono text-[11px] text-ink-muted">
@@ -2609,7 +2609,7 @@ export function IamView({
                                 <TableCell>
                                   <span
                                     className={cn(
-                                      ' px-1.5 py-0.5 text-[11px] font-semibold',
+                                      'rounded px-1.5 py-0.5 text-[11px] font-semibold',
                                       isDef
                                         ? 'bg-success-soft text-success'
                                         : 'bg-brand-soft text-ink-muted',
@@ -2673,7 +2673,7 @@ export function IamView({
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,1fr)_minmax(0,1.7fr)]">
-                  <div className="flex flex-col gap-3 border border-line bg-sunken p-3.5">
+                  <div className="rounded-lg flex flex-col gap-3 border border-line bg-sunken p-3.5">
                     <div className="space-y-1">
                       <Label htmlFor="sim-principal" className="text-xs">
                         Principal (User or Role)
@@ -2682,7 +2682,7 @@ export function IamView({
                         id="sim-principal"
                         value={simPrincipal}
                         onChange={(e) => setSimPrincipal(e.target.value)}
-                        className="h-8 w-full border border-line-strong bg-surface px-2 font-mono text-xs"
+                        className="rounded-md h-8 w-full border border-line-strong bg-surface px-2 font-mono text-xs"
                       >
                         {users.map((u) => (
                           <SelectOption key={u.principalId} value={u.principalId}>
@@ -2764,7 +2764,7 @@ export function IamView({
                       <>
                         <div
                           className={cn(
-                            'flex items-start gap-3 border p-3.5',
+                            'rounded-lg flex items-start gap-3 border p-3.5',
                             simResult.effect === 'Allow'
                               ? 'border-success/40 bg-success-soft text-success'
                               : simResult.reason === 'explicit-deny'
@@ -2862,7 +2862,7 @@ export function IamView({
                                 <TableCell>
                                   <span
                                     className={cn(
-                                      ' px-1.5 py-0.5 text-[11px] font-semibold',
+                                      'rounded px-1.5 py-0.5 text-[11px] font-semibold',
                                       st.effect === 'Allow'
                                         ? 'bg-success-soft text-success'
                                         : 'bg-danger-soft text-danger',
@@ -2878,7 +2878,7 @@ export function IamView({
                         </Table>
                       </>
                     ) : (
-                      <div className="grid place-items-center border border-dashed border-line-strong bg-rail p-10 text-center text-xs text-ink-muted">
+                      <div className="rounded-lg grid place-items-center border border-dashed border-line-strong bg-rail p-10 text-center text-xs text-ink-muted">
                         Choose a principal, action, and resource to evaluate effective IAM policy
                         decisions.
                       </div>

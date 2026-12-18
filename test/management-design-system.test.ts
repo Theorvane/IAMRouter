@@ -7,7 +7,7 @@ import { managementStylesheet } from '../src/management/builtin-management-css.t
 const ds = new URL('../src/management/shadcn/ds/', import.meta.url);
 const shadcn = new URL('../src/management/shadcn/', import.meta.url);
 
-/** Semantic tokens shared by the built-in console and the Radix design system (#1182). */
+/** Deck colour tokens shared by the built-in console and the Radix design system (#1182). */
 const sharedTokens: Readonly<Record<string, string>> = {
   '--ds-brand': '#773ed5',
   '--ds-brand-strong': '#5f2fb0',
@@ -17,16 +17,13 @@ const sharedTokens: Readonly<Record<string, string>> = {
   '--ds-line': '#ddd5ea',
   '--ds-surface-stage': '#17141d',
   '--ds-surface-sunken': '#f6f3fa',
-  '--ds-rule-card': '4px',
-  '--ds-rule-head': '3px',
-  '--ds-rule-callout': '6px',
 };
 
 function declares(css: string, token: string, value: string) {
   return new RegExp(`${token}:\\s*${value}\\s*[;}]`, 'iu').test(css);
 }
 
-test('built-in console and Radix design system declare the same semantic deck tokens', async () => {
+test('built-in console and Radix design system declare the same deck colour tokens', async () => {
   const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
   for (const [token, value] of Object.entries(sharedTokens)) {
     assert.ok(declares(tokens, token, value), `ds/tokens.css must declare ${token}: ${value}`);
@@ -34,6 +31,32 @@ test('built-in console and Radix design system declare the same semantic deck to
       declares(managementStylesheet, token, value),
       `built-in stylesheet must declare ${token}: ${value}`,
     );
+  }
+});
+
+test('only colours are themed: component geometry stays the shadcn/ui and console default', async () => {
+  const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
+  const globals = await readFile(new URL('styles/globals.css', shadcn), 'utf8');
+  assert.match(globals, /--radius:\s*0\.625rem;/u, 'shadcn radius must stay the stock 0.625rem');
+  assert.match(globals, /--radius-lg:\s*var\(--radius\);/u);
+  for (const css of [tokens, managementStylesheet]) {
+    assert.doesNotMatch(css, /--ds-(rule|radius|shadow|text|tracking)-?/u, 'only colour tokens');
+    assert.doesNotMatch(css, /border-radius:\s*0\s*!important/u);
+  }
+  assert.match(managementStylesheet, /--radius-card:\s*12px;/u);
+  assert.match(managementStylesheet, /--radius-input:\s*6px;/u);
+  for (const file of await readdir(ds)) {
+    if (!file.endsWith('.tsx')) continue;
+    const source = await readFile(new URL(file, ds), 'utf8');
+    assert.doesNotMatch(
+      source,
+      /--ds-rule|--ds-tracking|text-(display|heading|eyebrow|title)\b/u,
+      file,
+    );
+  }
+  for (const file of ['button.tsx', 'card.tsx', 'input.tsx', 'dialog.tsx', 'tabs.tsx']) {
+    const source = await readFile(new URL(file, ds), 'utf8');
+    assert.match(source, /\brounded-(md|lg|xl)\b/u, `${file} keeps stock rounded geometry`);
   }
 });
 

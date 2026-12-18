@@ -304,7 +304,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className=" border border-border bg-muted/30 p-3">
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
                 <p className="text-xs text-muted-foreground">Total requests</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.totalRequests.toLocaleString('en-US')}
@@ -313,7 +313,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                   {overview.kpis.succeededRequests} ok · {overview.kpis.failedRequests} fail
                 </p>
               </div>
-              <div className=" border border-border bg-muted/30 p-3">
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
                 <p className="text-xs text-muted-foreground">Success / Error rate</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.successRatePct === null
@@ -326,7 +326,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                     : `${overview.kpis.errorRatePct}% errors`}
                 </p>
               </div>
-              <div className=" border border-border bg-muted/30 p-3">
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
                 <p className="text-xs text-muted-foreground">Latency (Avg / P95)</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.avgLatencyMs === null
@@ -338,7 +338,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                   {overview.kpis.p95LatencyMs === null ? '—' : `${overview.kpis.p95LatencyMs} ms`}
                 </p>
               </div>
-              <div className=" border border-border bg-muted/30 p-3">
+              <div className="rounded-lg border border-border bg-muted/30 p-3">
                 <p className="text-xs text-muted-foreground">Request Quota / Remaining</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.quota.requestsLimit === null
@@ -497,7 +497,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
             {/* Subscription & Quota Allocation Box */}
-            <div className="flex flex-col gap-3 border border-border bg-muted/40 p-3 sm:p-4">
+            <div className="rounded-lg flex flex-col gap-3 border border-border bg-muted/40 p-3 sm:p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <p className="text-xs font-semibold text-foreground">
@@ -520,7 +520,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className=" border border-border bg-card p-2 sm:p-2.5">
+                <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
                     Used (window)
                   </span>
@@ -532,7 +532,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                         : '—'}
                   </span>
                 </div>
-                <div className=" border border-border bg-card p-2 sm:p-2.5">
+                <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
                     Total cap
                   </span>
@@ -544,7 +544,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                       : '—'}
                   </span>
                 </div>
-                <div className=" border border-border bg-card p-2 sm:p-2.5">
+                <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
                     Remaining
                   </span>
@@ -756,7 +756,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             </CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-background p-4">
+            <div className="rounded-lg flex flex-wrap items-center justify-between gap-2 border border-border bg-background p-4">
               <div className="flex items-center gap-2">
                 <Route className="size-4 text-muted-foreground" aria-hidden="true" />
                 <div>
@@ -846,7 +846,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             ).map(([title, badge, desc]) => (
               <div
                 key={title}
-                className="flex flex-col gap-1 border border-border bg-background p-3"
+                className="rounded-lg flex flex-col gap-1 border border-border bg-background p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">{title}</span>

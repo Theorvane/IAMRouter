@@ -26,7 +26,7 @@ function DropdownMenuContent({
         sideOffset={sideOffset}
         align={align}
         className={cn(
-          'z-50 min-w-48 border border-line border-t-[length:var(--ds-rule-head)] border-t-brand bg-surface p-1 text-ink shadow-overlay',
+          'z-50 min-w-48 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md',
           className,
         )}
         {...props}
@@ -45,7 +45,7 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-variant={variant}
       className={cn(
-        'relative flex cursor-default items-center gap-2 px-2.5 py-2 text-[13px] outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-brand-soft data-[highlighted]:text-ink data-[variant=danger]:text-danger [&_svg]:size-4 [&_svg]:shrink-0',
+        'relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[variant=danger]:text-destructive data-[variant=danger]:data-[highlighted]:bg-destructive/10 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg:not([class*=text-])]:text-muted-foreground',
         className,
       )}
       {...props}
@@ -60,10 +60,7 @@ function DropdownMenuLabel({
   return (
     <DropdownMenuPrimitive.Label
       data-slot="dropdown-menu-label"
-      className={cn(
-        'px-2.5 py-1.5 text-eyebrow font-bold tracking-[var(--ds-tracking-eyebrow)] text-brand uppercase',
-        className,
-      )}
+      className={cn('px-2 py-1.5 text-sm font-medium', className)}
       {...props}
     />
   );
@@ -76,7 +73,7 @@ function DropdownMenuSeparator({
   return (
     <DropdownMenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn('-mx-1 my-1 h-px bg-line', className)}
+      className={cn('-mx-1 my-1 h-px bg-border', className)}
       {...props}
     />
   );

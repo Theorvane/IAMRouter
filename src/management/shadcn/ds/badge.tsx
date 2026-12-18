@@ -3,9 +3,9 @@ import { Slot } from 'radix-ui';
 import type * as React from 'react';
 import { cn } from '../lib/utils.ts';
 
-/** Square status tag in the deck's lavender and semantic tints. */
+/** Standard shadcn/ui badge geometry; colours come from the deck tokens. */
 const badgeVariants = cva(
-  'inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden border border-transparent px-2 py-0.5 text-xs font-semibold whitespace-nowrap [&>svg]:pointer-events-none [&>svg]:size-3',
+  'inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 [&>svg]:pointer-events-none [&>svg]:size-3',
   {
     variants: {
       variant: {
@@ -16,14 +16,14 @@ const badgeVariants = cva(
         warning: 'bg-warning-soft text-warning',
         danger: 'bg-danger-soft text-danger',
         info: 'bg-info-soft text-info',
-        outline: 'border-line bg-surface text-ink',
-        dashed: 'border-dashed border-line-strong bg-sunken text-ink-muted',
+        outline: 'border-border text-foreground',
+        dashed: 'border-dashed border-border text-muted-foreground',
         // shadcn-compatible aliases
-        default: 'bg-brand text-ink-inverse',
-        secondary: 'bg-sunken text-ink',
-        destructive: 'bg-danger-soft text-danger',
-        ghost: 'text-ink',
-        link: 'text-brand underline-offset-4 [a&]:hover:underline',
+        default: 'bg-primary text-primary-foreground',
+        secondary: 'bg-secondary text-secondary-foreground',
+        destructive: 'bg-destructive text-white',
+        ghost: 'text-foreground',
+        link: 'text-primary underline-offset-4 [a&]:hover:underline',
       },
     },
     defaultVariants: { variant: 'brand' },

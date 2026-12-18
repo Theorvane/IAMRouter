@@ -256,7 +256,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                 ).map(([term, val]) => (
                   <div
                     key={term}
-                    className="flex flex-col gap-1 border border-border bg-background p-3"
+                    className="rounded-lg flex flex-col gap-1 border border-border bg-background p-3"
                   >
                     <dt className="text-xs font-semibold text-muted-foreground">{term}</dt>
                     <dd className="m-0 font-medium text-foreground tabular-nums break-words whitespace-pre-wrap">
@@ -388,7 +388,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
           <AlertDescription>Loading authorized model publications…</AlertDescription>
         </Alert>
       ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 border border-dashed border-input bg-card p-10 text-center">
+        <div className="rounded-xl flex flex-col items-center justify-center gap-2 border border-dashed border-input bg-card p-10 text-center">
           <Search className="size-6 text-muted-foreground" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">No models match the active filters.</p>
           <p className="text-xs text-muted-foreground">

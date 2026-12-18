@@ -1,7 +1,7 @@
 import type * as React from 'react';
 import { cn } from '../lib/utils.ts';
 
-/** Deck slide heading: brand eyebrow, display title with tight tracking, muted lead, actions. */
+/** View heading: optional eyebrow, title, muted description and actions. */
 function PageHeader({
   eyebrow,
   title,
@@ -19,19 +19,17 @@ function PageHeader({
     <header
       data-slot="page-header"
       className={cn(
-        'flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5',
+        'flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4',
         className,
       )}
     >
-      <div className="min-w-0 max-w-3xl">
-        {eyebrow ? <Eyebrow className="mb-2">{eyebrow}</Eyebrow> : null}
-        <h1 className="m-0 text-display leading-tight font-bold tracking-[var(--ds-tracking-display)] text-ink">
+      <div className="min-w-0 max-w-3xl space-y-1">
+        {eyebrow ? <Eyebrow>{eyebrow}</Eyebrow> : null}
+        <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {title}
         </h1>
         {description ? (
-          <p className="m-0 mt-2 text-sm leading-relaxed text-ink-muted sm:text-[15px]">
-            {description}
-          </p>
+          <p className="m-0 text-xs text-muted-foreground sm:text-sm">{description}</p>
         ) : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
@@ -43,7 +41,7 @@ function Eyebrow({ className, ...props }: React.ComponentProps<'p'>) {
   return (
     <p
       data-slot="eyebrow"
-      className={cn('m-0 text-[13px] font-semibold text-brand', className)}
+      className={cn('m-0 text-xs font-medium text-primary', className)}
       {...props}
     />
   );

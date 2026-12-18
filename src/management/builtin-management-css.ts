@@ -1,8 +1,8 @@
-/** Built-in /management stylesheet, styled after the owner's presentation deck (#1182). */
+/** Built-in /management stylesheet; colours follow the owner's presentation deck (#1182). */
 export const managementStylesheet = `
 :root {
-  /* Design system tokens (#1182): same --ds-* names and values as
-     src/management/shadcn/ds/tokens.css, extracted from the owner's presentation deck. */
+  /* Colour tokens (#1182): same --ds-* names and values as
+     src/management/shadcn/ds/tokens.css, taken from the owner's presentation deck. */
   --ds-brand: #773ed5;
   --ds-brand-strong: #5f2fb0;
   --ds-brand-soft: #f2ecfc;
@@ -24,24 +24,20 @@ export const managementStylesheet = `
   --ds-success-soft: #e6f4e8;
   --ds-danger: #b02a22;
   --ds-danger-soft: #fbe9e7;
-  --ds-rule-card: 4px;
-  --ds-rule-head: 3px;
-  --ds-rule-callout: 6px;
-  --ds-rule-nav: 3px;
 
   /* Palette */
   --bg-canvas: #17141d;
   --bg-glow: rgba(119, 62, 213, 0.22);
   --bg-card: #ffffff;
   --border-card: #ddd5ea;
-  --shadow-card-sm: rgba(10, 6, 18, 0.18);
-  --shadow-card-lg: rgba(10, 6, 18, 0.32);
+  --shadow-card-sm: rgba(119, 125, 136, 0.05);
+  --shadow-card-lg: rgba(119, 125, 136, 0.06);
 
   --bg-panel: #faf8fd;
   --border-panel: #ddd5ea;
   --border-panel-inner: #ebe5f3;
   --border-field: #cfc4e0;
-  --shadow-panel: rgba(40, 35, 49, 0.03);
+  --shadow-panel: rgba(119, 125, 136, 0.03);
 
   --ink-primary: #282331;
   --ink-input: #282331;
@@ -63,15 +59,15 @@ export const managementStylesheet = `
   --state-err-text: #8b3a3a;
   --state-err-border: #b44444;
 
-  /* Typography (strict CSP: system fonts only; the deck's embedded font is not loaded) */
-  --font-sans: "Apple SD Gothic Neo", "Pretendard", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Typography (strict CSP: system fonts only) */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
-  /* Radii: the deck uses square corners throughout */
-  --radius-card: 0;
-  --radius-panel: 0;
-  --radius-input: 0;
-  --radius-pill: 0;
+  /* Radii */
+  --radius-card: 12px;
+  --radius-panel: 8px;
+  --radius-input: 6px;
+  --radius-pill: 9999px;
 }
 
 *, *::before, *::after {
@@ -2593,195 +2589,81 @@ body {
   color: var(--v4-ink);
 }
 
-/* ---------- Deck design layer (#1182) ----------
-   Square corners, purple top rules, purple table heads, lavender callouts and
-   numbered markers, following the owner's presentation deck. Placed before the
-   responsive media queries so layout breakpoints keep their precedence. */
-.card,
-.card *,
-.card *::before,
-.card *::after,
-.console *,
-.console *::before,
-.console *::after,
-.status-bar * {
-  border-radius: 0 !important;
-}
-
-/* Login: white slide on the dark deck stage */
+/* ---------- Deck colour layer (#1182) ----------
+   Applies only the presentation deck's colour palette. Component geometry
+   (radius, border widths, shadows, spacing and type scale) keeps the console's
+   standard values. Placed before the responsive media queries. */
 .canvas-glows::before,
 .canvas-glows::after {
-  border-radius: 0;
   border-color: rgba(119, 62, 213, 0.28);
   box-shadow: 0 0 90px 2px rgba(119, 62, 213, 0.16);
 }
 
-.card {
-  max-width: 500px;
-  border: 0;
-  border-top: var(--ds-rule-callout) solid var(--ds-brand);
-  padding: 34px 34px 28px;
-  box-shadow: 0 24px 64px var(--shadow-card-lg);
-}
-
-.brand-row {
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--ds-line);
-}
-
-.wordmark {
-  font-size: 21px;
-  letter-spacing: -0.6px;
+.wordmark,
+.title,
+.field-label {
   color: var(--ds-ink);
 }
 
-.route-pill {
-  color: var(--ds-brand);
-  background-color: var(--ds-brand-soft);
-  border-color: transparent;
-  letter-spacing: 0.6px;
-}
-
-.title {
-  margin-top: 26px;
-  font-size: 27px;
-  line-height: 1.22;
-  letter-spacing: -0.9px;
-  color: var(--ds-ink);
-}
-
-.title::before {
-  content: "IAMRouter · Management";
-  display: block;
-  margin-bottom: 10px;
-  font-size: 13px;
-  line-height: 1.4;
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--ds-brand);
-}
-
-.description {
-  margin-top: 12px;
-  font-size: 14px;
-  line-height: 1.55;
+.description,
+.help-block {
   color: var(--ds-ink-muted);
-}
-
-.tabs {
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid var(--ds-line);
-  background-color: transparent;
 }
 
 .tab-indicator {
-  top: auto;
-  bottom: -1px;
-  left: 0;
-  width: 50%;
-  height: 3px;
   background-color: var(--ds-brand);
 }
 
+/* Keep "Standard Authentication" on one line in the 390px login tab. */
 .tab-btn {
-  font-size: 13px;
-  color: var(--ds-ink-muted);
+  white-space: nowrap;
 }
 
-.tab-btn[aria-selected="true"] {
-  color: var(--ds-ink);
-}
-
-.tab-btn[aria-selected="true"] .tab-dot {
-  background-color: var(--ds-brand);
-}
-
-.form-panel {
-  margin-top: 18px;
-  background-color: var(--bg-panel);
-  border: 1px solid var(--ds-line);
-  border-top: var(--ds-rule-card) solid var(--ds-brand);
-  padding: 14px 16px 16px;
-  box-shadow: none;
-}
-
-.tick {
-  display: none;
-}
-
-.badge {
-  letter-spacing: 0.6px;
-}
-
-.badge-secure {
+.route-pill,
+.badge-secure,
+.console .route-pill,
+.dash-card-tag {
   color: var(--ds-brand);
   background-color: var(--ds-brand-soft);
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.field-label {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--ds-ink);
-}
-
-.input {
-  height: 42px;
-  font-size: 13px;
-  border-color: var(--border-field);
+  border-color: var(--ds-brand-line);
 }
 
 .input:hover {
-  border-color: #b9a8d6;
+  border-color: var(--ds-brand-line);
 }
 
-.input:focus {
-  outline: none;
+.input:focus,
+.console .input:focus {
   border-color: var(--ds-brand);
-  box-shadow: inset 0 -2px 0 var(--ds-brand);
 }
 
-.btn-primary {
-  height: 46px;
+.btn-primary,
+.console .btn-primary {
   border-color: var(--ds-brand);
   background-color: var(--ds-brand);
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled),
+.console .btn-primary:hover:not(:disabled) {
   background-color: var(--ds-brand-strong);
   border-color: var(--ds-brand-strong);
 }
 
 .btn-secondary {
-  font-size: 13px;
   border-color: var(--ds-line);
   color: var(--ds-ink);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover,
+.console .btn-secondary:hover:not(:disabled),
+.console .inline-switch-btn:hover:not(:disabled) {
   border-color: var(--ds-brand);
   color: var(--ds-brand);
 }
 
 .bootstrap-banner {
-  border-radius: 0;
-  border: 0;
-  border-left: var(--ds-rule-callout) solid var(--ds-brand);
+  border-color: var(--ds-brand-line);
   background-color: var(--ds-brand-soft);
-}
-
-.help-block {
-  margin-top: 18px;
-  padding: 14px 0 0;
-  border-top: 1px solid var(--ds-line);
-  font-size: 12.5px;
-  color: var(--ds-ink-muted);
 }
 
 .help-link,
@@ -2794,15 +2676,13 @@ body {
 }
 
 .sso-guidance code {
-  border-radius: 0;
   background-color: var(--ds-brand-soft);
   color: var(--ds-brand-strong);
 }
 
-/* Shared status line styled after the deck HUD */
+/* Shared status line in the deck's ink colour */
 .status-bar {
   background: var(--ds-ink);
-  border-top: 0;
   color: #cfc4e0;
 }
 
@@ -2826,28 +2706,18 @@ body {
 .console {
   --v4-acc: var(--ds-brand);
   --v4-accbg: var(--ds-brand-soft);
-  font-family: var(--font-sans);
 }
 
 .console-rail {
-  background-color: #faf8fd;
-  border-right: 1px solid var(--ds-line);
+  background-color: var(--ds-surface-rail);
+  border-right-color: var(--ds-line);
 }
 
-.console-brand {
-  border-bottom: 2px solid var(--ds-brand);
-  padding-bottom: 12px;
-}
-
-.console-nav-group {
+.console-nav-group,
+.dash-subhead,
+.dash-kpi-label,
+.v4-how-num {
   color: var(--ds-brand);
-  letter-spacing: 0.06em;
-  font-weight: 700;
-}
-
-.console-nav-btn {
-  border-left: var(--ds-rule-nav) solid transparent;
-  padding-left: 10px;
 }
 
 .console-nav-btn:hover {
@@ -2856,9 +2726,7 @@ body {
 
 .console-nav-btn[aria-current="page"] {
   background-color: var(--ds-brand-soft);
-  border-left-color: var(--ds-brand);
   color: var(--ds-ink);
-  font-weight: 700;
 }
 
 .console-avatar {
@@ -2866,14 +2734,12 @@ body {
 }
 
 .console-topbar {
-  border-bottom: 1px solid var(--ds-line);
-  box-shadow: inset 0 -1px 0 var(--ds-line);
+  border-bottom-color: var(--ds-line);
 }
 
-.console-title {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
+.console-title,
+.dash-card-title,
+.dash-kpi-value {
   color: var(--ds-ink);
 }
 
@@ -2881,121 +2747,42 @@ body {
   color: var(--ds-ink-muted);
 }
 
-.console .route-pill {
-  color: var(--ds-brand);
-  background-color: var(--ds-brand-soft);
-  border-color: transparent;
-}
-
-.console .btn-primary {
-  background-color: var(--ds-brand);
-  border-color: var(--ds-brand);
-}
-
-.console .btn-primary:hover:not(:disabled) {
-  background-color: var(--ds-brand-strong);
-  border-color: var(--ds-brand-strong);
-}
-
-.console .btn-secondary:hover:not(:disabled),
-.console .inline-switch-btn:hover:not(:disabled) {
-  border-color: var(--ds-brand);
-  color: var(--ds-brand);
-  background: #ffffff;
-}
-
-.console .btn-primary,
-.console .btn-secondary,
-.console .inline-switch-btn {
-  box-shadow: none;
-}
-
-.console .input:focus {
-  outline: none;
-  border-color: var(--ds-brand);
-  box-shadow: inset 0 -2px 0 var(--ds-brand);
-}
-
 .console .form-panel {
-  background-color: #faf8fd;
+  background-color: var(--ds-surface-rail);
   border-color: var(--ds-line);
 }
 
-/* Cards: deck columns with a 4px purple top rule */
-.dash-card {
-  border: 1px solid var(--ds-line);
-  border-top: var(--ds-rule-card) solid var(--ds-brand);
-  padding: 18px 20px;
+.dash-card,
+.dash-table td,
+.iam-stmt-card,
+.v4-tpl-card {
+  border-color: var(--ds-line);
 }
 
-.dash-card-title {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.2px;
-  color: var(--ds-ink);
-}
-
-.dash-card-tag {
-  color: var(--ds-brand);
-  background: var(--ds-brand-soft);
-  border-color: transparent;
-}
-
-.dash-subhead {
-  color: var(--ds-brand);
-}
-
-/* KPI tiles: large bold figures, purple label rule */
-.dash-kpi-value {
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.6px;
-  color: var(--ds-ink);
-}
-
-.dash-kpi-label {
-  color: var(--ds-brand);
-  font-weight: 600;
-}
-
-/* Tables: purple heading text over a 3px purple rule */
 .dash-table th {
   color: var(--ds-brand);
-  background-color: #ffffff;
-  font-weight: 700;
-  border-bottom: var(--ds-rule-head) solid var(--ds-brand);
-}
-
-.dash-table td {
-  border-bottom-color: var(--ds-line);
 }
 
 .dash-table tbody tr:hover {
-  background-color: #faf8fd;
+  background-color: var(--ds-surface-rail);
 }
 
-/* Callouts: lavender block with a 6px purple left rule */
 .dash-notice {
-  border: 0;
-  border-left: var(--ds-rule-callout) solid var(--ds-brand);
+  border-color: var(--ds-brand-line);
   background-color: var(--ds-brand-soft);
 }
 
 .dash-notice.is-error {
-  border-left-color: #b02a22;
-  background-color: #fbe9e7;
+  border-color: #f0c4bf;
+  background-color: var(--ds-danger-soft);
 }
 
 .dash-notice.is-pass {
-  border-left-color: #0f6234;
-  background-color: #e6f4e8;
+  border-color: #b9dcc2;
+  background-color: var(--ds-success-soft);
 }
 
-/* Bars and progress follow the deck's purple-on-lavender bars */
-.dash-progress {
-  background: var(--ds-surface-track);
-}
-
+.dash-progress,
 .dash-progress::-webkit-progress-bar {
   background: var(--ds-surface-track);
 }
@@ -3008,46 +2795,13 @@ body {
   background: var(--ds-brand);
 }
 
-.dash-quota-tile {
-  border-top: var(--ds-rule-head) solid var(--ds-brand);
-}
-
-/* IAM subtabs, segmented switches, numbered steps */
 .iam-subtab[aria-selected="true"] {
   color: var(--ds-ink);
   border-bottom-color: var(--ds-brand);
-  font-weight: 700;
 }
 
 .v4-seg {
   background: var(--ds-brand-soft);
-}
-
-.v4-seg-btn[aria-pressed="true"] {
-  box-shadow: inset 0 -3px 0 var(--ds-brand);
-}
-
-.v4-how-step {
-  border-top: var(--ds-rule-card) solid var(--ds-brand);
-  padding-top: 10px;
-}
-
-.v4-how-num {
-  font-size: 18px;
-  color: var(--ds-brand);
-}
-
-.iam-stmt-card,
-.v4-tpl-card {
-  border-color: var(--ds-line);
-}
-
-.iam-stmt-card.is-allow {
-  border-left: 4px solid #0f6234;
-}
-
-.iam-stmt-card.is-deny {
-  border-left: 4px solid #b02a22;
 }
 
 .v4-tpl-card:hover,
@@ -3064,10 +2818,6 @@ body {
 
 .v4-pubbar {
   background: var(--ds-brand);
-}
-
-.iam-verdict {
-  border-left-width: 6px;
 }
 
 @media (max-width: 1100px) {

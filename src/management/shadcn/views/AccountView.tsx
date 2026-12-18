@@ -321,7 +321,7 @@ export function AccountView({
                   <div>
                     <dt className="text-xs font-semibold text-muted-foreground">Principal ID</dt>
                     <dd className="m-0 mt-1">
-                      <code className=" bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
+                      <code className="rounded bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground border border-border">
                         {principal.id}
                       </code>
                     </dd>

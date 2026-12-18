@@ -161,7 +161,7 @@ export function HistoryView({
           <div
             role="tablist"
             aria-label="History mode"
-            className="grid w-full grid-cols-2 items-center gap-1 border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
+            className="rounded-lg grid w-full grid-cols-2 items-center gap-1 border border-border bg-muted p-1 sm:inline-flex sm:w-auto"
           >
             <Button
               role="tab"
@@ -287,7 +287,7 @@ export function HistoryView({
               </CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className=" border border-border bg-background p-4 space-y-1">
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Estimated cost</p>
                 <p className="text-base font-semibold tabular-nums">
                   {sumCosts(usageRows, 'estimatedCost')}
@@ -296,7 +296,7 @@ export function HistoryView({
                   Coverage: {estimatedCoverage} of {usageRows.length} records
                 </p>
               </div>
-              <div className=" border border-border bg-background p-4 space-y-1">
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Reported cost</p>
                 <p className="text-base font-semibold tabular-nums">
                   {sumCosts(usageRows, 'upstreamBilledCost')}
@@ -305,7 +305,7 @@ export function HistoryView({
                   Coverage: {reportedCoverage} of {usageRows.length} records
                 </p>
               </div>
-              <div className=" border border-border bg-background p-4 space-y-1">
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Usage availability</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Reported: {usageRows.filter((r) => r.usage.status === 'reported').length} ·
@@ -316,7 +316,7 @@ export function HistoryView({
                   {usageRows.filter((r) => r.usage.status === 'invalid').length}
                 </p>
               </div>
-              <div className=" border border-border bg-background p-4 space-y-1">
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Recorded outcomes</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Distinct requests: {outcomes.requests}
@@ -326,7 +326,7 @@ export function HistoryView({
                   {outcomes.unknown}
                 </p>
               </div>
-              <div className=" border border-border bg-background p-4 space-y-1">
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Accounting flags</p>
                 <p className="text-xs text-foreground tabular-nums">
                   Possibly billed: {usageRows.filter((r) => r.possiblyBilled).length}
@@ -348,7 +348,7 @@ export function HistoryView({
                 <Card key={`${row.requestId}-${row.attemptId}`} className="gap-3 py-4">
                   <CardHeader>
                     <div className="flex flex-wrap items-center gap-2">
-                      <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
+                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
                         {row.modelAlias}
                       </code>
                       <Badge
@@ -425,7 +425,7 @@ export function HistoryView({
                 <CardHeader>
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary">{ev.kind}</Badge>
-                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs">
+                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
                       {ev.requestId ?? 'no-request-id'}
                     </code>
                   </div>

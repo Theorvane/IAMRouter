@@ -24,10 +24,12 @@ function Tooltip({
           data-slot="tooltip-content"
           side={side}
           sideOffset={6}
-          className={cn('z-50 max-w-64 bg-ink px-2.5 py-1.5 text-xs leading-snug text-ink-inverse')}
+          className={cn(
+            'z-50 w-fit max-w-64 rounded-md bg-primary px-3 py-1.5 text-xs text-balance text-primary-foreground',
+          )}
         >
           {content}
-          <TooltipPrimitive.Arrow className="fill-ink" width={10} height={5} />
+          <TooltipPrimitive.Arrow className="z-50 fill-primary" width={10} height={5} />
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>

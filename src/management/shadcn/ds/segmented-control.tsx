@@ -35,7 +35,10 @@ function SegmentedControl<T extends string>({
       }}
       aria-label={label}
       data-slot="segmented-control"
-      className={cn('inline-flex w-fit items-center gap-0.5 bg-brand-soft p-[3px]', className)}
+      className={cn(
+        'inline-flex w-fit items-center rounded-lg bg-muted p-[3px] text-muted-foreground',
+        className,
+      )}
     >
       {options.map((option) => (
         <ToggleGroupPrimitive.Item
@@ -43,8 +46,8 @@ function SegmentedControl<T extends string>({
           value={option.value}
           data-slot="segmented-control-item"
           className={cn(
-            'inline-flex items-center gap-1.5 px-3 font-semibold whitespace-nowrap text-ink-muted transition-colors outline-none hover:text-ink focus-visible:shadow-[var(--ds-shadow-focus)] data-[state=on]:bg-surface data-[state=on]:text-ink data-[state=on]:shadow-[inset_0_-2px_0_var(--ds-brand)]',
-            size === 'sm' ? 'h-7 text-xs' : 'h-8 text-[13px]',
+            'inline-flex items-center gap-1.5 rounded-md border border-transparent px-2.5 font-medium whitespace-nowrap text-foreground/60 transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm',
+            size === 'sm' ? 'h-7 text-xs' : 'h-8 text-sm',
           )}
         >
           {option.label}

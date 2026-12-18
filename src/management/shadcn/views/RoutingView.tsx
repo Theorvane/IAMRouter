@@ -202,10 +202,10 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
               {data.configuration.providers.map((provider) => (
                 <div
                   key={provider.id}
-                  className="flex flex-col gap-2 border border-border bg-background p-4"
+                  className="rounded-lg flex flex-col gap-2 border border-border bg-background p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                       {provider.id}
                     </code>
                     <Badge
@@ -237,7 +237,7 @@ export function RoutingView({ request, onUnauthenticated }: RoutingViewProps) {
                 <div key={route.id} className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Route className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <code className=" bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                    <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
                       {route.alias}
                     </code>
                     <Badge variant="secondary">{route.strategy}</Badge>

@@ -1,9 +1,11 @@
 # Management design system
 
-The IAMRouter management design system (#1182) gives both management consoles one visual grammar. That grammar comes from the owner's presentation deck: one purple accent on white slides over a dark stage, ink text, lavender surfaces, hairline rules and square corners.
+The IAMRouter management design system (#1182) gives both management consoles one colour palette, taken from the owner's presentation deck: one purple accent, ink text, lavender tints, hairline lines and a dark stage colour.
+
+Only colours are themed, at the owner's direction. Component geometry stays the standard shadcn/ui and Radix default: radius, border widths, shadows, spacing and the type scale. The built-in console keeps its own standard geometry too.
 
 - React workspace: `src/management/shadcn/ds/`, imported through `ds/index.ts`.
-- Built-in console: `src/management/builtin-management-css.ts`, which declares the same `--ds-*` tokens.
+- Built-in console: `src/management/builtin-management-css.ts`, which declares the same `--ds-*` colour tokens.
 - CSP decisions: [ADR 0014](adr/0014-radix-design-system-under-strict-csp.md).
 
 ## Tokens
@@ -17,22 +19,21 @@ The tokens are defined in `ds/tokens.css` and mapped to Tailwind utilities with 
 | Surfaces | `--ds-surface-stage` #17141d, `--ds-surface-overlay`, `--ds-surface`, `--ds-surface-rail`, `--ds-surface-sunken` #f6f3fa, `--ds-surface-track` |
 | Lines | `--ds-line` #ddd5ea, `--ds-line-soft`, `--ds-line-strong` |
 | Status | `--ds-success`, `--ds-warning`, `--ds-danger`, `--ds-info`, each with a `-soft` surface |
-| Type | `--ds-font-sans` (Apple SD Gothic Neo first, no web fonts), `--ds-font-mono`, `--ds-text-*` sizes, `--ds-tracking-*` |
-| Shape | `--ds-radius` 0, `--ds-rule-card` 4px, `--ds-rule-head` 3px, `--ds-rule-callout` 6px, `--ds-rule-nav` 3px |
-| Elevation | `--ds-shadow-overlay` for floating layers only; `--ds-shadow-focus` |
 
-Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them.
+`styles/globals.css` maps the shadcn/ui variables onto these colours. For example, `--primary` is `--ds-brand`, `--accent` is `--ds-brand-soft`, and `--border` is `--ds-line`. It keeps the stock `--radius: 0.625rem`.
+
+Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them. Do not add geometry tokens or override radius, border widths or shadows; the test also rejects that.
 
 ## Components
 
 | Component | Base | Notes |
 | --- | --- | --- |
-| `Button` | native `button` | Variants: primary, secondary, outline, ghost, danger, danger-outline, link; sizes xs to lg and icon |
-| `Card`, `StatCard` | `div` | Tones: ruled (default, with a 4px brand rule on top), plain, sunken, inverse |
+| `Button` | native `button` | Stock shadcn variants (default, secondary, outline, ghost, destructive, link), plus the aliases primary, danger and danger-outline |
+| `Card`, `StatCard` | `div` | Stock shadcn card; tones: default, plain, sunken, inverse |
 | `Badge` | `span` | Variants: brand, success, warning, danger, info, neutral, outline, dashed, solid |
-| `Callout` (`Alert`) | `div` | Lavender or status surface with a 6px left rule |
-| `Table` | native table | Brand headings over a 3px rule |
-| `Tabs` | Radix Tabs | `line` (underline, default) and `default` (segmented) |
+| `Callout` (`Alert`) | `div` | Stock shadcn alert; brand and status tints |
+| `Table` | native table | Stock shadcn table |
+| `Tabs` | Radix Tabs | Stock shadcn `default` (segmented) and `line` variants |
 | `SegmentedControl` | Radix ToggleGroup | Single choice that ignores deselect |
 | `Input`, `Textarea` | native | Shared `fieldControl` styling |
 | `Select`, `SelectOption` | native `select` | Not Radix Select, because of the CSP (ADR 0014) |
@@ -42,7 +43,7 @@ Do not write raw hex colour classes such as `text-[#...]` in views; the design-s
 | `DropdownMenu` | Radix DropdownMenu | `modal={false}` by default |
 | `Popover`, `Tooltip` | Radix Popover and Tooltip | Wrap the app in `TooltipProvider` |
 | `Separator` | Radix Separator | |
-| `SideNav` | `nav` | Grouped navigation with `aria-current` and a brand left rule |
+| `SideNav` | `nav` | Grouped navigation with `aria-current` |
 | `PageHeader`, `Eyebrow` | `header` | Eyebrow, display title, description and actions |
 
 ## Rules

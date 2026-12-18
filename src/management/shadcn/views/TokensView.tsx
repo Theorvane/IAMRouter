@@ -214,7 +214,7 @@ export function TokensView({
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 border-0 border-l-[length:var(--ds-rule-callout)] border-l-warning bg-warning-soft p-3 text-xs text-ink">
+              <div className="rounded-lg flex flex-col gap-3 border border-warning/30 bg-warning-soft p-3 text-xs text-ink">
                 <p className="font-semibold">
                   Confirm issuance for <code className="font-mono">{principalId.trim()}</code>{' '}
                   (expiry {expiresAt.trim()})?
@@ -246,7 +246,7 @@ export function TokensView({
               </p>
             ) : null}
             {issuedSecret ? (
-              <div className="flex flex-col gap-2 bg-stage p-3 text-ink-inverse font-mono text-xs break-all">
+              <div className="rounded-lg flex flex-col gap-2 bg-stage p-3 text-ink-inverse font-mono text-xs break-all">
                 <div className="flex items-center justify-between gap-2">
                   <span>Credential ID: {issuedSecret.credentialId}</span>
                   <Button
@@ -311,7 +311,7 @@ export function TokensView({
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 border-0 border-l-[length:var(--ds-rule-callout)] border-l-danger bg-danger-soft p-3 text-xs text-ink">
+              <div className="rounded-lg flex flex-col gap-3 border border-danger/30 bg-danger-soft p-3 text-xs text-ink">
                 <p className="font-semibold">
                   Confirm revocation for credential{' '}
                   <code className="font-mono">{credentialId.trim()}</code>?

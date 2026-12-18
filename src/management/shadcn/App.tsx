@@ -201,7 +201,7 @@ export function ManagementShadcnApp({
         <div className="flex min-h-screen flex-1 flex-col md:flex-row">
           {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
           <aside className="w-full border-b border-line bg-rail px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b-2 border-brand md:border-b-2 md:px-2 md:pb-3">
+            <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:px-2 md:pb-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <IamRouterIcon size={26} className="shrink-0" />
                 <div className="leading-tight min-w-0">
@@ -239,7 +239,7 @@ export function ManagementShadcnApp({
                     className="flex w-full min-w-0 items-center gap-2 px-1 py-1 text-left outline-none hover:bg-brand-soft focus-visible:shadow-[var(--ds-shadow-focus)]"
                     aria-label="Session menu"
                   >
-                    <span className="grid size-7 shrink-0 place-items-center bg-brand text-xs font-bold text-ink-inverse">
+                    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand text-xs font-semibold text-ink-inverse">
                       {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
                     </span>
                     <span className="min-w-0 flex-1 leading-tight">
@@ -283,7 +283,7 @@ export function ManagementShadcnApp({
           <div className="flex min-w-0 flex-1 flex-col">
             <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="text-title font-bold tracking-[var(--ds-tracking-tight)] text-ink">
+                <span className="text-[15px] font-semibold tracking-tight text-foreground">
                   {currentMeta?.label ?? 'Overview'}
                 </span>
                 {currentMeta ? (
@@ -307,7 +307,7 @@ export function ManagementShadcnApp({
                 }
               >
                 <Badge variant="outline" className="gap-1.5 px-2.5 py-1" tabIndex={0}>
-                  <span className="size-2 bg-success" aria-hidden="true" />
+                  <span className="rounded-full size-2 bg-success" aria-hidden="true" />
                   {isAdmin ? 'Admin console' : 'Member console'}
                 </Badge>
               </Tooltip>
@@ -362,7 +362,7 @@ export function ManagementShadcnApp({
                 />
               )}
 
-              <footer className="mt-auto border border-line bg-rail px-4 py-2.5 text-xs text-ink-muted">
+              <footer className="rounded-lg mt-auto border border-line bg-rail px-4 py-2.5 text-xs text-ink-muted">
                 Switching screens clears displayed tokens and cancels local requests. A pending
                 mutation may still complete; verify its outcome before resubmitting. Clearing does
                 not revoke tokens.

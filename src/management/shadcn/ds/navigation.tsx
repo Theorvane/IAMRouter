@@ -13,7 +13,7 @@ interface SideNavGroup<T extends string> {
 }
 
 /**
- * Console navigation: brand group headings, a 3px brand rule on the current item. Vertical on
+ * Console navigation: grouped items with the current item highlighted. Vertical on
  * desktop, a horizontally scrolling strip on narrow screens.
  */
 function SideNav<T extends string>({
@@ -40,7 +40,7 @@ function SideNav<T extends string>({
     >
       {groups.map((group) => (
         <div key={group.heading} className="contents md:mb-2 md:block">
-          <p className="hidden px-2.5 pt-2 pb-1 text-eyebrow font-bold tracking-[var(--ds-tracking-eyebrow)] text-brand uppercase md:block">
+          <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase md:block">
             {group.heading}
           </p>
           {group.items.map((item) => {
@@ -55,16 +55,18 @@ function SideNav<T extends string>({
                 data-slot="side-nav-item"
                 onClick={(event) => onSelect(item.id, event.currentTarget)}
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-2 border-transparent px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:shadow-[var(--ds-shadow-focus)] md:w-full',
-                  'border-b-[length:var(--ds-rule-nav)] md:border-b-0 md:border-l-[length:var(--ds-rule-nav)]',
+                  'inline-flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:w-full',
                   active
-                    ? 'border-brand bg-brand-soft font-bold text-ink'
-                    : 'text-ink-muted hover:bg-brand-soft hover:text-ink',
+                    ? 'bg-accent font-semibold text-accent-foreground'
+                    : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground',
                 )}
               >
                 {Icon ? (
                   <Icon
-                    className={cn('size-4 shrink-0', active ? 'text-brand' : 'text-ink-subtle')}
+                    className={cn(
+                      'size-4 shrink-0',
+                      active ? 'text-primary' : 'text-muted-foreground',
+                    )}
                     aria-hidden="true"
                   />
                 ) : null}

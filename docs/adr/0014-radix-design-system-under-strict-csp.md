@@ -1,6 +1,6 @@
 # Build the management design system on Radix primitives under strict CSP
 
-The owner asked for the management console to be rebuilt on Radix primitives with a design system, not only recoloured (#1182). This refines ADR 0012, which avoided runtime style-injecting primitives. The design system lives in `src/management/shadcn/ds/`. It wraps the `radix-ui` package with shared `--ds-*` tokens taken from the presentation deck. The built-in `/management` stylesheet declares the same token names and values.
+The owner asked for the management console to be rebuilt on Radix primitives with a design system, not only recoloured (#1182). This refines ADR 0012, which avoided runtime style-injecting primitives. The design system lives in `src/management/shadcn/ds/`. It wraps the `radix-ui` package with stock shadcn/ui geometry and shared `--ds-*` colour tokens taken from the presentation deck; only colours are themed. The built-in `/management` stylesheet declares the same colour token names and values.
 
 Three Radix behaviours meet the `style-src 'self'` CSP in different ways:
 

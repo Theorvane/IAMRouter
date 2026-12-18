@@ -2,20 +2,20 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import type * as React from 'react';
 import { cn } from '../lib/utils.ts';
 
-/** Deck callout: tinted block with a 6px rule on the leading edge. */
+/** Standard shadcn/ui alert geometry; colours come from the deck tokens. */
 const calloutVariants = cva(
-  'relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 border-0 border-l-[length:var(--ds-rule-callout)] px-4 py-3 text-sm has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-[>svg]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current',
+  'relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 rounded-lg border px-4 py-3 text-sm has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-[>svg]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current',
   {
     variants: {
       variant: {
-        brand: 'border-l-brand bg-brand-soft text-ink',
-        success: 'border-l-success bg-success-soft text-success',
-        warning: 'border-l-warning bg-warning-soft text-warning',
-        danger: 'border-l-danger bg-danger-soft text-danger',
-        neutral: 'border-l-line-strong bg-sunken text-ink',
+        brand: 'border-brand-line bg-brand-soft text-ink',
+        success: 'border-success/30 bg-success-soft text-success',
+        warning: 'border-warning/30 bg-warning-soft text-warning',
+        danger: 'border-danger/30 bg-danger-soft text-danger',
+        neutral: 'bg-card text-card-foreground',
         // shadcn-compatible aliases
-        default: 'border-l-brand bg-brand-soft text-ink',
-        destructive: 'border-l-danger bg-danger-soft text-danger',
+        default: 'bg-card text-card-foreground',
+        destructive: 'bg-card text-destructive',
       },
     },
     defaultVariants: { variant: 'brand' },
@@ -41,7 +41,7 @@ function CalloutTitle({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="alert-title"
-      className={cn('col-start-2 min-h-4 font-bold tracking-tight', className)}
+      className={cn('col-start-2 min-h-4 font-medium tracking-tight', className)}
       {...props}
     />
   );

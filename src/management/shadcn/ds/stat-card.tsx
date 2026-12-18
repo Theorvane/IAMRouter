@@ -9,14 +9,14 @@ interface StatCardProps extends Omit<React.ComponentProps<'section'>, 'title'> {
   readonly tone?: 'default' | 'brand' | 'warning' | 'danger';
 }
 
-const toneRule: Record<NonNullable<StatCardProps['tone']>, string> = {
-  default: 'border-t-brand',
-  brand: 'border-t-brand bg-brand-soft',
-  warning: 'border-t-warning',
-  danger: 'border-t-danger',
+const toneSurface: Record<NonNullable<StatCardProps['tone']>, string> = {
+  default: '',
+  brand: 'bg-brand-soft',
+  warning: 'bg-warning-soft',
+  danger: 'bg-danger-soft',
 };
 
-/** Deck figure tile: brand label, large bold figure, muted footnote under a 4px rule. */
+/** Key figure tile with standard card geometry. */
 function StatCard({
   label,
   value,
@@ -31,24 +31,24 @@ function StatCard({
       data-slot="stat-card"
       data-tone={tone}
       className={cn(
-        'flex min-w-0 flex-col gap-1.5 border border-line border-t-[length:var(--ds-rule-card)] bg-surface px-3 py-3 sm:gap-2 sm:px-5 sm:py-4',
-        toneRule[tone],
+        'flex min-w-0 flex-col gap-1.5 rounded-xl border bg-card px-3 py-3 text-card-foreground shadow-sm sm:gap-2 sm:px-5 sm:py-4',
+        toneSurface[tone],
         className,
       )}
       {...props}
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="m-0 text-xs font-bold text-brand sm:text-[13px]">{label}</p>
+        <p className="m-0 text-xs font-medium text-muted-foreground sm:text-sm">{label}</p>
         {icon ? (
-          <span className="text-ink-subtle [&_svg]:size-4" aria-hidden="true">
+          <span className="text-primary [&_svg]:size-4" aria-hidden="true">
             {icon}
           </span>
         ) : null}
       </div>
-      <div className="min-w-0 text-heading leading-tight font-bold tracking-[var(--ds-tracking-display)] break-words text-ink">
+      <div className="min-w-0 text-lg leading-tight font-semibold tracking-tight break-words sm:text-2xl">
         {value}
       </div>
-      {hint ? <div className="text-xs leading-relaxed text-ink-muted">{hint}</div> : null}
+      {hint ? <div className="text-xs text-muted-foreground">{hint}</div> : null}
     </section>
   );
 }

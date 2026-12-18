@@ -7,7 +7,7 @@ function Label({ className, ...props }: React.ComponentProps<typeof LabelPrimiti
     <LabelPrimitive.Root
       data-slot="label"
       className={cn(
-        'flex items-center gap-2 text-[13px] leading-none font-bold text-ink select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50',
+        'flex items-center gap-2 text-sm leading-none font-medium select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50',
         className,
       )}
       {...props}
@@ -25,7 +25,7 @@ interface FieldProps extends React.ComponentProps<'div'> {
 /** Label, control, hint and error stacked with consistent rhythm. */
 function Field({ label, htmlFor, hint, error, className, children, ...props }: FieldProps) {
   return (
-    <div data-slot="field" className={cn('grid gap-1.5', className)} {...props}>
+    <div data-slot="field" className={cn('grid gap-2', className)} {...props}>
       <Label htmlFor={htmlFor}>{label}</Label>
       {children}
       {error ? (
@@ -33,7 +33,7 @@ function Field({ label, htmlFor, hint, error, className, children, ...props }: F
           {error}
         </p>
       ) : hint ? (
-        <p className="m-0 text-xs text-ink-muted">{hint}</p>
+        <p className="m-0 text-xs text-muted-foreground">{hint}</p>
       ) : null}
     </div>
   );
