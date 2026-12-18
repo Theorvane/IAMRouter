@@ -1,5 +1,6 @@
 import {
   CLOUDFLARE_ACCOUNT_ID_PATTERN,
+  isSafePublicHttpsOrigin,
   isValidCloudflareCombinedCredential,
 } from '../providers/free-tier-openai-compat.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
@@ -77,7 +78,8 @@ async function appendAudit(
     | 'update'
     | 'rotate-credential'
     | 'set-enabled'
-    | 'set-cooldown',
+    | 'set-cooldown'
+    | 'delete',
   accountId: string | null,
   outcome: 'allowed' | 'denied' | 'conflict' | 'not_found' | 'invalid' | 'unavailable',
   keyVersion: string | null = null,
@@ -243,7 +245,13 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             return { status: 'invalid' };
           }
           const catalog = getProviderCatalogEntry(mutation.providerKind);
-          const authMechanism = mutation.authMechanism ?? catalog?.authMechanism ?? 'api_key';
+          const isKeylessAnonymous =
+            mutation.keyless === true &&
+            catalog?.keylessAllowed === true &&
+            !mutation.credential?.trim();
+          const authMechanism = isKeylessAnonymous
+            ? 'keyless_or_api_key'
+            : (mutation.authMechanism ?? catalog?.authMechanism ?? 'api_key');
           const quotaCfg = resolveQuotaConfiguration(mutation.providerKind, mutation, true);
 
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
@@ -255,7 +263,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
               (account_id, provider_kind, label, origin, enabled,
                auth_mechanism, billing_tier, quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms,
                credential_ref, credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,true,$12,$13,$13)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,$12,$13,$14,$15)
              RETURNING ${selectColumns}`,
             [
               mutation.accountId,
@@ -269,7 +277,9 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
               quotaCfg.quotaLimit,
               quotaCfg.quotaResetPolicy,
               credentialRef,
-              custody.activeKeyId,
+              !isKeylessAnonymous,
+              isKeylessAnonymous ? null : custody.activeKeyId,
+              isKeylessAnonymous ? null : nowMs,
               nowMs,
             ],
           );
@@ -281,13 +291,13 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             'create',
             mutation.accountId,
             'allowed',
-            custody.activeKeyId,
+            isKeylessAnonymous ? null : custody.activeKeyId,
           );
           return { status: 'ok', account: mapAccountRow(inserted.rows[0]) };
         }
 
         const existing = await tx.query(
-          `SELECT account_id, provider_kind, billing_tier, quota_unit, quota_limit, quota_reset_policy, credential_ref
+          `SELECT ${selectColumns}, credential_ref
            FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE`,
           [mutation.accountId],
         );
@@ -300,6 +310,18 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
         const existingProviderKind = String(existingRow.provider_kind ?? '');
         if (typeof credentialRef !== 'string' || !credentialRef) {
           throw new Error('Provider account store unavailable');
+        }
+
+        if (mutation.action === 'delete') {
+          const deletedSnapshot = mapAccountRow(existingRow);
+          await tx.query('DELETE FROM management_provider_accounts WHERE account_id = $1', [
+            mutation.accountId,
+          ]);
+          await tx.query('DELETE FROM provider_credential_envelopes WHERE credential_ref = $1', [
+            credentialRef,
+          ]);
+          await appendAudit(tx, nowMs, context, 'delete', mutation.accountId, 'allowed');
+          return { status: 'ok', account: deletedSnapshot };
         }
 
         if (mutation.action === 'rotate-credential') {
@@ -320,18 +342,29 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             );
             return { status: 'invalid' };
           }
+          const rotateCatalog = getProviderCatalogEntry(existingProviderKind);
+          const isKeylessAnonymous =
+            mutation.keyless === true &&
+            rotateCatalog?.keylessAllowed === true &&
+            !mutation.credential?.trim();
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
           const encryptedStore = createEncryptedProviderStore(tx, resolveWrappingKey);
           await encryptedStore.put(credentialRef, custody.activeKeyId, secretToStore);
           const updated = await tx.query(
             `UPDATE management_provider_accounts
-             SET credential_configured = true,
-                 credential_key_version = $2,
-                 credential_updated_at_ms = $3,
-                 updated_at_ms = $3
+             SET credential_configured = $2,
+                 credential_key_version = $3,
+                 credential_updated_at_ms = $4,
+                 updated_at_ms = $5
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
-            [mutation.accountId, custody.activeKeyId, nowMs],
+            [
+              mutation.accountId,
+              !isKeylessAnonymous,
+              isKeylessAnonymous ? null : custody.activeKeyId,
+              isKeylessAnonymous ? null : nowMs,
+              nowMs,
+            ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
           await appendAudit(
@@ -341,12 +374,31 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             'rotate-credential',
             mutation.accountId,
             'allowed',
-            custody.activeKeyId,
+            isKeylessAnonymous ? null : custody.activeKeyId,
           );
           return { status: 'ok', account: mapAccountRow(updated.rows[0]) };
         }
 
         if (mutation.action === 'update') {
+          let nextOrigin = String(existingRow.origin ?? '');
+          if (mutation.origin !== undefined) {
+            const updateCatalog = getProviderCatalogEntry(existingProviderKind);
+            if (!updateCatalog) {
+              await appendAudit(tx, nowMs, context, 'update', mutation.accountId, 'invalid');
+              return { status: 'invalid' };
+            }
+            if (updateCatalog.defaultOrigin) {
+              if (mutation.origin !== updateCatalog.defaultOrigin) {
+                await appendAudit(tx, nowMs, context, 'update', mutation.accountId, 'invalid');
+                return { status: 'invalid' };
+              }
+            } else if (!isSafePublicHttpsOrigin(mutation.origin)) {
+              await appendAudit(tx, nowMs, context, 'update', mutation.accountId, 'invalid');
+              return { status: 'invalid' };
+            }
+            nextOrigin = mutation.origin;
+          }
+
           const hasQuotaFields =
             mutation.billingTier !== undefined ||
             mutation.quotaUnit !== undefined ||
@@ -386,17 +438,19 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             `UPDATE management_provider_accounts
              SET label = $2,
                  enabled = $3,
-                 billing_tier = $4,
-                 quota_unit = $5,
-                 quota_limit = $6,
-                 quota_reset_policy = $7,
-                 updated_at_ms = $8
+                 origin = $4,
+                 billing_tier = $5,
+                 quota_unit = $6,
+                 quota_limit = $7,
+                 quota_reset_policy = $8,
+                 updated_at_ms = $9
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
             [
               mutation.accountId,
               mutation.label,
               mutation.enabled,
+              nextOrigin,
               quotaCfg.billingTier,
               quotaCfg.quotaUnit,
               quotaCfg.quotaLimit,

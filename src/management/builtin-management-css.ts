@@ -3510,6 +3510,273 @@ body {
   text-decoration: underline;
 }
 
+/* List-first /providers toolbar, compact toggle switch, inline settings row, and modals (#1186) */
+.prov-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.prov-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.prov-search-input {
+  flex: 1 1 220px;
+  max-width: 340px;
+  min-width: 180px;
+}
+
+.prov-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.prov-toolbar-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prov-primary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.prov-primary-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ds-ink);
+}
+
+.prov-primary-sub {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ds-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.prov-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.prov-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+  border: 1px solid var(--ds-line);
+  border-radius: 999px;
+  background-color: var(--ds-surface-track);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+  flex: none;
+}
+
+.prov-switch[aria-checked="true"] {
+  background-color: var(--ds-brand);
+  border-color: var(--ds-brand);
+}
+
+.prov-switch-thumb {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background-color: var(--ds-surface);
+  transition: transform 140ms ease;
+  transform: translateX(0);
+}
+
+.prov-switch[aria-checked="true"] .prov-switch-thumb {
+  transform: translateX(14px);
+}
+
+.prov-switch-label {
+  font-size: 11.5px;
+  color: var(--ds-ink-muted);
+  white-space: nowrap;
+}
+
+.prov-settings-row > td {
+  padding: 0;
+  background-color: var(--ds-surface-sunken);
+}
+
+.prov-settings-panel {
+  padding: 14px 16px;
+  border-top: 1px solid var(--ds-line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.prov-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prov-settings-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ds-ink);
+}
+
+.prov-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.prov-settings-section {
+  background-color: var(--ds-surface);
+  border: 1px solid var(--ds-line);
+  border-radius: 9px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.prov-settings-section.is-focused {
+  border-color: var(--ds-brand);
+}
+
+.prov-section-heading {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ds-ink);
+}
+
+.prov-quota-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.prov-readonly-box {
+  padding: 7px 10px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--ds-line);
+  background-color: var(--ds-surface-sunken);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ds-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.prov-delete-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ds-line);
+  background-color: var(--ds-surface);
+}
+
+.prov-delete-bar.is-confirming {
+  border-color: var(--v4-bad);
+  background-color: var(--v4-badbg);
+}
+
+.prov-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background-color: rgba(15, 14, 20, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.prov-modal {
+  width: 100%;
+  max-width: 780px;
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid var(--ds-line);
+  background-color: var(--ds-surface);
+  color: var(--ds-ink);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+}
+
+.prov-modal.is-compact {
+  max-width: 560px;
+}
+
+.prov-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prov-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 680;
+  color: var(--ds-ink);
+}
+
+.prov-modal-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ds-ink-muted);
+}
+
+.prov-modal-catalog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 9px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+@media (max-width: 900px) {
+  .prov-settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .prov-quota-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 640px) {
   .quota-bar-row {
     grid-template-columns: 1fr auto;
@@ -4035,6 +4302,48 @@ body {
 
 :root[data-theme="dark"] .prov-catalog-card.is-selected {
   border-color: var(--ds-brand);
+}
+
+:root[data-theme="dark"] .prov-settings-row > td {
+  background-color: #101014;
+}
+
+:root[data-theme="dark"] .prov-settings-section,
+:root[data-theme="dark"] .prov-delete-bar,
+:root[data-theme="dark"] .prov-modal {
+  background-color: #131316;
+  border-color: var(--v4-line);
+  color: var(--v4-ink);
+}
+
+:root[data-theme="dark"] .prov-delete-bar.is-confirming {
+  background-color: #2e1518;
+  border-color: #991b1b;
+  color: #fecaca;
+}
+
+:root[data-theme="dark"] .prov-readonly-box {
+  background-color: #0d0d10;
+  border-color: var(--v4-line);
+  color: #a1a1aa;
+}
+
+:root[data-theme="dark"] .prov-switch {
+  background-color: #27272a;
+  border-color: #3f3f46;
+}
+
+:root[data-theme="dark"] .prov-switch[aria-checked="true"] {
+  background-color: var(--ds-brand);
+  border-color: var(--ds-brand);
+}
+
+:root[data-theme="dark"] .prov-switch-thumb {
+  background-color: #fafafa;
+}
+
+:root[data-theme="dark"] .prov-modal-backdrop {
+  background-color: rgba(0, 0, 0, 0.72);
 }
 
 @media (prefers-reduced-motion: reduce) {

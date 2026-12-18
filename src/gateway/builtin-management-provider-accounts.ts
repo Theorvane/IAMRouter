@@ -73,6 +73,7 @@ export type ProviderAccountWriteAction =
       readonly accountId: string;
       readonly label: string;
       readonly enabled: boolean;
+      readonly origin?: string | undefined;
       readonly billingTier?: ProviderBillingTier | undefined;
       readonly quotaUnit?: QuotaUnit | null | undefined;
       readonly quotaLimit?: number | null | undefined;
@@ -94,6 +95,10 @@ export type ProviderAccountWriteAction =
       readonly action: 'set-cooldown';
       readonly accountId: string;
       readonly cooldownUntilMs: number | null;
+    }
+  | {
+      readonly action: 'delete';
+      readonly accountId: string;
     };
 
 export type ProviderAccountWriteResult =
@@ -225,6 +230,7 @@ const updateActionSchema = z.strictObject({
   accountId: accountIdSchema,
   label: labelSchema,
   enabled: z.boolean(),
+  origin: httpsOriginSchema.optional(),
   billingTier: billingTierSchema.optional(),
   quotaUnit: quotaUnitSchema.nullable().optional(),
   quotaLimit: positiveQuotaLimitSchema.nullable().optional(),
@@ -258,6 +264,10 @@ const writeActionSchema = z.discriminatedUnion('action', [
     action: z.literal('set-cooldown'),
     accountId: accountIdSchema,
     cooldownUntilMs: timestampSchema.nullable(),
+  }),
+  z.strictObject({
+    action: z.literal('delete'),
+    accountId: accountIdSchema,
   }),
 ]);
 
