@@ -1962,6 +1962,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       providerModalNotice = undefined;
       // Keep a notice produced while away until the tokens view has shown it.
       if (view === 'tokens') tokenNotice = undefined;
+      jevForm = { ...jevForm, token: '', clearToken: false };
+      jevNotice = undefined;
+      jevTestResult = undefined;
       routingNotice = undefined;
       providerNotice = undefined;
       accountPasswordNotice = undefined;
@@ -4246,11 +4249,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       str(jevData?.source) ??
       (caps.jevChoice || routingStateJev?.configured ? 'environment' : 'unconfigured');
     const jevTokenConfigured = jevData ? jevData.tokenConfigured === true : caps.jevChoice === true;
-    const jevWritable =
-      (jevData ? jevData.writable === true : caps.jevConfigWrites === true) &&
-      (session?.permissions?.isAdmin === true || session?.permissions?.routingWrite === true);
-    const jevCanTest =
-      session?.permissions?.isAdmin === true || session?.permissions?.routingWrite === true;
+    const jevHasWritePerm = session?.permissions?.routingWrite === true;
+    const jevStorageWritable = jevData ? jevData.writable === true : caps.jevConfigWrites === true;
+    const jevWritable = jevStorageWritable && jevHasWritePerm;
+    const jevCanTest = jevHasWritePerm;
     const jevConfigured =
       jevData !== undefined
         ? jevData.enabled === true && jevTokenConfigured
@@ -4284,6 +4286,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       jevForm = { ...jevForm, endpointUrl: jevEndpointInput.value };
     });
 
+    const jevClearTokenInput = el('input');
+    jevClearTokenInput.setAttribute('type', 'checkbox');
+    jevClearTokenInput.setAttribute('data-field', 'jev-clear-token');
+    jevClearTokenInput.checked = jevForm.clearToken;
+    if (!jevWritable || !jevTokenConfigured) jevClearTokenInput.setAttribute('disabled', '');
+    jevClearTokenInput.addEventListener('change', () => {
+      const clear = Boolean(jevClearTokenInput.checked);
+      jevForm = { ...jevForm, clearToken: clear, ...(clear ? { token: '' } : {}) };
+      render();
+    });
+
     const jevTokenInput = input(
       jevForm.token,
       jevTokenConfigured
@@ -4295,22 +4308,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     jevTokenInput.setAttribute('autocomplete', 'off');
     if (!jevWritable) jevTokenInput.setAttribute('disabled', '');
     jevTokenInput.addEventListener('input', () => {
+      const hasTypedToken = jevTokenInput.value.trim().length > 0;
       jevForm = {
         ...jevForm,
         token: jevTokenInput.value,
-        ...(jevTokenInput.value.trim() ? { clearToken: false } : {}),
+        ...(hasTypedToken ? { clearToken: false } : {}),
       };
-    });
-
-    const jevClearTokenInput = el('input');
-    jevClearTokenInput.setAttribute('type', 'checkbox');
-    jevClearTokenInput.setAttribute('data-field', 'jev-clear-token');
-    jevClearTokenInput.checked = jevForm.clearToken;
-    if (!jevWritable || !jevTokenConfigured) jevClearTokenInput.setAttribute('disabled', '');
-    jevClearTokenInput.addEventListener('change', () => {
-      const clear = Boolean(jevClearTokenInput.checked);
-      jevForm = { ...jevForm, clearToken: clear, ...(clear ? { token: '' } : {}) };
-      render();
+      if (hasTypedToken) {
+        jevClearTokenInput.checked = false;
+      }
     });
 
     const jevModelInput = input(
@@ -4477,14 +4483,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'p',
         'dash-muted',
         !jevWritable
-          ? jevData && jevData.writable === false
+          ? !jevHasWritePerm
             ? tr(
-                'routing.jevConfig.readOnlyStorageNote',
-                'Encrypted database storage is not wired on this runtime; showing read-only status.',
-              )
-            : tr(
                 'routing.jevConfig.readOnlyPermissionNote',
                 'You have read-only access. routing:WriteConfiguration is required to edit or test.',
+              )
+            : tr(
+                'routing.jevConfig.readOnlyStorageNote',
+                'Encrypted database storage is not wired on this runtime; showing read-only status.',
               )
           : tr(
               'routing.jevConfig.tokenEncryptedNote',
@@ -13080,7 +13086,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       secretEpoch++;
       issuedSecret = undefined;
       pendingIssue = undefined;
-      jevForm = { ...jevForm, token: '' };
+      jevForm = { ...jevForm, token: '', clearToken: false };
       settingsAccountId = undefined;
       settingsDraft = undefined;
       deletingAccountId = undefined;

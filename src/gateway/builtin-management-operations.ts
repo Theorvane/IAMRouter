@@ -16,7 +16,10 @@ import { readOverviewSummary, resolveOverviewScope } from '../management/overvie
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
-import type { ProviderAddressResolver } from '../providers/public-endpoint-network.ts';
+import type {
+  HttpsRequestPort,
+  ProviderAddressResolver,
+} from '../providers/public-endpoint-network.ts';
 import {
   type DryRunRouteInput,
   executeRoutingDryRun,
@@ -42,6 +45,7 @@ import {
   DEFAULT_JEV_TIMEOUT_MS,
   type JevConfigAuditContext,
   type JevConfigAuditOperation,
+  JevOriginChangeRequiresTokenError,
   type ManagementJevConfigStorePort,
   parseJevConfigTestInput,
   parseJevConfigWriteInput,
@@ -92,6 +96,8 @@ export interface BuiltinManagementWritePorts {
   readonly jevConfig?: ManagementJevConfigStorePort;
   /** Optional custom fetch implementation for DB-configured Jev calls & connection tests. */
   readonly jevFetcher?: typeof fetch;
+  /** Optional custom HTTPS request port for pinned-IP Jev calls & connection tests. */
+  readonly jevHttpsRequest?: HttpsRequestPort;
   /** Optional custom DNS resolver for SSRF checks on DB-configured Jev calls & connection tests. */
   readonly jevResolveHost?: ProviderAddressResolver;
   /** Optional shared routing target cooldown/circuit state store for dry-run & console inspection. */
@@ -453,6 +459,29 @@ export function createBuiltinManagementOperations(
     };
   }
 
+  function failClosedJevConfigState() {
+    return {
+      config: {
+        enabled: false,
+        endpointUrl: null,
+        origin: null,
+        model: null,
+        timeoutMs: DEFAULT_JEV_TIMEOUT_MS,
+        defaultSharePrompt: false,
+        tokenConfigured: false,
+        tokenUpdatedAt: null,
+        updatedAt: null,
+        source: 'unconfigured' as const,
+        writable: ports.jevConfig !== undefined,
+        envFallbackAvailable: ports.jevChoice !== undefined,
+      },
+      active: false,
+      metadata: undefined,
+      stored: undefined as StoredJevConfigRecord | undefined,
+      dbError: true as const,
+    };
+  }
+
   async function resolveEffectiveJevState(auditCtx?: JevConfigAuditContext) {
     let stored: StoredJevConfigRecord | undefined;
     if (ports.jevConfig) {
@@ -531,7 +560,8 @@ export function createBuiltinManagementOperations(
         const effective = await resolveEffectiveJevState();
         return { active: effective.active, metadata: effective.metadata };
       } catch {
-        return { active: ports.jevChoice !== undefined, metadata: jevChoiceMetadata };
+        // Fail closed when a wired DB config store errors; never silently fall back to env Jev.
+        return { active: false, metadata: undefined };
       }
     },
     capabilities: Object.freeze({
@@ -1154,7 +1184,11 @@ export function createBuiltinManagementOperations(
       const parsed = parseJevConfigWriteInput(input);
       if (!parsed.ok) {
         if (ports.jevConfig.auditEvent) {
-          await ports.jevConfig.auditEvent(ctx, 'write', 'invalid').catch(() => undefined);
+          try {
+            await ports.jevConfig.auditEvent(ctx, 'write', 'invalid');
+          } catch {
+            return { kind: 'error', status: 503 };
+          }
         }
         return {
           kind: 'json',
@@ -1165,7 +1199,18 @@ export function createBuiltinManagementOperations(
       try {
         const saved = await ports.jevConfig.put(ctx, parsed.data);
         return { kind: 'json', status: 200, body: projectRedactedJevConfig(saved).config };
-      } catch {
+      } catch (error) {
+        if (error instanceof JevOriginChangeRequiresTokenError) {
+          return {
+            kind: 'json',
+            status: 400,
+            body: {
+              error: 'invalid_request',
+              message:
+                'Changing endpoint origin requires providing a new API token or explicitly clearing the stored token',
+            },
+          };
+        }
         return { kind: 'error', status: 503 };
       }
     },
@@ -1217,7 +1262,11 @@ export function createBuiltinManagementOperations(
       const parsed = parseJevConfigTestInput(input);
       if (!parsed.ok) {
         if (ports.jevConfig?.auditEvent) {
-          await ports.jevConfig.auditEvent(ctx, 'test', 'invalid').catch(() => undefined);
+          try {
+            await ports.jevConfig.auditEvent(ctx, 'test', 'invalid');
+          } catch {
+            return { kind: 'error', status: 503 };
+          }
         }
         return {
           kind: 'json',
@@ -1229,7 +1278,11 @@ export function createBuiltinManagementOperations(
       const slot = acquireLiveJevSlot(actor.id, nowMs);
       if (!slot.ok) {
         if (ports.jevConfig?.auditEvent) {
-          await ports.jevConfig.auditEvent(ctx, 'test', 'unavailable').catch(() => undefined);
+          try {
+            await ports.jevConfig.auditEvent(ctx, 'test', 'unavailable');
+          } catch {
+            return { kind: 'error', status: 503 };
+          }
         }
         return {
           kind: 'json',
@@ -1248,7 +1301,7 @@ export function createBuiltinManagementOperations(
         const endpointUrl = parsed.data.endpointUrl ?? effective.config.endpointUrl;
         if (!endpointUrl) {
           if (ports.jevConfig?.auditEvent) {
-            await ports.jevConfig.auditEvent(ctx, 'test', 'invalid').catch(() => undefined);
+            await ports.jevConfig.auditEvent(ctx, 'test', 'invalid');
           }
           return {
             kind: 'json',
@@ -1262,10 +1315,29 @@ export function createBuiltinManagementOperations(
             },
           };
         }
+        const targetOrigin = new URL(endpointUrl).origin;
+        const originMatchesEffective =
+          effective.config.origin !== null && targetOrigin === effective.config.origin;
         const model = parsed.data.model !== undefined ? parsed.data.model : effective.config.model;
         const timeoutMs = parsed.data.timeoutMs ?? effective.config.timeoutMs;
         let token: string | undefined = parsed.data.token;
         if (token === undefined && parsed.data.clearToken !== true) {
+          if (!originMatchesEffective) {
+            if (ports.jevConfig?.auditEvent) {
+              await ports.jevConfig.auditEvent(ctx, 'test', 'invalid');
+            }
+            return {
+              kind: 'json',
+              status: 200,
+              body: {
+                ok: false,
+                latencyMs: 0,
+                status: null,
+                modelUsed: null,
+                error: 'token_required_for_origin_change',
+              },
+            };
+          }
           if (effective.config.source === 'database' && ports.jevConfig) {
             token = await ports.jevConfig.resolveToken().catch(() => undefined);
           } else if (effective.config.source === 'environment' && ports.jevChoice?.resolveToken) {
@@ -1274,7 +1346,7 @@ export function createBuiltinManagementOperations(
         }
         if (!token) {
           if (ports.jevConfig?.auditEvent) {
-            await ports.jevConfig.auditEvent(ctx, 'test', 'error').catch(() => undefined);
+            await ports.jevConfig.auditEvent(ctx, 'test', 'error');
           }
           return {
             kind: 'json',
@@ -1294,6 +1366,7 @@ export function createBuiltinManagementOperations(
           model,
           timeoutMs,
           ...(ports.jevFetcher ? { fetcher: ports.jevFetcher } : {}),
+          ...(ports.jevHttpsRequest ? { httpsRequest: ports.jevHttpsRequest } : {}),
           ...(ports.jevResolveHost ? { resolveHost: ports.jevResolveHost } : {}),
           ...(signal ? { signal } : {}),
           now: ports.now,
@@ -1496,12 +1569,16 @@ export function createBuiltinManagementOperations(
       const targetStatesMap = targetStateStore.snapshotMap(now);
       let liveJevDecision: JevDecisionSummary | undefined;
       const isJevRoute = routeToRun.strategy === 'jev' || routeToRun.strategy === 'jev-research';
-      let effectiveJev: Awaited<ReturnType<typeof resolveEffectiveJevState>> | undefined;
+      let effectiveJev:
+        | Awaited<ReturnType<typeof resolveEffectiveJevState>>
+        | ReturnType<typeof failClosedJevConfigState>
+        | undefined;
       if (isJevRoute && routeToRun.research?.enabled === true) {
         try {
           effectiveJev = await resolveEffectiveJevState();
         } catch {
-          effectiveJev = projectRedactedJevConfig(undefined);
+          // Fail closed when a wired DB config store errors; never silently fall back to env Jev.
+          effectiveJev = failClosedJevConfigState();
         }
       }
       const shouldRunLiveJev =
@@ -1525,9 +1602,13 @@ export function createBuiltinManagementOperations(
           minProbability: routeToRun.research?.minProbability ?? 0.7,
           minMargin: routeToRun.research?.minMargin ?? 0.2,
         };
+        const jevConfigDbErrored = Boolean(
+          effectiveJev && 'dbError' in effectiveJev && effectiveJev.dbError === true,
+        );
         const jevConfigStore = ports.jevConfig;
-        const activeJevClient: ManagementJevChoicePort | undefined =
-          effectiveJev?.config.source === 'database'
+        const activeJevClient: ManagementJevChoicePort | undefined = jevConfigDbErrored
+          ? undefined
+          : effectiveJev?.config.source === 'database'
             ? effectiveJev.active && effectiveJev.stored && jevConfigStore
               ? createConfiguredJevChoiceClient({
                   endpointUrl: effectiveJev.stored.endpointUrl,
@@ -1536,6 +1617,7 @@ export function createBuiltinManagementOperations(
                   timeoutMs: effectiveJev.stored.timeoutMs,
                   defaultSharePrompt: effectiveJev.stored.defaultSharePrompt,
                   ...(ports.jevFetcher ? { fetcher: ports.jevFetcher } : {}),
+                  ...(ports.jevHttpsRequest ? { httpsRequest: ports.jevHttpsRequest } : {}),
                   ...(ports.jevResolveHost ? { resolveHost: ports.jevResolveHost } : {}),
                 })
               : undefined
@@ -1550,14 +1632,15 @@ export function createBuiltinManagementOperations(
             mode: 'live',
           };
         } else if (!activeJevClient) {
-          const disabledReason =
-            effectiveJev?.config.source === 'database'
+          const disabledReason = jevConfigDbErrored
+            ? 'jev-config-unavailable'
+            : effectiveJev?.config.source === 'database'
               ? effectiveJev.config.enabled
                 ? 'jev-token-missing'
                 : 'disabled'
               : 'jev-not-configured';
           liveJevDecision = {
-            outcome: 'disabled',
+            outcome: jevConfigDbErrored ? 'error' : 'disabled',
             choice: null,
             thresholds,
             fallbackStrategy: pool.fallbackStrategy,
@@ -1648,9 +1731,7 @@ export function createBuiltinManagementOperations(
         return { kind: 'error', status: auditOk ? 403 : 503 };
       }
       const now = ports.now();
-      const effectiveJev = await resolveEffectiveJevState().catch(() =>
-        projectRedactedJevConfig(undefined),
-      );
+      const effectiveJev = await resolveEffectiveJevState().catch(() => failClosedJevConfigState());
       return {
         kind: 'json',
         status: 200,
@@ -1700,9 +1781,7 @@ export function createBuiltinManagementOperations(
       } else {
         targetStateStore.resetAll(now);
       }
-      const effectiveJev = await resolveEffectiveJevState().catch(() =>
-        projectRedactedJevConfig(undefined),
-      );
+      const effectiveJev = await resolveEffectiveJevState().catch(() => failClosedJevConfigState());
       return {
         kind: 'json',
         status: 200,

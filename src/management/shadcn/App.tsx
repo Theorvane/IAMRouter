@@ -118,6 +118,7 @@ function ManagementShadcnShell({
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [iamRead, setIamRead] = useState<boolean>(false);
   const [routingRead, setRoutingRead] = useState<boolean>(false);
+  const [routingWrite, setRoutingWrite] = useState<boolean>(false);
   const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
   const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
@@ -127,6 +128,7 @@ function ManagementShadcnShell({
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
   const [providerAccountsEnabled, setProviderAccountsEnabled] = useState<boolean>(false);
   const [jevChoiceEnabled, setJevChoiceEnabled] = useState<boolean>(false);
+  const [jevConfigWritesEnabled, setJevConfigWritesEnabled] = useState<boolean>(false);
   const [jevChoiceOrigin, setJevChoiceOrigin] = useState<string | undefined>(undefined);
   const csrfRef = useRef<string>('');
 
@@ -165,6 +167,7 @@ function ManagementShadcnShell({
             routingWrites?: boolean;
             providerAccounts?: boolean;
             jevChoice?: boolean;
+            jevConfigWrites?: boolean;
           };
           jevChoice?: {
             configured?: boolean;
@@ -189,6 +192,7 @@ function ManagementShadcnShell({
           setPasswordChangeEnabled(Boolean(data.capabilities.passwordChange));
           setProviderAccountsEnabled(Boolean(data.capabilities.providerAccounts));
           setJevChoiceEnabled(Boolean(data.capabilities.jevChoice));
+          setJevConfigWritesEnabled(Boolean(data.capabilities.jevConfigWrites));
         }
         setJevChoiceOrigin(
           typeof data.jevChoice?.origin === 'string' ? data.jevChoice.origin : undefined,
@@ -197,6 +201,7 @@ function ManagementShadcnShell({
           setIsAdmin(Boolean(data.permissions.isAdmin));
           setIamRead(Boolean(data.permissions.iamRead));
           setRoutingRead(Boolean(data.permissions.routingRead));
+          setRoutingWrite(Boolean(data.permissions.routingWrite));
           setCanWriteRouting(
             Boolean(
               data.capabilities?.routingWrites &&
@@ -234,12 +239,14 @@ function ManagementShadcnShell({
     setIsAdmin(false);
     setIamRead(false);
     setRoutingRead(false);
+    setRoutingWrite(false);
     setCurrentPrincipalId('');
     setAuthMethod(undefined);
     setAccountSessionsEnabled(false);
     setPasswordChangeEnabled(false);
     setProviderAccountsEnabled(false);
     setJevChoiceEnabled(false);
+    setJevConfigWritesEnabled(false);
     setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
   }, []);
@@ -370,6 +377,8 @@ function ManagementShadcnShell({
                 <RoutingView
                   request={sessionRequest}
                   canWrite={canWriteRouting}
+                  canWriteJev={routingWrite}
+                  jevConfigWritable={jevConfigWritesEnabled}
                   jevChoiceEnabled={jevChoiceEnabled}
                   {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
                   onJevStatusChanged={(next) => {

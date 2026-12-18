@@ -7,6 +7,7 @@ import {
   type JevConfigAuditOperation,
   type JevConfigAuditOutcome,
   type JevConfigWriteInput,
+  JevOriginChangeRequiresTokenError,
   type ManagementJevConfigStorePort,
   normalizeJevEndpointUrl,
   normalizeOptionalJevModel,
@@ -152,10 +153,10 @@ export function createPostgresBuiltinJevConfigStore(ports: {
           ? validateJevBearerToken(input.token)
           : undefined;
 
-      return await durable.transaction(async (tx) => {
+      const result = await durable.transaction(async (tx) => {
         const nowMs = currentTime();
         const existingResult = await tx.query(
-          `SELECT token_configured, token_key_version, token_updated_at_ms
+          `SELECT endpoint_url, token_configured, token_key_version, token_updated_at_ms
            FROM management_jev_config
            WHERE singleton = true
            FOR UPDATE`,
@@ -174,6 +175,18 @@ export function createPostgresBuiltinJevConfigStore(ports: {
           : null;
         let tokenRotated = false;
         let tokenCleared = false;
+
+        if (existingRow && tokenConfigured && typeof existingRow.endpoint_url === 'string') {
+          const existingOrigin = normalizeJevEndpointUrl(existingRow.endpoint_url).origin;
+          if (
+            normalized.origin !== existingOrigin &&
+            tokenTrimmed === undefined &&
+            input.clearToken !== true
+          ) {
+            await appendAudit(tx, nowMs, context, 'write', 'invalid', false, false, null);
+            return { ok: false as const };
+          }
+        }
 
         if (tokenTrimmed !== undefined) {
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
@@ -233,8 +246,12 @@ export function createPostgresBuiltinJevConfigStore(ports: {
           tokenCleared,
           tokenKeyVersion,
         );
-        return mapConfigRow(rows[0]);
+        return { ok: true as const, record: mapConfigRow(rows[0]) };
       });
+      if (!result.ok) {
+        throw new JevOriginChangeRequiresTokenError();
+      }
+      return result.record;
     },
     async remove(context: JevConfigAuditContext): Promise<{ readonly deleted: boolean }> {
       return await durable.transaction(async (tx) => {

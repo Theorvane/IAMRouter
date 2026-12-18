@@ -735,12 +735,17 @@ const script = `(function () {
         routingState: caps.routingState === true,
         routingTraces: caps.routingTraces === true,
         jevChoice: caps.jevChoice === true,
+        jevConfigWrites: caps.jevConfigWrites === true,
       },
       ...(jevMeta && jevMeta.configured === true
         ? {
             jevChoice: {
               configured: true,
               ...(typeof jevMeta.origin === 'string' ? { origin: jevMeta.origin } : {}),
+              ...(jevMeta.source === 'database' || jevMeta.source === 'environment'
+                ? { source: jevMeta.source }
+                : {}),
+              ...(typeof jevMeta.model === 'string' ? { model: jevMeta.model } : {}),
             },
           }
         : {}),

@@ -404,6 +404,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.jevChoice ? { jevChoice: ports.jevChoice } : {}),
     ...(ports.jevConfig ? { jevConfig: ports.jevConfig } : {}),
     ...(ports.jevFetcher ? { jevFetcher: ports.jevFetcher } : {}),
+    ...(ports.jevHttpsRequest ? { jevHttpsRequest: ports.jevHttpsRequest } : {}),
     ...(ports.jevResolveHost ? { jevResolveHost: ports.jevResolveHost } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
     ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),

@@ -2,7 +2,10 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
-import type { ProviderAddressResolver } from '../providers/public-endpoint-network.ts';
+import type {
+  HttpsRequestPort,
+  ProviderAddressResolver,
+} from '../providers/public-endpoint-network.ts';
 import type { DryRunRouteInput } from '../routing/dry-run.ts';
 import { createJevStrategy, type StrategyCandidate } from '../routing/owned-strategy.ts';
 import type { JevDecisionSummary, StageFallbackStrategy } from '../routing/routing-trace.ts';
@@ -343,6 +346,7 @@ export function createConfiguredJevChoiceClient(config: {
   readonly timeoutMs?: number;
   readonly defaultSharePrompt?: boolean;
   readonly fetcher?: typeof fetch;
+  readonly httpsRequest?: HttpsRequestPort;
   readonly resolveHost?: ProviderAddressResolver;
   readonly maxResponseBytes?: number;
 }): ManagementJevChoicePort {
@@ -358,6 +362,7 @@ export function createConfiguredJevChoiceClient(config: {
     endpointUrl: normalized.endpointUrl,
     resolveSecret: config.resolveToken,
     ...(config.fetcher ? { fetcher: config.fetcher } : {}),
+    ...(config.httpsRequest ? { httpsRequest: config.httpsRequest } : {}),
     ...(config.resolveHost ? { resolveHost: config.resolveHost } : {}),
     ...(config.maxResponseBytes !== undefined ? { maxResponseBytes: config.maxResponseBytes } : {}),
   });

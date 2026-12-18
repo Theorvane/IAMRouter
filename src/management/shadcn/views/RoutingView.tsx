@@ -95,6 +95,8 @@ export interface JevTestResultPayload {
 export interface RoutingViewProps {
   readonly request: CatalogRequest;
   readonly canWrite?: boolean;
+  readonly canWriteJev?: boolean;
+  readonly jevConfigWritable?: boolean;
   readonly jevChoiceEnabled?: boolean;
   readonly jevChoiceOrigin?: string;
   readonly onJevStatusChanged?: (next: {
@@ -152,6 +154,8 @@ function groupByStage(candidates: readonly (Destination & { weight: number })[])
 export function RoutingView({
   request,
   canWrite = false,
+  canWriteJev,
+  jevConfigWritable = false,
   jevChoiceEnabled = false,
   jevChoiceOrigin,
   onJevStatusChanged,
@@ -188,6 +192,19 @@ export function RoutingView({
   const [jevTestResult, setJevTestResult] = useState<JevTestResultPayload | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Clear write-only token input on pagehide (matching built-in dashboard secret hygiene).
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const clearSecrets = () => {
+      setJevToken('');
+      setJevClearToken(false);
+    };
+    window.addEventListener('pagehide', clearSecrets);
+    return () => {
+      window.removeEventListener('pagehide', clearSecrets);
+    };
+  }, []);
 
   const applyJevPayload = useCallback(
     (payload: JevConfigPayload) => {
@@ -585,6 +602,9 @@ export function RoutingView({
   const stateByTarget = new Map(targetStates.map((s) => [s.targetKey, s]));
   const jevActive = stateJev?.configured ?? jevChoiceEnabled;
   const effectiveJevOrigin = stateJev?.origin ?? jevChoiceOrigin;
+  const hasJevWritePerm = canWriteJev ?? canWrite;
+  const jevStorageWritable = jevConfig ? jevConfig.writable === true : jevConfigWritable;
+  const jevEditable = hasJevWritePerm && jevStorageWritable;
 
   return (
     <section aria-label={t('routing.shadcnTitle')} className="flex flex-col gap-4 sm:gap-6">
@@ -722,7 +742,7 @@ export function RoutingView({
               <Switch
                 id="jev-enabled-switch"
                 checked={jevEnabled}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 onCheckedChange={setJevEnabled}
               />
             </div>
@@ -739,7 +759,7 @@ export function RoutingView({
               <Switch
                 id="jev-share-prompt-switch"
                 checked={jevDefaultSharePrompt}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 onCheckedChange={setJevDefaultSharePrompt}
               />
             </div>
@@ -750,7 +770,7 @@ export function RoutingView({
                 id="jev-endpoint-url"
                 type="text"
                 value={jevEndpointUrl}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 placeholder={t('routing.jevConfig.endpointPlaceholder')}
                 onChange={(e) => setJevEndpointUrl(e.target.value)}
               />
@@ -765,7 +785,7 @@ export function RoutingView({
                 id="jev-model-input"
                 type="text"
                 value={jevModel}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 placeholder={t('routing.jevConfig.modelPlaceholder')}
                 onChange={(e) => setJevModel(e.target.value)}
               />
@@ -778,7 +798,7 @@ export function RoutingView({
                 type="password"
                 autoComplete="off"
                 value={jevToken}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 placeholder={
                   jevConfig?.tokenConfigured
                     ? t('routing.jevConfig.tokenKeepPlaceholder')
@@ -792,7 +812,7 @@ export function RoutingView({
               <p className="m-0 text-xs text-muted-foreground">
                 {t('routing.jevConfig.tokenEncryptedNote')}
               </p>
-              {jevConfig?.tokenConfigured && canWrite && jevConfig.writable !== false ? (
+              {jevConfig?.tokenConfigured && jevEditable ? (
                 <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
@@ -816,7 +836,7 @@ export function RoutingView({
                 min={500}
                 max={30000}
                 value={jevTimeoutMs}
-                disabled={!canWrite || jevConfig?.writable === false}
+                disabled={!jevEditable}
                 onChange={(e) => setJevTimeoutMs(e.target.value)}
               />
               <p className="m-0 text-xs text-muted-foreground">
@@ -825,11 +845,11 @@ export function RoutingView({
             </div>
           </div>
 
-          {!canWrite || jevConfig?.writable === false ? (
+          {!jevEditable ? (
             <p className="m-0 text-xs text-muted-foreground">
-              {jevConfig?.writable === false
-                ? t('routing.jevConfig.readOnlyStorageNote')
-                : t('routing.jevConfig.readOnlyPermissionNote')}
+              {!hasJevWritePerm
+                ? t('routing.jevConfig.readOnlyPermissionNote')
+                : t('routing.jevConfig.readOnlyStorageNote')}
             </p>
           ) : null}
 
@@ -837,7 +857,7 @@ export function RoutingView({
             <Button
               type="button"
               size="sm"
-              disabled={!canWrite || jevConfig?.writable === false || jevSaving}
+              disabled={!jevEditable || jevSaving}
               onClick={() => void saveJevConfig()}
             >
               <Save className="size-4" aria-hidden="true" />
@@ -847,13 +867,13 @@ export function RoutingView({
               type="button"
               variant="outline"
               size="sm"
-              disabled={!canWrite || jevTesting}
+              disabled={!hasJevWritePerm || jevTesting}
               onClick={() => void testJevConnection()}
             >
               <Zap className="size-4" aria-hidden="true" />
               {jevTesting ? t('routing.jevConfig.testingBtn') : t('routing.jevConfig.testBtn')}
             </Button>
-            {jevConfig?.source === 'database' && canWrite && jevConfig.writable !== false ? (
+            {jevConfig?.source === 'database' && jevEditable ? (
               <Button
                 type="button"
                 variant="outline"

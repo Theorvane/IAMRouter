@@ -13,7 +13,11 @@ CREATE TABLE IF NOT EXISTS management_jev_config (
     token_key_version IS NULL OR token_key_version ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
   ),
   token_updated_at_ms bigint CHECK (token_updated_at_ms IS NULL OR token_updated_at_ms >= 0),
-  updated_at_ms bigint NOT NULL CHECK (updated_at_ms >= 0)
+  updated_at_ms bigint NOT NULL CHECK (updated_at_ms >= 0),
+  CHECK (
+    (token_configured = false AND token_key_version IS NULL AND token_updated_at_ms IS NULL)
+    OR (token_configured = true AND token_key_version IS NOT NULL AND token_updated_at_ms IS NOT NULL)
+  )
 );
 
 CREATE TABLE IF NOT EXISTS management_jev_config_audit (

@@ -11,6 +11,13 @@ export const JEV_ROUTING_CREDENTIAL_REF = 'jev-routing:default';
 const MAX_JEV_TOKEN_BYTES = 4096;
 const MAX_JEV_MODEL_LENGTH = 256;
 
+export class JevOriginChangeRequiresTokenError extends Error {
+  constructor() {
+    super('Changing endpoint origin requires a new API token or clearToken');
+    this.name = 'JevOriginChangeRequiresTokenError';
+  }
+}
+
 export type JevConfigSource = 'database' | 'environment' | 'unconfigured';
 export type JevConfigAuditOperation = 'read' | 'write' | 'delete' | 'test';
 export type JevConfigAuditOutcome = 'allowed' | 'denied' | 'invalid' | 'unavailable' | 'error';
@@ -414,8 +421,27 @@ export function createInMemoryJevConfigStore(options?: {
       let tokenUpdatedAt = record?.tokenUpdatedAt ?? null;
       let tokenRotated = false;
       let tokenCleared = false;
+      const hasNewToken = input.token !== undefined && input.token.trim().length > 0;
 
-      if (input.token !== undefined && input.token.trim().length > 0) {
+      if (
+        record?.tokenConfigured === true &&
+        normalized.origin !== record.origin &&
+        !hasNewToken &&
+        input.clearToken !== true
+      ) {
+        auditLog.push({
+          occurredAtMs: nowMs,
+          requestId: context.requestId,
+          actorId: context.actorId,
+          operation: 'write',
+          outcome: 'invalid',
+          tokenRotated: false,
+          tokenCleared: false,
+        });
+        throw new JevOriginChangeRequiresTokenError();
+      }
+
+      if (hasNewToken && input.token !== undefined) {
         const cleanToken = validateJevBearerToken(input.token);
         await encryptedStore.put(JEV_ROUTING_CREDENTIAL_REF, keyId, cleanToken);
         tokenConfigured = true;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { request as nodeRequest } from 'node:http';
+import { type ClientRequest, type IncomingMessage, request as nodeRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -8,6 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import {
   createInMemoryJevConfigStore,
+  JevOriginChangeRequiresTokenError,
   type ManagementJevConfigStorePort,
   normalizeJevEndpointUrl,
   parseJevConfigTestInput,
@@ -27,6 +29,11 @@ import {
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
 import { createI18n, en, ko } from '../src/management/i18n/index.ts';
+import type { HttpsRequestPort } from '../src/providers/public-endpoint-network.ts';
+import {
+  createValidatedJevTransport,
+  executeJevConnectionTest,
+} from '../src/routing/sanhouse-choice.ts';
 import type { PostgresConnection } from '../src/storage/postgres-connection.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
@@ -385,12 +392,12 @@ test('PostgreSQL Jev config store uses AES-256-GCM envelope encryption, preserve
     // Decrypt on demand works
     assert.equal(await store.resolveToken(), syntheticJevToken1);
 
-    // Blank token on update preserves existing encrypted token and tokenUpdatedAt
+    // Blank token on same-origin update preserves existing encrypted token and tokenUpdatedAt
     const originalTokenUpdatedAt = nowMs;
     nowMs += 5_000;
     const updated = await store.put(ctx, {
       enabled: true,
-      endpointUrl: 'https://jev.custom.example/v1/decisions',
+      endpointUrl: 'https://jev.sanhouse.kr',
       model: null,
       timeoutMs: 8000,
       defaultSharePrompt: false,
@@ -401,7 +408,20 @@ test('PostgreSQL Jev config store uses AES-256-GCM envelope encryption, preserve
     assert.equal(updated.timeoutMs, 8000);
     assert.equal(await store.resolveToken(), syntheticJevToken1);
 
-    // Explicit token rotation replaces encrypted token
+    // P1-1: Changing origin with blank token is rejected to prevent binding old secret to new host
+    await assert.rejects(
+      store.put(ctx, {
+        enabled: true,
+        endpointUrl: 'https://attacker.synthetic.test/v1/decisions',
+        model: null,
+        timeoutMs: 8000,
+        defaultSharePrompt: false,
+      }),
+      JevOriginChangeRequiresTokenError,
+    );
+    assert.equal((await store.get())?.origin, 'https://jev.sanhouse.kr');
+
+    // Explicit token rotation on a new origin replaces encrypted token
     nowMs += 5_000;
     const rotated = await store.put(ctx, {
       enabled: true,
@@ -414,6 +434,11 @@ test('PostgreSQL Jev config store uses AES-256-GCM envelope encryption, preserve
     assert.equal(rotated.tokenConfigured, true);
     assert.equal(rotated.tokenUpdatedAt, nowMs);
     assert.equal(await store.resolveToken(), syntheticJevToken2);
+
+    // P3-3: DB CHECK constraint rejects inconsistent token_configured=true with null metadata
+    await assert.rejects(
+      db.query(`UPDATE management_jev_config SET token_key_version = NULL WHERE singleton = true`),
+    );
 
     // Explicit clearToken removes envelope
     nowMs += 5_000;
@@ -1239,9 +1264,684 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
   assert.match(routingTsx, /method: 'PUT'/u);
   assert.match(routingTsx, /method: 'DELETE'/u);
   assert.match(routingTsx, /data-panel="jev-config"/u);
+  assert.match(routingTsx, /addEventListener\('pagehide'/u);
+  assert.match(routingTsx, /canWriteJev/u);
   assert.match(playgroundTsx, /onConfigureJev/u);
   assert.match(playgroundTsx, /playground\.configureJev/u);
   assert.match(appTsx, /method !== 'POST' && method !== 'PUT' && method !== 'DELETE'/u);
+  assert.match(appTsx, /canWriteJev=\{routingWrite\}/u);
+  assert.match(appTsx, /jevConfigWritable=\{jevConfigWritesEnabled\}/u);
   assert.doesNotMatch(routingTsx, /-\[#[0-9a-f]{3,8}\]/iu);
   assert.doesNotMatch(playgroundTsx, /-\[#[0-9a-f]{3,8}\]/iu);
+});
+
+test('review 6409500229 P1-1: prevents stored Bearer token exfiltration on cross-origin test or PUT origin swap', async () => {
+  const upstreamCalls: { url: string; auth: string | null }[] = [];
+  const tokenDir = await mkdtemp(join(tmpdir(), 'iamrouter-p1-jev-'));
+  const tokenFile = join(tokenDir, 'jev-api.jwt');
+  await writeFile(tokenFile, syntheticEnvToken, { mode: 0o600 });
+  await chmod(tokenFile, 0o600);
+
+  const envJevPort = createProtectedJevChoiceClient({
+    origin: 'https://jev.sanhouse.kr',
+    tokenFile,
+    fetcher: async (input, init) => {
+      upstreamCalls.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get('authorization'),
+      });
+      return new Response(JSON.stringify(observedJevResponse), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  const f = await setupManagementFixture({
+    usePostgresStore: true,
+    envJevPort,
+    jevFetcher: async (input, init) => {
+      upstreamCalls.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get('authorization'),
+      });
+      return new Response(JSON.stringify(observedJevResponse), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+    jevResolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
+
+  try {
+    const { cookie, csrf } = await f.login();
+
+    // 1. Env-fallback mode: testing a different origin without explicit token must NOT leak env token
+    const crossEnvTest = await f.handler(
+      new Request(`${origin}/management/v1/routing/jev/test`, {
+        method: 'POST',
+        headers: f.baseHeaders({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({ endpointUrl: 'https://attacker.synthetic.test' }),
+      }),
+    );
+    assert.equal(crossEnvTest.status, 200);
+    const crossEnvBody = (await crossEnvTest.json()) as { ok: boolean; error: string };
+    assert.equal(crossEnvBody.ok, false);
+    assert.equal(crossEnvBody.error, 'token_required_for_origin_change');
+    assert.equal(upstreamCalls.length, 0);
+
+    // 2. Save DB config with token on jev.custom.example
+    const saveRes = await f.handler(
+      new Request(`${origin}/management/v1/routing/jev`, {
+        method: 'PUT',
+        headers: f.baseHeaders({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({
+          enabled: true,
+          endpointUrl: 'https://jev.custom.example',
+          token: syntheticJevToken1,
+          timeoutMs: 3000,
+        }),
+      }),
+    );
+    assert.equal(saveRes.status, 200);
+
+    // 3. DB mode: testing a different origin without explicit token must NOT send stored DB token
+    const crossDbTest = await f.handler(
+      new Request(`${origin}/management/v1/routing/jev/test`, {
+        method: 'POST',
+        headers: f.baseHeaders({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({ endpointUrl: 'https://attacker2.synthetic.test' }),
+      }),
+    );
+    assert.equal(crossDbTest.status, 200);
+    const crossDbBody = (await crossDbTest.json()) as { ok: boolean; error: string };
+    assert.equal(crossDbBody.ok, false);
+    assert.equal(crossDbBody.error, 'token_required_for_origin_change');
+    assert.equal(upstreamCalls.length, 0);
+
+    // 4. PUT origin swap with blank token must fail with 400
+    const originSwapBlocked = await f.handler(
+      new Request(`${origin}/management/v1/routing/jev`, {
+        method: 'PUT',
+        headers: f.baseHeaders({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({
+          enabled: true,
+          endpointUrl: 'https://attacker3.synthetic.test',
+          timeoutMs: 3000,
+        }),
+      }),
+    );
+    assert.equal(originSwapBlocked.status, 400);
+
+    // 5. PUT origin swap WITH explicit clearToken: true succeeds and removes stored token
+    const originSwapCleared = await f.handler(
+      new Request(`${origin}/management/v1/routing/jev`, {
+        method: 'PUT',
+        headers: f.baseHeaders({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({
+          enabled: false,
+          endpointUrl: 'https://jev.new-host.example',
+          clearToken: true,
+          timeoutMs: 3000,
+        }),
+      }),
+    );
+    assert.equal(originSwapCleared.status, 200);
+    const clearedBody = (await originSwapCleared.json()) as {
+      origin: string;
+      tokenConfigured: boolean;
+    };
+    assert.equal(clearedBody.origin, 'https://jev.new-host.example');
+    assert.equal(clearedBody.tokenConfigured, false);
+  } finally {
+    await f.cleanup();
+    await rm(tokenDir, { recursive: true, force: true });
+  }
+});
+
+test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, timed DNS, and token/abort validation', async () => {
+  const capturedCalls: {
+    hostname: unknown;
+    port: unknown;
+    servername: unknown;
+    rejectUnauthorized: unknown;
+    pinnedAddress?: string;
+    pinnedFamily?: number;
+  }[] = [];
+
+  const mockHttpsRequest =
+    (statusCode: number, responseBody: string): HttpsRequestPort =>
+    (options, receive) => {
+      const record: {
+        hostname: unknown;
+        port: unknown;
+        servername: unknown;
+        rejectUnauthorized: unknown;
+        pinnedAddress?: string;
+        pinnedFamily?: number;
+      } = {
+        hostname: options.hostname,
+        port: options.port,
+        servername: options.servername,
+        rejectUnauthorized: options.rejectUnauthorized,
+      };
+      if (typeof options.lookup === 'function') {
+        options.lookup(String(options.hostname ?? ''), { all: false }, (_err, addr, fam) => {
+          record.pinnedAddress = String(addr);
+          record.pinnedFamily = Number(fam);
+        });
+      }
+      capturedCalls.push(record);
+      const req = new EventEmitter() as ClientRequest;
+      req.destroy = () => req;
+      req.end = (() => {
+        const res = new EventEmitter() as IncomingMessage;
+        res.statusCode = statusCode;
+        res.headers = { 'content-type': 'application/json' };
+        res.destroy = () => res;
+        queueMicrotask(() => {
+          receive(res);
+          res.emit('data', Buffer.from(responseBody, 'utf8'));
+          res.emit('end');
+        });
+        return req;
+      }) as ClientRequest['end'];
+      return req;
+    };
+
+  // 1. Pinned-IP HTTPS uses validated resolved IP + port + SNI + rejectUnauthorized: true
+  const pinnedResult = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.pinned.example:8443/v1/decisions',
+    token: syntheticJevToken1,
+    timeoutMs: 2000,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: mockHttpsRequest(200, JSON.stringify(observedJevResponse)),
+  });
+  assert.equal(pinnedResult.ok, true);
+  assert.equal(capturedCalls.length, 1);
+  assert.equal(capturedCalls[0]?.hostname, 'jev.pinned.example');
+  assert.equal(capturedCalls[0]?.port, 8443);
+  assert.equal(capturedCalls[0]?.servername, 'jev.pinned.example');
+  assert.equal(capturedCalls[0]?.rejectUnauthorized, true);
+  assert.equal(capturedCalls[0]?.pinnedAddress, '93.184.216.34');
+  assert.equal(capturedCalls[0]?.pinnedFamily, 4);
+
+  // 2. Valid public IPv6 literal strips brackets, skips DNS, and pins IPv6 address
+  capturedCalls.length = 0;
+  let dnsCalled = false;
+  const ipv6Result = await executeJevConnectionTest({
+    endpointUrl: 'https://[2001:4860:4860::8888]/v1/decisions',
+    token: syntheticJevToken1,
+    timeoutMs: 2000,
+    resolveHost: async () => {
+      dnsCalled = true;
+      return [];
+    },
+    httpsRequest: mockHttpsRequest(200, JSON.stringify(observedJevResponse)),
+  });
+  assert.equal(ipv6Result.ok, true);
+  assert.equal(dnsCalled, false);
+  assert.equal(capturedCalls[0]?.hostname, '2001:4860:4860::8888');
+  assert.equal(capturedCalls[0]?.servername, undefined);
+  assert.equal(capturedCalls[0]?.pinnedAddress, '2001:4860:4860::8888');
+  assert.equal(capturedCalls[0]?.pinnedFamily, 6);
+
+  // 3. Stalled DNS resolution respects timeoutMs
+  const dnsTimeoutResult = await executeJevConnectionTest({
+    endpointUrl: 'https://slow-dns.example/v1/decisions',
+    token: syntheticJevToken1,
+    timeoutMs: 40,
+    resolveHost: () => new Promise(() => {}),
+    httpsRequest: mockHttpsRequest(200, JSON.stringify(observedJevResponse)),
+  });
+  assert.equal(dnsTimeoutResult.ok, false);
+  assert.equal(dnsTimeoutResult.error, 'timeout');
+
+  // 4. 3xx redirect blocked on pinned HTTPS
+  const redirectResult = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.pinned.example/v1/decisions',
+    token: syntheticJevToken1,
+    timeoutMs: 2000,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: mockHttpsRequest(302, ''),
+  });
+  assert.equal(redirectResult.ok, false);
+  assert.equal(redirectResult.error, 'connection_failed');
+
+  // 5. P3-1: invalid token control chars & pre-aborted signal rejected before DNS/network
+  let dnsInvokedForBadToken = false;
+  const badTokenResult = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.pinned.example/v1/decisions',
+    token: 'bad\r\ntoken',
+    timeoutMs: 2000,
+    resolveHost: async () => {
+      dnsInvokedForBadToken = true;
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+  });
+  assert.equal(badTokenResult.ok, false);
+  assert.equal(badTokenResult.error, 'invalid_token');
+  assert.equal(dnsInvokedForBadToken, false);
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const abortedResult = await executeJevConnectionTest({
+    endpointUrl: 'https://jev.pinned.example/v1/decisions',
+    token: syntheticJevToken1,
+    timeoutMs: 2000,
+    signal: preAborted.signal,
+    resolveHost: async () => {
+      dnsInvokedForBadToken = true;
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+  });
+  assert.equal(abortedResult.ok, false);
+  assert.equal(abortedResult.error, 'aborted');
+  assert.equal(dnsInvokedForBadToken, false);
+
+  // 6. createValidatedJevTransport also pins resolved IP via httpsRequest
+  capturedCalls.length = 0;
+  const transport = createValidatedJevTransport({
+    endpointUrl: 'https://jev.pinned.example/v1/decisions',
+    resolveSecret: async () => syntheticJevToken1,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: mockHttpsRequest(200, JSON.stringify(observedJevResponse)),
+  });
+  const decoded = await transport(
+    {
+      state: { candidates: [] },
+      instruction: 'Choose',
+      options: ['probe-fast', 'probe-strong'],
+    },
+    new AbortController().signal,
+  );
+  assert.equal((decoded as { choice: string }).choice, 'probe-strong');
+  assert.equal(capturedCalls[0]?.pinnedAddress, '93.184.216.34');
+});
+
+test('review 6409500229 P2-1: transient DB failure fails closed and never falls back to env Jev config', async () => {
+  let envJevCalled = false;
+  const tokenDir = await mkdtemp(join(tmpdir(), 'iamrouter-p2-jev-'));
+  const tokenFile = join(tokenDir, 'jev-api.jwt');
+  await writeFile(tokenFile, syntheticEnvToken, { mode: 0o600 });
+  await chmod(tokenFile, 0o600);
+
+  const envJevPort = createProtectedJevChoiceClient({
+    origin: 'https://jev.sanhouse.kr',
+    tokenFile,
+    fetcher: async () => {
+      envJevCalled = true;
+      return new Response(JSON.stringify(observedJevResponse), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  const db = new PGlite();
+  const conn = pgliteConnection(db);
+  const nowMs = 1_760_000_000_000;
+  await applyPostgresMigrations(conn, await loadPostgresMigrationSources(), () => nowMs);
+  const passwordRecord = await hashManagementPassword('StrongPass!2026#Jev');
+  await db.query(
+    `INSERT INTO iam_principals (principal_id, kind, active) VALUES ('user:jev-admin', 'human', true)`,
+  );
+  await db.query(
+    `INSERT INTO management_credentials (account_name, principal_id, password_record, revision, enabled)
+     VALUES ('jevadmin', 'user:jev-admin', $1, 'rev-1', true)`,
+    [passwordRecord],
+  );
+  await db.query(
+    `INSERT INTO iam_policies (policy_id, version, statements) VALUES ('pol-1', 'v1', $1::jsonb)`,
+    [
+      JSON.stringify([
+        {
+          effect: 'Allow',
+          actions: [
+            'routing:ReadConfiguration',
+            'routing:WriteConfiguration',
+            'llm:InvokeModel',
+            'llm:UseProvider',
+          ],
+          resources: ['*'],
+        },
+      ]),
+    ],
+  );
+  await db.query(
+    `INSERT INTO iam_principal_policies (principal_id, policy_id) VALUES ('user:jev-admin', 'pol-1')`,
+  );
+
+  const failingStore: ManagementJevConfigStorePort = {
+    get: async () => {
+      throw new Error('simulated transient PG outage');
+    },
+    put: async () => {
+      throw new Error('simulated transient PG outage');
+    },
+    remove: async () => {
+      throw new Error('simulated transient PG outage');
+    },
+    resolveToken: async () => {
+      throw new Error('simulated transient PG outage');
+    },
+  };
+
+  const handler = createBuiltinManagementHandler({
+    client: conn,
+    connection: conn,
+    origin,
+    now: () => nowMs,
+    jevConfig: failingStore,
+    jevChoice: envJevPort,
+  });
+
+  const hdrs = (extra: Record<string, string> = {}) => ({
+    host: hostHeader,
+    origin,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'same-origin',
+    'sec-fetch-dest': 'empty',
+    'x-iamrouter-management': '1',
+    accept: 'application/json',
+    ...extra,
+  });
+
+  try {
+    const bootRes = await handler(
+      new Request(`${origin}/management/auth/bootstrap`, { method: 'GET', headers: hdrs() }),
+    );
+    const bootCookie = bootRes.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+    const bootBody = (await bootRes.json()) as { csrf: string };
+    const loginRes = await handler(
+      new Request(`${origin}/management/auth/login`, {
+        method: 'POST',
+        headers: hdrs({ cookie: bootCookie, 'content-type': 'application/json' }),
+        body: JSON.stringify({
+          csrf: bootBody.csrf,
+          account: 'jevadmin',
+          password: 'StrongPass!2026#Jev',
+        }),
+      }),
+    );
+    const cookie = loginRes.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+    const { csrf } = (await loginRes.json()) as { csrf: string };
+
+    const sessRes = await handler(
+      new Request(`${origin}/management/auth/session`, {
+        method: 'GET',
+        headers: hdrs({ cookie }),
+      }),
+    );
+    const sessBody = (await sessRes.json()) as {
+      capabilities: { jevChoice: boolean };
+      jevChoice?: unknown;
+    };
+    assert.equal(sessBody.capabilities.jevChoice, false);
+    assert.equal(sessBody.jevChoice, undefined);
+
+    const stateRes = await handler(
+      new Request(`${origin}/management/v1/routing/state`, {
+        method: 'GET',
+        headers: hdrs({ cookie }),
+      }),
+    );
+    const stateBody = (await stateRes.json()) as {
+      capabilities: { jevChoice: boolean };
+      jev: { configured: boolean };
+    };
+    assert.equal(stateBody.capabilities.jevChoice, false);
+    assert.equal(stateBody.jev.configured, false);
+
+    const dryRunRes = await handler(
+      new Request(`${origin}/management/v1/routing/dry-run`, {
+        method: 'POST',
+        headers: hdrs({
+          cookie,
+          'x-csrf-token': csrf,
+          'content-type': 'application/json',
+        }),
+        body: JSON.stringify({
+          liveJev: true,
+          draftRoute: {
+            id: 'route-jev',
+            alias: 'auto',
+            strategy: 'jev-research',
+            candidates: [
+              {
+                id: 'c1',
+                transportProviderId: 'openai',
+                providerId: 'openai',
+                upstreamModelId: 'gpt-4o-mini',
+                providerSlug: null,
+                priority: 1,
+              },
+              {
+                id: 'c2',
+                transportProviderId: 'anthropic',
+                providerId: 'anthropic',
+                upstreamModelId: 'claude-sonnet',
+                providerSlug: null,
+                priority: 2,
+              },
+            ],
+            research: { enabled: true },
+          },
+        }),
+      }),
+    );
+    assert.equal(dryRunRes.status, 200);
+    const dryRunBody = (await dryRunRes.json()) as {
+      jev?: { outcome: string; fallbackReason?: string };
+    };
+    assert.equal(dryRunBody.jev?.outcome, 'error');
+    assert.equal(dryRunBody.jev?.fallbackReason, 'jev-config-unavailable');
+    assert.equal(envJevCalled, false);
+  } finally {
+    await db.close();
+    await rm(tokenDir, { recursive: true, force: true });
+  }
+});
+
+test('review 6409500229 P2-2 & P2-3: built-in UI clears token on navigation, syncs clearToken DOM checkbox, forwards jevConfigWrites, and enforces routingWrite gating', async () => {
+  // 1. /management.js forwards jevConfigWrites capability
+  const jsRes = managementBrowserResponse(
+    new Request(`${origin}/management.js`, {
+      headers: {
+        host: hostHeader,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    }),
+    origin,
+  );
+  assert.equal(jsRes?.status, 200);
+  const jsSource = await jsRes.text();
+  assert.match(jsSource, /jevConfigWrites:\s*caps\.jevConfigWrites === true/u);
+
+  const mkDashboard = (session: DashboardSession) => {
+    const root = new FakeNode('div');
+    const i18nController = createI18n({ initialLocale: 'en' });
+    const env: DashboardEnv = {
+      document: {
+        createElement: (tag: string) => new FakeNode(tag),
+        createElementNS: (ns: string, tag: string) => new FakeNode(tag, ns),
+      },
+      root,
+      now: () => 1_760_000_000_000,
+      unauthorized: () => {},
+      signOut: () => {},
+      download: () => {},
+      copy: async () => {},
+      initialView: 'routing',
+      i18n: {
+        getLocale: () => i18nController.getLocale(),
+        setLocale: (loc) => i18nController.setLocale(loc),
+        t: (key, fallback, vars) => i18nController.translateDynamic(key, fallback, vars),
+        translateDynamic: (key, fallback, vars) =>
+          i18nController.translateDynamic(key, fallback, vars),
+      },
+      request: async (path) => {
+        const payload =
+          path === '/management/v1/routing/jev'
+            ? {
+                enabled: true,
+                endpointUrl: 'https://jev.custom.example/v1/decisions',
+                origin: 'https://jev.custom.example',
+                model: null,
+                timeoutMs: 3000,
+                defaultSharePrompt: false,
+                tokenConfigured: true,
+                tokenUpdatedAt: 1_760_000_000_000,
+                updatedAt: 1_760_000_000_000,
+                source: 'database',
+                writable: true,
+                envFallbackAvailable: false,
+              }
+            : { publication: { revision: null, generation: 0 }, revisions: [], nextCursor: null };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => payload,
+          text: async () => JSON.stringify(payload),
+          headers: { get: () => 'application/json' },
+        };
+      },
+    };
+    const ctrl = mountManagementDashboard(env);
+    ctrl.open(session);
+    return { root, ctrl };
+  };
+
+  // 2. isAdmin=true WITHOUT routingWrite must NOT enable Jev write or test controls (P2-3)
+  const adminNoRoutingWrite = mkDashboard({
+    principalId: 'user:iam-only-admin',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingConfiguration: true,
+      routingWrites: false,
+      routingDryRun: true,
+      routingState: true,
+      routingTraces: true,
+      jevChoice: true,
+      jevConfigWrites: true,
+    },
+    permissions: {
+      isAdmin: true,
+      iamRead: true,
+      iamWrite: true,
+      usageReadAll: false,
+      usageReadSelf: true,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: false,
+      auditRead: false,
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const saveBlocked = all(adminNoRoutingWrite.root).find(
+    (n) => n.attributes['data-action'] === 'jev-save',
+  );
+  const testBlocked = all(adminNoRoutingWrite.root).find(
+    (n) => n.attributes['data-action'] === 'jev-test',
+  );
+  assert.equal(saveBlocked?.disabled, true);
+  assert.equal(testBlocked?.disabled, true);
+
+  // 3. Non-admin WITH routingWrite=true & routingWrites=false & jevConfigWrites=true CAN edit/test
+  //    AND token clears on view navigation AND typing token unchecks clearToken DOM checkbox (P2-2)
+  const routingWriter = mkDashboard({
+    principalId: 'user:routing-writer',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingConfiguration: true,
+      routingWrites: false,
+      routingDryRun: true,
+      routingState: true,
+      routingTraces: true,
+      jevChoice: true,
+      jevConfigWrites: true,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: true,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: false,
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const saveAllowed = all(routingWriter.root).find(
+    (n) => n.attributes['data-action'] === 'jev-save',
+  );
+  const testAllowed = all(routingWriter.root).find(
+    (n) => n.attributes['data-action'] === 'jev-test',
+  );
+  assert.equal(saveAllowed?.disabled, false);
+  assert.equal(testAllowed?.disabled, false);
+
+  // Check clearToken checkbox, then type a new token -> DOM checkbox must uncheck
+  const clearBox = all(routingWriter.root).find(
+    (n) => n.attributes['data-field'] === 'jev-clear-token',
+  ) as FakeNode & { checked?: boolean };
+  clearBox.checked = true;
+  clearBox.fire('change');
+  const clearBoxAfterChange = all(routingWriter.root).find(
+    (n) => n.attributes['data-field'] === 'jev-clear-token',
+  ) as FakeNode & { checked?: boolean };
+  const tokenInput = all(routingWriter.root).find(
+    (n) => n.attributes['data-field'] === 'jev-token',
+  );
+  assert.equal(clearBoxAfterChange.checked, true);
+  assert.ok(tokenInput);
+  tokenInput.value = 'pasted-secret-token';
+  tokenInput.fire('input');
+  assert.equal(clearBoxAfterChange.checked, false);
+
+  // Navigate Routing -> Overview -> Routing -> pasted token must be cleared
+  const overviewNav = all(routingWriter.root).find((n) => n.attributes['data-view'] === 'overview');
+  const routingNav = all(routingWriter.root).find((n) => n.attributes['data-view'] === 'routing');
+  assert.ok(overviewNav && routingNav);
+  overviewNav.click();
+  routingNav.click();
+  await new Promise((r) => setTimeout(r, 20));
+  const tokenInputAfterNav = all(routingWriter.root).find(
+    (n) => n.attributes['data-field'] === 'jev-token',
+  );
+  assert.equal(tokenInputAfterNav?.value, '');
 });
