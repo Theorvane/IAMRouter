@@ -430,9 +430,52 @@ export function createOwnedConfigurationExecutor(ports: {
             );
             if (!parsed.success) throw new InvalidOwnedConfiguration();
             const rawRegistry = await ports.loadRegistry(tx);
+            let existingRoutes:
+              | readonly {
+                  readonly id?: unknown;
+                  readonly alias?: unknown;
+                  readonly research?: { readonly credentialRef?: unknown } | undefined;
+                }[]
+              | undefined;
+            if (ports.hydrateProviderCredentialsFromRegistry && input.operation === 'create') {
+              const priorRevs = await tx.query(
+                `SELECT configuration FROM owned_configuration_revisions
+                 WHERE revision_id = (SELECT revision_id FROM owned_configuration_publication WHERE singleton = true)
+                    OR revision_id = (SELECT MAX(revision_id) FROM owned_configuration_revisions)
+                 ORDER BY revision_id DESC`,
+                [],
+              );
+              const collected: {
+                readonly id?: unknown;
+                readonly alias?: unknown;
+                readonly research?: { readonly credentialRef?: unknown } | undefined;
+              }[] = [];
+              for (const row of priorRevs.rows) {
+                const cfg = object(row).configuration as { routes?: unknown } | undefined;
+                if (cfg && Array.isArray(cfg.routes)) {
+                  for (const route of cfg.routes) {
+                    if (
+                      typeof route === 'object' &&
+                      route !== null &&
+                      typeof (route as { research?: { credentialRef?: unknown } }).research
+                        ?.credentialRef === 'string'
+                    ) {
+                      collected.push(route as (typeof collected)[number]);
+                    }
+                  }
+                }
+              }
+              if (collected.length > 0) {
+                existingRoutes = collected;
+              }
+            }
             const rawConfiguration =
               ports.hydrateProviderCredentialsFromRegistry && input.operation === 'create'
-                ? hydrateOwnedConfigurationProviders(parsed.data.configuration, rawRegistry)
+                ? hydrateOwnedConfigurationProviders(
+                    parsed.data.configuration,
+                    rawRegistry,
+                    existingRoutes,
+                  )
                 : parsed.data.configuration;
             const configuration = parseOwnedConfiguration(rawConfiguration);
             const registryVersion = attestOwnedConfiguration(configuration, rawRegistry);

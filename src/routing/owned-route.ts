@@ -18,6 +18,19 @@ import {
   administratorPriorityStrategy,
   type RoutingStrategy,
 } from './owned-strategy.ts';
+import {
+  normalizeRoutingStrategy,
+  type PlannedCandidate,
+  planRoute,
+  type RoutingStrategyName,
+} from './plan-route.ts';
+import type {
+  JevDecisionSummary,
+  RoutingAttemptTrace,
+  RoutingTraceStore,
+  StageFallbackStrategy,
+} from './routing-trace.ts';
+import type { RoutingTargetStateStore } from './target-state.ts';
 
 export interface OwnedCandidate {
   readonly id: string;
@@ -33,6 +46,10 @@ export interface OwnedCandidate {
   readonly providerSlug?: string;
   /** Optional bounded administrator rubric describing when this candidate is suitable. */
   readonly description?: string;
+  /** Optional positive integer weight used by stage-level weighted strategy (default 1). */
+  readonly weight?: number;
+  /** Optional cooldown/circuit state key (defaults to candidate id). */
+  readonly stateKey?: string;
 }
 
 export type OwnedProviderRegistration =
@@ -72,6 +89,13 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly candidates: readonly OwnedCandidate[];
   readonly registrations: readonly OwnedProviderRegistration[];
   readonly strategy?: RoutingStrategy;
+  readonly routeStrategy?: RoutingStrategyName;
+  readonly jevFallbackStrategy?: StageFallbackStrategy;
+  readonly maxAttempts?: number;
+  readonly totalTimeoutMs?: number;
+  readonly random?: () => number;
+  readonly targetStateStore?: RoutingTargetStateStore;
+  readonly traceStore?: RoutingTraceStore;
   readonly ports: {
     /** Atomic all-attempt budget admission, not a boolean check. Undefined denies admission. */
     readonly reserve: (request: {
@@ -113,6 +137,8 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     modelAlias: input.modelAlias,
   };
   const ports = { ...input.ports };
+  const nowFn = ports.now ?? Date.now;
+  const startedAtMs = nowFn();
   const principalActive = input.principalActive;
   const statements = input.statements.map((statement) => ({
     ...statement,
@@ -120,10 +146,23 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     resources: [...statement.resources],
   }));
   const strategy = input.strategy ?? administratorPriorityStrategy;
+  const effectiveRouteStrategy: RoutingStrategyName =
+    input.routeStrategy ??
+    (strategy.id === 'jev-research' ? 'jev-research' : 'administrator-priority');
+  const normalizedStrategy = normalizeRoutingStrategy(effectiveRouteStrategy);
   const strategyKind =
     strategy.id === 'administrator-priority' || strategy.id === 'jev-research'
       ? strategy.id
       : 'custom';
+  const jevFallbackStrategy: StageFallbackStrategy = input.jevFallbackStrategy ?? 'priority';
+  const totalTimeoutMs =
+    input.totalTimeoutMs !== undefined &&
+    Number.isSafeInteger(input.totalTimeoutMs) &&
+    input.totalTimeoutMs > 0
+      ? input.totalTimeoutMs
+      : undefined;
+  const deadlineAtMs = totalTimeoutMs !== undefined ? startedAtMs + totalTimeoutMs : undefined;
+
   async function deny(reason: 'no-candidates' | 'configuration' | 'reservation') {
     try {
       await ports.writeAudit({ ...base, kind: 'owned-denied', reason });
@@ -165,62 +204,119 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     routeKind: 'managed',
     candidates: candidates.map((candidate) => ({ ...candidate, kind: 'managed' })),
   }).candidates;
-  const ids = new Set(allowed.map((candidate) => candidate.id));
-  const eligible = Object.freeze(
-    administratorOrder(
-      candidates.filter((candidate) => {
-        const registration = registrations.get(candidate.registrationId);
-        if (
-          !registration ||
-          !ids.has(candidate.id) ||
-          candidate.capabilityEligible !== true ||
-          candidate.healthy !== true ||
-          candidate.quotaEligible !== true
-        )
-          return false;
-        if (
-          evaluate({
-            principalActive,
-            action: 'llm:UseProvider',
-            resource: `provider:${registration.providerId}`,
-            statements,
-          }).effect !== 'Allow'
-        )
-          return false;
-        if (registration.kind === 'direct') return registration.providerId === candidate.providerId;
-        return (
-          registration.kind === 'openrouter' &&
+  const modelAndFinalIds = new Set(allowed.map((candidate) => candidate.id));
+  const authorizedIds = new Set<string>();
+  const plannedInputs: (PlannedCandidate & { readonly owned: OwnedCandidate })[] = [];
+
+  for (const candidate of candidates) {
+    const registration = registrations.get(candidate.registrationId);
+    const transportPermitted =
+      registration !== undefined &&
+      evaluate({
+        principalActive,
+        action: 'llm:UseProvider',
+        resource: `provider:${registration.providerId}`,
+        statements,
+      }).effect === 'Allow';
+    const validRegistrationBinding =
+      registration !== undefined &&
+      (registration.kind === 'direct'
+        ? registration.providerId === candidate.providerId
+        : registration.kind === 'openrouter' &&
           !!registration.credentialRef &&
           validOpenRouterSlug(candidate.upstreamModelId) &&
-          validOpenRouterSlug(candidate.providerSlug)
-        );
-      }),
-    ),
-  );
-  if (eligible.length === 0) return deny('no-candidates');
+          validOpenRouterSlug(candidate.providerSlug));
+    if (modelAndFinalIds.has(candidate.id) && transportPermitted && validRegistrationBinding) {
+      authorizedIds.add(candidate.id);
+    }
+    plannedInputs.push({
+      id: candidate.id,
+      stage: candidate.priority,
+      transportProviderId: candidate.registrationId,
+      providerId: candidate.providerId,
+      upstreamModelId: candidate.upstreamModelId,
+      ...(candidate.providerSlug === undefined ? {} : { providerSlug: candidate.providerSlug }),
+      ...(candidate.weight === undefined ? {} : { weight: candidate.weight }),
+      ...(candidate.description === undefined ? {} : { description: candidate.description }),
+      capabilityEligible: candidate.capabilityEligible === true,
+      healthy: candidate.healthy === true,
+      quotaEligible: candidate.quotaEligible === true,
+      ...(candidate.stateKey === undefined ? {} : { stateKey: candidate.stateKey }),
+      owned: candidate,
+    });
+  }
+
+  const targetStateSnapshot = input.targetStateStore?.snapshotMap(startedAtMs);
+  const prePlan = planRoute({
+    candidates: plannedInputs,
+    authorizedIds,
+    strategy: normalizedStrategy === 'jev' ? jevFallbackStrategy : effectiveRouteStrategy,
+    targetStates: targetStateSnapshot,
+    now: startedAtMs,
+    ...(input.random ? { random: input.random } : {}),
+  });
+  const eligible = Object.freeze(administratorOrder(prePlan.attempts.map((entry) => entry.owned)));
+  if (eligible.length === 0) {
+    input.traceStore?.record({
+      requestId: base.requestId,
+      occurredAtMs: startedAtMs,
+      principalId: base.principalId,
+      modelAlias: base.modelAlias,
+      routeVersion: base.routeVersion,
+      mode: 'live',
+      strategy: normalizedStrategy,
+      outcome: 'denied',
+      totalDurationMs: Math.max(0, nowFn() - startedAtMs),
+      maxAttempts: input.maxAttempts ?? 1,
+      ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }),
+      plannedCandidates: [],
+      excluded: prePlan.excluded,
+      attempts: [],
+      finalCandidateId: null,
+      finalProviderId: null,
+    });
+    return deny('no-candidates');
+  }
+
+  const maxAttempts =
+    input.maxAttempts !== undefined &&
+    Number.isSafeInteger(input.maxAttempts) &&
+    input.maxAttempts > 0
+      ? Math.min(input.maxAttempts, eligible.length)
+      : eligible.length;
+
   let reservation: OwnedReservation | undefined;
   try {
     reservation = await ports.reserve({
       requestId: base.requestId,
       principalId: base.principalId,
       candidates: eligible,
-      maximumAttempts: eligible.length,
+      maximumAttempts: maxAttempts,
     });
   } catch {
     return deny('reservation');
   }
   if (!reservation) return deny('reservation');
+
   let attempted = false;
   let result: OwnedRouteResult<T>;
+  let jevDecision: JevDecisionSummary | undefined;
+  let finalPlan = prePlan;
+  const attemptTraces: RoutingAttemptTrace[] = [];
+
   try {
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection-started',
       candidateIds: eligible.map((candidate) => candidate.id),
     });
+
     // Project only strategy metadata: no credential references, routing slug, or request bodies.
+    const firstStage = prePlan.stages[0]?.candidates.map((item) => item.owned) ?? eligible;
+    const strategyCandidates =
+      normalizedStrategy === 'jev' && firstStage.length >= 2 ? firstStage : eligible;
     const metadata = Object.freeze(
-      eligible.map(({ id, priority, providerId, upstreamModelId, description }) =>
+      strategyCandidates.map(({ id, priority, providerId, upstreamModelId, description }) =>
         Object.freeze({
           id,
           priority,
@@ -230,75 +326,241 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         }),
       ),
     );
+
     let chosen: string | undefined;
-    try {
-      chosen = (await strategy.select(metadata))?.candidateId;
-    } catch {
-      /* deterministic fallback */
+    if (normalizedStrategy === 'jev' || input.strategy !== undefined) {
+      try {
+        if (typeof strategy.selectDetailed === 'function') {
+          const detailed = await strategy.selectDetailed(metadata);
+          chosen = detailed.candidateId;
+          jevDecision = detailed.jevDecision;
+        } else {
+          chosen = (await strategy.select(metadata))?.candidateId;
+          if (normalizedStrategy === 'jev') {
+            jevDecision = {
+              outcome: chosen ? 'selected' : 'low-confidence',
+              choice: chosen ?? null,
+              fallbackStrategy: jevFallbackStrategy,
+            };
+          }
+        }
+      } catch {
+        if (normalizedStrategy === 'jev') {
+          jevDecision = {
+            outcome: 'error',
+            choice: null,
+            fallbackStrategy: jevFallbackStrategy,
+          };
+        }
+      }
     }
-    const selected = eligible.find((candidate) => candidate.id === chosen) ?? eligible[0];
-    if (!selected) throw new Error('Empty admitted candidate set');
+
+    if (normalizedStrategy === 'jev' || input.routeStrategy !== undefined) {
+      finalPlan = planRoute({
+        candidates: plannedInputs,
+        authorizedIds,
+        strategy: effectiveRouteStrategy,
+        ...(jevDecision === undefined ? {} : { jevDecision }),
+        jevFallbackStrategy,
+        targetStates: targetStateSnapshot,
+        maxAttempts,
+        now: nowFn(),
+        ...(input.random ? { random: input.random } : {}),
+      });
+    } else {
+      const selected = eligible.find((candidate) => candidate.id === chosen) ?? eligible[0];
+      if (!selected) throw new Error('Empty admitted candidate set');
+      const orderedOwned = [selected, ...eligible.filter((c) => c.id !== selected.id)].slice(
+        0,
+        maxAttempts,
+      );
+      finalPlan = {
+        ...prePlan,
+        attempts: orderedOwned
+          .map((owned) => plannedInputs.find((p) => p.id === owned.id))
+          .filter((entry): entry is PlannedCandidate & { readonly owned: OwnedCandidate } =>
+            Boolean(entry),
+          ),
+      };
+    }
+
+    const ordered = finalPlan.attempts.map((entry) => entry.owned);
+    const primary = ordered[0];
+    if (!primary) throw new Error('Empty admitted candidate set');
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection',
-      candidateId: selected.id,
-      selection: chosen === selected.id ? 'strategy' : 'deterministic-fallback',
+      candidateId: primary.id,
+      selection:
+        chosen === primary.id || (input.routeStrategy !== undefined && normalizedStrategy !== 'jev')
+          ? 'strategy'
+          : 'deterministic-fallback',
       strategy: strategyKind,
     });
-    const ordered = [selected, ...eligible.filter((candidate) => candidate.id !== selected.id)];
-    result = await invokeManagedRoute({
-      ...base,
-      principalActive,
-      statements,
-      captureUnbilledFailures: true,
-      candidates: ordered.map((candidate) => ({
-        id: candidate.id,
-        kind: 'managed',
-        upstreamModelId: candidate.upstreamModelId,
-        providerId: candidate.providerId,
-      })),
-      ports: {
-        checkLimit: async () => true, // Already admitted by the mandatory atomic reservation above.
-        resolveSecret: async () => undefined,
-        writeAudit: ports.writeAudit,
-        writeUsage: ports.writeUsage,
-        ...(ports.now ? { now: ports.now } : {}),
-        invokeDirect: async (candidate) => {
-          const owned = eligible.find((entry) => entry.id === candidate.id);
-          const registration = owned && registrations.get(owned.registrationId);
-          if (!owned || !registration) throw new DirectProviderFailure('other', false, false);
-          attempted = true;
-          try {
-            if (registration.kind === 'direct') return await ports.invokeDirect(candidate);
-            if (!owned.providerSlug) throw new DirectProviderFailure('other', false, false);
-            return await ports.invokeOpenRouter(
-              registration.credentialRef,
-              {
-                upstreamModelId: owned.upstreamModelId,
-                authorizedProviderSlugs: [owned.providerSlug],
-              },
-              owned.id,
-            );
-          } catch (error) {
-            if (error instanceof DirectProviderFailure) throw error;
-            if (error instanceof OpenRouterChatFailure)
-              throw new DirectProviderFailure(
-                error.category === 'rate-limit' ||
-                  error.category === 'server-error' ||
-                  error.category === 'timeout'
-                  ? error.category
-                  : 'other',
-                error.responseStarted,
-                error.possiblyBilled,
-                error.retryAfterSeconds,
-                error.upstreamStatus,
+
+    const ownedById = new Map(ordered.map((c) => [c.id, c]));
+    let activeProbeStateKey: string | undefined;
+
+    try {
+      result = await invokeManagedRoute({
+        ...base,
+        principalActive,
+        statements,
+        captureUnbilledFailures: true,
+        ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+        candidates: ordered.map((candidate) => ({
+          id: candidate.id,
+          kind: 'managed',
+          upstreamModelId: candidate.upstreamModelId,
+          providerId: candidate.providerId,
+        })),
+        ports: {
+          checkLimit: async () => true, // Already admitted by the mandatory atomic reservation above.
+          resolveSecret: async () => undefined,
+          writeAudit: ports.writeAudit,
+          writeUsage: ports.writeUsage,
+          ...(ports.now ? { now: ports.now } : {}),
+          ...(input.targetStateStore
+            ? {
+                beforeAttempt: (candidate) => {
+                  const owned = ownedById.get(candidate.id);
+                  const stateKey = owned?.stateKey ?? candidate.id;
+                  const admission = input.targetStateStore?.acquireProbe(stateKey, nowFn());
+                  if (!admission || admission.allowed) {
+                    if (admission?.allowed && admission.halfOpenProbe) {
+                      activeProbeStateKey = stateKey;
+                    }
+                    return { allowed: true };
+                  }
+                  return {
+                    allowed: false,
+                    reason: admission.reason ?? 'circuit-open',
+                    ...(admission.untilMs === undefined ? {} : { untilMs: admission.untilMs }),
+                  };
+                },
+              }
+            : {}),
+          onAttemptOutcome: (outcome) => {
+            const owned = ownedById.get(outcome.candidate.id);
+            const stateKey = owned?.stateKey ?? outcome.candidate.id;
+            const stamp = nowFn();
+            if (outcome.status === 'skipped') {
+              // Preserve any concurrent probeInFlight lock and circuit state on pre-attempt skip.
+              attemptTraces.push({
+                attemptNumber: 0,
+                stage: owned?.priority ?? 0,
+                candidateId: outcome.candidate.id,
+                transportProviderId: owned?.registrationId ?? outcome.candidate.providerId,
+                providerId: outcome.candidate.providerId,
+                upstreamModelId: outcome.candidate.upstreamModelId,
+                status: 'skipped',
+                ...(outcome.fallbackReason === undefined
+                  ? {}
+                  : { fallbackReason: outcome.fallbackReason }),
+                latencyMs: 0,
+                possiblyBilled: false,
+                contentDelivered: false,
+              });
+              return;
+            }
+            if (activeProbeStateKey === stateKey) {
+              activeProbeStateKey = undefined;
+            }
+            if (outcome.status === 'succeeded') {
+              input.targetStateStore?.recordSuccess(stateKey, outcome.latencyMs, stamp);
+            } else if (outcome.classification) {
+              const { cause, healthSignal, retryAfterSeconds } = outcome.classification;
+              if (healthSignal === 'cooldown' || healthSignal === 'circuit-failure') {
+                const blockCause =
+                  cause === 'rate-limit' ||
+                  cause === 'server-error' ||
+                  cause === 'timeout' ||
+                  cause === 'network'
+                    ? cause
+                    : 'server-error';
+                input.targetStateStore?.recordFailure(
+                  stateKey,
+                  {
+                    cause: blockCause,
+                    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+                  },
+                  stamp,
+                );
+              } else {
+                input.targetStateStore?.releaseProbe(stateKey, stamp);
+              }
+            } else {
+              input.targetStateStore?.releaseProbe(stateKey, stamp);
+            }
+            attemptTraces.push({
+              attemptNumber: outcome.attemptNumber,
+              stage: owned?.priority ?? 0,
+              candidateId: outcome.candidate.id,
+              transportProviderId: owned?.registrationId ?? outcome.candidate.providerId,
+              providerId: outcome.candidate.providerId,
+              upstreamModelId: outcome.candidate.upstreamModelId,
+              status: outcome.status,
+              ...(outcome.classification?.httpStatus === undefined
+                ? {}
+                : { httpStatus: outcome.classification.httpStatus }),
+              ...(outcome.classification?.cause === undefined
+                ? {}
+                : { errorClass: outcome.classification.cause }),
+              ...(outcome.classification?.disposition === undefined
+                ? {}
+                : { disposition: outcome.classification.disposition }),
+              ...(outcome.fallbackReason === undefined
+                ? {}
+                : { fallbackReason: outcome.fallbackReason }),
+              latencyMs: outcome.latencyMs,
+              possiblyBilled: outcome.possiblyBilled,
+              contentDelivered: outcome.contentDelivered,
+            });
+          },
+          invokeDirect: async (candidate) => {
+            const owned = eligible.find((entry) => entry.id === candidate.id);
+            const registration = owned && registrations.get(owned.registrationId);
+            if (!owned || !registration) throw new DirectProviderFailure('other', false, false);
+            attempted = true;
+            try {
+              if (registration.kind === 'direct') return await ports.invokeDirect(candidate);
+              if (!owned.providerSlug) throw new DirectProviderFailure('other', false, false);
+              return await ports.invokeOpenRouter(
+                registration.credentialRef,
+                {
+                  upstreamModelId: owned.upstreamModelId,
+                  authorizedProviderSlugs: [owned.providerSlug],
+                },
+                owned.id,
               );
-            // Unknown adapter errors cannot establish safe replay or absence of billing.
-            throw new DirectProviderFailure('other', true, true);
-          }
+            } catch (error) {
+              if (error instanceof DirectProviderFailure) throw error;
+              if (error instanceof OpenRouterChatFailure)
+                throw new DirectProviderFailure(
+                  error.category === 'rate-limit' ||
+                    error.category === 'server-error' ||
+                    error.category === 'timeout'
+                    ? error.category
+                    : 'other',
+                  error.responseStarted,
+                  error.possiblyBilled,
+                  error.retryAfterSeconds,
+                  error.httpStatus ?? error.upstreamStatus,
+                  error.contentDelivered,
+                  error.networkError,
+                );
+              // Unknown adapter errors cannot establish safe replay or absence of billing.
+              throw new DirectProviderFailure('other', true, true, undefined, undefined, true);
+            }
+          },
         },
-      },
-    });
+      });
+    } finally {
+      if (activeProbeStateKey !== undefined) {
+        input.targetStateStore?.releaseProbe(activeProbeStateKey, nowFn());
+        activeProbeStateKey = undefined;
+      }
+    }
   } catch {
     result = {
       status: 'failed',
@@ -306,6 +568,33 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ...(attempted ? { possiblyBilled: true } : {}),
     };
   }
+
+  input.traceStore?.record({
+    requestId: base.requestId,
+    occurredAtMs: startedAtMs,
+    principalId: base.principalId,
+    modelAlias: base.modelAlias,
+    routeVersion: base.routeVersion,
+    mode: 'live',
+    strategy: normalizedStrategy,
+    outcome:
+      result.status === 'invoked' ? 'succeeded' : result.status === 'denied' ? 'denied' : 'failed',
+    totalDurationMs: Math.max(0, nowFn() - startedAtMs),
+    maxAttempts,
+    ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }),
+    plannedCandidates: finalPlan.attempts.map((c) => ({
+      candidateId: c.id,
+      stage: c.stage,
+      providerId: c.providerId,
+      upstreamModelId: c.upstreamModelId,
+    })),
+    excluded: finalPlan.excluded,
+    ...(jevDecision === undefined ? {} : { jev: jevDecision }),
+    attempts: attemptTraces,
+    finalCandidateId: result.status === 'invoked' ? result.candidate.id : null,
+    finalProviderId: result.status === 'invoked' ? result.candidate.providerId : null,
+  });
+
   try {
     await reservation.complete({ status: result.status, possiblyBilled: attempted });
   } catch {

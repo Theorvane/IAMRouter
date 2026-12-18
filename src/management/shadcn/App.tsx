@@ -1,4 +1,13 @@
-import { Cpu, History, KeyRound, LayoutDashboard, Route, Shield, User } from 'lucide-react';
+import {
+  Cpu,
+  FlaskConical,
+  History,
+  KeyRound,
+  LayoutDashboard,
+  Route,
+  Shield,
+  User,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
@@ -11,6 +20,7 @@ import { HistoryView } from './views/HistoryView.tsx';
 import { IamView } from './views/IamView.tsx';
 import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
+import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
 import { TokensView } from './views/TokensView.tsx';
 
@@ -44,6 +54,7 @@ const NAV_GROUPS: readonly {
     items: [
       { id: 'models', label: 'Models', route: '/models', icon: Cpu },
       { id: 'routing', label: 'Routing', route: '/routing', icon: Route },
+      { id: 'playground', label: 'Playground', route: '/playground', icon: FlaskConical },
     ],
   },
   {
@@ -72,7 +83,9 @@ export function ManagementShadcnApp({
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [iamRead, setIamRead] = useState<boolean>(false);
   const [routingRead, setRoutingRead] = useState<boolean>(false);
+  const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
+  const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
@@ -111,12 +124,14 @@ export function ManagementShadcnApp({
             accountSessions?: boolean;
             passwordChange?: boolean;
             iamWrites?: boolean;
+            routingWrites?: boolean;
           };
           permissions?: {
             isAdmin?: boolean;
             iamRead?: boolean;
             iamWrite?: boolean;
             routingRead?: boolean;
+            routingWrite?: boolean;
           };
         };
         if (!active) return;
@@ -133,6 +148,12 @@ export function ManagementShadcnApp({
           setIsAdmin(Boolean(data.permissions.isAdmin));
           setIamRead(Boolean(data.permissions.iamRead));
           setRoutingRead(Boolean(data.permissions.routingRead));
+          setCanWriteRouting(
+            Boolean(
+              data.capabilities?.routingWrites &&
+                (data.permissions.isAdmin || data.permissions.routingWrite),
+            ),
+          );
           setCanWriteIam(
             Boolean(
               data.capabilities?.iamWrites &&
@@ -158,6 +179,18 @@ export function ManagementShadcnApp({
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
+    csrfRef.current = '';
+    setPlaygroundDraft(null);
+    setCanWriteRouting(false);
+    setCanWriteIam(false);
+    setIsAdmin(false);
+    setIamRead(false);
+    setRoutingRead(false);
+    setCurrentPrincipalId('');
+    setAuthMethod(undefined);
+    setAccountSessionsEnabled(false);
+    setPasswordChangeEnabled(false);
+    setScopedPrincipal('');
   }, []);
 
   if (unauthenticated) {
@@ -298,7 +331,21 @@ export function ManagementShadcnApp({
             ) : view === 'models' ? (
               <ModelsView request={request} onUnauthenticated={handleUnauthenticated} />
             ) : view === 'routing' ? (
-              <RoutingView request={request} onUnauthenticated={handleUnauthenticated} />
+              <RoutingView
+                request={sessionRequest}
+                canWrite={canWriteRouting}
+                onOpenPlayground={(draft) => {
+                  setPlaygroundDraft(draft);
+                  setView('playground');
+                }}
+                onUnauthenticated={handleUnauthenticated}
+              />
+            ) : view === 'playground' ? (
+              <PlaygroundView
+                request={sessionRequest}
+                initialDraftRoute={playgroundDraft}
+                onUnauthenticated={handleUnauthenticated}
+              />
             ) : view === 'tokens' ? (
               <TokensView
                 request={request}

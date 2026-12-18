@@ -43,8 +43,15 @@ const candidateSchema = z.strictObject({
   upstreamModelId: id,
   providerSlug: id.nullable(),
   priority: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+  weight: z.number().int().min(1).max(1000).optional(),
   description: candidateDescription.optional(),
 });
+const jevQuestion = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine((value) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value));
 const researchSchema = z.strictObject({
   enabled: z.boolean(),
   environment: z.literal('research'),
@@ -52,6 +59,14 @@ const researchSchema = z.strictObject({
   credentialRef: reference.optional(),
   minProbability: unitInterval.optional(),
   minMargin: unitInterval.optional(),
+  timeoutMs: z.number().int().min(1).max(3000).optional(),
+  question: jevQuestion.optional(),
+  onUndecided: z.enum(['priority', 'weighted', 'latency']).optional(),
+});
+const routePolicySchema = z.strictObject({
+  maxAttempts: z.number().int().min(1).max(32).optional(),
+  totalTimeoutMs: z.number().int().min(1000).max(300_000).optional(),
+  firstTokenTimeoutMs: z.number().int().min(500).max(120_000).optional(),
 });
 const configurationSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -61,8 +76,16 @@ const configurationSchema = z.strictObject({
       z.strictObject({
         id,
         alias: id,
-        strategy: z.enum(['administrator-priority', 'jev-research']),
+        strategy: z.enum([
+          'administrator-priority',
+          'priority',
+          'weighted',
+          'latency',
+          'jev-research',
+          'jev',
+        ]),
         candidates: z.array(candidateSchema).min(1).max(128),
+        policy: routePolicySchema.optional(),
         research: researchSchema.default({
           enabled: false,
           environment: 'research',
@@ -123,7 +146,8 @@ export function parseOwnedConfiguration(value: unknown): OwnedConfiguration {
   )
     throw new InvalidOwnedConfiguration();
   for (const route of configuration.routes) {
-    if (route.strategy === 'administrator-priority') {
+    const isJevStrategy = route.strategy === 'jev-research' || route.strategy === 'jev';
+    if (!isJevStrategy) {
       if (route.research.enabled || route.research.credentialRef !== undefined)
         throw new InvalidOwnedConfiguration();
     } else if (route.research.enabled && route.research.credentialRef === undefined) {
@@ -217,6 +241,11 @@ export function discoverApprovedConfigurationRegistry(
 export function hydrateOwnedConfigurationProviders(
   configuration: unknown,
   registryInput: unknown,
+  existingRoutes?: readonly {
+    readonly id?: unknown;
+    readonly alias?: unknown;
+    readonly research?: { readonly credentialRef?: unknown } | undefined;
+  }[],
 ): unknown {
   const registry = parseApprovedRegistry(registryInput);
   if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration))
@@ -238,7 +267,43 @@ export function hydrateOwnedConfigurationProviders(
     if (!approved) throw new InvalidOwnedConfiguration();
     return { ...candidate, credentialRef: approved.credentialRef };
   });
-  return { ...record, providers };
+  const approvedJevRefs = registry.jev?.credentialRefs ?? [];
+  const routes = Array.isArray(record.routes)
+    ? record.routes.map((item) => {
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
+        const route = item as Record<string, unknown>;
+        const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
+        if (!isJev || typeof route.research !== 'object' || route.research === null) return route;
+        const research = route.research as Record<string, unknown>;
+        if (
+          research.enabled !== true ||
+          (Object.hasOwn(research, 'credentialRef') && research.credentialRef !== undefined)
+        ) {
+          return route;
+        }
+        const matchedExisting = existingRoutes?.find(
+          (prev) =>
+            (typeof route.id === 'string' && prev.id === route.id) ||
+            (typeof route.alias === 'string' && prev.alias === route.alias),
+        );
+        const existingRef =
+          typeof matchedExisting?.research?.credentialRef === 'string' &&
+          approvedJevRefs.includes(matchedExisting.research.credentialRef)
+            ? matchedExisting.research.credentialRef
+            : undefined;
+        const hydratedRef =
+          existingRef ?? (approvedJevRefs.length === 1 ? approvedJevRefs[0] : undefined);
+        if (!hydratedRef) return route;
+        return {
+          ...route,
+          research: {
+            ...research,
+            credentialRef: hydratedRef,
+          },
+        };
+      })
+    : record.routes;
+  return { ...record, providers, ...(Array.isArray(routes) ? { routes } : {}) };
 }
 
 /** Registry is trusted deployment input, never a request-body attestation. */

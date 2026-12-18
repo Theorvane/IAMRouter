@@ -33,6 +33,7 @@ export interface ShadcnSessionPermissions {
 export function canViewShadcnNavItem(id: string, permissions: ShadcnSessionPermissions): boolean {
   if (id === 'iam') return Boolean(permissions.isAdmin || permissions.iamRead);
   if (id === 'routing') return Boolean(permissions.isAdmin || permissions.routingRead);
+  if (id === 'playground') return true;
   return true;
 }
 

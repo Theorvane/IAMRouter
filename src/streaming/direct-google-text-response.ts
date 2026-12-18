@@ -20,7 +20,11 @@ function record(v: unknown): Record<string, unknown> {
 function keys(v: Record<string, unknown>, allowed: readonly string[]): void {
   if (Object.keys(v).some((k) => !allowed.includes(k))) throw Error();
 }
-function fail(response: Response, category: DirectProviderFailureCategory = 'other'): never {
+function fail(
+  response: Response,
+  category: DirectProviderFailureCategory = 'other',
+  contentDelivered = false,
+): never {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {}
@@ -31,6 +35,7 @@ function fail(response: Response, category: DirectProviderFailureCategory = 'oth
     true,
     rejected ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined,
     response.status,
+    contentDelivered,
   );
 }
 /** Consume the bounded native GenerateContent text subset through clean framed EOF. */
@@ -52,6 +57,7 @@ export async function consumeDirectGoogleTextResponse(
     !response.body
   )
     return fail(response);
+  let delivered = false;
   try {
     const fixed = Object.freeze({
       upstreamModelId: scope.upstreamModelId,
@@ -73,6 +79,7 @@ export async function consumeDirectGoogleTextResponse(
       usage: DirectOpenAITextStreamCompletion['usage'];
     const emit = async (fields: Pick<Delta, 'content' | 'role' | 'finishReason'>) => {
       if (!id) throw Error();
+      delivered = true;
       await waitForStreamOperation(
         Promise.resolve(
           onDelta(
@@ -209,6 +216,6 @@ export async function consumeDirectGoogleTextResponse(
       usage: usage && Object.freeze(usage),
     });
   } catch {
-    return fail(response);
+    return fail(response, 'other', delivered);
   }
 }

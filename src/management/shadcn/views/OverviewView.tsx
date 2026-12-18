@@ -55,7 +55,8 @@ export type ShadcnNavView =
   | 'tokens'
   | 'iam'
   | 'account'
-  | 'routing';
+  | 'routing'
+  | 'playground';
 
 type SectionResult<T> =
   | { readonly state: 'loading' }

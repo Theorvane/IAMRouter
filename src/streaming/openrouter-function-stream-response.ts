@@ -13,7 +13,11 @@ import type {
 type Delta = Extract<OpenRouterFunctionStreamPayload, { kind: 'delta' }>;
 type Complete = Extract<OpenRouterFunctionStreamOutcome, { status: 'complete' }>;
 
-function fail(response: Response, category: OpenRouterFailureCategory): never {
+function fail(
+  response: Response,
+  category: OpenRouterFailureCategory,
+  contentDelivered = false,
+): never {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {
@@ -26,6 +30,7 @@ function fail(response: Response, category: OpenRouterFailureCategory): never {
     true,
     rejected ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined,
     response.status,
+    contentDelivered,
   );
 }
 
@@ -49,11 +54,20 @@ export async function consumeOpenRouterFunctionResponse(
     return fail(response, 'upstream');
 
   let result: OpenRouterFunctionStreamOutcome;
+  let delivered = false;
   try {
-    result = await consumeOpenRouterFunctionStream(response.body, scope, onDelta, signal);
+    result = await consumeOpenRouterFunctionStream(
+      response.body,
+      scope,
+      (delta) => {
+        delivered = true;
+        return onDelta(delta);
+      },
+      signal,
+    );
   } catch {
-    return fail(response, 'upstream');
+    return fail(response, 'upstream', delivered);
   }
-  if (result.status === 'failed') return fail(response, 'upstream');
+  if (result.status === 'failed') return fail(response, 'upstream', delivered);
   return result;
 }
