@@ -744,8 +744,9 @@ test('HTTP APIs enforce IAM gating, CSRF, hot-reload vs env fallback, model forw
     assert.equal(capturedRequests[0]?.url, 'https://jev.custom.example/v1/decisions');
     assert.equal(capturedRequests[0]?.auth, `Bearer ${syntheticJevToken1}`);
     assert.equal(capturedRequests[0]?.body.model, 'custom/jev-router-v1');
+    assert.equal(typeof capturedRequests[0]?.body.state, 'string');
     assert.equal(
-      (capturedRequests[0]?.body.state as { prompt?: string })?.prompt,
+      (JSON.parse(String(capturedRequests[0]?.body.state)) as { prompt?: string })?.prompt,
       'Summarize this architecture decision',
     );
 
@@ -790,6 +791,18 @@ test('HTTP APIs enforce IAM gating, CSRF, hot-reload vs env fallback, model forw
       }),
     );
     assert.equal(testNoModel.status, 200);
+    const testNoModelBody = (await testNoModel.json()) as {
+      ok: boolean;
+      modelUsed: string | null;
+    };
+    assert.equal(testNoModelBody.ok, true);
+    assert.equal(testNoModelBody.modelUsed, 'server-default-model');
+    assert.equal(typeof capturedRequests[0]?.body.state, 'string');
+    assert.deepEqual(Object.keys(capturedRequests[0]?.body ?? {}).sort(), [
+      'instruction',
+      'options',
+      'state',
+    ]);
     assert.equal(Object.hasOwn(capturedRequests[0]?.body ?? {}, 'model'), false);
 
     // Test connection blocks DNS SSRF rebinding to loopback/IMDS
@@ -1427,6 +1440,7 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
     rejectUnauthorized: unknown;
     pinnedAddress?: string;
     pinnedFamily?: number;
+    wireBody?: Record<string, unknown>;
   }[] = [];
 
   const mockHttpsRequest =
@@ -1439,6 +1453,7 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
         rejectUnauthorized: unknown;
         pinnedAddress?: string;
         pinnedFamily?: number;
+        wireBody?: Record<string, unknown>;
       } = {
         hostname: options.hostname,
         port: options.port,
@@ -1454,7 +1469,12 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
       capturedCalls.push(record);
       const req = new EventEmitter() as ClientRequest;
       req.destroy = () => req;
-      req.end = (() => {
+      req.end = ((chunk?: unknown) => {
+        if (chunk !== undefined) {
+          record.wireBody = JSON.parse(
+            Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk),
+          ) as Record<string, unknown>;
+        }
         const res = new EventEmitter() as IncomingMessage;
         res.statusCode = statusCode;
         res.headers = { 'content-type': 'application/json' };
@@ -1469,7 +1489,7 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
       return req;
     };
 
-  // 1. Pinned-IP HTTPS uses validated resolved IP + port + SNI + rejectUnauthorized: true
+  // 1. Pinned-IP HTTPS uses validated resolved IP + port + SNI + rejectUnauthorized: true + string state & exact 3 keys
   const pinnedResult = await executeJevConnectionTest({
     endpointUrl: 'https://jev.pinned.example:8443/v1/decisions',
     token: syntheticJevToken1,
@@ -1478,6 +1498,7 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
     httpsRequest: mockHttpsRequest(200, JSON.stringify(observedJevResponse)),
   });
   assert.equal(pinnedResult.ok, true);
+  assert.equal(pinnedResult.modelUsed, 'dhtocks/malkuth-2b');
   assert.equal(capturedCalls.length, 1);
   assert.equal(capturedCalls[0]?.hostname, 'jev.pinned.example');
   assert.equal(capturedCalls[0]?.port, 8443);
@@ -1485,6 +1506,12 @@ test('review 6409500229 P1-2 & P3-1: pinned-IP HTTPS, IPv6 bracket stripping, ti
   assert.equal(capturedCalls[0]?.rejectUnauthorized, true);
   assert.equal(capturedCalls[0]?.pinnedAddress, '93.184.216.34');
   assert.equal(capturedCalls[0]?.pinnedFamily, 4);
+  assert.equal(typeof capturedCalls[0]?.wireBody?.state, 'string');
+  assert.deepEqual(Object.keys(capturedCalls[0]?.wireBody ?? {}).sort(), [
+    'instruction',
+    'options',
+    'state',
+  ]);
 
   // 2. Valid public IPv6 literal strips brackets, skips DNS, and pins IPv6 address
   capturedCalls.length = 0;

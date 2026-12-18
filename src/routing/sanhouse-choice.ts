@@ -16,6 +16,50 @@ export const SANHOUSE_DECISIONS_URL = 'https://jev.sanhouse.kr/v1/decisions';
 export const DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES = 65536;
 export const DEFAULT_SANHOUSE_MIN_PROBABILITY = 0.7;
 export const DEFAULT_SANHOUSE_MIN_MARGIN = 0.2;
+export const MAX_JEV_WIRE_STATE_CHARS = 32768;
+
+function boundJevWireState(value: string): string {
+  if (value.length <= MAX_JEV_WIRE_STATE_CHARS) return value;
+  const last = value.charCodeAt(MAX_JEV_WIRE_STATE_CHARS - 1);
+  const end =
+    last >= 0xd800 && last <= 0xdbff ? MAX_JEV_WIRE_STATE_CHARS - 1 : MAX_JEV_WIRE_STATE_CHARS;
+  return value.slice(0, end);
+}
+
+/**
+ * Serializes a Jev decision request into the `/v1/decisions` wire JSON payload:
+ * - Always encodes `state` as a bounded JSON string (Sanhouse `/v1/decisions` rejects nested object `state`).
+ * - Emits only the exact 3 keys (`state`, `instruction`, `options`) when `model` is blank or unset.
+ * - Includes trimmed `model` only when explicitly configured for custom Jev servers.
+ */
+export function serializeJevDecisionWireBody(
+  request: Omit<JevChoiceRequest, 'state' | 'model'> & {
+    readonly state: JevChoiceRequest['state'] | string;
+    readonly model?: string | null | undefined;
+  },
+): string {
+  const rawState =
+    typeof request.state === 'string' ? request.state : JSON.stringify(request.state);
+  const state = boundJevWireState(rawState);
+  const trimmedModel =
+    typeof request.model === 'string' && request.model.trim().length > 0
+      ? request.model.trim()
+      : undefined;
+  return JSON.stringify(
+    trimmedModel !== undefined
+      ? {
+          state,
+          instruction: request.instruction,
+          options: request.options,
+          model: trimmedModel,
+        }
+      : {
+          state,
+          instruction: request.instruction,
+          options: request.options,
+        },
+  );
+}
 
 export interface SanhouseDecodeThresholds {
   readonly minProbability?: number;
@@ -243,7 +287,7 @@ export function createSanhouseTransport(ports: {
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify(request),
+        body: serializeJevDecisionWireBody(request),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -564,11 +608,12 @@ export function createValidatedJevTransport(ports: {
       const pinned = await resolvePinnedJevTarget(endpoint, signal, resolveHost);
       const key = await ports.resolveSecret();
       if (!key || /[\s\p{Cc}]/u.test(key) || signal.aborted) throw new Error('Unavailable');
+      const wireBody = serializeJevDecisionWireBody(request);
       if (ports.fetcher === undefined) {
         if (!pinned) throw new Error('Unavailable');
         const res = await sendPinnedJevHttpsRequest(
           pinned,
-          JSON.stringify(request),
+          wireBody,
           key,
           maxResponseBytes,
           signal,
@@ -586,7 +631,7 @@ export function createValidatedJevTransport(ports: {
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify(request),
+        body: wireBody,
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -725,6 +770,8 @@ export async function executeJevConnectionTest(ports: {
     options: ['probe-fast', 'probe-strong'],
   };
 
+  const wireBody = serializeJevDecisionWireBody(payload);
+
   let responseStatus: number | null = null;
   try {
     const pinned = await resolvePinnedJevTarget(endpoint, controller.signal, resolveHost);
@@ -741,7 +788,7 @@ export async function executeJevConnectionTest(ports: {
       }
       const res = await sendPinnedJevHttpsRequest(
         pinned,
-        JSON.stringify(payload),
+        wireBody,
         ports.token,
         maxResponseBytes,
         controller.signal,
@@ -772,7 +819,7 @@ export async function executeJevConnectionTest(ports: {
           'content-type': 'application/json',
           accept: 'application/json',
         },
-        body: JSON.stringify(payload),
+        body: wireBody,
       });
       responseStatus = response.status;
       if (!response.ok) {
