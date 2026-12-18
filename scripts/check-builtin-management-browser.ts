@@ -807,8 +807,8 @@ try {
     "!document.querySelector('#session-view').classList.contains('is-hidden') && document.querySelector('#principal-name').textContent === 'human:owner.bootstrap' && document.querySelector('#console-content')?.textContent.includes('synthetic-owner-chat')",
   );
   await delay(500);
-  // Unified dashboard: seven sections; runtimes without usage/routing/provider custody ports state that honestly.
-  assert.equal(await cdp.evaluate("document.querySelectorAll('.console-nav-btn').length"), 7);
+  // Unified dashboard: eight sections (Account added in #1174); runtimes without usage/routing/provider custody ports state that honestly.
+  assert.equal(await cdp.evaluate("document.querySelectorAll('.console-nav-btn').length"), 8);
   assert.equal(
     await cdp.evaluate(
       "document.querySelector('#console-content').textContent.includes('not configured on this runtime')",

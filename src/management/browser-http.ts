@@ -216,7 +216,7 @@ const stylesheet = [
 ].join('\n');
 
 const policy =
-  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self'";
 
 /** Optional static HTTP entry only. The shell is public and contains no identity/data.
  * There is deliberately no SPA fallback, filesystem resolution, cookie or token bridge.

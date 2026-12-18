@@ -754,7 +754,7 @@ const document = `<!DOCTYPE html>
 
               <div class="badge-row">
                 <span class="badge badge-secure">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                   </svg>
                   Secure Access
@@ -838,7 +838,7 @@ const document = `<!DOCTYPE html>
 
               <div class="badge-row">
                 <span class="badge badge-secure">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                   </svg>
                   Initial Owner Setup
@@ -959,7 +959,7 @@ const document = `<!DOCTYPE html>
 
             <div class="badge-row">
               <span class="badge badge-secure">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                 </svg>
                 OIDC / Keycloak
@@ -1028,7 +1028,7 @@ const document = `<!DOCTYPE html>
 </html>`;
 
 const contentSecurityPolicy =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'";
 
 export interface ManagementBrowserOptions {
   /** Validated HTTPS OIDC issuer origin, strictly enabling document-only form-action redirect. */

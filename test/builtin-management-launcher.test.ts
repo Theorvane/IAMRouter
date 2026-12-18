@@ -243,7 +243,7 @@ test('missing durable startup schema closes owned connection and external bindin
 test('browser document uses same-origin script and stylesheet with strict CSP, zero inline styles, and zero innerHTML', async () => {
   const origin = 'https://management.synthetic.test';
   const expectedCsp =
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'";
   const html = managementBrowserResponse(
     new Request(`${origin}/management`, {
       headers: {
@@ -295,7 +295,10 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(css?.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.equal(css?.headers.get('content-security-policy'), expectedCsp);
   const cssSource = (await css?.text()) ?? '';
-  assert.match(cssSource, /--bg-canvas:\s*#f0f0f3;/u);
+  // Deck design tokens (#1182): dark stage canvas, deck purple accent, square corners.
+  assert.match(cssSource, /--bg-canvas:\s*#17141d;/u);
+  assert.match(cssSource, /--deck-p:\s*#773ed5;/u);
+  assert.match(cssSource, /--radius-card:\s*0;/u);
   assert.match(cssSource, /\.canvas-glows/u);
   assert.match(cssSource, /\.form-panel/u);
   assert.match(cssSource, /\.tabs\[data-active="sso"\]/u);

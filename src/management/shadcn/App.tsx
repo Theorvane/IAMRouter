@@ -165,7 +165,7 @@ export function ManagementShadcnApp({
   }
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-white text-[#16181d]">
+    <div className="flex min-h-screen w-full flex-col bg-white text-[#282331]">
       {preview ? (
         <section
           aria-label="Preview environment notice"
@@ -182,15 +182,15 @@ export function ManagementShadcnApp({
 
       <div className="flex min-h-screen flex-1 flex-col md:flex-row">
         {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
-        <aside className="w-full border-b border-[#e5e7ed] bg-[#fafbfc] px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
-          <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-[#edeff3] md:px-2 md:pb-3">
+        <aside className="w-full border-b border-[#ddd5ea] bg-[#faf8fd] px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
+          <div className="flex items-center justify-between gap-2 pb-2.5 og-deck-brand md:px-2 md:pb-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <IamRouterIcon size={26} className="shrink-0" />
               <div className="leading-tight min-w-0">
-                <p className="m-0 text-[15px] font-bold tracking-tight text-[#16181d] truncate">
+                <p className="m-0 text-[15px] font-bold tracking-tight text-[#282331] truncate">
                   IAMRouter
                 </p>
-                <p className="m-0 hidden text-[11px] text-[#5f6776] md:block">Management console</p>
+                <p className="m-0 hidden text-[11px] text-[#773ed5] md:block">Management console</p>
               </div>
             </div>
             {preview?.principalLabel ? (
@@ -209,7 +209,7 @@ export function ManagementShadcnApp({
           >
             {visibleGroups.map((group) => (
               <div key={group.heading} className="contents md:block md:mb-2">
-                <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider uppercase text-[#5f6776] md:block">
+                <p className="hidden px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider uppercase text-[#6e667b] md:block">
                   {group.heading}
                 </p>
                 {group.items.map((item) => {
@@ -229,16 +229,16 @@ export function ManagementShadcnApp({
                         });
                       }}
                       className={cn(
-                        'inline-flex shrink-0 items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#2457c5] md:w-full',
+                        'inline-flex shrink-0 items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#773ed5] md:w-full',
                         active
-                          ? 'bg-[#e9edf6] font-semibold text-[#16181d]'
-                          : 'text-[#363b46] hover:bg-[#eff1f5] hover:text-[#16181d]',
+                          ? 'bg-[#f2ecfc] font-semibold text-[#282331]'
+                          : 'text-[#4a4356] hover:bg-[#f2ecfc] hover:text-[#282331]',
                       )}
                     >
                       <Icon
                         className={cn(
                           'size-4 shrink-0',
-                          active ? 'text-[#2457c5]' : 'text-[#757d8c]',
+                          active ? 'text-[#773ed5]' : 'text-[#8f879c]',
                         )}
                         aria-hidden="true"
                       />
@@ -250,16 +250,16 @@ export function ManagementShadcnApp({
             ))}
           </nav>
 
-          <div className="hidden border-t border-[#e5e7ed] pt-3 px-2 md:flex md:items-center md:justify-between md:gap-2">
+          <div className="hidden border-t border-[#ddd5ea] pt-3 px-2 md:flex md:items-center md:justify-between md:gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#27304a] text-xs font-semibold text-white">
+              <span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#282331] text-xs font-semibold text-white">
                 {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
               </span>
               <div className="min-w-0 leading-tight">
-                <p className="m-0 truncate font-mono text-xs font-semibold text-[#16181d]">
+                <p className="m-0 truncate font-mono text-xs font-semibold text-[#282331]">
                   {preview?.principalLabel ?? 'Active session'}
                 </p>
-                <p className="m-0 text-[11px] text-[#5f6776]">
+                <p className="m-0 text-[11px] text-[#6e667b]">
                   {isAdmin ? 'Administrator' : 'Member'}
                 </p>
               </div>
@@ -269,19 +269,19 @@ export function ManagementShadcnApp({
 
         {/* Main Workspace */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7ed] bg-white/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
+          <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#ddd5ea] bg-white/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-[15px] font-semibold tracking-tight text-[#16181d]">
+              <span className="og-deck-title text-[#282331]">
                 {currentMeta?.label ?? 'Overview'}
               </span>
               {currentMeta ? (
-                <span className="rounded-md border border-[#e5e7ed] bg-[#f7f8fa] px-2 py-0.5 font-mono text-[11px] text-[#5f6776]">
+                <span className="border border-transparent bg-[#f2ecfc] px-2 py-0.5 font-mono text-[11px] text-[#773ed5]">
                   /management{currentMeta.route}
                 </span>
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#e5e7ed] bg-white px-2.5 py-1 text-xs font-semibold text-[#16181d]">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#ddd5ea] bg-white px-2.5 py-1 text-xs font-semibold text-[#282331]">
                 <span className="size-2 rounded-full bg-[#1c8a4b]" aria-hidden="true" />
                 {isAdmin ? 'Admin console' : 'Member console'}
               </span>
@@ -337,7 +337,7 @@ export function ManagementShadcnApp({
               />
             )}
 
-            <footer className="mt-auto rounded-lg border border-[#e5e7ed] bg-[#fafbfc] px-4 py-2.5 text-xs text-[#5f6776]">
+            <footer className="mt-auto rounded-lg border border-[#ddd5ea] bg-[#faf8fd] px-4 py-2.5 text-xs text-[#6e667b]">
               Switching screens clears displayed tokens and cancels local requests. A pending
               mutation may still complete; verify its outcome before resubmitting. Clearing does not
               revoke tokens.

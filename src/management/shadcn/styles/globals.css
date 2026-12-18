@@ -24,32 +24,42 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans:
+    "Apple SD Gothic Neo", "Pretendard", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* Official shadcn/ui New York Zinc theme tokens (strict CSP self-hosted, zero external fonts/CDNs) */
+/* Deck design tokens (#1182): the owner's presentation deck palette on shadcn/ui
+   variables. Strict CSP: self-hosted, no external fonts or CDNs. Square corners. */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.442 0.017 285.786);
-  --accent: oklch(0.95 0.003 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.496 0.197 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.705 0.015 286.067);
-  --ring: oklch(0.488 0.243 264.376);
+  --radius: 0rem;
+  --deck-p: #773ed5;
+  --deck-p-deep: #5f2fb0;
+  --deck-dark: #282331;
+  --deck-mut: #6e667b;
+  --deck-light: #f2ecfc;
+  --deck-line: #ddd5ea;
+  --deck-track: #f1edf6;
+  --background: #ffffff;
+  --foreground: #282331;
+  --card: #ffffff;
+  --card-foreground: #282331;
+  --popover: #ffffff;
+  --popover-foreground: #282331;
+  --primary: #773ed5;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f3fa;
+  --secondary-foreground: #282331;
+  --muted: #f6f3fa;
+  --muted-foreground: #6e667b;
+  --accent: #f2ecfc;
+  --accent-foreground: #282331;
+  --destructive: #b02a22;
+  --destructive-foreground: #ffffff;
+  --border: #ddd5ea;
+  --input: #cfc4e0;
+  --ring: #773ed5;
 }
 
 @layer base {
@@ -83,4 +93,86 @@
 
 .og-no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Deck component layer (#1182) */
+[data-slot="card"],
+[data-slot="card"] *,
+[data-slot="button"],
+[data-slot="badge"],
+[data-slot="input"],
+[data-slot="alert"],
+[data-slot="tabs-list"],
+[data-slot="tabs-trigger"],
+select,
+textarea {
+  border-radius: 0 !important;
+}
+
+[data-slot="card"] {
+  border-top: 4px solid var(--deck-p);
+  box-shadow: none;
+}
+
+[data-slot="card-title"] {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--deck-dark);
+}
+
+[data-slot="table-head"] {
+  color: var(--deck-p);
+  font-weight: 700;
+}
+
+[data-slot="table-header"] [data-slot="table-row"] {
+  border-bottom: 3px solid var(--deck-p);
+}
+
+[data-slot="table-row"] {
+  border-color: var(--deck-line);
+}
+
+[data-slot="alert"] {
+  border-left: 6px solid var(--deck-p);
+  background-color: var(--deck-light);
+}
+
+[data-slot="tabs-list"] {
+  background-color: var(--deck-light);
+}
+
+[data-slot="tabs-trigger"][data-state="active"]:not(.rounded-none) {
+  box-shadow: inset 0 -3px 0 var(--deck-p);
+}
+
+nav[aria-label="Management operations"] > div > p {
+  color: var(--deck-p);
+  font-weight: 700;
+}
+
+nav[aria-label="Management operations"] button {
+  border-radius: 0;
+}
+
+nav[aria-label="Management operations"] button[aria-pressed="true"] {
+  box-shadow: inset 0 -3px 0 var(--deck-p);
+}
+
+@media (min-width: 48rem) {
+  nav[aria-label="Management operations"] button[aria-pressed="true"] {
+    box-shadow: inset 3px 0 0 var(--deck-p);
+  }
+}
+
+@media (min-width: 48rem) {
+  .og-deck-brand {
+    border-bottom: 2px solid var(--deck-p);
+  }
+}
+
+.og-deck-title {
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }

@@ -448,7 +448,7 @@ test('document-only CSP adds exact issuer origin to form-action ONLY on 200 HTML
   assert.equal(html?.status, 200);
   assert.equal(
     html?.headers.get('content-security-policy'),
-    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self' ${issuerOrigin}; base-uri 'none'; frame-ancestors 'none'`,
+    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self' ${issuerOrigin}; base-uri 'none'; frame-ancestors 'none'; img-src 'self'`,
   );
 
   // Cross-site 303 return navigation to /management is accepted only when SSO is configured.
@@ -481,7 +481,7 @@ test('document-only CSP adds exact issuer origin to form-action ONLY on 200 HTML
   assert.equal(unconfiguredCrossSite?.status, 403);
   assert.equal(
     unconfiguredCrossSite?.headers.get('content-security-policy'),
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'",
   );
 
   // CSS and JS assets NEVER get issuer origin in form-action even when SSO is configured.
@@ -504,7 +504,7 @@ test('document-only CSP adds exact issuer origin to form-action ONLY on 200 HTML
     assert.equal(asset?.status, 200);
     assert.equal(
       asset?.headers.get('content-security-policy'),
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'",
     );
   }
 });
