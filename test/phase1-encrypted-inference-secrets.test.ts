@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEncryptedProviderSecretResolver } from '../src/gateway/encrypted-provider-secret-resolver.ts';
+import { runGatewayService } from '../src/gateway/gateway-service.ts';
 import {
   createPostgresOwnedChatHandler,
   ownedHealthDestination,
 } from '../src/gateway/postgres-owned-chat-handler.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
+import {
+  invokeOpenRouterChatTransport,
+  OpenRouterChatFailure,
+} from '../src/providers/openrouter-chat.ts';
 import { createHealthCollector } from '../src/routing/automatic-health.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
@@ -452,5 +458,395 @@ test('encrypted provider key resolver fails closed when disabled, missing custod
     );
   } finally {
     await db.close();
+  }
+});
+
+test('review regressions (P1 #2b, P2 #4, P2 #7): half-open failover without 503 usage_unavailable, pre-response network error failover, disabled provider account enforcement, and env conflict fail-closed', async () => {
+  // P2 #7a: management_provider_accounts.enabled = false refuses decryption even when envelope exists
+  const db = await openMigrationTestDatabase();
+  try {
+    const encSql = await readFile(
+      new URL('../contracts/sql/encrypted-provider-storage.sql', import.meta.url),
+      'utf8',
+    );
+    const acctSql = await readFile(
+      new URL('../contracts/sql/management-provider-accounts.sql', import.meta.url),
+      'utf8',
+    );
+    await db.exec(encSql);
+    await db.exec(acctSql);
+    const client = {
+      query: (q: string, p: readonly unknown[]) => db.transaction((tx) => tx.query(q, p)),
+    };
+    const keyBytes = randomBytes(32);
+    const store = createEncryptedProviderStore(client, async () => Buffer.from(keyBytes));
+    await store.put('db:disabled-openai', 'wk-1', 'sk-disabled-secret');
+    await store.put('db:enabled-openai', 'wk-1', 'sk-enabled-secret');
+    await client.query(
+      `INSERT INTO management_provider_accounts
+       (account_id, provider_kind, label, origin, enabled, credential_ref, credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms)
+       VALUES
+       ('acct-disabled','openai','Disabled','https://api.openai.com',false,'db:disabled-openai',true,'wk-1',1000,1000),
+       ('acct-enabled','openai','Enabled','https://api.openai.com',true,'db:enabled-openai',true,'wk-1',1000,1000)`,
+      [],
+    );
+
+    let wrappingKeyCalled = 0;
+    let fallbackCalled = 0;
+    const resolver = createEncryptedProviderSecretResolver(client, {
+      enabled: true,
+      resolveWrappingKey: async () => {
+        wrappingKeyCalled += 1;
+        return Buffer.from(keyBytes);
+      },
+      fallbackResolver: async () => {
+        fallbackCalled += 1;
+        return 'sk-should-not-fallback';
+      },
+    });
+
+    assert.equal(await resolver('db:disabled-openai'), undefined);
+    assert.equal(wrappingKeyCalled, 0, 'disabled account must never touch wrapping key');
+    assert.equal(fallbackCalled, 0, 'disabled account must never fall back to env resolver');
+    assert.equal(await resolver('db:enabled-openai'), 'sk-enabled-secret');
+    assert.equal(wrappingKeyCalled, 1);
+  } finally {
+    await db.close();
+  }
+
+  // P2 #7b: IAMROUTER_ENCRYPTED_PROVIDER_STORAGE=false fails closed when bootstrap ports set enabled: true
+  const reports: string[] = [];
+  const exitCodes: number[] = [];
+  let openConnectionCalled = false;
+  await runGatewayService({
+    env: {
+      IAMROUTER_ROUTING_MODE: 'owned',
+      IAMROUTER_ENCRYPTED_PROVIDER_STORAGE: 'false',
+      IAMROUTER_HOST: '127.0.0.1',
+      IAMROUTER_PORT: '0',
+      IAMROUTER_BOOTSTRAP_MODULE: '/tmp/unused.mjs',
+    },
+    signals: new EventEmitter(),
+    loadModule: async () => ({
+      createOwnedGatewayPorts: async () => ({
+        openConnection: async () => {
+          openConnectionCalled = true;
+          throw new Error('should not open connection when env conflicts with bootstrap');
+        },
+        loadRuntimeApproval: async () => ({}),
+        readHealth: async () => ({}),
+        resolveSecret: async () => undefined,
+        resolveEvidence: async () => undefined,
+        bindingKey: { id: 'bind-1', key: new Uint8Array(32) },
+        encryptedProviderStorage: { enabled: true, wrappingKeyFile: '/tmp/wk.json' },
+      }),
+    }),
+    report: (msg) => reports.push(msg),
+    exit: (code) => exitCodes.push(code),
+  });
+  assert.deepEqual(exitCodes, [1]);
+  assert.equal(openConnectionCalled, false);
+  assert.ok(reports.length > 0);
+
+  // P2 #4 (OpenRouter transport): pre-response fetch failure sets networkError: true
+  let orNetErr: unknown;
+  try {
+    await invokeOpenRouterChatTransport(
+      {
+        credentialRef: 'or-key',
+        resolveSecret: async () => 'sk-or-test',
+        fetcher: async () => {
+          throw new TypeError('fetch failed');
+        },
+      },
+      { upstreamModelId: 'openai/gpt-4o', authorizedProviderSlugs: ['openai'] },
+      { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
+      false,
+    );
+  } catch (err) {
+    orNetErr = err;
+  }
+  assert.ok(orNetErr instanceof OpenRouterChatFailure);
+  assert.equal(orNetErr.networkError, true);
+
+  // P1 #2b & P2 #4 against real createPostgresOwnedChatHandler (PGlite):
+  // 1) Pre-response network error on stage 1 fails over cleanly to stage 2
+  // 2) Concurrent half-open acquireProbe rejection on stage 1 skips cleanly to stage 2 without 503 usage_unavailable
+  const dir = await mkdtemp(join(tmpdir(), 'iamrouter-p1p2-gw-'));
+  const gwDb = await openMigrationTestDatabase();
+  const gwClient = {
+    transaction: gwDb.transaction,
+    query: (sql: string, params: readonly unknown[]) =>
+      gwDb.transaction((tx) => tx.query(sql, params)),
+  };
+  let now = 20_000;
+  let reqSeq = 0;
+  try {
+    await applyPostgresMigrations(gwClient, await loadPostgresMigrationSources(), () => now);
+    await gwDb.exec(`INSERT INTO iam_principals VALUES ('person','service',true);
+      INSERT INTO iam_policies VALUES ('invoke','v1','[{"effect":"Allow","actions":["llm:*"],"resources":["*"]}]');
+      INSERT INTO iam_principal_policies VALUES ('person','invoke');
+      INSERT INTO reservation_principals VALUES ('person','limit-v1','USD',100000,100,100,100000,false);`);
+    const providers = [
+      {
+        id: 'openai',
+        kind: 'openai' as const,
+        origin: 'https://api.openai.com',
+        credentialRef: 'k-oa',
+      },
+      {
+        id: 'anthropic',
+        kind: 'anthropic' as const,
+        origin: 'https://api.anthropic.com',
+        credentialRef: 'k-an',
+      },
+    ];
+    const candidates = [
+      {
+        id: 'stage1-oa',
+        transportProviderId: 'openai',
+        providerId: 'openai',
+        upstreamModelId: 'gpt-4o-mini',
+        providerSlug: null,
+        priority: 1,
+      },
+      {
+        id: 'stage2-an',
+        transportProviderId: 'anthropic',
+        providerId: 'anthropic',
+        upstreamModelId: 'claude-3-5-haiku',
+        providerSlug: null,
+        priority: 2,
+      },
+    ];
+    await gwClient.query(
+      `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions)
+       VALUES(1,$1::jsonb,'reg-v1',20000,'admin','[]')`,
+      [
+        JSON.stringify({
+          schemaVersion: 1,
+          providers,
+          routes: [
+            {
+              id: 'auto-route',
+              alias: 'auto',
+              strategy: 'priority',
+              policy: { maxAttempts: 2, totalTimeoutMs: 15_000 },
+              candidates,
+            },
+          ],
+        }),
+      ],
+    );
+    await gwDb.exec(
+      'UPDATE owned_configuration_publication SET revision_id=1,generation=1 WHERE singleton=true',
+    );
+    const healthPolicy = {
+      version: 'health-v1',
+      mode: 'passive' as const,
+      windowMs: 10_000,
+      freshnessMs: 8_000,
+      minimumSamples: 1,
+      maxSamples: 10,
+      maxFailurePermille: 0,
+      pollIntervalMs: 1_000,
+      timeoutMs: 1_000,
+      backoffBaseMs: 1_000,
+      backoffMaxMs: 4_000,
+    };
+    const healthDests = candidates.map((c) =>
+      ownedHealthDestination(
+        'auto',
+        c,
+        providers.find((p) => p.id === c.transportProviderId)?.origin ?? '',
+      ),
+    );
+    const health = createHealthCollector({
+      policy: healthPolicy,
+      destinations: healthDests,
+      now: () => now,
+    });
+    for (const d of healthDests)
+      health.ingest(d.id, { id: 'ok', observedAt: now, outcome: 'success' });
+    const approval = {
+      schemaVersion: 1,
+      version: 'rt-v1',
+      approvedAt: 19_000,
+      validUntil: 200_000,
+      registry: {
+        version: 'reg-v1',
+        providers,
+        mappings: candidates.map((c) => ({
+          alias: 'auto',
+          transportProviderId: c.transportProviderId,
+          providerId: c.providerId,
+          upstreamModelId: c.upstreamModelId,
+          providerSlug: c.providerSlug,
+          verified: true,
+        })),
+      },
+      healthPolicy,
+      limitPolicyVersion: 'limit-v1',
+      executionLeaseMs: 20_000,
+      providerTimeoutMs: 5_000,
+      entries: candidates.map((c) => ({
+        candidateId: c.id,
+        alias: 'auto',
+        transportProviderId: c.transportProviderId,
+        providerId: c.providerId,
+        upstreamModelId: c.upstreamModelId,
+        providerSlug: c.providerSlug,
+        origin: providers.find((p) => p.id === c.transportProviderId)?.origin ?? '',
+        registryVersion: 'reg-v1',
+        capability: 'nonstream-text-v1',
+        maxInputBytes: 65_536,
+        maxMessages: 32,
+        defaultOutputTokens: 128,
+        maxOutputTokens: 1024,
+        liability: '1.00',
+        currency: 'USD',
+        attestationId: `att-${c.id}`,
+        validUntil: 200_000,
+      })),
+    };
+    const issued = await createProxyTokenService({
+      store: createPostgresProxyCredentialStore(gwClient),
+      now: () => now,
+    }).issue({
+      principalId: 'person',
+      actorId: 'administrator',
+      requestId: 'issue-reg-1',
+      expiresAt: now + 170_000,
+    });
+
+    const targetStateStore = createRoutingTargetStateStore({
+      failureThreshold: 1,
+      backoffScheduleMs: [5_000, 30_000],
+    });
+    const traceStore = createRoutingTraceStore();
+    let mode: 'network-fail' | 'half-open-contention' = 'network-fail';
+    const stageCalls: string[] = [];
+    let releaseSlowProbe!: () => void;
+    let markSlowProbeStarted!: () => void;
+    const waitSlowProbeStarted = new Promise<void>((r) => {
+      markSlowProbeStarted = r;
+    });
+    const slowProbeGate = new Promise<void>((r) => {
+      releaseSlowProbe = r;
+    });
+
+    const handler = createPostgresOwnedChatHandler({
+      connection: gwClient,
+      loadRuntimeApproval: async () => approval,
+      readHealth: (destination) => health.evidence(destination.id),
+      bindingKey: { id: 'bind-1', key: Buffer.alloc(32, 9) },
+      resolveSecret: async (ref) => (ref === 'k-oa' ? 'sk-oa' : 'sk-an'),
+      resolveEvidence: async () => undefined,
+      targetStateStore,
+      traceStore,
+      now: () => now,
+      newRequestId: () => `gw-reg-${++reqSeq}`,
+      fetcher: async (url) => {
+        const u = String(url);
+        if (u.includes('api.openai.com')) {
+          stageCalls.push('openai');
+          if (mode === 'network-fail') {
+            throw new TypeError('fetch failed');
+          }
+          markSlowProbeStarted();
+          await slowProbeGate;
+          return new Response(
+            JSON.stringify({
+              id: 'chatcmpl-oa',
+              object: 'chat.completion',
+              created: 20,
+              model: 'gpt-4o-mini',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'oa-probe' },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        stageCalls.push('anthropic');
+        return new Response(
+          JSON.stringify({
+            id: 'msg-an',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-3-5-haiku',
+            content: [{ type: 'text', text: 'stage2-an-ok' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 4, output_tokens: 3 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+
+    // (1) P2 #4: Pre-response fetch TypeError fails over cleanly to stage 2 (anthropic)
+    const netRes = await handler(
+      new Request('http://127.0.0.1/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
+      }),
+    );
+    assert.equal(netRes.status, 200);
+    assert.deepEqual(stageCalls, ['openai', 'anthropic']);
+    const netTrace = traceStore.get('gw-reg-1');
+    assert.equal(netTrace?.attempts[0]?.errorClass, 'network');
+    assert.equal(netTrace?.attempts[0]?.disposition, 'failover');
+    assert.equal(netTrace?.attempts[1]?.status, 'succeeded');
+
+    // (2) P1 #2b: Advance clock so stage1-oa enters half-open, run concurrent probe 1 + req 2
+    mode = 'half-open-contention';
+    now += 6_000;
+    for (const d of healthDests)
+      health.ingest(d.id, { id: 'ok2', observedAt: now, outcome: 'success' });
+    assert.equal(targetStateStore.getState('stage1-oa', now)?.circuit, 'half-open');
+    stageCalls.length = 0;
+
+    const p1 = handler(
+      new Request('http://127.0.0.1/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'probe1' }] }),
+      }),
+    );
+    await waitSlowProbeStarted;
+
+    const p2Res = await handler(
+      new Request('http://127.0.0.1/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'req2' }] }),
+      }),
+    );
+    assert.equal(
+      p2Res.status,
+      200,
+      'concurrent request losing acquireProbe must fail over to stage 2, not return 503',
+    );
+    const handoffFailures = await gwClient.query(
+      "SELECT COUNT(*)::int AS cnt FROM gateway_audit_events WHERE kind = 'usage-handoff-failed'",
+      [],
+    );
+    assert.equal((handoffFailures.rows[0] as { cnt: number }).cnt, 0);
+    assert.equal(targetStateStore.getState('stage1-oa', now)?.probeInFlight, true);
+    assert.equal(targetStateStore.getState('stage1-oa', now)?.circuit, 'half-open');
+
+    releaseSlowProbe();
+    const p1Res = await p1;
+    assert.equal(p1Res.status, 200);
+    assert.equal(targetStateStore.getState('stage1-oa', now)?.circuit, 'closed');
+  } finally {
+    await gwDb.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

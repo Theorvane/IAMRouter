@@ -30,6 +30,7 @@ export class DirectProviderFailure extends Error {
   readonly category: DirectProviderFailureCategory;
   readonly responseStarted: boolean;
   readonly contentDelivered: boolean;
+  readonly networkError: boolean;
   readonly possiblyBilled: boolean;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
@@ -42,12 +43,14 @@ export class DirectProviderFailure extends Error {
     retryAfterSeconds?: number,
     upstreamStatus?: number,
     contentDelivered?: boolean,
+    networkError = false,
   ) {
     super('Direct provider attempt failed');
     this.name = 'DirectProviderFailure';
     this.category = category;
     this.responseStarted = responseStarted;
     this.possiblyBilled = possiblyBilled;
+    this.networkError = Boolean(networkError);
     const rawHttpStatus =
       typeof upstreamStatus === 'number' &&
       Number.isSafeInteger(upstreamStatus) &&
@@ -59,7 +62,8 @@ export class DirectProviderFailure extends Error {
     this.contentDelivered =
       contentDelivered !== undefined
         ? Boolean(contentDelivered)
-        : responseStarted && rawHttpStatus === undefined;
+        : responseStarted &&
+          (rawHttpStatus === undefined || (rawHttpStatus >= 200 && rawHttpStatus < 300));
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -105,7 +109,7 @@ export type ManagedRouteAuditEvent =
 export interface ManagedAttemptOutcome {
   readonly attemptNumber: number;
   readonly candidate: RouteCandidate;
-  readonly status: 'succeeded' | 'failed';
+  readonly status: 'succeeded' | 'failed' | 'skipped';
   readonly latencyMs: number;
   readonly possiblyBilled: boolean;
   readonly contentDelivered: boolean;
@@ -113,12 +117,21 @@ export interface ManagedAttemptOutcome {
   readonly fallbackReason?: string;
 }
 
+export type ManagedAttemptAdmission =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly reason: 'cooldown' | 'circuit-open';
+      readonly untilMs?: number;
+    };
+
 export interface JevManagedRoutePorts<T> extends UsageHandoff {
   readonly checkLimit: () => Promise<boolean>;
   readonly resolveSecret: (credentialRef: string) => Promise<string | undefined>;
   readonly writeAudit: (event: ManagedRouteAuditEvent) => Promise<void>;
   readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
   readonly fetchJev?: JevFetcher;
+  readonly beforeAttempt?: (candidate: RouteCandidate) => ManagedAttemptAdmission;
   readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
 }
 
@@ -259,14 +272,31 @@ export async function invokeManagedRoute<T>(
     ...eligible.filter((candidate) => candidate.id !== selection.candidate.id),
   ];
   let earlierAttemptPossiblyBilled = false;
+  let executedAttemptNumber = 0;
+  let lastSkipReason: 'cooldown' | 'circuit-open' | undefined;
   for (const [index, candidate] of attempts.entries()) {
+    const admission = input.ports.beforeAttempt?.(candidate);
+    if (admission && !admission.allowed) {
+      lastSkipReason = admission.reason;
+      input.ports.onAttemptOutcome?.({
+        attemptNumber: 0,
+        candidate,
+        status: 'skipped',
+        latencyMs: 0,
+        possiblyBilled: false,
+        contentDelivered: false,
+        fallbackReason: admission.reason,
+      });
+      continue;
+    }
+    const attemptNumber = ++executedAttemptNumber;
     const startedAt = input.ports.now?.() ?? Date.now();
     async function usageUnavailable(outcome: 'succeeded' | 'failed', possiblyBilled: boolean) {
       try {
         await input.ports.writeAudit({
           ...base,
           kind: 'usage-handoff-failed',
-          attemptId: `${input.requestId}/managed/${index + 1}`,
+          attemptId: `${input.requestId}/managed/${attemptNumber}`,
           candidateId: candidate.id,
           outcome,
           possiblyBilled,
@@ -287,7 +317,7 @@ export async function invokeManagedRoute<T>(
           await captureAttemptUsage(
             {
               ...base,
-              attemptNumber: index + 1,
+              attemptNumber,
               routeKind: 'managed',
               upstreamModelId: candidate.upstreamModelId,
               selectedCandidateId: candidate.id,
@@ -324,6 +354,7 @@ export async function invokeManagedRoute<T>(
             httpStatus: failure.httpStatus ?? failure.upstreamStatus,
             contentDelivered: failure.contentDelivered,
             retryAfterSeconds: failure.retryAfterSeconds,
+            networkError: failure.networkError,
           })
         : { disposition: 'stop', cause: 'other', healthSignal: 'none' };
       const budgetExceeded = input.deadlineAtMs !== undefined && finishedAt >= input.deadlineAtMs;
@@ -338,7 +369,7 @@ export async function invokeManagedRoute<T>(
           ? 'deadline-exceeded'
           : classification.cause;
       input.ports.onAttemptOutcome?.({
-        attemptNumber: index + 1,
+        attemptNumber,
         candidate,
         status: 'failed',
         latencyMs,
@@ -374,7 +405,7 @@ export async function invokeManagedRoute<T>(
 
     const finishedAt = input.ports.now?.() ?? Date.now();
     input.ports.onAttemptOutcome?.({
-      attemptNumber: index + 1,
+      attemptNumber,
       candidate,
       status: 'succeeded',
       latencyMs: Math.max(0, finishedAt - startedAt),
@@ -385,7 +416,7 @@ export async function invokeManagedRoute<T>(
       await captureAttemptUsage(
         {
           ...base,
-          attemptNumber: index + 1,
+          attemptNumber,
           routeKind: 'managed',
           upstreamModelId: candidate.upstreamModelId,
           selectedCandidateId: candidate.id,
@@ -419,7 +450,14 @@ export async function invokeManagedRoute<T>(
       ...(earlierAttemptPossiblyBilled ? { possiblyBilled: true } : {}),
     };
   }
-  return { status: 'failed', reason: 'provider-failed' };
+  const skippedStatus =
+    lastSkipReason === 'cooldown' ? 429 : lastSkipReason === 'circuit-open' ? 503 : undefined;
+  return {
+    status: 'failed',
+    reason: 'provider-failed',
+    ...(skippedStatus === undefined ? {} : { upstreamStatus: skippedStatus }),
+    ...(earlierAttemptPossiblyBilled ? { possiblyBilled: true } : {}),
+  };
 }
 
 /** Preserve the Jev-specific entry point for existing callers. */

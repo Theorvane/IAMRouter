@@ -98,19 +98,45 @@ interface TraceRecord {
   readonly strategy: string;
   readonly outcome: string;
   readonly totalDurationMs: number;
+  readonly maxAttempts?: number;
+  readonly totalTimeoutMs?: number;
+  readonly plannedCandidates?: readonly {
+    readonly candidateId: string;
+    readonly stage: number;
+    readonly providerId: string;
+    readonly upstreamModelId: string;
+  }[];
+  readonly excluded?: readonly {
+    readonly candidateId: string;
+    readonly stage: number;
+    readonly providerId: string;
+    readonly upstreamModelId: string;
+    readonly reason: string;
+    readonly untilMs?: number;
+  }[];
+  readonly jev?: {
+    readonly outcome: string;
+    readonly choice: string | null;
+    readonly options?: readonly { readonly candidateId: string; readonly probability: number }[];
+    readonly margin?: number | null;
+    readonly thresholds?: { readonly minProbability: number; readonly minMargin: number };
+    readonly latencyMs?: number;
+    readonly fallbackStrategy: string;
+  };
   readonly attempts: readonly {
     readonly attemptNumber: number;
     readonly stage: number;
     readonly candidateId: string;
     readonly providerId: string;
     readonly upstreamModelId: string;
-    readonly status: 'succeeded' | 'failed';
+    readonly status: 'succeeded' | 'failed' | 'skipped';
     readonly httpStatus?: number;
     readonly errorClass?: string;
     readonly disposition?: 'failover' | 'stop';
     readonly fallbackReason?: string;
     readonly latencyMs: number;
     readonly possiblyBilled: boolean;
+    readonly contentDelivered?: boolean;
   }[];
   readonly finalCandidateId?: string | null;
 }
@@ -158,40 +184,50 @@ export function PlaygroundView({
   const [selectedTrace, setSelectedTrace] = useState<TraceRecord | null>(null);
   const [unauthenticated, setUnauthenticated] = useState(false);
 
-  const loadContext = useCallback(async () => {
-    const abort = new AbortController();
-    const res = await loadRoutingViewState(request, null, abort.signal);
-    if (res.status === 'unauthenticated') {
-      setUnauthenticated(true);
-      onUnauthenticated();
-      return;
-    }
-    if (res.status === 'ready') {
-      setConfig(res.data);
-      if (!selectedAlias && res.data.configuration?.routes[0]) {
-        setSelectedAlias(res.data.configuration.routes[0].alias);
-      }
-    }
-    try {
-      const traceRes = await request('/management/v1/routing/traces?limit=25', {
-        cache: 'no-store',
-      });
-      if (traceRes.status === 401) {
+  const loadContext = useCallback(
+    async (signal?: AbortSignal) => {
+      const res = await loadRoutingViewState(request, null, signal);
+      if (signal?.aborted) return;
+      if (res.status === 'unauthenticated') {
         setUnauthenticated(true);
         onUnauthenticated();
         return;
       }
-      if (traceRes.ok) {
-        const body = (await traceRes.json()) as { data?: TraceRecord[] };
-        if (Array.isArray(body.data)) setTraces(body.data);
+      if (res.status === 'ready') {
+        setConfig(res.data);
+        const firstAlias = res.data.configuration?.routes[0]?.alias;
+        if (firstAlias) {
+          setSelectedAlias((prev) => prev || firstAlias);
+        }
       }
-    } catch {
-      // Traces are optional on read-only previews.
-    }
-  }, [request, onUnauthenticated, selectedAlias]);
+      try {
+        const traceRes = await request('/management/v1/routing/traces?limit=25', {
+          cache: 'no-store',
+          ...(signal ? { signal } : {}),
+        });
+        if (signal?.aborted) return;
+        if (traceRes.status === 401) {
+          setUnauthenticated(true);
+          onUnauthenticated();
+          return;
+        }
+        if (traceRes.ok) {
+          const body = (await traceRes.json()) as { data?: TraceRecord[] };
+          if (!signal?.aborted && Array.isArray(body.data)) setTraces(body.data);
+        }
+      } catch {
+        // Traces are optional on read-only previews.
+      }
+    },
+    [request, onUnauthenticated],
+  );
 
   useEffect(() => {
-    void loadContext();
+    const controller = new AbortController();
+    void loadContext(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [loadContext]);
 
   const routes = config?.configuration?.routes ?? [];
@@ -272,6 +308,7 @@ export function PlaygroundView({
         return;
       }
       const data = (await res.json()) as DryRunResponse;
+      setSelectedTrace(null);
       setResult(data);
     } catch {
       setErrorMsg('Dry-run planner is unavailable on this runtime.');
@@ -460,126 +497,176 @@ export function PlaygroundView({
         <Card className="lg:col-span-7">
           <CardHeader className="border-b">
             <CardTitle className="text-base">
-              Step-by-step routing plan &amp; trace waterfall
+              {selectedTrace
+                ? `Live trace waterfall · ${selectedTrace.requestId}`
+                : 'Step-by-step routing plan & trace waterfall'}
             </CardTitle>
             <CardDescription>
-              {result
-                ? `Alias ${result.alias} · Strategy: ${result.strategy} · Max attempts: ${result.maxAttempts} · Budget: ${result.totalTimeoutMs}ms`
-                : 'Run a dry-run scenario to inspect stage ordering, exclusions, Jev decision, and failover waterfall.'}
+              {selectedTrace
+                ? `Alias ${selectedTrace.modelAlias} · Strategy: ${selectedTrace.strategy} · Route: ${selectedTrace.routeVersion} · Duration: ${selectedTrace.totalDurationMs}ms`
+                : result
+                  ? `Alias ${result.alias} · Strategy: ${result.strategy} · Max attempts: ${result.maxAttempts} · Budget: ${result.totalTimeoutMs}ms`
+                  : 'Run a dry-run scenario or select a recent live trace below to inspect stage ordering, exclusions, Jev decision, and failover waterfall.'}
             </CardDescription>
-            {result ? (
-              <CardAction>
+            {activeTrace ? (
+              <CardAction className="flex items-center gap-2">
+                {selectedTrace ? (
+                  <Button variant="outline" size="xs" onClick={() => setSelectedTrace(null)}>
+                    {result ? 'Back to dry-run' : 'Clear trace'}
+                  </Button>
+                ) : null}
                 <Badge
                   variant="outline"
                   className={
-                    result.trace.outcome === 'succeeded' || result.trace.outcome === 'planned'
+                    activeTrace.outcome === 'succeeded' || activeTrace.outcome === 'planned'
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                       : 'border-rose-200 bg-rose-50 text-rose-900'
                   }
                 >
-                  {result.trace.outcome}
+                  {activeTrace.outcome}
                 </Badge>
               </CardAction>
             ) : null}
           </CardHeader>
           <CardContent className="flex flex-col gap-4 pt-4">
-            {result ? (
+            {activeTrace ? (
               <>
                 {/* Step 1: Route & Stage Plan */}
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    {result.routeAllowed ? (
-                      <CheckCircle2 className="size-4 text-[#1c8a4b]" aria-hidden="true" />
-                    ) : (
-                      <XCircle className="size-4 text-[#b3261e]" aria-hidden="true" />
-                    )}
-                    <span>
-                      1. IAM &amp; Stage Plan: {result.attemptsPlanned.length} planned attempt(s),{' '}
-                      {result.excluded.length} excluded
-                      {result.hiddenDeniedCount
-                        ? ` (+${result.hiddenDeniedCount} hidden denied target(s))`
-                        : ''}
-                    </span>
-                  </div>
-                  {result.excluded.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5 pl-6">
-                      {result.excluded.map((ex) => (
-                        <Badge
-                          key={`${ex.candidateId}-${ex.reason}`}
-                          variant="outline"
-                          className="border-amber-200 bg-amber-50 text-amber-950 font-mono text-[11px]"
-                        >
-                          <AlertTriangle className="size-3" aria-hidden="true" />
-                          {ex.candidateId}: {ex.reason}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Step 2: Jev Choice Summary */}
-                {result.jev ? (
-                  <div className="rounded-lg border border-[#d8ccf3] bg-[#faf8fe] p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#5c38a8]">
-                      <span className="flex items-center gap-1.5">
-                        <Sparkles className="size-3.5" aria-hidden="true" />
-                        2. Jev Choice Decision: {result.jev.outcome}
-                      </span>
-                      <Badge variant="outline" className="border-[#d8ccf3] text-[#5c38a8]">
-                        Fallback: {result.jev.fallbackStrategy}
-                      </Badge>
-                    </div>
-                    {result.jev.options && result.jev.options.length > 0 ? (
-                      <div className="mt-2.5 flex flex-col gap-1.5">
-                        {result.jev.options.map((opt) => {
-                          const pct = Math.round(opt.probability * 100);
-                          const chosen = opt.candidateId === result.jev?.choice;
-                          return (
-                            <div
-                              key={opt.candidateId}
-                              className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs"
-                            >
-                              <span className="truncate font-mono">{opt.candidateId}</span>
-                              <div className="relative h-2.5 overflow-hidden rounded bg-[#ebe6f7]">
-                                <div
-                                  className={chosen ? 'h-full bg-[#2457c5]' : 'h-full bg-[#9ca6b5]'}
-                                  style={{ width: `${Math.min(100, pct)}%` }}
-                                />
-                              </div>
-                              <span className="text-right font-mono tabular-nums">{pct}%</span>
-                            </div>
-                          );
-                        })}
+                {(() => {
+                  const plannedCount = selectedTrace
+                    ? (selectedTrace.plannedCandidates?.length ?? selectedTrace.attempts.length)
+                    : (result?.attemptsPlanned.length ?? activeTrace.attempts.length);
+                  const excludedItems = selectedTrace
+                    ? (selectedTrace.excluded ?? [])
+                    : (result?.excluded ?? activeTrace.excluded ?? []);
+                  const routeAllowed = selectedTrace
+                    ? selectedTrace.outcome !== 'denied'
+                    : (result?.routeAllowed ?? activeTrace.outcome !== 'denied');
+                  const hiddenDeniedCount = selectedTrace ? 0 : (result?.hiddenDeniedCount ?? 0);
+                  const activeJev = selectedTrace
+                    ? selectedTrace.jev
+                    : (result?.jev ?? activeTrace.jev);
+                  return (
+                    <>
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                          {routeAllowed ? (
+                            <CheckCircle2 className="size-4 text-[#1c8a4b]" aria-hidden="true" />
+                          ) : (
+                            <XCircle className="size-4 text-[#b3261e]" aria-hidden="true" />
+                          )}
+                          <span>
+                            1. IAM &amp; Stage Plan: {plannedCount} planned attempt(s),{' '}
+                            {excludedItems.length} excluded
+                            {hiddenDeniedCount
+                              ? ` (+${hiddenDeniedCount} hidden denied target(s))`
+                              : ''}
+                          </span>
+                        </div>
+                        {excludedItems.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 pl-6">
+                            {excludedItems.map((ex) => (
+                              <Badge
+                                key={`${ex.candidateId}-${ex.reason}`}
+                                variant="outline"
+                                className="border-amber-200 bg-amber-50 text-amber-950 font-mono text-[11px]"
+                              >
+                                <AlertTriangle className="size-3" aria-hidden="true" />
+                                {ex.candidateId}: {ex.reason}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
-                    ) : null}
-                  </div>
-                ) : null}
+
+                      {/* Step 2: Jev Choice Summary */}
+                      {activeJev ? (
+                        <div className="rounded-lg border border-[#d8ccf3] bg-[#faf8fe] p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#5c38a8]">
+                            <span className="flex items-center gap-1.5">
+                              <Sparkles className="size-3.5" aria-hidden="true" />
+                              2. Jev Choice Decision: {activeJev.outcome}
+                            </span>
+                            <Badge variant="outline" className="border-[#d8ccf3] text-[#5c38a8]">
+                              Fallback: {activeJev.fallbackStrategy}
+                            </Badge>
+                          </div>
+                          {activeJev.options && activeJev.options.length > 0 ? (
+                            <div className="mt-2.5 flex flex-col gap-1.5">
+                              {activeJev.options.map((opt) => {
+                                const pct = Math.min(
+                                  100,
+                                  Math.max(0, Math.round(opt.probability * 100)),
+                                );
+                                const chosen = opt.candidateId === activeJev.choice;
+                                return (
+                                  <div
+                                    key={opt.candidateId}
+                                    className="grid grid-cols-[120px_1fr_44px] items-center gap-2 text-xs"
+                                  >
+                                    <span className="truncate font-mono">{opt.candidateId}</span>
+                                    <svg
+                                      viewBox="0 0 100 10"
+                                      preserveAspectRatio="none"
+                                      className="block h-2.5 w-full overflow-hidden rounded bg-[#ebe6f7]"
+                                      aria-hidden="true"
+                                    >
+                                      <rect
+                                        x="0"
+                                        y="0"
+                                        width={pct}
+                                        height="10"
+                                        rx="2"
+                                        fill={chosen ? '#2457c5' : '#9ca6b5'}
+                                      />
+                                    </svg>
+                                    <span className="text-right font-mono tabular-nums">
+                                      {pct}%
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
 
                 {/* Step 3: Attempt Waterfall */}
                 <div className="flex flex-col gap-2">
                   <p className="m-0 text-xs font-semibold text-foreground">
-                    3. Attempt Execution Waterfall ({result.trace.totalDurationMs} ms total)
+                    3. Attempt Execution Waterfall ({activeTrace.totalDurationMs} ms total)
                   </p>
-                  {result.trace.attempts.length === 0 ? (
+                  {activeTrace.attempts.length === 0 ? (
                     <p className="m-0 text-xs text-muted-foreground">
                       No attempts executed (all candidates excluded or route denied).
                     </p>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      {result.trace.attempts.map((att) => {
+                      {activeTrace.attempts.map((att) => {
                         const widthPct = Math.max(
                           4,
                           Math.min(100, Math.round((att.latencyMs / maxWaterfallMs) * 100)),
                         );
+                        const barFill =
+                          att.status === 'succeeded'
+                            ? '#1c8a4b'
+                            : att.status === 'skipped'
+                              ? '#9ca6b5'
+                              : '#c5352c';
                         return (
                           <div
-                            key={`${att.attemptNumber}-${att.candidateId}`}
+                            key={`${att.status}-${att.attemptNumber}-${att.stage}-${att.candidateId}`}
                             className="rounded-lg border border-border bg-white p-2.5 text-xs"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <Badge variant="secondary" className="font-mono">
-                                  #{att.attemptNumber} · Stage {att.stage}
+                                  {att.status === 'skipped'
+                                    ? `Skipped · Stage ${att.stage}`
+                                    : `#${att.attemptNumber} · Stage ${att.stage}`}
                                 </Badge>
                                 <span className="font-mono font-semibold">{att.candidateId}</span>
                                 <span className="text-muted-foreground">
@@ -597,30 +684,32 @@ export function PlaygroundView({
                                   className={
                                     att.status === 'succeeded'
                                       ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                                      : att.disposition === 'failover'
-                                        ? 'border-amber-200 bg-amber-50 text-amber-950'
-                                        : 'border-rose-200 bg-rose-50 text-rose-900'
+                                      : att.status === 'skipped'
+                                        ? 'border-slate-200 bg-slate-50 text-slate-700'
+                                        : att.disposition === 'failover'
+                                          ? 'border-amber-200 bg-amber-50 text-amber-950'
+                                          : 'border-rose-200 bg-rose-50 text-rose-900'
                                   }
                                 >
                                   {att.status === 'succeeded'
                                     ? 'Succeeded'
-                                    : `${att.disposition ?? 'stop'} (${att.fallbackReason ?? att.errorClass ?? 'error'})`}
+                                    : att.status === 'skipped'
+                                      ? `skipped (${att.fallbackReason ?? 'unavailable'})`
+                                      : `${att.disposition ?? 'stop'} (${att.fallbackReason ?? att.errorClass ?? 'error'})`}
                                 </Badge>
                                 <span className="font-mono tabular-nums text-muted-foreground">
                                   {att.latencyMs}ms
                                 </span>
                               </div>
                             </div>
-                            <div className="mt-2 h-2 overflow-hidden rounded bg-[#eef0f4]">
-                              <div
-                                className={
-                                  att.status === 'succeeded'
-                                    ? 'h-full bg-[#1c8a4b]'
-                                    : 'h-full bg-[#c5352c]'
-                                }
-                                style={{ width: `${widthPct}%` }}
-                              />
-                            </div>
+                            <svg
+                              viewBox="0 0 100 8"
+                              preserveAspectRatio="none"
+                              className="mt-2 block h-2 w-full overflow-hidden rounded bg-[#eef0f4]"
+                              aria-hidden="true"
+                            >
+                              <rect x="0" y="0" width={widthPct} height="8" rx="2" fill={barFill} />
+                            </svg>
                           </div>
                         );
                       })}
@@ -631,7 +720,7 @@ export function PlaygroundView({
             ) : (
               <p className="m-0 py-8 text-center text-xs text-muted-foreground">
                 Select a route and simulated outcomes on the left, then click{' '}
-                <strong>Run dry-run plan &amp; waterfall</strong>.
+                <strong>Run dry-run plan &amp; waterfall</strong>, or click any live trace below.
               </p>
             )}
           </CardContent>
@@ -669,7 +758,12 @@ export function PlaygroundView({
                 {traces.map((tr) => (
                   <TableRow
                     key={tr.requestId}
-                    className="cursor-pointer"
+                    aria-selected={selectedTrace?.requestId === tr.requestId}
+                    className={
+                      selectedTrace?.requestId === tr.requestId
+                        ? 'cursor-pointer bg-muted/60'
+                        : 'cursor-pointer'
+                    }
                     onClick={() => setSelectedTrace(tr)}
                   >
                     <TableCell className="font-mono text-xs">{tr.requestId}</TableCell>

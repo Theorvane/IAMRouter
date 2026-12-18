@@ -22,7 +22,11 @@ function record(v: unknown): Record<string, unknown> {
 function keys(v: Record<string, unknown>, allowed: readonly string[]): void {
   if (Object.keys(v).some((k) => !allowed.includes(k))) throw Error();
 }
-function fail(response: Response, category: DirectProviderFailureCategory = 'other'): never {
+function fail(
+  response: Response,
+  category: DirectProviderFailureCategory = 'other',
+  contentDelivered = false,
+): never {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {}
@@ -33,6 +37,7 @@ function fail(response: Response, category: DirectProviderFailureCategory = 'oth
     true,
     rejected ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined,
     response.status,
+    contentDelivered,
   );
 }
 /** Consume the bounded native GenerateContent complete custom function subset through clean framed EOF. */
@@ -55,6 +60,7 @@ export async function consumeDirectGoogleFunctionResponse(
   )
     return fail(response);
   const sequence = new OpenRouterFunctionStreamSequence();
+  let delivered = false;
   try {
     const fixed = Object.freeze({
       upstreamModelId: scope.upstreamModelId,
@@ -86,6 +92,7 @@ export async function consumeDirectGoogleFunctionResponse(
         ...fields,
       });
       sequence.accept(event);
+      delivered = true;
       await waitForStreamOperation(Promise.resolve(onDelta(event)), signal);
     };
     for await (const data of parseSseDataEvents(response.body, undefined, signal, true)) {
@@ -261,6 +268,6 @@ export async function consumeDirectGoogleFunctionResponse(
     return result;
   } catch {
     sequence.discard();
-    return fail(response);
+    return fail(response, 'other', delivered);
   }
 }

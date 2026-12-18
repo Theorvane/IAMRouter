@@ -2074,6 +2074,55 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           const domainAuditOk = await operations.auditDomainDenial(actor, requestId, 'token:list');
           return commit(error(domainAuditOk ? 403 : 503));
         }
+        let preReadDryRunBody: Record<string, unknown> | undefined;
+        if (domain === 'routing-state' && !operations.authorizeRoutingState(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'routing:state:read',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
+        if (domain === 'routing-state-reset' && !operations.authorizeRoutingStateReset(actor)) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'routing:state:reset',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
+        if (domain === 'routing-traces' && !operations.authorizeRoutingTraces(actor).allowed) {
+          await audit('denied', principalId, policy.policyVersions);
+          const domainAuditOk = await operations.auditDomainDenial(
+            actor,
+            requestId,
+            'routing:traces:read',
+          );
+          return commit(error(domainAuditOk ? 403 : 503));
+        }
+        if (domain === 'routing-dry-run') {
+          try {
+            preReadDryRunBody = await json(request, 65536);
+          } catch {
+            preReadDryRunBody = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          if (preReadDryRunBody === undefined) return commit(error(400));
+          const dryRunAuth = operations.authorizeRoutingDryRun(actor, preReadDryRunBody);
+          if (dryRunAuth.status === 'invalid') return commit(error(400));
+          if (dryRunAuth.status === 'denied') {
+            await audit('denied', principalId, policy.policyVersions);
+            const domainAuditOk = await operations.auditDomainDenial(
+              actor,
+              requestId,
+              'routing:dry-run',
+              dryRunAuth.targetPrincipalId,
+            );
+            return commit(error(domainAuditOk ? 403 : 503));
+          }
+        }
         // Durable admission evidence on the built-in audit table, then the domain decision.
         await audit('allowed', principalId, policy.policyVersions);
         let result: OperationResult;
@@ -2186,13 +2235,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 ? await operations.issue(principalId, requestId, body)
                 : await operations.revoke(principalId, requestId, body);
         } else if (domain === 'routing-state') {
-          result = await operations.routingState(actor);
+          result = await operations.routingState(actor, requestId);
         } else if (domain === 'routing-traces') {
-          result = await operations.routingTraces(actor, url.search);
-        } else if (domain === 'routing-dry-run' || domain === 'routing-state-reset') {
+          result = await operations.routingTraces(actor, url.search, requestId);
+        } else if (domain === 'routing-dry-run') {
+          result =
+            preReadDryRunBody === undefined
+              ? { kind: 'error', status: 400 }
+              : await operations.routingDryRun(actor, requestId, preReadDryRunBody);
+        } else if (domain === 'routing-state-reset') {
           let body: Record<string, unknown> | undefined;
           try {
-            body = await json(request, domain === 'routing-dry-run' ? 65536 : 4096);
+            body = await json(request, 4096);
           } catch {
             body = undefined;
           }
@@ -2200,9 +2254,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           result =
             body === undefined
               ? { kind: 'error', status: 400 }
-              : domain === 'routing-dry-run'
-                ? await operations.routingDryRun(actor, requestId, body)
-                : await operations.routingStateReset(actor, body);
+              : await operations.routingStateReset(actor, requestId, body);
         } else {
           result = await operations.configuration(
             domain === 'routing-read' ? 'read' : domain === 'routing-create' ? 'create' : 'publish',

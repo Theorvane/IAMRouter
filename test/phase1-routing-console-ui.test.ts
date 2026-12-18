@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { buildManagementShadcnAssets } from '../scripts/build-management-shadcn.ts';
 import {
@@ -416,4 +417,38 @@ test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and Te
   assert.match(assets.javascript, /\/management\/v1\/routing\/traces/);
   assert.doesNotMatch(assets.javascript, /freellmapi/i);
   assert.doesNotMatch(assets.javascript, /localStorage|sessionStorage|process\.env|['"]node:/);
+});
+
+test('review regression (P2 #5): shadcn PlaygroundView avoids inline styles for strict CSP, renders activeTrace, aborts loadContext on unmount without selectedAlias dependency, and App resets full state on 401', async () => {
+  const playgroundSrc = await readFile(
+    new URL('../src/management/shadcn/views/PlaygroundView.tsx', import.meta.url),
+    'utf8',
+  );
+  const appSrc = await readFile(
+    new URL('../src/management/shadcn/App.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // Strict CSP: zero inline React style={{ ... }} props in PlaygroundView
+  assert.doesNotMatch(playgroundSrc, /style\s*=\s*\{\{/);
+  assert.match(playgroundSrc, /<svg[\s\S]*viewBox="0 0 100/);
+
+  // Waterfall renders activeTrace (selected live trace OR dry-run trace), not hardcoded result.trace
+  assert.match(playgroundSrc, /activeTrace\.attempts\.map/);
+  assert.match(playgroundSrc, /activeTrace\.totalDurationMs/);
+  assert.doesNotMatch(playgroundSrc, /result\.trace\.attempts/);
+
+  // loadContext does not re-trigger on selectedAlias and aborts on unmount
+  assert.doesNotMatch(playgroundSrc, /\[request,\s*onUnauthenticated,\s*selectedAlias\]/);
+  assert.match(playgroundSrc, /controller\.abort\(\)/);
+
+  // App.tsx handleUnauthenticated resets csrfRef, playgroundDraft, canWriteRouting, and canWriteIam
+  const unauthMatch = appSrc.match(
+    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[\]\);/,
+  );
+  assert.ok(unauthMatch, 'handleUnauthenticated callback must exist');
+  assert.match(unauthMatch[0], /csrfRef\.current\s*=\s*''/);
+  assert.match(unauthMatch[0], /setPlaygroundDraft\(null\)/);
+  assert.match(unauthMatch[0], /setCanWriteRouting\(false\)/);
+  assert.match(unauthMatch[0], /setCanWriteIam\(false\)/);
 });

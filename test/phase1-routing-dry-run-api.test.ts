@@ -425,3 +425,512 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
     await db.close();
   }
 });
+
+test('review regressions (P1 #1, P1 #3, P2 #6, P3 #8): dry-run IAM/revision gates, denial & reset auditing, trace redaction, and Jev credentialRef hydration', async () => {
+  const db = await openMigrationTestDatabase();
+  const client = {
+    transaction: db.transaction,
+    query: (sql: string, params: readonly unknown[]) =>
+      db.transaction((tx) => tx.query(sql, params)),
+  };
+  let now = 30_000;
+  await applyPostgresMigrations(client, await loadPostgresMigrationSources(), () => now);
+
+  const pw = await hashManagementPassword('StrongPassphrase!2026');
+  await db.exec(`
+    INSERT INTO iam_principals VALUES ('human:admin','human',true);
+    INSERT INTO iam_principals VALUES ('human:route-reader','human',true);
+    INSERT INTO iam_principals VALUES ('human:invoke-only','human',true);
+    INSERT INTO iam_principals VALUES ('human:target-user','human',true);
+
+    INSERT INTO iam_policies VALUES ('admin-all','v1','[
+      {"effect":"Allow","actions":["*"],"resources":["*"]}
+    ]');
+    INSERT INTO iam_policies VALUES ('route-reader-no-iam','v1','[
+      {"effect":"Allow","actions":["routing:ReadConfiguration"],"resources":["*"]},
+      {"effect":"Deny","actions":["iam:*"],"resources":["*"]}
+    ]');
+    INSERT INTO iam_policies VALUES ('invoke-and-self-usage','v1','[
+      {"effect":"Allow","actions":["llm:InvokeModel","llm:UseProvider","usage:ReadSelf"],"resources":["*"]},
+      {"effect":"Deny","actions":["routing:ReadConfiguration"],"resources":["*"]}
+    ]');
+    INSERT INTO iam_policies VALUES ('target-policy','v1','[
+      {"effect":"Allow","actions":["llm:InvokeModel","llm:UseProvider"],"resources":["model:auto","provider:openai"]}
+    ]');
+
+    INSERT INTO iam_principal_policies VALUES ('human:admin','admin-all');
+    INSERT INTO iam_principal_policies VALUES ('human:route-reader','route-reader-no-iam');
+    INSERT INTO iam_principal_policies VALUES ('human:invoke-only','invoke-and-self-usage');
+    INSERT INTO iam_principal_policies VALUES ('human:target-user','target-policy');
+  `);
+  for (const [acct, pid] of [
+    ['admin', 'human:admin'],
+    ['route-reader', 'human:route-reader'],
+    ['invoke-only', 'human:invoke-only'],
+  ] as const) {
+    await client.query(
+      'INSERT INTO management_credentials(account_name,principal_id,password_record,enabled,revision) VALUES($1,$2,$3,true,$4)',
+      [acct, pid, pw, `rev-${acct}`],
+    );
+  }
+
+  const providers = [
+    {
+      id: 'openai',
+      kind: 'openai' as const,
+      origin: 'https://api.openai.com',
+      credentialRef: 'secret:oa',
+    },
+    {
+      id: 'anthropic',
+      kind: 'anthropic' as const,
+      origin: 'https://api.anthropic.com',
+      credentialRef: 'secret:an',
+    },
+  ];
+  const rev1Config = {
+    schemaVersion: 1,
+    providers,
+    routes: [
+      {
+        id: 'route-auto',
+        alias: 'auto',
+        strategy: 'jev',
+        policy: { maxAttempts: 2, totalTimeoutMs: 25_000 },
+        candidates: [
+          {
+            id: 'oa-primary',
+            transportProviderId: 'openai',
+            providerId: 'openai',
+            upstreamModelId: 'gpt-4o',
+            providerSlug: null,
+            priority: 1,
+          },
+          {
+            id: 'an-secondary',
+            transportProviderId: 'anthropic',
+            providerId: 'anthropic',
+            upstreamModelId: 'claude-3-5-sonnet',
+            providerSlug: null,
+            priority: 2,
+          },
+        ],
+        research: {
+          enabled: true,
+          environment: 'research',
+          credentialRef: 'secret:jev-1',
+          sharePrompt: false,
+          minProbability: 0.7,
+          minMargin: 0.15,
+          onUndecided: 'priority',
+        },
+      },
+    ],
+  };
+  const rev2UnpublishedConfig = {
+    schemaVersion: 1,
+    providers,
+    routes: [
+      {
+        id: 'route-auto',
+        alias: 'auto',
+        strategy: 'weighted',
+        policy: { maxAttempts: 2, totalTimeoutMs: 25_000 },
+        candidates: [
+          {
+            id: 'secret-preview-cand',
+            transportProviderId: 'openai',
+            providerId: 'openai',
+            upstreamModelId: 'gpt-5-preview-internal',
+            providerSlug: null,
+            priority: 1,
+            weight: 3,
+          },
+        ],
+        research: { enabled: false, environment: 'research', sharePrompt: false },
+      },
+    ],
+  };
+
+  await client.query(
+    `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions)
+     VALUES(1,$1::jsonb,'reg-v1',30000,'human:admin','[]')`,
+    [JSON.stringify(rev1Config)],
+  );
+  await client.query(
+    `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions)
+     VALUES(1,$1::jsonb,'reg-v1',30001,'human:admin','[]')`,
+    [JSON.stringify(rev2UnpublishedConfig)],
+  );
+  await db.exec(
+    'UPDATE owned_configuration_publication SET revision_id=1,generation=1 WHERE singleton=true',
+  );
+
+  const approvedRegistry = {
+    version: 'reg-v1',
+    providers,
+    jev: { origin: 'https://jev.sanhouse.kr', credentialRefs: ['secret:jev-1', 'secret:jev-2'] },
+    mappings: [
+      {
+        alias: 'auto',
+        transportProviderId: 'openai',
+        providerId: 'openai',
+        upstreamModelId: 'gpt-4o',
+        providerSlug: null,
+        verified: true,
+      },
+      {
+        alias: 'auto',
+        transportProviderId: 'anthropic',
+        providerId: 'anthropic',
+        upstreamModelId: 'claude-3-5-sonnet',
+        providerSlug: null,
+        verified: true,
+      },
+    ],
+  };
+
+  const targetStateStore = createRoutingTargetStateStore({ failureThreshold: 2 });
+  targetStateStore.recordFailure('oa-primary', { cause: 'rate-limit', retryAfterSeconds: 45 }, now);
+  const traceStore = createRoutingTraceStore();
+  traceStore.record({
+    requestId: 'trace-self-1',
+    occurredAtMs: now - 500,
+    principalId: 'human:invoke-only',
+    modelAlias: 'auto',
+    routeVersion: 'owned/v1/1',
+    mode: 'live',
+    strategy: 'priority',
+    outcome: 'succeeded',
+    totalDurationMs: 120,
+    maxAttempts: 2,
+    plannedCandidates: [
+      {
+        candidateId: 'oa-primary',
+        stage: 1,
+        providerId: 'openai',
+        upstreamModelId: 'gpt-4o',
+      },
+    ],
+    excluded: [
+      {
+        candidateId: 'secret-denied-cand',
+        stage: 1,
+        providerId: 'anthropic',
+        upstreamModelId: 'claude-secret-internal',
+        reason: 'iam-denied',
+      },
+      {
+        candidateId: 'oa-cooled',
+        stage: 2,
+        providerId: 'openai',
+        upstreamModelId: 'gpt-4o-mini',
+        reason: 'cooldown',
+        untilMs: now + 30_000,
+      },
+    ],
+    attempts: [
+      {
+        attemptNumber: 1,
+        stage: 1,
+        candidateId: 'oa-primary',
+        transportProviderId: 'internal-transport-oa',
+        providerId: 'openai',
+        upstreamModelId: 'gpt-4o',
+        status: 'succeeded',
+        latencyMs: 120,
+        possiblyBilled: true,
+        contentDelivered: true,
+      },
+    ],
+    finalCandidateId: 'oa-primary',
+    finalProviderId: 'openai',
+  });
+
+  const origin = 'https://mgmt.internal.test';
+  const handler = createBuiltinManagementHandler({
+    client,
+    connection: client,
+    routingWrites: {
+      connection: client,
+      loadRegistry: async () => approvedRegistry,
+    },
+    targetStateStore,
+    traceStore,
+    origin,
+    now: () => (now += 10),
+  });
+
+  const server = createBuiltinManagementServer(origin, handler, handler.canCommit);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const port = address.port;
+
+  function rawRequest(
+    path: string,
+    method: 'GET' | 'POST',
+    headers: Record<string, string>,
+    body?: string,
+  ): Promise<{
+    status: number;
+    headers: Record<string, string | string[] | undefined>;
+    text: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          path,
+          method,
+          headers: {
+            host: new URL(origin).host,
+            'sec-fetch-site': 'same-origin',
+            'sec-fetch-mode': 'same-origin',
+            'sec-fetch-dest': 'empty',
+            'x-iamrouter-management': '1',
+            accept: 'application/json',
+            ...(body !== undefined ? { 'content-length': String(Buffer.byteLength(body)) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              text: Buffer.concat(chunks).toString('utf8'),
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      if (body !== undefined) req.write(body);
+      req.end();
+    });
+  }
+
+  async function login(account: string) {
+    const boot = await rawRequest('/management/auth/bootstrap', 'GET', {});
+    const bootCookies = boot.headers['set-cookie'];
+    const bootCookie =
+      (Array.isArray(bootCookies) ? bootCookies[0] : bootCookies)?.split(';')[0] ?? '';
+    const bootBody = JSON.parse(boot.text) as { csrf: string };
+    const res = await rawRequest(
+      '/management/auth/login',
+      'POST',
+      {
+        origin,
+        'content-type': 'application/json',
+        cookie: bootCookie,
+        'x-csrf-token': bootBody.csrf,
+      },
+      JSON.stringify({ account, password: 'StrongPassphrase!2026', csrf: bootBody.csrf }),
+    );
+    assert.equal(res.status, 200);
+    const cookies = res.headers['set-cookie'];
+    const cookie = (Array.isArray(cookies) ? cookies[0] : cookies)?.split(';')[0] ?? '';
+    const body = JSON.parse(res.text) as { csrf: string };
+    return { cookie, csrf: body.csrf };
+  }
+
+  async function mgmt(
+    session: { cookie: string; csrf: string },
+    path: string,
+    method: 'GET' | 'POST',
+    body?: unknown,
+  ) {
+    const headers: Record<string, string> = { cookie: session.cookie };
+    let serialized: string | undefined;
+    if (method === 'POST') {
+      headers.origin = origin;
+      headers['x-csrf-token'] = session.csrf;
+      headers['content-type'] = 'application/json';
+      serialized = JSON.stringify(body ?? {});
+    }
+    const res = await rawRequest(path, method, headers, serialized);
+    return { status: res.status, json: async () => JSON.parse(res.text) as unknown };
+  }
+
+  try {
+    const admin = await login('admin');
+    const routeReader = await login('route-reader');
+    const invokeOnly = await login('invoke-only');
+
+    // P1 #1 (a): route-reader with explicit Deny on iam:* cannot dry-run another principal or probe existence
+    const crossProbeExisting = await mgmt(routeReader, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      principalId: 'human:target-user',
+    });
+    assert.equal(crossProbeExisting.status, 403);
+    const crossProbeMissing = await mgmt(routeReader, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      principalId: 'human:does-not-exist',
+    });
+    assert.equal(crossProbeMissing.status, 403);
+
+    // P1 #1 (b): invoke-only caller cannot inspect unpublished draft revision 2 via req.revision
+    const revLeakAttempt = await mgmt(invokeOnly, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      revision: 2,
+    });
+    assert.equal(revLeakAttempt.status, 403);
+
+    // P1 #3: denied state read, state reset, and traces are audited as denied (never allowed!)
+    const deniedState = await mgmt(invokeOnly, '/management/v1/routing/state', 'GET');
+    assert.equal(deniedState.status, 403);
+    const deniedReset = await mgmt(invokeOnly, '/management/v1/routing/state/reset', 'POST', {
+      targetKey: 'oa-primary',
+    });
+    assert.equal(deniedReset.status, 403);
+
+    const authAuditInvokeOnly = await client.query(
+      "SELECT outcome FROM management_auth_audit WHERE principal_id = 'human:invoke-only' AND operation = 'session' ORDER BY event_id DESC LIMIT 3",
+      [],
+    );
+    assert.deepEqual(
+      (authAuditInvokeOnly.rows as { outcome: string }[]).map((r) => r.outcome),
+      ['denied', 'denied', 'denied'],
+    );
+
+    const domainDenials = await client.query(
+      "SELECT operation, outcome FROM iam_management_audit WHERE actor_id IN ('human:route-reader','human:invoke-only') ORDER BY event_id ASC",
+      [],
+    );
+    const ops = (domainDenials.rows as { operation: string; outcome: string }[]).map(
+      (r) => `${r.operation}:${r.outcome}`,
+    );
+    assert.ok(ops.includes('routing:dry-run:denied'));
+    assert.ok(ops.includes('routing:state:read:denied'));
+    assert.ok(ops.includes('routing:state:reset:denied'));
+
+    // P1 #3: authorized state reset & authorized cross-principal dry-run emit durable domain audit
+    const okReset = await mgmt(admin, '/management/v1/routing/state/reset', 'POST', {
+      targetKey: 'oa-primary',
+    });
+    assert.equal(okReset.status, 200);
+    const okCrossDryRun = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      principalId: 'human:target-user',
+    });
+    assert.equal(okCrossDryRun.status, 200);
+
+    const adminDomainAudit = await client.query(
+      "SELECT operation, target_id, outcome, summary FROM iam_management_audit WHERE actor_id = 'human:admin' ORDER BY event_id ASC",
+      [],
+    );
+    const adminRows = adminDomainAudit.rows as {
+      operation: string;
+      target_id: string;
+      outcome: string;
+    }[];
+    assert.ok(
+      adminRows.some(
+        (r) =>
+          r.operation === 'routing:state:reset' &&
+          r.target_id === 'oa-primary' &&
+          r.outcome === 'allowed',
+      ),
+    );
+    assert.ok(
+      adminRows.some(
+        (r) =>
+          r.operation === 'routing:dry-run' &&
+          r.target_id === 'human:target-user' &&
+          r.outcome === 'allowed',
+      ),
+    );
+
+    // P2 #6: GET /management/v1/routing/traces redacts iam-denied exclusions and transportProviderId for non-routing-reader callers
+    const selfTracesRes = await mgmt(invokeOnly, '/management/v1/routing/traces', 'GET');
+    assert.equal(selfTracesRes.status, 200);
+    const selfTracesBody = (await selfTracesRes.json()) as {
+      scope: string;
+      data: {
+        requestId: string;
+        excluded: { candidateId: string; reason: string }[];
+        attempts: { candidateId: string; transportProviderId?: string }[];
+      }[];
+    };
+    assert.equal(selfTracesBody.scope, 'self');
+    const selfTrace = selfTracesBody.data.find((t) => t.requestId === 'trace-self-1');
+    assert.ok(selfTrace);
+    assert.equal(
+      selfTrace.excluded.some(
+        (e) => e.reason === 'iam-denied' || e.candidateId === 'secret-denied-cand',
+      ),
+      false,
+      'iam-denied exclusions must be stripped for non-routing-reader callers',
+    );
+    assert.equal(
+      selfTrace.excluded.some((e) => e.reason === 'cooldown'),
+      true,
+      'non-IAM exclusions like cooldown remain visible',
+    );
+    assert.equal(
+      'transportProviderId' in (selfTrace.attempts[0] ?? {}),
+      false,
+      'transportProviderId must be omitted for non-routing-reader callers',
+    );
+    assert.equal(JSON.stringify(selfTracesBody).includes('internal-transport-oa'), false);
+    assert.equal(JSON.stringify(selfTracesBody).includes('claude-secret-internal'), false);
+
+    // Admin with routing:ReadConfiguration still sees full trace details
+    const adminTracesRes = await mgmt(admin, '/management/v1/routing/traces', 'GET');
+    assert.equal(adminTracesRes.status, 200);
+    const adminTracesBody = (await adminTracesRes.json()) as {
+      scope: string;
+      data: {
+        requestId: string;
+        excluded: { reason: string }[];
+        attempts: { transportProviderId?: string }[];
+      }[];
+    };
+    const adminTrace = adminTracesBody.data.find((t) => t.requestId === 'trace-self-1');
+    assert.ok(adminTrace?.excluded.some((e) => e.reason === 'iam-denied'));
+    assert.equal(adminTrace?.attempts[0]?.transportProviderId, 'internal-transport-oa');
+
+    // P3 #8: Read redacted configuration (without credentialRef) and save an edited draft of a jevEnabled: true route
+    const readRes = await mgmt(admin, '/management/v1/routing-configurations/read', 'POST', {
+      revision: 1,
+    });
+    assert.equal(readRes.status, 200);
+    const readBody = (await readRes.json()) as {
+      configuration: {
+        schemaVersion: number;
+        providers: Record<string, unknown>[];
+        routes: { research?: Record<string, unknown> }[];
+      };
+    };
+    assert.equal(JSON.stringify(readBody.configuration).includes('secret:'), false);
+    // Edit minProbability while keeping jevEnabled: true and omitted credentialRef
+    const edited = structuredClone(readBody.configuration);
+    if (edited.routes[0]?.research) {
+      edited.routes[0].research.minProbability = 0.75;
+    }
+    const createRes = await mgmt(admin, '/management/v1/routing-configurations/create', 'POST', {
+      configuration: edited,
+    });
+    assert.equal(createRes.status, 201);
+    const createdBody = (await createRes.json()) as { revision: number };
+    const storedRow = await client.query(
+      'SELECT configuration FROM owned_configuration_revisions WHERE revision_id = $1',
+      [createdBody.revision],
+    );
+    const storedConfig = (
+      storedRow.rows[0] as {
+        configuration: {
+          routes: { research: { credentialRef?: string; minProbability?: number } }[];
+        };
+      }
+    ).configuration;
+    assert.equal(storedConfig.routes[0]?.research.credentialRef, 'secret:jev-1');
+    assert.equal(storedConfig.routes[0]?.research.minProbability, 0.75);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db.close();
+  }
+});

@@ -4671,7 +4671,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             undefined,
             ...attempts.map((a) => {
               const ms = num(a.latencyMs) ?? 0;
-              const ok = str(a.status) === 'succeeded';
+              const statusVal = str(a.status) ?? 'failed';
+              const ok = statusVal === 'succeeded';
+              const skipped = statusVal === 'skipped';
               const pct = Math.max(4, Math.min(100, Math.round((ms / totalMs) * 100)));
               const bar = svg('svg', {
                 class: 'dash-wf-svg',
@@ -4681,7 +4683,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               });
               bar.append(
                 svg('rect', {
-                  class: ok ? 'dash-wf-fill' : 'dash-wf-fill is-fail',
+                  class: ok
+                    ? 'dash-wf-fill'
+                    : skipped
+                      ? 'dash-wf-fill is-jev'
+                      : 'dash-wf-fill is-fail',
                   x: '0',
                   y: '0',
                   width: String(pct),
@@ -4691,14 +4697,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               );
               const statusTag = ok
                 ? 'HTTP 200 · OK'
-                : `HTTP ${num(a.httpStatus) ?? '?'} · ${str(a.disposition) ?? 'stop'} (${str(a.fallbackReason) ?? str(a.errorClass) ?? 'error'})`;
+                : skipped
+                  ? `skipped (${str(a.fallbackReason) ?? 'unavailable'})`
+                  : `HTTP ${num(a.httpStatus) ?? '?'} · ${str(a.disposition) ?? 'stop'} (${str(a.fallbackReason) ?? str(a.errorClass) ?? 'error'})`;
               return el(
                 'div',
                 'dash-wf-row',
                 text(
                   'span',
                   undefined,
-                  `#${num(a.attemptNumber) ?? 1} ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`,
+                  skipped
+                    ? `Skipped ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`
+                    : `#${num(a.attemptNumber) ?? 1} ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`,
                 ),
                 el('div', 'dash-wf-track', bar),
                 text('span', 'dash-muted', `${ms}ms · ${statusTag}`),

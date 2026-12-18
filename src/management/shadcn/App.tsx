@@ -179,6 +179,18 @@ export function ManagementShadcnApp({
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
+    csrfRef.current = '';
+    setPlaygroundDraft(null);
+    setCanWriteRouting(false);
+    setCanWriteIam(false);
+    setIsAdmin(false);
+    setIamRead(false);
+    setRoutingRead(false);
+    setCurrentPrincipalId('');
+    setAuthMethod(undefined);
+    setAccountSessionsEnabled(false);
+    setPasswordChangeEnabled(false);
+    setScopedPrincipal('');
   }, []);
 
   if (unauthenticated) {

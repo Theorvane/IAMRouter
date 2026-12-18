@@ -47,10 +47,10 @@ export interface RoutingAttemptTrace {
   readonly attemptNumber: number;
   readonly stage: number;
   readonly candidateId: string;
-  readonly transportProviderId: string;
+  readonly transportProviderId?: string;
   readonly providerId: string;
   readonly upstreamModelId: string;
-  readonly status: 'succeeded' | 'failed';
+  readonly status: 'succeeded' | 'failed' | 'skipped';
   readonly httpStatus?: number;
   readonly errorClass?: string;
   readonly disposition?: 'failover' | 'stop';
@@ -187,10 +187,12 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
     attempts: Object.freeze(
       trace.attempts.slice(0, 32).map((a) =>
         Object.freeze({
-          attemptNumber: Math.max(1, safeInt(a.attemptNumber)),
+          attemptNumber: a.status === 'skipped' ? 0 : Math.max(1, safeInt(a.attemptNumber)),
           stage: Math.trunc(a.stage),
           candidateId: safeId(a.candidateId),
-          transportProviderId: safeId(a.transportProviderId),
+          ...(a.transportProviderId === undefined
+            ? {}
+            : { transportProviderId: safeId(a.transportProviderId) }),
           providerId: safeId(a.providerId),
           upstreamModelId: safeId(a.upstreamModelId),
           status: a.status,
@@ -212,6 +214,15 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
     ...(trace.finalProviderId === undefined
       ? {}
       : { finalProviderId: trace.finalProviderId === null ? null : safeId(trace.finalProviderId) }),
+  });
+}
+
+/** Strips IAM-denied exclusions and internal transportProviderId for callers lacking routing:ReadConfiguration. */
+export function redactRoutingTraceForSelf(trace: RoutingTraceRecord): RoutingTraceRecord {
+  return sanitizeRoutingTrace({
+    ...trace,
+    excluded: trace.excluded.filter((entry) => entry.reason !== 'iam-denied'),
+    attempts: trace.attempts.map(({ transportProviderId: _omitted, ...rest }) => rest),
   });
 }
 

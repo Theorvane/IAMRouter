@@ -241,6 +241,11 @@ export function discoverApprovedConfigurationRegistry(
 export function hydrateOwnedConfigurationProviders(
   configuration: unknown,
   registryInput: unknown,
+  existingRoutes?: readonly {
+    readonly id?: unknown;
+    readonly alias?: unknown;
+    readonly research?: { readonly credentialRef?: unknown } | undefined;
+  }[],
 ): unknown {
   const registry = parseApprovedRegistry(registryInput);
   if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration))
@@ -262,7 +267,43 @@ export function hydrateOwnedConfigurationProviders(
     if (!approved) throw new InvalidOwnedConfiguration();
     return { ...candidate, credentialRef: approved.credentialRef };
   });
-  return { ...record, providers };
+  const approvedJevRefs = registry.jev?.credentialRefs ?? [];
+  const routes = Array.isArray(record.routes)
+    ? record.routes.map((item) => {
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
+        const route = item as Record<string, unknown>;
+        const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
+        if (!isJev || typeof route.research !== 'object' || route.research === null) return route;
+        const research = route.research as Record<string, unknown>;
+        if (
+          research.enabled !== true ||
+          (Object.hasOwn(research, 'credentialRef') && research.credentialRef !== undefined)
+        ) {
+          return route;
+        }
+        const matchedExisting = existingRoutes?.find(
+          (prev) =>
+            (typeof route.id === 'string' && prev.id === route.id) ||
+            (typeof route.alias === 'string' && prev.alias === route.alias),
+        );
+        const existingRef =
+          typeof matchedExisting?.research?.credentialRef === 'string' &&
+          approvedJevRefs.includes(matchedExisting.research.credentialRef)
+            ? matchedExisting.research.credentialRef
+            : undefined;
+        const hydratedRef =
+          existingRef ?? (approvedJevRefs.length === 1 ? approvedJevRefs[0] : undefined);
+        if (!hydratedRef) return route;
+        return {
+          ...route,
+          research: {
+            ...research,
+            credentialRef: hydratedRef,
+          },
+        };
+      })
+    : record.routes;
+  return { ...record, providers, ...(Array.isArray(routes) ? { routes } : {}) };
 }
 
 /** Registry is trusted deployment input, never a request-body attestation. */

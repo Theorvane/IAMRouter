@@ -399,131 +399,168 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));
+    let activeProbeStateKey: string | undefined;
 
-    result = await invokeManagedRoute({
-      ...base,
-      principalActive,
-      statements,
-      captureUnbilledFailures: true,
-      ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
-      candidates: ordered.map((candidate) => ({
-        id: candidate.id,
-        kind: 'managed',
-        upstreamModelId: candidate.upstreamModelId,
-        providerId: candidate.providerId,
-      })),
-      ports: {
-        checkLimit: async () => true, // Already admitted by the mandatory atomic reservation above.
-        resolveSecret: async () => undefined,
-        writeAudit: ports.writeAudit,
-        writeUsage: ports.writeUsage,
-        ...(ports.now ? { now: ports.now } : {}),
-        onAttemptOutcome: (outcome) => {
-          const owned = ownedById.get(outcome.candidate.id);
-          const stateKey = owned?.stateKey ?? outcome.candidate.id;
-          const stamp = nowFn();
-          if (outcome.status === 'succeeded') {
-            input.targetStateStore?.recordSuccess(stateKey, outcome.latencyMs, stamp);
-          } else if (outcome.classification) {
-            const { cause, healthSignal, retryAfterSeconds } = outcome.classification;
-            if (healthSignal === 'cooldown' || healthSignal === 'circuit-failure') {
-              const blockCause =
-                cause === 'rate-limit' ||
-                cause === 'server-error' ||
-                cause === 'timeout' ||
-                cause === 'network'
-                  ? cause
-                  : 'server-error';
-              input.targetStateStore?.recordFailure(
-                stateKey,
-                {
-                  cause: blockCause,
-                  ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    try {
+      result = await invokeManagedRoute({
+        ...base,
+        principalActive,
+        statements,
+        captureUnbilledFailures: true,
+        ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+        candidates: ordered.map((candidate) => ({
+          id: candidate.id,
+          kind: 'managed',
+          upstreamModelId: candidate.upstreamModelId,
+          providerId: candidate.providerId,
+        })),
+        ports: {
+          checkLimit: async () => true, // Already admitted by the mandatory atomic reservation above.
+          resolveSecret: async () => undefined,
+          writeAudit: ports.writeAudit,
+          writeUsage: ports.writeUsage,
+          ...(ports.now ? { now: ports.now } : {}),
+          ...(input.targetStateStore
+            ? {
+                beforeAttempt: (candidate) => {
+                  const owned = ownedById.get(candidate.id);
+                  const stateKey = owned?.stateKey ?? candidate.id;
+                  const admission = input.targetStateStore?.acquireProbe(stateKey, nowFn());
+                  if (!admission || admission.allowed) {
+                    if (admission?.allowed && admission.halfOpenProbe) {
+                      activeProbeStateKey = stateKey;
+                    }
+                    return { allowed: true };
+                  }
+                  return {
+                    allowed: false,
+                    reason: admission.reason ?? 'circuit-open',
+                    ...(admission.untilMs === undefined ? {} : { untilMs: admission.untilMs }),
+                  };
                 },
-                stamp,
-              );
+              }
+            : {}),
+          onAttemptOutcome: (outcome) => {
+            const owned = ownedById.get(outcome.candidate.id);
+            const stateKey = owned?.stateKey ?? outcome.candidate.id;
+            const stamp = nowFn();
+            if (outcome.status === 'skipped') {
+              // Preserve any concurrent probeInFlight lock and circuit state on pre-attempt skip.
+              attemptTraces.push({
+                attemptNumber: 0,
+                stage: owned?.priority ?? 0,
+                candidateId: outcome.candidate.id,
+                transportProviderId: owned?.registrationId ?? outcome.candidate.providerId,
+                providerId: outcome.candidate.providerId,
+                upstreamModelId: outcome.candidate.upstreamModelId,
+                status: 'skipped',
+                ...(outcome.fallbackReason === undefined
+                  ? {}
+                  : { fallbackReason: outcome.fallbackReason }),
+                latencyMs: 0,
+                possiblyBilled: false,
+                contentDelivered: false,
+              });
+              return;
+            }
+            if (activeProbeStateKey === stateKey) {
+              activeProbeStateKey = undefined;
+            }
+            if (outcome.status === 'succeeded') {
+              input.targetStateStore?.recordSuccess(stateKey, outcome.latencyMs, stamp);
+            } else if (outcome.classification) {
+              const { cause, healthSignal, retryAfterSeconds } = outcome.classification;
+              if (healthSignal === 'cooldown' || healthSignal === 'circuit-failure') {
+                const blockCause =
+                  cause === 'rate-limit' ||
+                  cause === 'server-error' ||
+                  cause === 'timeout' ||
+                  cause === 'network'
+                    ? cause
+                    : 'server-error';
+                input.targetStateStore?.recordFailure(
+                  stateKey,
+                  {
+                    cause: blockCause,
+                    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+                  },
+                  stamp,
+                );
+              } else {
+                input.targetStateStore?.releaseProbe(stateKey, stamp);
+              }
             } else {
               input.targetStateStore?.releaseProbe(stateKey, stamp);
             }
-          } else {
-            input.targetStateStore?.releaseProbe(stateKey, stamp);
-          }
-          attemptTraces.push({
-            attemptNumber: outcome.attemptNumber,
-            stage: owned?.priority ?? 0,
-            candidateId: outcome.candidate.id,
-            transportProviderId: owned?.registrationId ?? outcome.candidate.providerId,
-            providerId: outcome.candidate.providerId,
-            upstreamModelId: outcome.candidate.upstreamModelId,
-            status: outcome.status,
-            ...(outcome.classification?.httpStatus === undefined
-              ? {}
-              : { httpStatus: outcome.classification.httpStatus }),
-            ...(outcome.classification?.cause === undefined
-              ? {}
-              : { errorClass: outcome.classification.cause }),
-            ...(outcome.classification?.disposition === undefined
-              ? {}
-              : { disposition: outcome.classification.disposition }),
-            ...(outcome.fallbackReason === undefined
-              ? {}
-              : { fallbackReason: outcome.fallbackReason }),
-            latencyMs: outcome.latencyMs,
-            possiblyBilled: outcome.possiblyBilled,
-            contentDelivered: outcome.contentDelivered,
-          });
-        },
-        invokeDirect: async (candidate) => {
-          const owned = eligible.find((entry) => entry.id === candidate.id);
-          const registration = owned && registrations.get(owned.registrationId);
-          if (!owned || !registration) throw new DirectProviderFailure('other', false, false);
-          const stateKey = owned.stateKey ?? owned.id;
-          if (input.targetStateStore) {
-            const admission = input.targetStateStore.acquireProbe(stateKey, nowFn());
-            if (!admission.allowed) {
-              throw new DirectProviderFailure(
-                admission.reason === 'cooldown' ? 'rate-limit' : 'server-error',
-                false,
-                false,
-                undefined,
-                admission.reason === 'cooldown' ? 429 : 503,
-                false,
+            attemptTraces.push({
+              attemptNumber: outcome.attemptNumber,
+              stage: owned?.priority ?? 0,
+              candidateId: outcome.candidate.id,
+              transportProviderId: owned?.registrationId ?? outcome.candidate.providerId,
+              providerId: outcome.candidate.providerId,
+              upstreamModelId: outcome.candidate.upstreamModelId,
+              status: outcome.status,
+              ...(outcome.classification?.httpStatus === undefined
+                ? {}
+                : { httpStatus: outcome.classification.httpStatus }),
+              ...(outcome.classification?.cause === undefined
+                ? {}
+                : { errorClass: outcome.classification.cause }),
+              ...(outcome.classification?.disposition === undefined
+                ? {}
+                : { disposition: outcome.classification.disposition }),
+              ...(outcome.fallbackReason === undefined
+                ? {}
+                : { fallbackReason: outcome.fallbackReason }),
+              latencyMs: outcome.latencyMs,
+              possiblyBilled: outcome.possiblyBilled,
+              contentDelivered: outcome.contentDelivered,
+            });
+          },
+          invokeDirect: async (candidate) => {
+            const owned = eligible.find((entry) => entry.id === candidate.id);
+            const registration = owned && registrations.get(owned.registrationId);
+            if (!owned || !registration) throw new DirectProviderFailure('other', false, false);
+            attempted = true;
+            try {
+              if (registration.kind === 'direct') return await ports.invokeDirect(candidate);
+              if (!owned.providerSlug) throw new DirectProviderFailure('other', false, false);
+              return await ports.invokeOpenRouter(
+                registration.credentialRef,
+                {
+                  upstreamModelId: owned.upstreamModelId,
+                  authorizedProviderSlugs: [owned.providerSlug],
+                },
+                owned.id,
               );
+            } catch (error) {
+              if (error instanceof DirectProviderFailure) throw error;
+              if (error instanceof OpenRouterChatFailure)
+                throw new DirectProviderFailure(
+                  error.category === 'rate-limit' ||
+                    error.category === 'server-error' ||
+                    error.category === 'timeout'
+                    ? error.category
+                    : 'other',
+                  error.responseStarted,
+                  error.possiblyBilled,
+                  error.retryAfterSeconds,
+                  error.httpStatus ?? error.upstreamStatus,
+                  error.contentDelivered,
+                  error.networkError,
+                );
+              // Unknown adapter errors cannot establish safe replay or absence of billing.
+              throw new DirectProviderFailure('other', true, true, undefined, undefined, true);
             }
-          }
-          attempted = true;
-          try {
-            if (registration.kind === 'direct') return await ports.invokeDirect(candidate);
-            if (!owned.providerSlug) throw new DirectProviderFailure('other', false, false);
-            return await ports.invokeOpenRouter(
-              registration.credentialRef,
-              {
-                upstreamModelId: owned.upstreamModelId,
-                authorizedProviderSlugs: [owned.providerSlug],
-              },
-              owned.id,
-            );
-          } catch (error) {
-            if (error instanceof DirectProviderFailure) throw error;
-            if (error instanceof OpenRouterChatFailure)
-              throw new DirectProviderFailure(
-                error.category === 'rate-limit' ||
-                  error.category === 'server-error' ||
-                  error.category === 'timeout'
-                  ? error.category
-                  : 'other',
-                error.responseStarted,
-                error.possiblyBilled,
-                error.retryAfterSeconds,
-                error.httpStatus ?? error.upstreamStatus,
-                error.contentDelivered,
-              );
-            // Unknown adapter errors cannot establish safe replay or absence of billing.
-            throw new DirectProviderFailure('other', true, true, undefined, undefined, true);
-          }
+          },
         },
-      },
-    });
+      });
+    } finally {
+      if (activeProbeStateKey !== undefined) {
+        input.targetStateStore?.releaseProbe(activeProbeStateKey, nowFn());
+        activeProbeStateKey = undefined;
+      }
+    }
   } catch {
     result = {
       status: 'failed',

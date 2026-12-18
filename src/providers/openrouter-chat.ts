@@ -75,6 +75,7 @@ export class OpenRouterChatFailure extends Error {
   readonly category: OpenRouterFailureCategory;
   readonly responseStarted: boolean;
   readonly contentDelivered: boolean;
+  readonly networkError: boolean;
   readonly possiblyBilled: boolean;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
@@ -87,12 +88,14 @@ export class OpenRouterChatFailure extends Error {
     retryAfterSeconds?: number,
     upstreamStatus?: number,
     contentDelivered?: boolean,
+    networkError = false,
   ) {
     super('OpenRouter chat attempt failed');
     this.name = 'OpenRouterChatFailure';
     this.category = category;
     this.responseStarted = responseStarted;
     this.possiblyBilled = possiblyBilled;
+    this.networkError = Boolean(networkError);
     const rawHttpStatus =
       typeof upstreamStatus === 'number' &&
       Number.isSafeInteger(upstreamStatus) &&
@@ -104,7 +107,8 @@ export class OpenRouterChatFailure extends Error {
     this.contentDelivered =
       contentDelivered !== undefined
         ? Boolean(contentDelivered)
-        : responseStarted && rawHttpStatus === undefined;
+        : responseStarted &&
+          (rawHttpStatus === undefined || (rawHttpStatus >= 200 && rawHttpStatus < 300));
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -125,6 +129,7 @@ function fail(
   retryAfterSeconds?: number,
   upstreamStatus?: number,
   contentDelivered?: boolean,
+  networkError = false,
 ): never {
   throw new OpenRouterChatFailure(
     category,
@@ -133,6 +138,7 @@ function fail(
     retryAfterSeconds,
     upstreamStatus,
     contentDelivered,
+    networkError,
   );
 }
 
@@ -473,7 +479,7 @@ async function fetchOpenRouterChatResponse(
     ) {
       fail('timeout', false, true);
     }
-    fail('upstream', false, true);
+    fail('upstream', false, true, undefined, undefined, false, true);
   }
   return { response, timeout, signal };
 }

@@ -7,6 +7,8 @@ import { planRoute } from '../src/routing/plan-route.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
+import { consumeDirectOpenAITextResponse } from '../src/streaming/direct-openai-text-response.ts';
+import { consumeOpenRouterTextResponse } from '../src/streaming/openrouter-stream-response.ts';
 
 test('classifyRoutingFailure fails over on 429/5xx/timeout before content delivery and stops on 4xx/content-delivered', () => {
   const rateLimit = classifyRoutingFailure({
@@ -473,4 +475,204 @@ test('invokeOwnedRoute fails over across stages on 429 and 503, stops immediatel
   });
   assert.equal(res400.status, 'failed');
   assert.deepEqual(called400, ['stage1-openai']);
+});
+
+test('review regressions (P1 #2a, P3 #9): concurrent half-open probe contention skips without corrupting circuit, and mid-stream SSE failures mark contentDelivered: true', async () => {
+  // P1 #2a: Concurrent half-open contention in invokeOwnedRoute
+  let clock = 10_000;
+  const stateStore = createRoutingTargetStateStore({
+    failureThreshold: 1,
+    backoffScheduleMs: [5_000, 30_000],
+  });
+  const traceStore = createRoutingTraceStore();
+  // Trip cand-a to open, then advance past cooldown so it enters half-open
+  stateStore.recordFailure('cand-a', { cause: 'server-error' }, clock);
+  clock += 6_000;
+  const snapBefore = stateStore.getState('cand-a', clock);
+  assert.equal(snapBefore?.circuit, 'half-open');
+  assert.equal(snapBefore?.probeInFlight, false);
+  assert.equal(snapBefore?.strikes, 1);
+
+  let releaseProbe1!: () => void;
+  let markProbe1Started!: () => void;
+  const waitProbe1Started = new Promise<void>((resolve) => {
+    markProbe1Started = resolve;
+  });
+  const probe1Gate = new Promise<void>((resolve) => {
+    releaseProbe1 = resolve;
+  });
+
+  const candidates = [
+    {
+      id: 'cand-a',
+      registrationId: 'openai',
+      providerId: 'openai',
+      upstreamModelId: 'gpt-4o',
+      priority: 1,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+    {
+      id: 'cand-b',
+      registrationId: 'anthropic',
+      providerId: 'anthropic',
+      upstreamModelId: 'claude-sonnet',
+      priority: 2,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+  ];
+  const registrations = [
+    { id: 'openai', providerId: 'openai', kind: 'direct' as const },
+    { id: 'anthropic', providerId: 'anthropic', kind: 'direct' as const },
+  ];
+
+  // Start request 1 (acquires the single half-open probe on cand-a)
+  const req1Promise = invokeOwnedRoute<string>({
+    principalId: 'u1',
+    credentialId: 'c1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-probe-1',
+    routeVersion: 'owned/v1/1',
+    modelAlias: 'auto',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    routeStrategy: 'priority',
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => clock,
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        if (candidate.id === 'cand-a') {
+          markProbe1Started();
+          await probe1Gate;
+          return 'probe1-ok';
+        }
+        return 'fallback-ok';
+      },
+    },
+  });
+
+  await waitProbe1Started;
+  // While probe 1 is in flight, fire request 2 whose pre-attempt probe admission for cand-a is rejected
+  const req2AttemptNumbers: number[] = [];
+  const req2 = await invokeOwnedRoute<string>({
+    principalId: 'u1',
+    credentialId: 'c1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-probe-2',
+    routeVersion: 'owned/v1/1',
+    modelAlias: 'auto',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    routeStrategy: 'priority',
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => clock,
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async (u) => {
+        const suffix = Number(u.attemptId.split('/').pop());
+        req2AttemptNumbers.push(suffix);
+      },
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        assert.equal(candidate.id, 'cand-b', 'cand-a must be skipped without invoking upstream');
+        return 'stage2-ok';
+      },
+    },
+  });
+
+  assert.equal(req2.status, 'invoked');
+  if (req2.status === 'invoked') {
+    assert.equal(req2.candidate.id, 'cand-b');
+    assert.equal(req2.response, 'stage2-ok');
+  }
+  // Usage attempt numbering stayed 1-based for the actually executed candidate
+  assert.deepEqual(req2AttemptNumbers, [1]);
+  // Probe 1's half-open lock and strike count MUST remain intact while probe 1 is still in flight
+  const snapMid = stateStore.getState('cand-a', clock);
+  assert.equal(snapMid?.circuit, 'half-open');
+  assert.equal(snapMid?.probeInFlight, true);
+  assert.equal(snapMid?.strikes, 1);
+
+  // Now complete probe 1 -> cand-a closes cleanly
+  releaseProbe1();
+  const req1 = await req1Promise;
+  assert.equal(req1.status, 'invoked');
+  assert.equal(stateStore.getState('cand-a', clock)?.circuit, 'closed');
+
+  // P3 #9: Mid-stream HTTP 200 SSE failures report contentDelivered: true
+  const encoder = new TextEncoder();
+  const makeTruncatedStream = () =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-1',
+              object: 'chat.completion.chunk',
+              created: 100,
+              model: 'gpt-4o',
+              choices: [
+                { index: 0, delta: { role: 'assistant', content: 'Hel' }, finish_reason: null },
+              ],
+            })}\n\n`,
+          ),
+        );
+        // Truncate without finish_reason / [DONE]
+        controller.close();
+      },
+    });
+
+  const directResp = new Response(makeTruncatedStream(), {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+  let directErr: unknown;
+  try {
+    await consumeDirectOpenAITextResponse(
+      directResp,
+      { upstreamModelId: 'gpt-4o', clientModelAlias: 'auto' },
+      () => {},
+    );
+  } catch (err) {
+    directErr = err;
+  }
+  assert.ok(directErr instanceof DirectProviderFailure);
+  assert.equal(directErr.httpStatus, 200);
+  assert.equal(directErr.contentDelivered, true);
+
+  const orResp = new Response(makeTruncatedStream(), {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+  let orErr: unknown;
+  try {
+    await consumeOpenRouterTextResponse(
+      orResp,
+      { upstreamModelId: 'gpt-4o', clientModelAlias: 'auto' },
+      () => {},
+    );
+  } catch (err) {
+    orErr = err;
+  }
+  assert.ok(orErr && typeof orErr === 'object' && 'contentDelivered' in orErr);
+  assert.equal((orErr as { contentDelivered: boolean; httpStatus?: number }).httpStatus, 200);
+  assert.equal((orErr as { contentDelivered: boolean }).contentDelivered, true);
 });

@@ -654,6 +654,7 @@ export function createPostgresOwnedChatHandler(
           contentDelivered,
           retryAfterSeconds: typed?.retryAfterSeconds,
           clientAborted: signal.aborted,
+          networkError: typed?.networkError === true,
         });
         const clearHttpError =
           rawHttpStatus !== undefined && !contentDelivered && !signal.aborted && !authorityFailure;
@@ -668,7 +669,9 @@ export function createPostgresOwnedChatHandler(
             : state.uncertain || (typed?.possiblyBilled ?? contacted);
         const category = state.retryable
           ? inferredCategory === 'other'
-            ? 'timeout'
+            ? classification.cause === 'network'
+              ? 'other'
+              : 'timeout'
             : inferredCategory
           : typed?.responseStarted &&
               (typed.category === 'rate-limit' ||
@@ -683,6 +686,7 @@ export function createPostgresOwnedChatHandler(
           typed?.retryAfterSeconds,
           rawHttpStatus,
           contentDelivered,
+          state.retryable && classification.cause === 'network',
         );
       }
     }

@@ -158,6 +158,7 @@ function fail(
   retryAfterSeconds?: number,
   upstreamStatus?: number,
   contentDelivered?: boolean,
+  networkError = false,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -166,6 +167,7 @@ function fail(
     retryAfterSeconds,
     upstreamStatus,
     contentDelivered,
+    networkError,
   );
 }
 function completion(
@@ -912,12 +914,13 @@ export function createDirectChatTransport(
         },
       );
     } catch (error) {
+      if (cancellation?.aborted && !timeout.aborted) fail('other', true);
       if (
         timeout.aborted ||
         (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
       )
         fail('timeout', true);
-      fail('other', true);
+      fail('other', true, false, undefined, undefined, false, true);
     }
     return {
       response,

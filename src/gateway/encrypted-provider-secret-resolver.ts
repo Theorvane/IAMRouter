@@ -69,6 +69,23 @@ export function createEncryptedProviderSecretResolver(
     });
 
     try {
+      const tableCheck = await client.query(
+        "SELECT to_regclass('management_provider_accounts') IS NOT NULL AS exists",
+        [],
+      );
+      const hasAccountsTable =
+        (tableCheck.rows[0] as { readonly exists?: unknown } | undefined)?.exists === true;
+      if (hasAccountsTable) {
+        const accountRow = await client.query(
+          'SELECT enabled FROM management_provider_accounts WHERE credential_ref = $1',
+          [reference],
+        );
+        const account = accountRow.rows[0] as { readonly enabled?: unknown } | undefined;
+        if (account !== undefined && account.enabled !== true) {
+          // Disabled provider accounts must never be decrypted or resolved at inference time.
+          return undefined;
+        }
+      }
       const plaintext = await store.read(reference);
       if (plaintext !== undefined) {
         return plaintext;

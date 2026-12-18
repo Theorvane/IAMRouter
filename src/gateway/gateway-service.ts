@@ -153,6 +153,12 @@ export async function runGatewayService(options: ServiceOptions): Promise<void> 
           ports.jevEnvironment !== jevEnv
         )
           throw new Error('Invalid bootstrap');
+        if (
+          (encryptedProviderEnabled === 'false' &&
+            ports.encryptedProviderStorage?.enabled === true) ||
+          (encryptedProviderEnabled === 'true' && ports.encryptedProviderStorage?.enabled === false)
+        )
+          throw new Error('Invalid bootstrap');
         const envEncryptedConfig =
           encryptedProviderEnabled === 'true' && wrappingKeyFile
             ? ({ enabled: true, wrappingKeyFile } as const)

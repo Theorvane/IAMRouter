@@ -12,6 +12,7 @@ import {
   type PlannedExclusion,
   type RoutingAttemptTrace,
   type RoutingTraceRecord,
+  redactRoutingTraceForSelf,
   type StageFallbackStrategy,
   sanitizeRoutingTrace,
 } from './routing-trace.ts';
@@ -458,7 +459,7 @@ export function executeRoutingDryRun(input: ExecuteRoutingDryRunInput): RoutingD
     ? finalPlan.excluded.filter((e) => e.reason !== 'iam-denied')
     : finalPlan.excluded;
 
-  const trace = sanitizeRoutingTrace({
+  const rawTrace = sanitizeRoutingTrace({
     requestId: input.requestId,
     occurredAtMs: now,
     principalId,
@@ -482,6 +483,7 @@ export function executeRoutingDryRun(input: ExecuteRoutingDryRunInput): RoutingD
     finalCandidateId,
     finalProviderId,
   });
+  const trace = input.redactForSelf ? redactRoutingTraceForSelf(rawTrace) : rawTrace;
 
   return {
     requestId: input.requestId,

@@ -7,7 +7,11 @@ import {
   createOwnedConfigurationExecutor,
 } from '../configuration/owned-configuration-service.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
-import { createIamManagementStore, type IamStoreResult } from '../management/iam-store.ts';
+import {
+  canReadIam,
+  createIamManagementStore,
+  type IamStoreResult,
+} from '../management/iam-store.ts';
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
@@ -17,7 +21,11 @@ import {
   type SimulatedFailureKind,
   type SimulatedJevInput,
 } from '../routing/dry-run.ts';
-import { createRoutingTraceStore, type RoutingTraceStore } from '../routing/routing-trace.ts';
+import {
+  createRoutingTraceStore,
+  type RoutingTraceStore,
+  redactRoutingTraceForSelf,
+} from '../routing/routing-trace.ts';
 import {
   createRoutingTargetStateStore,
   type RoutingTargetStateStore,
@@ -600,10 +608,17 @@ export function createBuiltinManagementOperations(
     async auditDomainDenial(
       actor: BuiltinManagementActor,
       requestId: string,
-      operation: 'overview:read' | 'token:list',
+      operation:
+        | 'overview:read'
+        | 'token:list'
+        | 'routing:dry-run'
+        | 'routing:state:read'
+        | 'routing:state:reset'
+        | 'routing:traces:read',
+      targetId = actor.id,
     ): Promise<boolean> {
       if (!iam) return true;
-      return iam.recordDomainDenial(actor, requestId, operation, actor.id);
+      return iam.recordDomainDenial(actor, requestId, operation, targetId);
     },
     async auditAccountEvent(
       actor: BuiltinManagementActor,
@@ -769,16 +784,86 @@ export function createBuiltinManagementOperations(
       if (!iam) return { kind: 'error', status: 404 };
       return iamResultToOperation(await iam.simulate(actor, requestId, input));
     },
-    async routingDryRun(
+    authorizeRoutingState(actor: BuiltinManagementActor): boolean {
+      if (!ports.connection) return true;
+      return (
+        evaluateAnyAllowed({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          checks: [
+            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+            { action: 'health:Read', resource: 'health:organization' },
+          ],
+        }).effect === 'Allow'
+      );
+    },
+    authorizeRoutingStateReset(actor: BuiltinManagementActor): boolean {
+      if (!ports.connection) return true;
+      return (
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:WriteConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow'
+      );
+    },
+    authorizeRoutingTraces(actor: BuiltinManagementActor): {
+      readonly allowed: boolean;
+      readonly canReadAll: boolean;
+      readonly canReadConfig: boolean;
+    } {
+      if (!ports.connection) {
+        return { allowed: true, canReadAll: false, canReadConfig: false };
+      }
+      const canReadConfig =
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'routing:ReadConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow';
+      const canReadAll =
+        evaluateAnyAllowed({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          checks: [
+            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
+            { action: 'usage:ReadAll', resource: 'principal:*' },
+          ],
+        }).effect === 'Allow';
+      const canReadSelf =
+        canReadAll ||
+        evaluate({
+          principalActive: true,
+          principalId: actor.id,
+          statements: actor.statements,
+          action: 'usage:ReadSelf',
+          resource: `principal:${actor.id}`,
+        }).effect === 'Allow';
+      return { allowed: canReadSelf, canReadAll, canReadConfig };
+    },
+    authorizeRoutingDryRun(
       actor: BuiltinManagementActor,
-      requestId: string,
       input: Record<string, unknown>,
-    ): Promise<OperationResult> {
-      if (!ports.connection) return { kind: 'error', status: 404 };
+    ):
+      | { readonly status: 'invalid' }
+      | { readonly status: 'denied'; readonly targetPrincipalId: string }
+      | {
+          readonly status: 'allowed';
+          readonly req: z.infer<typeof dryRunRequestSchema>;
+          readonly canReadConfig: boolean;
+          readonly crossPrincipal: boolean;
+          readonly targetPrincipalId: string;
+        } {
       const parsed = dryRunRequestSchema.safeParse(input);
-      if (!parsed.success) return { kind: 'error', status: 400 };
+      if (!parsed.success) return { status: 'invalid' };
       const req = parsed.data;
-      if (!req.draftRoute && !req.alias) return { kind: 'error', status: 400 };
+      if (!req.draftRoute && !req.alias) return { status: 'invalid' };
 
       const canReadConfig =
         evaluate({
@@ -790,8 +875,15 @@ export function createBuiltinManagementOperations(
         }).effect === 'Allow';
 
       const targetAlias = req.draftRoute?.alias ?? req.alias ?? '';
-      if ((req.draftRoute || (req.principalId && req.principalId !== actor.id)) && !canReadConfig) {
-        return { kind: 'error', status: 403 };
+      const hasRevision = req.revision !== undefined && req.revision !== null;
+      const crossPrincipal = Boolean(req.principalId && req.principalId !== actor.id);
+      const targetPrincipalId = req.principalId ?? actor.id;
+
+      if ((req.draftRoute || hasRevision || crossPrincipal) && !canReadConfig) {
+        return { status: 'denied', targetPrincipalId };
+      }
+      if (crossPrincipal && !canReadIam(actor)) {
+        return { status: 'denied', targetPrincipalId };
       }
       if (!canReadConfig) {
         const canInvoke =
@@ -802,8 +894,28 @@ export function createBuiltinManagementOperations(
             action: 'llm:InvokeModel',
             resource: `model:${targetAlias}`,
           }).effect === 'Allow';
-        if (!canInvoke) return { kind: 'error', status: 403 };
+        if (!canInvoke) return { status: 'denied', targetPrincipalId: actor.id };
       }
+      return { status: 'allowed', req, canReadConfig, crossPrincipal, targetPrincipalId };
+    },
+    async routingDryRun(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      input: Record<string, unknown>,
+    ): Promise<OperationResult> {
+      if (!ports.connection) return { kind: 'error', status: 404 };
+      const auth = this.authorizeRoutingDryRun(actor, input);
+      if (auth.status === 'invalid') return { kind: 'error', status: 400 };
+      if (auth.status === 'denied') {
+        const auditOk = await this.auditDomainDenial(
+          actor,
+          requestId,
+          'routing:dry-run',
+          auth.targetPrincipalId,
+        );
+        return { kind: 'error', status: auditOk ? 403 : 503 };
+      }
+      const { req, canReadConfig, crossPrincipal } = auth;
 
       let routeToRun: DryRunRouteInput | undefined = req.draftRoute;
       let routeVersion = 'draft';
@@ -841,7 +953,7 @@ export function createBuiltinManagementOperations(
       let effectivePrincipalId = actor.id;
       let effectiveActive = true;
       let effectiveStatements: readonly Statement[] = actor.statements;
-      if (req.principalId && req.principalId !== actor.id) {
+      if (crossPrincipal && req.principalId) {
         try {
           const snapshot = await identitySnapshots.loadSnapshot(req.principalId);
           if (!snapshot) return { kind: 'error', status: 404 };
@@ -879,21 +991,31 @@ export function createBuiltinManagementOperations(
           : { simulatedJev: req.simulatedJev as SimulatedJevInput }),
         redactForSelf: !canReadConfig,
       });
+      if (crossPrincipal && iam) {
+        const auditOk = await iam.recordDomainAudit(
+          actor,
+          requestId,
+          'routing:dry-run',
+          'simulation',
+          effectivePrincipalId,
+          'allowed',
+          {
+            alias: routeToRun.alias,
+            routeVersion,
+            crossPrincipal: true,
+            routeAllowed: result.routeAllowed,
+          },
+        );
+        if (!auditOk) return { kind: 'error', status: 503 };
+      }
       return { kind: 'json', status: 200, body: withoutCredentialReferences(result) };
     },
-    async routingState(actor: BuiltinManagementActor): Promise<OperationResult> {
+    async routingState(actor: BuiltinManagementActor, requestId = ''): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const allowed =
-        evaluateAnyAllowed({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          checks: [
-            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
-            { action: 'health:Read', resource: 'health:organization' },
-          ],
-        }).effect === 'Allow';
-      if (!allowed) return { kind: 'error', status: 403 };
+      if (!this.authorizeRoutingState(actor)) {
+        const auditOk = await this.auditDomainDenial(actor, requestId, 'routing:state:read');
+        return { kind: 'error', status: auditOk ? 403 : 503 };
+      }
       const now = ports.now();
       return {
         kind: 'json',
@@ -903,23 +1025,35 @@ export function createBuiltinManagementOperations(
     },
     async routingStateReset(
       actor: BuiltinManagementActor,
+      requestId: string,
       input: Record<string, unknown>,
     ): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const allowed =
-        evaluate({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          action: 'routing:WriteConfiguration',
-          resource: 'routing-configuration:organization',
-        }).effect === 'Allow';
-      if (!allowed) return { kind: 'error', status: 403 };
+      if (!this.authorizeRoutingStateReset(actor)) {
+        const auditOk = await this.auditDomainDenial(actor, requestId, 'routing:state:reset');
+        return { kind: 'error', status: auditOk ? 403 : 503 };
+      }
       const parsed = resetStateSchema.safeParse(input);
       if (!parsed.success) return { kind: 'error', status: 400 };
+      const targetKey = parsed.data.targetKey;
+      if (iam) {
+        const auditOk = await iam.recordDomainAudit(
+          actor,
+          requestId,
+          'routing:state:reset',
+          'policy',
+          targetKey ?? '*',
+          'allowed',
+          {
+            scope: targetKey ? 'target' : 'all',
+            ...(targetKey ? { targetKey } : {}),
+          },
+        );
+        if (!auditOk) return { kind: 'error', status: 503 };
+      }
       const now = ports.now();
-      if (parsed.data.targetKey) {
-        targetStateStore.reset(parsed.data.targetKey, now);
+      if (targetKey) {
+        targetStateStore.reset(targetKey, now);
       } else {
         targetStateStore.resetAll(now);
       }
@@ -929,28 +1063,17 @@ export function createBuiltinManagementOperations(
         body: { now, targets: targetStateStore.snapshot(now) },
       };
     },
-    async routingTraces(actor: BuiltinManagementActor, search: string): Promise<OperationResult> {
+    async routingTraces(
+      actor: BuiltinManagementActor,
+      search: string,
+      requestId = '',
+    ): Promise<OperationResult> {
       if (!ports.connection) return { kind: 'error', status: 404 };
-      const canReadAll =
-        evaluateAnyAllowed({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          checks: [
-            { action: 'routing:ReadConfiguration', resource: 'routing-configuration:organization' },
-            { action: 'usage:ReadAll', resource: 'principal:*' },
-          ],
-        }).effect === 'Allow';
-      const canReadSelf =
-        canReadAll ||
-        evaluate({
-          principalActive: true,
-          principalId: actor.id,
-          statements: actor.statements,
-          action: 'usage:ReadSelf',
-          resource: `principal:${actor.id}`,
-        }).effect === 'Allow';
-      if (!canReadSelf) return { kind: 'error', status: 403 };
+      const auth = this.authorizeRoutingTraces(actor);
+      if (!auth.allowed) {
+        const auditOk = await this.auditDomainDenial(actor, requestId, 'routing:traces:read');
+        return { kind: 'error', status: auditOk ? 403 : 503 };
+      }
 
       const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
       const alias = params.get('alias') ?? undefined;
@@ -960,15 +1083,16 @@ export function createBuiltinManagementOperations(
         if (!/^[1-9][0-9]{0,2}$/u.test(limitRaw)) return { kind: 'error', status: 400 };
         limit = Math.min(100, Number(limitRaw));
       }
-      const data = traceStore.list({
-        ...(canReadAll ? {} : { principalId: actor.id }),
+      const rawData = traceStore.list({
+        ...(auth.canReadAll ? {} : { principalId: actor.id }),
         ...(alias ? { modelAlias: alias } : {}),
         limit,
       });
+      const data = auth.canReadConfig ? rawData : rawData.map(redactRoutingTraceForSelf);
       return {
         kind: 'json',
         status: 200,
-        body: { object: 'list', scope: canReadAll ? 'all' : 'self', data },
+        body: { object: 'list', scope: auth.canReadAll ? 'all' : 'self', data },
       };
     },
   };
