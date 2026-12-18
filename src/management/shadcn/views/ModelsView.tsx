@@ -20,7 +20,7 @@ import { Label } from '../ds/field.tsx';
 import { Input } from '../ds/input.tsx';
 import { PageHeader } from '../ds/page-header.tsx';
 import { NativeSelect, NativeSelectOption } from '../ds/select.tsx';
-import { Separator } from '../ds/separator.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 
 export interface ModelsViewProps {
@@ -34,6 +34,7 @@ type LoadState =
   | { readonly kind: 'denied' | 'unavailable' };
 
 export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<
@@ -141,16 +142,11 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
 
   if (selectedId) {
     return (
-      <section aria-label="Model detail" className="flex flex-col gap-6">
+      <section aria-label={t('nav.models.label')} className="flex flex-col gap-6">
         <PageHeader
-          eyebrow="Routing & models"
-          title="Models available to your identity"
-          description={
-            <>
-              Authorized model publication metadata. Informational only; not live provider
-              capability, health, or permission to execute.
-            </>
-          }
+          eyebrow={t('nav.group.routingModels')}
+          title={t('models.shadcnTitle')}
+          description={t('models.shadcnSubtitle')}
           actions={
             <Button
               variant="outline"
@@ -158,14 +154,13 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
               onClick={() => setSelectedId(null)}
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
-              Back to models
+              {t('models.backToModels')}
             </Button>
           }
         />
-        <Separator />
         {detail.kind === 'loading' ? (
           <Alert>
-            <AlertDescription>Loading model publication detail…</AlertDescription>
+            <AlertDescription>{t('models.shadcnLoadingDetail')}</AlertDescription>
           </Alert>
         ) : detail.kind === 'denied' ? (
           <BoundaryCard kind="denied" />
@@ -175,82 +170,81 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
           <Card>
             <CardHeader className="border-b">
               <CardTitle className="font-mono text-base">{detail.model.id}</CardTitle>
-              <CardDescription>{detail.model.name ?? 'No published display name'}</CardDescription>
+              <CardDescription>
+                {detail.model.name ?? t('models.noPublishedDisplayName')}
+              </CardDescription>
               <CardAction>
-                <Badge variant="secondary">Published metadata only</Badge>
+                <Badge variant="secondary">{t('models.publishedMetadataOnlyBadge')}</Badge>
               </CardAction>
             </CardHeader>
             <CardContent className="flex flex-col gap-5">
               <Alert>
-                <AlertDescription>
-                  Published metadata only; not effective routing limits or guaranteed capabilities.
-                  Published base prices only; not estimated or billed request costs.
-                </AlertDescription>
+                <AlertDescription>{t('models.shadcnDetailNotice')}</AlertDescription>
               </Alert>
               <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 text-sm">
                 {(
                   [
-                    ['Model ID', detail.model.id],
-                    ['Published by', detail.model.owned_by],
-                    ['Created (Unix seconds)', String(detail.model.created)],
-                    ['Name', detail.model.name ?? 'Not published'],
+                    [t('models.fieldModelId'), detail.model.id],
+                    [t('models.fieldPublishedBy'), detail.model.owned_by],
+                    [t('models.fieldCreatedUnix'), String(detail.model.created)],
+                    [t('models.fieldName'), detail.model.name ?? t('common.notPublished')],
                     [
-                      'Description',
+                      t('models.fieldDescription'),
                       detail.model.description === undefined
-                        ? 'Not published'
+                        ? t('common.notPublished')
                         : detail.model.description === ''
-                          ? 'Empty description'
+                          ? t('models.emptyDescription')
                           : detail.model.description,
                     ],
                     [
-                      'Context length (tokens)',
+                      t('models.fieldContextLengthTokens'),
                       detail.model.context_length === undefined
-                        ? 'Not published'
+                        ? t('common.notPublished')
                         : detail.model.context_length === null
-                          ? 'Unknown'
+                          ? t('common.unknown')
                           : String(detail.model.context_length),
                     ],
                     [
-                      'Input modalities',
+                      t('models.fieldInputModalities'),
                       detail.model.architecture
-                        ? detail.model.architecture.input_modalities.join(', ') || 'None'
-                        : 'Not published',
+                        ? detail.model.architecture.input_modalities.join(', ') || t('common.none')
+                        : t('common.notPublished'),
                     ],
                     [
-                      'Output modalities',
+                      t('models.fieldOutputModalities'),
                       detail.model.architecture
-                        ? detail.model.architecture.output_modalities.join(', ') || 'None'
-                        : 'Not published',
+                        ? detail.model.architecture.output_modalities.join(', ') || t('common.none')
+                        : t('common.notPublished'),
                     ],
                     [
-                      'Supported parameters',
+                      t('models.fieldSupportedParameters'),
                       detail.model.supported_parameters
-                        ? detail.model.supported_parameters.join(', ') || 'None'
-                        : 'Not published',
+                        ? detail.model.supported_parameters.join(', ') || t('common.none')
+                        : t('common.notPublished'),
                     ],
                     [
-                      'Provider context length (tokens)',
+                      t('models.fieldProviderContextTokens'),
                       detail.model.top_provider?.context_length === undefined
-                        ? 'Not published'
+                        ? t('common.notPublished')
                         : detail.model.top_provider.context_length === null
-                          ? 'Unknown'
+                          ? t('common.unknown')
                           : String(detail.model.top_provider.context_length),
                     ],
                     [
-                      'Provider maximum output (tokens)',
+                      t('models.fieldProviderMaxOutputTokens'),
                       detail.model.top_provider?.max_completion_tokens === undefined
-                        ? 'Not published'
+                        ? t('common.notPublished')
                         : detail.model.top_provider.max_completion_tokens === null
-                          ? 'Unknown'
+                          ? t('common.unknown')
                           : String(detail.model.top_provider.max_completion_tokens),
                     ],
                     [
-                      'Prompt base price (USD/token)',
-                      detail.model.pricing?.prompt ?? 'Not published',
+                      t('models.fieldShadcnPromptPrice'),
+                      detail.model.pricing?.prompt ?? t('common.notPublished'),
                     ],
                     [
-                      'Completion base price (USD/token)',
-                      detail.model.pricing?.completion ?? 'Not published',
+                      t('models.fieldShadcnCompletionPrice'),
+                      detail.model.pricing?.completion ?? t('common.notPublished'),
                     ],
                   ] as const
                 ).map(([term, val]) => (
@@ -273,16 +267,11 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
   }
 
   return (
-    <section aria-label="Models" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('nav.models.label')} className="flex flex-col gap-4 sm:gap-6">
       <PageHeader
-        eyebrow="Routing & models"
-        title="Models available to your identity"
-        description={
-          <>
-            Authorized model publication metadata. Informational only; not live provider capability,
-            health, or permission to execute.
-          </>
-        }
+        eyebrow={t('nav.group.routingModels')}
+        title={t('models.shadcnTitle')}
+        description={t('models.shadcnSubtitle')}
         actions={
           <Button
             variant="outline"
@@ -290,7 +279,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
             onClick={loadList}
           >
             <RefreshCw className="size-4" aria-hidden="true" />
-            Refresh models
+            {t('models.refreshModels')}
           </Button>
         }
       />
@@ -299,24 +288,26 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
         <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="model-search">Search models</Label>
+              <Label htmlFor="model-search">{t('models.filterSearchModels')}</Label>
               <Input
                 id="model-search"
                 className="min-h-11 md:min-h-9"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search ID, name, or publisher…"
+                placeholder={t('models.shadcnSearchPlaceholder')}
               />
             </div>
             <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="model-input-mod">Published input modality</Label>
+              <Label htmlFor="model-input-mod">{t('models.filterPublishedInput')}</Label>
               <NativeSelect
                 id="model-input-mod"
                 className="w-full min-h-11 md:min-h-9"
                 value={inputModality}
                 onChange={(e) => setInputModality(e.target.value)}
               >
-                <NativeSelectOption value="">Any (including unpublished)</NativeSelectOption>
+                <NativeSelectOption value="">
+                  {t('models.anyIncludingUnpublished')}
+                </NativeSelectOption>
                 {facets.inputs.map((m) => (
                   <NativeSelectOption key={m} value={m}>
                     {m}
@@ -325,14 +316,16 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
               </NativeSelect>
             </div>
             <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="model-output-mod">Published output modality</Label>
+              <Label htmlFor="model-output-mod">{t('models.filterPublishedOutput')}</Label>
               <NativeSelect
                 id="model-output-mod"
                 className="w-full min-h-11 md:min-h-9"
                 value={outputModality}
                 onChange={(e) => setOutputModality(e.target.value)}
               >
-                <NativeSelectOption value="">Any (including unpublished)</NativeSelectOption>
+                <NativeSelectOption value="">
+                  {t('models.anyIncludingUnpublished')}
+                </NativeSelectOption>
                 {facets.outputs.map((m) => (
                   <NativeSelectOption key={m} value={m}>
                     {m}
@@ -341,14 +334,16 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
               </NativeSelect>
             </div>
             <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="model-param">Published supported parameter</Label>
+              <Label htmlFor="model-param">{t('models.filterPublishedParam')}</Label>
               <NativeSelect
                 id="model-param"
                 className="w-full min-h-11 md:min-h-9"
                 value={parameter}
                 onChange={(e) => setParameter(e.target.value)}
               >
-                <NativeSelectOption value="">Any (including unpublished)</NativeSelectOption>
+                <NativeSelectOption value="">
+                  {t('models.anyIncludingUnpublished')}
+                </NativeSelectOption>
                 {facets.params.map((p) => (
                   <NativeSelectOption key={p} value={p}>
                     {p}
@@ -370,34 +365,30 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                   setParameter('');
                 }}
               >
-                Clear model filters
+                {t('models.clearModelFilters')}
               </Button>
               <span role="status" className="text-xs text-muted-foreground tabular-nums">
                 {state.kind === 'loading'
-                  ? 'Loading models…'
+                  ? t('models.shadcnLoadingList')
                   : filtered.length === 0
-                    ? 'No matching models.'
-                    : `${filtered.length} models shown.`}
+                    ? t('models.shadcnNoMatching')
+                    : t('models.shadcnShownCount', { count: filtered.length })}
               </span>
             </div>
-            <span className="text-xs text-muted-foreground">
-              Filters inspect this authorized publication only, not live provider capability.
-            </span>
+            <span className="text-xs text-muted-foreground">{t('models.shadcnFilterNote')}</span>
           </div>
         </CardContent>
       </Card>
 
       {state.kind === 'loading' ? (
         <Alert>
-          <AlertDescription>Loading authorized model publications…</AlertDescription>
+          <AlertDescription>{t('models.shadcnLoadingPublications')}</AlertDescription>
         </Alert>
       ) : filtered.length === 0 ? (
         <div className="rounded-xl flex flex-col items-center justify-center gap-2 border border-dashed border-input bg-card p-10 text-center">
           <Search className="size-6 text-muted-foreground" aria-hidden="true" />
-          <p className="text-sm font-medium text-foreground">No models match the active filters.</p>
-          <p className="text-xs text-muted-foreground">
-            Clear filters or refresh to inspect authorized model publications.
-          </p>
+          <p className="text-sm font-medium text-foreground">{t('models.shadcnNoMatchTitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('models.shadcnNoMatchDetail')}</p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -424,37 +415,43 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                       aria-hidden="true"
                       className="inline-block h-1.5 w-9 rounded-full border border-dashed border-input"
                     />
-                    <span>Live health: unknown</span>
+                    <span>{t('models.liveHealthUnknown')}</span>
                   </div>
                 </CardAction>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 px-4 sm:px-6">
                 {model.description !== undefined ? (
                   <p className="text-xs text-muted-foreground whitespace-pre-wrap break-words">
-                    {model.description === '' ? 'Empty description' : model.description}
+                    {model.description === '' ? t('models.emptyDescription') : model.description}
                   </p>
                 ) : null}
                 <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
                   <div>
-                    <dt className="text-xs font-medium text-muted-foreground">Published by</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">
+                      {t('models.fieldPublishedBy')}
+                    </dt>
                     <dd className="m-0 font-medium text-foreground">{model.owned_by}</dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-medium text-muted-foreground">Context (tokens)</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">
+                      {t('models.fieldContextShort')}
+                    </dt>
                     <dd className="m-0 font-medium text-foreground tabular-nums">
                       {model.context_length === undefined
-                        ? 'Not published'
+                        ? t('common.notPublished')
                         : model.context_length === null
-                          ? 'Unknown'
+                          ? t('common.unknown')
                           : String(model.context_length)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-medium text-muted-foreground">Modalities</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">
+                      {t('models.colModalities')}
+                    </dt>
                     <dd className="m-0 font-medium text-foreground">
                       {model.architecture === undefined
-                        ? 'Not published'
-                        : `${model.architecture.input_modalities.join(', ') || 'None'} → ${model.architecture.output_modalities.join(', ') || 'None'}`}
+                        ? t('common.notPublished')
+                        : `${model.architecture.input_modalities.join(', ') || t('common.none')} → ${model.architecture.output_modalities.join(', ') || t('common.none')}`}
                     </dd>
                   </div>
                 </dl>

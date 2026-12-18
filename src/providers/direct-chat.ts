@@ -157,6 +157,8 @@ function fail(
   responseStarted = false,
   retryAfterSeconds?: number,
   upstreamStatus?: number,
+  contentDelivered?: boolean,
+  networkError = false,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -164,6 +166,8 @@ function fail(
     possiblyBilled,
     retryAfterSeconds,
     upstreamStatus,
+    contentDelivered,
+    networkError,
   );
 }
 function completion(
@@ -910,12 +914,13 @@ export function createDirectChatTransport(
         },
       );
     } catch (error) {
+      if (cancellation?.aborted && !timeout.aborted) fail('other', true);
       if (
         timeout.aborted ||
         (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
       )
         fail('timeout', true);
-      fail('other', true);
+      fail('other', true, false, undefined, undefined, false, true);
     }
     return {
       response,
@@ -960,6 +965,7 @@ export function createDirectChatInvoker(
         true,
         parseRetryAfterSeconds(response.headers.get('retry-after')),
         429,
+        false,
       );
     if (response.status >= 500)
       fail(
@@ -970,8 +976,9 @@ export function createDirectChatInvoker(
           ? parseRetryAfterSeconds(response.headers.get('retry-after'))
           : undefined,
         response.status,
+        false,
       );
-    if (!response.ok) fail('other', true, true, undefined, response.status);
+    if (!response.ok) fail('other', true, true, undefined, response.status, false);
     let body: unknown;
     try {
       body = await waitForStreamOperation(response.json(), signal);

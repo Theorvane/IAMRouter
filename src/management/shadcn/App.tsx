@@ -1,34 +1,42 @@
 import {
   ChevronsUpDown,
   Cpu,
+  FlaskConical,
   History,
   KeyRound,
   LayoutDashboard,
   Route,
+  Settings,
   Shield,
   User,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
+import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
+import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
-import { Badge } from './ds/badge.tsx';
 import {
+  Badge,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
-} from './ds/dropdown-menu.tsx';
-import { SideNav } from './ds/navigation.tsx';
-import { Tooltip, TooltipProvider } from './ds/tooltip.tsx';
+  SideNav,
+  Tooltip,
+  TooltipProvider,
+} from './ds/index.ts';
 import { canViewShadcnNavItem } from './lib/iam-builder.ts';
+import { PreferencesProvider, useI18n } from './lib/preferences.tsx';
 import { AccountView } from './views/AccountView.tsx';
 import { BoundaryCard } from './views/BoundaryCard.tsx';
 import { HistoryView } from './views/HistoryView.tsx';
 import { IamView } from './views/IamView.tsx';
 import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
+import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
+import { SettingsView } from './views/SettingsView.tsx';
 import { TokensView } from './views/TokensView.tsx';
 
 export interface ShadcnPreviewBanner {
@@ -39,49 +47,63 @@ export interface ShadcnPreviewBanner {
 
 export interface ManagementShadcnAppProps {
   readonly request: CatalogRequest;
-  readonly initialView?: ShadcnNavView;
-  readonly preview?: ShadcnPreviewBanner;
+  readonly initialView?: ShadcnNavView | undefined;
+  readonly preview?: ShadcnPreviewBanner | undefined;
+  readonly initialLocale?: Locale | undefined;
+  readonly initialTheme?: ThemePreference | undefined;
+  readonly i18n?: I18nController | undefined;
+  readonly theme?: ThemeController | undefined;
 }
 
 const NAV_GROUPS: readonly {
-  readonly heading: string;
+  readonly headingKey: TranslationKey;
   readonly items: readonly {
     readonly id: ShadcnNavView;
-    readonly label: string;
+    readonly labelKey: TranslationKey;
     readonly route: string;
     readonly icon: typeof LayoutDashboard;
   }[];
 }[] = [
   {
-    heading: 'Overview',
-    items: [{ id: 'overview', label: 'Overview', route: '/overview', icon: LayoutDashboard }],
-  },
-  {
-    heading: 'Routing & Models',
+    headingKey: 'nav.group.overview',
     items: [
-      { id: 'models', label: 'Models', route: '/models', icon: Cpu },
-      { id: 'routing', label: 'Routing', route: '/routing', icon: Route },
+      { id: 'overview', labelKey: 'nav.overview.label', route: '/overview', icon: LayoutDashboard },
     ],
   },
   {
-    heading: 'Observability',
-    items: [{ id: 'history', label: 'Analytics & Logs', route: '/analytics', icon: History }],
+    headingKey: 'nav.group.routingModels',
+    items: [
+      { id: 'models', labelKey: 'nav.models.label', route: '/models', icon: Cpu },
+      { id: 'routing', labelKey: 'nav.routing.shortLabel', route: '/routing', icon: Route },
+      {
+        id: 'playground',
+        labelKey: 'nav.playground.label',
+        route: '/playground',
+        icon: FlaskConical,
+      },
+    ],
   },
   {
-    heading: 'Access',
+    headingKey: 'nav.group.observability',
+    items: [{ id: 'history', labelKey: 'nav.history.label', route: '/analytics', icon: History }],
+  },
+  {
+    headingKey: 'nav.group.access',
     items: [
-      { id: 'iam', label: 'IAM', route: '/iam', icon: Shield },
-      { id: 'tokens', label: 'Proxy Tokens', route: '/proxy-tokens', icon: KeyRound },
-      { id: 'account', label: 'Account', route: '/account', icon: User },
+      { id: 'iam', labelKey: 'nav.iam.label', route: '/iam', icon: Shield },
+      { id: 'tokens', labelKey: 'nav.tokens.label', route: '/proxy-tokens', icon: KeyRound },
+      { id: 'account', labelKey: 'nav.account.label', route: '/account', icon: User },
+      { id: 'settings', labelKey: 'nav.settings.label', route: '/settings', icon: Settings },
     ],
   },
 ];
 
-export function ManagementShadcnApp({
+function ManagementShadcnShell({
   request,
   initialView = 'overview',
   preview,
-}: ManagementShadcnAppProps) {
+}: Pick<ManagementShadcnAppProps, 'request' | 'initialView' | 'preview'>) {
+  const { t } = useI18n();
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
@@ -89,7 +111,9 @@ export function ManagementShadcnApp({
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [iamRead, setIamRead] = useState<boolean>(false);
   const [routingRead, setRoutingRead] = useState<boolean>(false);
+  const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
+  const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
@@ -128,12 +152,14 @@ export function ManagementShadcnApp({
             accountSessions?: boolean;
             passwordChange?: boolean;
             iamWrites?: boolean;
+            routingWrites?: boolean;
           };
           permissions?: {
             isAdmin?: boolean;
             iamRead?: boolean;
             iamWrite?: boolean;
             routingRead?: boolean;
+            routingWrite?: boolean;
           };
         };
         if (!active) return;
@@ -150,6 +176,12 @@ export function ManagementShadcnApp({
           setIsAdmin(Boolean(data.permissions.isAdmin));
           setIamRead(Boolean(data.permissions.iamRead));
           setRoutingRead(Boolean(data.permissions.routingRead));
+          setCanWriteRouting(
+            Boolean(
+              data.capabilities?.routingWrites &&
+                (data.permissions.isAdmin || data.permissions.routingWrite),
+            ),
+          );
           setCanWriteIam(
             Boolean(
               data.capabilities?.iamWrites &&
@@ -175,6 +207,18 @@ export function ManagementShadcnApp({
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
+    csrfRef.current = '';
+    setPlaygroundDraft(null);
+    setCanWriteRouting(false);
+    setCanWriteIam(false);
+    setIsAdmin(false);
+    setIamRead(false);
+    setRoutingRead(false);
+    setCurrentPrincipalId('');
+    setAuthMethod(undefined);
+    setAccountSessionsEnabled(false);
+    setPasswordChangeEnabled(false);
+    setScopedPrincipal('');
   }, []);
 
   if (unauthenticated) {
@@ -183,11 +227,11 @@ export function ManagementShadcnApp({
 
   return (
     <TooltipProvider>
-      <div className="flex min-h-screen w-full flex-col bg-surface text-ink">
+      <div className="flex min-h-screen w-full flex-col bg-background text-foreground">
         {preview ? (
           <section
-            aria-label="Preview environment notice"
-            className="w-full border-b border-warning/30 bg-warning-soft text-warning"
+            aria-label={t('shell.previewAria')}
+            className="w-full border-b border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
           >
             <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-1.5 px-4 py-1.5 text-[11px] leading-snug sm:px-6 sm:py-2 sm:text-xs">
               <p className="m-0">
@@ -200,15 +244,17 @@ export function ManagementShadcnApp({
 
         <div className="flex min-h-screen flex-1 flex-col md:flex-row">
           {/* v4 Sticky Left Sidebar (Desktop) & Horizontal Bar (Mobile) */}
-          <aside className="w-full border-b border-line bg-rail px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
-            <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:px-2 md:pb-3">
+          <aside className="w-full border-b border-border bg-card px-3 py-3 md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:border-r md:border-b-0 md:px-2.5 md:py-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2.5 md:border-b md:border-border md:px-2 md:pb-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <IamRouterIcon size={26} className="shrink-0" />
                 <div className="leading-tight min-w-0">
-                  <p className="m-0 text-[15px] font-bold tracking-tight text-ink truncate">
+                  <p className="m-0 text-[15px] font-bold tracking-tight text-foreground truncate">
                     IAMRouter
                   </p>
-                  <p className="m-0 hidden text-[11px] text-brand md:block">Management console</p>
+                  <p className="m-0 hidden text-[11px] text-muted-foreground md:block">
+                    {t('shell.consoleSubtitle')}
+                  </p>
                 </div>
               </div>
               {preview?.principalLabel ? (
@@ -222,8 +268,15 @@ export function ManagementShadcnApp({
             </div>
 
             <SideNav
-              label="Management operations"
-              groups={visibleGroups}
+              label={t('shell.navOperationsAria')}
+              groups={visibleGroups.map((group) => ({
+                heading: t(group.headingKey),
+                items: group.items.map((item) => ({
+                  id: item.id,
+                  label: t(item.labelKey),
+                  icon: item.icon,
+                })),
+              }))}
               current={view}
               onSelect={(id, element) => {
                 setView(id);
@@ -231,47 +284,47 @@ export function ManagementShadcnApp({
               }}
             />
 
-            <div className="hidden border-t border-line px-1 pt-3 md:block">
+            <div className="hidden border-t border-border px-1 pt-3 md:block">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex w-full min-w-0 items-center gap-2 px-1 py-1 text-left outline-none hover:bg-brand-soft focus-visible:shadow-[var(--ds-shadow-focus)]"
-                    aria-label="Session menu"
+                    className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    aria-label={t('shell.activeSession')}
                   >
-                    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand text-xs font-semibold text-ink-inverse">
+                    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
                       {(preview?.principalLabel ?? (isAdmin ? 'A' : 'U')).slice(0, 1).toUpperCase()}
                     </span>
                     <span className="min-w-0 flex-1 leading-tight">
-                      <span className="block truncate font-mono text-xs font-semibold text-ink">
-                        {preview?.principalLabel ?? 'Active session'}
+                      <span className="block truncate font-mono text-xs font-semibold text-foreground">
+                        {preview?.principalLabel ?? t('shell.activeSession')}
                       </span>
-                      <span className="block text-[11px] text-ink-muted">
-                        {isAdmin ? 'Administrator' : 'Member'}
+                      <span className="block text-[11px] text-muted-foreground">
+                        {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
                       </span>
                     </span>
                     <ChevronsUpDown
-                      className="size-4 shrink-0 text-ink-subtle"
+                      className="size-4 shrink-0 text-muted-foreground"
                       aria-hidden="true"
                     />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" className="w-52">
                   <DropdownMenuLabel>
-                    {isAdmin ? 'Administrator' : 'Member'} session
+                    {isAdmin ? t('shell.roleAdmin') : t('shell.roleMember')}
                   </DropdownMenuLabel>
-                  {(
-                    [
-                      { id: 'account', label: 'Account & sessions', icon: User },
-                      { id: 'tokens', label: 'Proxy tokens', icon: KeyRound },
-                      { id: 'history', label: 'Analytics & logs', icon: History },
-                    ] as const
-                  )
-                    .filter((item) => isVisible(item.id))
+                  {flatNav
+                    .filter(
+                      (item) =>
+                        item.id === 'account' ||
+                        item.id === 'settings' ||
+                        item.id === 'tokens' ||
+                        item.id === 'history',
+                    )
                     .map((item) => (
                       <DropdownMenuItem key={item.id} onSelect={() => setView(item.id)}>
                         <item.icon aria-hidden="true" />
-                        {item.label}
+                        {t(item.labelKey)}
                       </DropdownMenuItem>
                     ))}
                 </DropdownMenuContent>
@@ -281,13 +334,13 @@ export function ManagementShadcnApp({
 
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
-            <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
-              <div className="flex min-w-0 items-center gap-2.5">
+            <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span className="text-sm font-medium text-muted-foreground">
-                  {currentMeta?.label ?? 'Overview'}
+                  {currentMeta ? t(currentMeta.labelKey) : t('nav.overview.label')}
                 </span>
                 {currentMeta ? (
-                  <Tooltip content="Stable deep-link path for this screen">
+                  <Tooltip content={t('shell.deepLinkTooltip')}>
                     <Badge
                       variant="brand"
                       className="font-mono text-[11px] font-medium"
@@ -298,19 +351,17 @@ export function ManagementShadcnApp({
                   </Tooltip>
                 ) : null}
               </div>
-              <Tooltip
-                side="bottom"
-                content={
-                  isAdmin
-                    ? 'IAM policy grants administrative read access on this session.'
-                    : 'Member view: screens follow your IAM permissions.'
-                }
-              >
-                <Badge variant="outline" className="gap-1.5 px-2.5 py-1" tabIndex={0}>
-                  <span className="rounded-full size-2 bg-success" aria-hidden="true" />
-                  {isAdmin ? 'Admin console' : 'Member console'}
-                </Badge>
-              </Tooltip>
+              <div className="flex items-center gap-2">
+                <Tooltip
+                  side="bottom"
+                  content={isAdmin ? t('shell.adminTooltip') : t('shell.memberTooltip')}
+                >
+                  <Badge variant="outline" className="gap-1.5 px-2.5 py-1" tabIndex={0}>
+                    <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+                    {isAdmin ? t('shell.adminConsole') : t('shell.memberConsole')}
+                  </Badge>
+                </Tooltip>
+              </div>
             </header>
 
             <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
@@ -323,7 +374,21 @@ export function ManagementShadcnApp({
               ) : view === 'models' ? (
                 <ModelsView request={request} onUnauthenticated={handleUnauthenticated} />
               ) : view === 'routing' ? (
-                <RoutingView request={request} onUnauthenticated={handleUnauthenticated} />
+                <RoutingView
+                  request={sessionRequest}
+                  canWrite={canWriteRouting}
+                  onOpenPlayground={(draft) => {
+                    setPlaygroundDraft(draft);
+                    setView('playground');
+                  }}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : view === 'playground' ? (
+                <PlaygroundView
+                  request={sessionRequest}
+                  initialDraftRoute={playgroundDraft}
+                  onUnauthenticated={handleUnauthenticated}
+                />
               ) : view === 'tokens' ? (
                 <TokensView
                   request={request}
@@ -343,6 +408,8 @@ export function ManagementShadcnApp({
                   currentPrincipalId={currentPrincipalId}
                   onUnauthenticated={handleUnauthenticated}
                 />
+              ) : view === 'settings' ? (
+                <SettingsView />
               ) : (
                 <AccountView
                   request={sessionRequest}
@@ -362,15 +429,34 @@ export function ManagementShadcnApp({
                 />
               )}
 
-              <footer className="rounded-lg mt-auto border border-line bg-rail px-4 py-2.5 text-xs text-ink-muted">
-                Switching screens clears displayed tokens and cancels local requests. A pending
-                mutation may still complete; verify its outcome before resubmitting. Clearing does
-                not revoke tokens.
+              <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+                {t('shell.footerNotice')}
               </footer>
             </div>
           </div>
         </div>
       </div>
     </TooltipProvider>
+  );
+}
+
+export function ManagementShadcnApp({
+  request,
+  initialView = 'overview',
+  preview,
+  initialLocale,
+  initialTheme,
+  i18n,
+  theme,
+}: ManagementShadcnAppProps) {
+  return (
+    <PreferencesProvider
+      i18n={i18n}
+      theme={theme}
+      initialLocale={initialLocale}
+      initialTheme={initialTheme}
+    >
+      <ManagementShadcnShell request={request} initialView={initialView} preview={preview} />
+    </PreferencesProvider>
   );
 }

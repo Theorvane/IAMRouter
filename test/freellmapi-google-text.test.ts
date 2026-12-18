@@ -396,8 +396,14 @@ test('owned composition requires reservation, audit and per-attempt usage and ne
     assert.notEqual(result.status, 'invoked');
     assert.equal(o.attempts.length, failure === 'writeUsage' ? 1 : 0);
   }
-  const failed = owned(setup({ status: 503, response: { error: 'synthetic-secret' } }).invoke);
-  assert.notEqual((await invokeOwnedRoute(failed.input)).status, 'invoked');
-  assert.deepEqual(failed.attempts, [candidate.id]);
-  assert.equal(failed.usage.length, 1);
+  // Owner approval bb31ad4d: 503 fails over across authorized candidates; 400 stops immediately.
+  const failed503 = owned(setup({ status: 503, response: { error: 'synthetic-secret' } }).invoke);
+  assert.notEqual((await invokeOwnedRoute(failed503.input)).status, 'invoked');
+  assert.deepEqual(failed503.attempts, [candidate.id, 'fallback-slot']);
+  assert.equal(failed503.usage.length, 2);
+
+  const failed400 = owned(setup({ status: 400, response: { error: 'synthetic-secret' } }).invoke);
+  assert.notEqual((await invokeOwnedRoute(failed400.input)).status, 'invoked');
+  assert.deepEqual(failed400.attempts, [candidate.id]);
+  assert.equal(failed400.usage.length, 1);
 });

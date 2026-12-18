@@ -53,6 +53,7 @@ function SideNav<T extends string>({
                 aria-pressed={active}
                 aria-current={active ? 'page' : undefined}
                 data-slot="side-nav-item"
+                data-nav-view={item.id}
                 onClick={(event) => onSelect(item.id, event.currentTarget)}
                 className={cn(
                   'inline-flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:w-full',

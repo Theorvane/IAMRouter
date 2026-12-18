@@ -1,6 +1,6 @@
 # Opt-in provider envelope storage
 
-Owner a0ea1dba authorized this narrow exception to reference-only PostgreSQL storage. The optional SQL contract is deliberately absent from runtime migrations and no inference/bootstrap composition imports the adapter. There is no credential management endpoint or live migration.
+Owner a0ea1dba authorized this narrow exception to reference-only PostgreSQL storage, and owner bb31ad4d (#1178) authorized explicit opt-in just-in-time inference decryption through `createEncryptedProviderSecretResolver`. The optional SQL contract remains deliberately absent from default runtime migrations so unconfigured deployments fail closed when custody tables or wrapping keys are absent.
 
 The isolated store encrypts nonempty UTF-8 provider credentials under a fresh 256-bit data key and random 96-bit nonce using AES-256-GCM. An independently nonced AES-256-GCM envelope wraps the data key. Both layers authenticate the credential reference, wrapping-key identifier, version, algorithm and distinct purpose. Metadata is strict and versioned; unknown versions, malformed data, substituted rows, unavailable keys and authentication failure reject with content-free errors. SQL contains ciphertext only. Writes replace a reference atomically; migration between keys requires an explicit offline read/write by a trusted custodian. Backup old ciphertext and retain the old wrapping key until recovery is verified; no automated rotation or deletion is supplied.
 

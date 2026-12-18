@@ -40,6 +40,7 @@ import {
 import { PageHeader } from '../ds/page-header.tsx';
 import { StatCard } from '../ds/stat-card.tsx';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ds/table.tsx';
+import { useI18n } from '../lib/preferences.tsx';
 import { resolveProviderVisual } from '../lib/provider-usage.ts';
 
 export type ShadcnNavView =
@@ -49,7 +50,9 @@ export type ShadcnNavView =
   | 'tokens'
   | 'iam'
   | 'account'
-  | 'routing';
+  | 'settings'
+  | 'routing'
+  | 'playground';
 
 type SectionResult<T> =
   | { readonly state: 'loading' }
@@ -65,6 +68,7 @@ export interface OverviewViewProps {
 function sumDecimalCost(
   records: readonly UsageRecord[],
   key: 'estimatedCost' | 'upstreamBilledCost',
+  unknownLabel: string,
 ): string {
   const map = new Map<string, { units: bigint; scale: number }>();
   for (const row of records) {
@@ -94,7 +98,7 @@ function sumDecimalCost(
                 .replace(/\.$/u, '');
         return `${decimal} ${currency}`;
       })
-      .join('; ') || 'Unknown'
+      .join('; ') || unknownLabel
   );
 }
 
@@ -118,6 +122,7 @@ function summarizeTokens(records: readonly UsageRecord[]) {
 }
 
 export function OverviewView({ request, onNavigate, onUnauthenticated }: OverviewViewProps) {
+  const { t } = useI18n();
   const [principal, setPrincipal] = useState<SectionResult<CurrentPrincipal>>({ state: 'loading' });
   const [models, setModels] = useState<SectionResult<readonly CatalogModel[]>>({
     state: 'loading',
@@ -256,27 +261,20 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
 
   const usageRows = usage.state === 'ready' ? usage.data : [];
   const tokenSummary = summarizeTokens(usageRows);
-  const estimatedTotal = sumDecimalCost(usageRows, 'estimatedCost');
-  const reportedTotal = sumDecimalCost(usageRows, 'upstreamBilledCost');
+  const estimatedTotal = sumDecimalCost(usageRows, 'estimatedCost', t('common.unknown'));
+  const reportedTotal = sumDecimalCost(usageRows, 'upstreamBilledCost', t('common.unknown'));
   const modelList = models.state === 'ready' ? models.data : [];
 
   return (
-    <section aria-label="Overview" className="flex flex-col gap-4 sm:gap-6">
+    <section aria-label={t('nav.overview.label')} className="flex flex-col gap-4 sm:gap-6">
       <PageHeader
-        eyebrow="IAMRouter console"
-        title="Overview"
-        description={
-          <>
-            Dashboard summary of observed usage, quota/subscription status, authorized models, and
-            routing publication.
-          </>
-        }
+        eyebrow={t('nav.group.overview')}
+        title={t('nav.overview.label')}
+        description={t('overview.shadcnSubtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <Badge variant="secondary">Runtime readiness: unknown</Badge>
-            <Badge variant="outline" className="border-warning/30 bg-warning-soft text-warning">
-              Not activated
-            </Badge>
+            <Badge variant="secondary">{t('overview.runtimeReadinessUnknown')}</Badge>
+            <Badge variant="warning">{t('overview.notActivated')}</Badge>
           </div>
         }
       />
@@ -286,51 +284,54 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
           <CardHeader className="border-b px-4 pb-3 sm:px-6">
             <CardTitle>
               {overview.scope === 'self'
-                ? 'Total Available Limit & Usage (Personal)'
-                : 'Total Available Limit & Usage (Global Aggregate)'}
+                ? t('overview.quota.titlePersonal')
+                : t('overview.quota.titleGlobal')}
             </CardTitle>
             <CardDescription>
               {overview.scope === 'self'
-                ? 'Your personal request/token usage, latency, and allocated quota.'
-                : 'Organization-wide aggregate configured limits alongside measured usage.'}
+                ? t('overview.quota.descPersonal')
+                : t('overview.quota.descGlobal')}
             </CardDescription>
             <CardAction>
               <Badge variant="secondary">
                 {overview.quota.mode === 'configured'
-                  ? 'Configured limits'
-                  : 'Unlimited / Unconfigured'}
+                  ? t('overview.quota.configuredLimits')
+                  : t('overview.quota.unlimitedUnconfigured')}
               </Badge>
             </CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="rounded-lg border border-border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">Total requests</p>
+                <p className="text-xs text-muted-foreground">{t('overview.kpi.totalRequests')}</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.totalRequests.toLocaleString('en-US')}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {overview.kpis.succeededRequests} ok · {overview.kpis.failedRequests} fail
+                  {t('overview.okFailShort', {
+                    succeeded: overview.kpis.succeededRequests,
+                    failed: overview.kpis.failedRequests,
+                  })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">Success / Error rate</p>
+                <p className="text-xs text-muted-foreground">{t('overview.kpi.successError')}</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.successRatePct === null
-                    ? 'No requests'
-                    : `${overview.kpis.successRatePct}% ok`}
+                    ? t('overview.kpi.noRequests')
+                    : t('overview.kpi.pctOk', { pct: overview.kpis.successRatePct })}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {overview.kpis.errorRatePct === null
                     ? '—'
-                    : `${overview.kpis.errorRatePct}% errors`}
+                    : t('overview.kpi.pctErrors', { pct: overview.kpis.errorRatePct })}
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">Latency (Avg / P95)</p>
+                <p className="text-xs text-muted-foreground">{t('overview.kpi.latency')}</p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.kpis.avgLatencyMs === null
-                    ? 'No data'
+                    ? t('overview.kpi.noData')
                     : `${overview.kpis.avgLatencyMs} ms`}
                 </p>
                 <p className="text-xs text-muted-foreground">
@@ -339,24 +340,31 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">Request Quota / Remaining</p>
+                <p className="text-xs text-muted-foreground">
+                  {t('overview.quota.requestQuotaRemaining')}
+                </p>
                 <p className="text-lg font-semibold tabular-nums">
                   {overview.quota.requestsLimit === null
-                    ? `${overview.quota.requestsUsed.toLocaleString('en-US')} (Unlimited)`
+                    ? t('overview.quota.unlimitedCount', {
+                        used: overview.quota.requestsUsed.toLocaleString('en-US'),
+                      })
                     : `${overview.quota.requestsUsed.toLocaleString('en-US')} / ${overview.quota.requestsLimit.toLocaleString('en-US')}`}
                 </p>
                 {overview.quota.requestsUtilizationPct !== null ? (
                   <progress
                     max={100}
                     value={overview.quota.requestsUtilizationPct}
-                    aria-label="Quota utilization"
+                    aria-label={t('overview.quota.quotaUtilizationAria')}
                     className="mt-1 h-2 w-full"
                   />
                 ) : null}
                 <p className="text-xs text-muted-foreground">
                   {overview.quota.requestsRemaining === null
-                    ? 'No request limit configured'
-                    : `Remaining: ${overview.quota.requestsRemaining.toLocaleString('en-US')} (${overview.quota.requestsUtilizationPct ?? 0}%)`}
+                    ? t('overview.quota.noRequestLimit')
+                    : t('overview.quota.remainingWithPct', {
+                        remaining: overview.quota.requestsRemaining.toLocaleString('en-US'),
+                        pct: overview.quota.requestsUtilizationPct ?? 0,
+                      })}
                 </p>
               </div>
             </div>
@@ -365,10 +373,10 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Top Model / Route</TableHead>
-                    <TableHead>Requests</TableHead>
-                    <TableHead>Tokens</TableHead>
-                    <TableHead>Avg Latency</TableHead>
+                    <TableHead>{t('overview.topModels.colTopModel')}</TableHead>
+                    <TableHead>{t('overview.topModels.colRequests')}</TableHead>
+                    <TableHead>{t('overview.topModels.colTokens')}</TableHead>
+                    <TableHead>{t('overview.topModels.colAvgLatency')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -395,94 +403,102 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
         </Card>
       ) : null}
 
-      {/* Top 4 Dashboard KPI Cards (2x2 compact grid on mobile so stacked bar fits above fold) */}
+      {/* Top 4 Dashboard KPI Cards */}
       <section
-        aria-label="Dashboard summary metrics"
+        aria-label={t('overview.observedUsage')}
         className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4"
       >
         <StatCard
-          label="Observed usage"
+          label={t('overview.observedUsage')}
           icon={<Activity />}
           value={
             usage.state === 'loading'
-              ? 'Loading…'
+              ? t('common.loadingEllipsis')
               : usage.state === 'denied'
-                ? 'Access denied'
+                ? t('common.accessDenied')
                 : usage.state === 'unavailable'
-                  ? 'Unavailable'
-                  : `${tokenSummary.total.toLocaleString('en-US')} tokens`
+                  ? t('common.unavailable')
+                  : t('overview.tokensCount', {
+                      count: tokenSummary.total.toLocaleString('en-US'),
+                    })
           }
           hint={
             usage.state === 'ready'
-              ? `Est. ${estimatedTotal} · Billed ${reportedTotal}`
-              : 'Current page only'
+              ? t('overview.estBilledLine', { estimated: estimatedTotal, billed: reportedTotal })
+              : t('overview.currentPageOnly')
           }
         />
         <StatCard
-          label="Total quota"
+          label={t('overview.totalQuota')}
           icon={<Gauge />}
           value={
             overview
               ? overview.quota.mode === 'configured' && overview.quota.requestsLimit !== null
-                ? `${overview.quota.requestsUsed.toLocaleString('en-US')} / ${overview.quota.requestsLimit.toLocaleString('en-US')} req`
-                : 'Unlimited'
-              : 'Not configured'
+                ? t('overview.quota.reqOfLimit', {
+                    used: overview.quota.requestsUsed.toLocaleString('en-US'),
+                    limit: overview.quota.requestsLimit.toLocaleString('en-US'),
+                  })
+                : t('overview.quota.unlimited')
+              : t('common.notConfigured')
           }
           hint={
             overview
               ? overview.quota.mode === 'configured' && overview.quota.requestsRemaining !== null
-                ? `Remaining: ${overview.quota.requestsRemaining.toLocaleString('en-US')} req (current window)`
-                : 'No configured reservation limit'
-              : 'Reads GET /management/v1/overview'
+                ? t('overview.quota.remainingWindow', {
+                    remaining: overview.quota.requestsRemaining.toLocaleString('en-US'),
+                  })
+                : t('overview.quota.noReservationLimit')
+              : t('overview.quota.readsEndpoint')
           }
         />
         <StatCard
-          label="Available models"
+          label={t('overview.availableModels')}
           icon={<Cpu />}
           value={
             models.state === 'loading'
-              ? 'Loading…'
+              ? t('common.loadingEllipsis')
               : models.state === 'denied'
-                ? 'Access denied'
+                ? t('common.accessDenied')
                 : models.state === 'unavailable'
-                  ? 'Unavailable'
-                  : `${modelList.length} ${modelList.length === 1 ? 'model' : 'models'}`
+                  ? t('common.unavailable')
+                  : t(
+                      modelList.length === 1
+                        ? 'overview.modelCountSingular'
+                        : 'overview.modelCountPlural',
+                      { count: modelList.length },
+                    )
           }
-          hint={<>Authorized aliases</>}
+          hint={t('overview.authorizedAliases')}
         />
         <StatCard
-          label="Subscription"
+          label={t('overview.subscription')}
           icon={<CreditCard />}
           value={
             principal.state === 'ready'
               ? principal.data.id
               : principal.state === 'loading'
-                ? 'Loading…'
+                ? t('common.loadingEllipsis')
                 : principal.state === 'denied'
-                  ? 'Access denied'
-                  : 'Unavailable'
+                  ? t('common.accessDenied')
+                  : t('common.unavailable')
           }
           hint={
             principal.state === 'ready'
-              ? `${principal.data.kind} · Plan API pending`
-              : 'Plan endpoint pending'
+              ? t('overview.planApiPending', { kind: principal.data.kind })
+              : t('overview.planEndpointPending')
           }
         />
       </section>
 
-      {/* FreeLLMAPI-style Full-Width Stacked Provider Token Bar */}
+      {/* Full-Width Stacked Provider Token Bar */}
       <ProviderUsageBarCard usage={usage} onOpenHistory={() => onNavigate('history')} />
 
       {/* Main Dashboard Grid: Usage/Quota/Subscription + Available Models */}
       <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-        {/* Usage, Total Quota & Subscription Card */}
         <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
           <CardHeader className="flex flex-col gap-3 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
-            <CardTitle>Usage, quota &amp; subscription</CardTitle>
-            <CardDescription>
-              Current-page usage from GET /management/v1/usage alongside total available capacity
-              and subscription plan status.
-            </CardDescription>
+            <CardTitle>{t('overview.shadcn.usageCardTitle')}</CardTitle>
+            <CardDescription>{t('overview.shadcn.usageCardDesc')}</CardDescription>
             <CardAction className="w-full sm:w-auto">
               <Button
                 variant="outline"
@@ -490,69 +506,72 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 className="w-full justify-center min-h-11 sm:w-auto md:min-h-9"
                 onClick={() => onNavigate('history')}
               >
-                Open history
+                {t('overview.shadcn.openHistory')}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
             </CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
-            {/* Subscription & Quota Allocation Box */}
-            <div className="rounded-lg flex flex-col gap-3 border border-border bg-muted/40 p-3 sm:p-4">
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <p className="text-xs font-semibold text-foreground">
-                    Subscription plan &amp; organization quota
+                    {t('overview.shadcn.subBoxTitle')}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Principal:{' '}
+                    {t('overview.shadcn.principalLabel')}{' '}
                     <span className="font-mono font-medium text-foreground">
-                      {principal.state === 'ready' ? principal.data.id : 'Checking…'}
+                      {principal.state === 'ready'
+                        ? principal.data.id
+                        : t('overview.shadcn.checking')}
                     </span>
                   </p>
                 </div>
                 <Badge variant="secondary">
                   {overview
                     ? overview.quota.mode === 'configured'
-                      ? 'Configured limits active'
-                      : 'Unlimited (no cap set)'
-                    : 'Overview quota summary'}
+                      ? t('overview.quota.configuredLimitsActive')
+                      : t('overview.quota.unlimitedNoCap')
+                    : t('overview.quota.summaryFallback')}
                 </Badge>
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
-                    Used (window)
+                    {t('overview.quota.usedWindow')}
                   </span>
                   <span className="font-semibold tabular-nums text-foreground">
                     {overview
                       ? `${overview.quota.requestsUsed.toLocaleString('en-US')} req`
                       : usage.state === 'ready'
-                        ? `${tokenSummary.total.toLocaleString('en-US')} tok`
+                        ? t('overview.tokShort', {
+                            count: tokenSummary.total.toLocaleString('en-US'),
+                          })
                         : '—'}
                   </span>
                 </div>
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
-                    Total cap
+                    {t('overview.quota.totalCap')}
                   </span>
                   <span className="font-semibold tabular-nums text-foreground">
                     {overview
                       ? overview.quota.requestsLimit !== null
                         ? `${overview.quota.requestsLimit.toLocaleString('en-US')} req`
-                        : 'Unlimited'
+                        : t('overview.quota.unlimited')
                       : '—'}
                   </span>
                 </div>
                 <div className="rounded-md border border-border bg-card p-2 sm:p-2.5">
                   <span className="text-[11px] text-muted-foreground block sm:text-xs">
-                    Remaining
+                    {t('overview.quota.remainingLabel')}
                   </span>
                   <span className="font-semibold tabular-nums text-foreground">
                     {overview
                       ? overview.quota.requestsRemaining !== null
                         ? `${overview.quota.requestsRemaining.toLocaleString('en-US')} req`
-                        : 'Unlimited'
+                        : t('overview.quota.unlimited')
                       : '—'}
                   </span>
                 </div>
@@ -565,33 +584,35 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 />
                 <p className="text-xs text-muted-foreground">
                   {usage.state === 'ready'
-                    ? `Current page sample: ${tokenSummary.prompt.toLocaleString('en-US')} prompt + ${tokenSummary.completion.toLocaleString('en-US')} completion tokens (${tokenSummary.reportedCount} reported, ${tokenSummary.missingCount} missing).`
-                    : 'Quota capacity and current-window utilization are read from GET /management/v1/overview.'}
+                    ? t('overview.shadcn.currentPageSample', {
+                        prompt: tokenSummary.prompt.toLocaleString('en-US'),
+                        completion: tokenSummary.completion.toLocaleString('en-US'),
+                        reported: tokenSummary.reportedCount,
+                        missing: tokenSummary.missingCount,
+                      })
+                    : t('overview.shadcn.quotaFromEndpoint')}
                 </p>
               </div>
             </div>
 
             {usage.state === 'denied' ? (
               <Alert variant="destructive">
-                <AlertTitle>Usage access denied (HTTP 403)</AlertTitle>
-                <AlertDescription>
-                  Reading usage history requires usage:Read* permission. Other dashboard sections
-                  remain accessible.
-                </AlertDescription>
+                <AlertTitle>{t('overview.shadcn.usageDeniedTitle')}</AlertTitle>
+                <AlertDescription>{t('overview.shadcn.usageDeniedDesc')}</AlertDescription>
               </Alert>
             ) : usage.state === 'unavailable' ? (
               <Alert variant="destructive">
-                <AlertTitle>Usage unavailable</AlertTitle>
-                <AlertDescription>GET /management/v1/usage could not be reached.</AlertDescription>
+                <AlertTitle>{t('overview.shadcn.usageUnavailableTitle')}</AlertTitle>
+                <AlertDescription>{t('overview.shadcn.usageUnavailableDesc')}</AlertDescription>
               </Alert>
             ) : usage.state === 'ready' && usageRows.length > 0 ? (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Model / Provider</TableHead>
-                    <TableHead>Tokens</TableHead>
-                    <TableHead>Est. / Billed</TableHead>
-                    <TableHead>Status</TableHead>
+                    <TableHead>{t('overview.recentUsage.colModelProvider')}</TableHead>
+                    <TableHead>{t('overview.recentUsage.colTokens')}</TableHead>
+                    <TableHead>{t('overview.recentUsage.colEstBilled')}</TableHead>
+                    <TableHead>{t('overview.shadcn.colStatus')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -625,8 +646,8 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                             variant={row.outcome === 'succeeded' ? 'secondary' : 'outline'}
                             className={
                               row.outcome === 'succeeded'
-                                ? 'border-success/30 bg-success-soft text-success'
-                                : 'border-warning/30 bg-warning-soft text-warning'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                : 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
                             }
                           >
                             {row.outcome}
@@ -638,9 +659,11 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 </TableBody>
               </Table>
             ) : usage.state === 'ready' ? (
-              <p className="text-xs text-muted-foreground">No usage records on the current page.</p>
+              <p className="text-xs text-muted-foreground">{t('overview.shadcn.noUsageRecords')}</p>
             ) : (
-              <p className="text-xs text-muted-foreground">Loading usage records…</p>
+              <p className="text-xs text-muted-foreground">
+                {t('overview.shadcn.loadingUsageRecords')}
+              </p>
             )}
           </CardContent>
         </Card>
@@ -648,10 +671,8 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
         {/* Available Models Dashboard Card */}
         <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
           <CardHeader className="flex flex-col gap-3 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
-            <CardTitle>Available models</CardTitle>
-            <CardDescription>
-              Authorized model aliases published to your identity (metadata only; not live health).
-            </CardDescription>
+            <CardTitle>{t('overview.availableModels')}</CardTitle>
+            <CardDescription>{t('overview.shadcn.modelsCardDesc')}</CardDescription>
             <CardAction className="w-full sm:w-auto">
               <Button
                 variant="outline"
@@ -659,7 +680,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 className="w-full justify-center min-h-11 sm:w-auto md:min-h-9"
                 onClick={() => onNavigate('models')}
               >
-                Open models
+                {t('overview.shadcn.openModels')}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
             </CardAction>
@@ -667,28 +688,28 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
           <CardContent className="flex flex-col gap-4 px-4 sm:px-6">
             {models.state === 'denied' ? (
               <Alert variant="destructive">
-                <AlertTitle>Model catalog denied (HTTP 403)</AlertTitle>
-                <AlertDescription>You do not have permission to list models.</AlertDescription>
+                <AlertTitle>{t('overview.shadcn.modelsDeniedTitle')}</AlertTitle>
+                <AlertDescription>{t('overview.shadcn.modelsDeniedDesc')}</AlertDescription>
               </Alert>
             ) : models.state === 'unavailable' ? (
               <Alert variant="destructive">
-                <AlertTitle>Model catalog unavailable</AlertTitle>
-                <AlertDescription>GET /management/v1/models could not be reached.</AlertDescription>
+                <AlertTitle>{t('overview.shadcn.modelsUnavailableTitle')}</AlertTitle>
+                <AlertDescription>{t('overview.shadcn.modelsUnavailableDesc')}</AlertDescription>
               </Alert>
             ) : models.state === 'loading' ? (
-              <p className="text-xs text-muted-foreground">Loading available models…</p>
+              <p className="text-xs text-muted-foreground">{t('overview.shadcn.loadingModels')}</p>
             ) : modelList.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No models are published to this identity.
+                {t('overview.shadcn.noModelsPublished')}
               </p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Model alias</TableHead>
-                    <TableHead>Context</TableHead>
-                    <TableHead>Modalities</TableHead>
-                    <TableHead>Base price</TableHead>
+                    <TableHead>{t('overview.shadcn.colModelAlias')}</TableHead>
+                    <TableHead>{t('overview.shadcn.colContext')}</TableHead>
+                    <TableHead>{t('overview.shadcn.colModalities')}</TableHead>
+                    <TableHead>{t('overview.shadcn.colBasePrice')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -706,15 +727,15 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                       </TableCell>
                       <TableCell className="tabular-nums text-xs">
                         {model.context_length === undefined
-                          ? 'Unpublished'
+                          ? t('common.unpublished')
                           : model.context_length === null
-                            ? 'Unknown'
+                            ? t('common.unknown')
                             : model.context_length.toLocaleString('en-US')}
                       </TableCell>
                       <TableCell className="text-xs">
                         {model.architecture
-                          ? `${model.architecture.input_modalities.join(', ') || 'None'} → ${model.architecture.output_modalities.join(', ') || 'None'}`
-                          : 'Unpublished'}
+                          ? `${model.architecture.input_modalities.join(', ') || t('common.none')} → ${model.architecture.output_modalities.join(', ') || t('common.none')}`
+                          : t('common.unpublished')}
                       </TableCell>
                       <TableCell className="tabular-nums text-xs text-muted-foreground">
                         {model.pricing?.prompt ? (
@@ -723,7 +744,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                             <span>Out: {model.pricing.completion ?? '—'}</span>
                           </div>
                         ) : (
-                          'Unpublished'
+                          t('common.unpublished')
                         )}
                       </TableCell>
                     </TableRow>
@@ -739,10 +760,8 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
       <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
         <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
           <CardHeader className="flex flex-col gap-3 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
-            <CardTitle>Routing &amp; quick administration</CardTitle>
-            <CardDescription>
-              Published routing revision and direct links to operational tools.
-            </CardDescription>
+            <CardTitle>{t('overview.shadcn.routingCardTitle')}</CardTitle>
+            <CardDescription>{t('overview.shadcn.routingCardDesc')}</CardDescription>
             <CardAction className="w-full sm:w-auto">
               <Button
                 variant="outline"
@@ -750,7 +769,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                 className="w-full justify-center min-h-11 sm:w-auto md:min-h-9"
                 onClick={() => onNavigate('routing')}
               >
-                Open routing
+                {t('overview.shadcn.openRouting')}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
             </CardAction>
@@ -763,20 +782,25 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
                   <p className="text-sm font-semibold text-foreground tabular-nums">
                     {routing.state === 'ready'
                       ? routing.data.publication.revision === null
-                        ? `Unpublished · Gen ${routing.data.publication.generation}`
-                        : `Published Rev ${routing.data.publication.revision} · Gen ${routing.data.publication.generation}`
+                        ? t('overview.shadcn.unpublishedGen', {
+                            generation: routing.data.publication.generation,
+                          })
+                        : t('overview.shadcn.publishedRevGen', {
+                            revision: routing.data.publication.revision,
+                            generation: routing.data.publication.generation,
+                          })
                       : routing.state === 'denied'
-                        ? 'Access denied (HTTP 403)'
+                        ? t('overview.shadcn.accessDenied403')
                         : routing.state === 'unavailable'
-                          ? 'Not mounted / unavailable'
-                          : 'Loading…'}
+                          ? t('overview.shadcn.notMountedUnavailable')
+                          : t('common.loadingEllipsis')}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     POST /management/v1/routing-configurations/read
                   </p>
                 </div>
               </div>
-              <Badge variant="secondary">Runtime readiness: unknown</Badge>
+              <Badge variant="secondary">{t('overview.runtimeReadinessUnknown')}</Badge>
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -787,7 +811,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
               >
                 <span className="inline-flex items-center gap-2">
                   <KeyRound className="size-4" aria-hidden="true" />
-                  Manage proxy tokens
+                  {t('overview.shadcn.manageProxyTokens')}
                 </span>
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
@@ -798,7 +822,7 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
               >
                 <span className="inline-flex items-center gap-2">
                   <History className="size-4" aria-hidden="true" />
-                  Usage &amp; audit logs
+                  {t('overview.shadcn.usageAuditLogs')}
                 </span>
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
@@ -808,14 +832,12 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
 
         <Card className="gap-4 py-4 sm:gap-6 sm:py-6">
           <CardHeader className="flex flex-col gap-2 border-b px-4 pb-4 sm:grid sm:px-6 sm:pb-6">
-            <CardTitle>Distinct states &amp; pending backend APIs</CardTitle>
-            <CardDescription>
-              Explicit boundaries — zero fabricated quotas, plans, or health metrics.
-            </CardDescription>
+            <CardTitle>{t('overview.shadcn.distinctStatesTitle')}</CardTitle>
+            <CardDescription>{t('overview.shadcn.distinctStatesDesc')}</CardDescription>
             <CardAction className="self-start sm:self-auto">
               <Badge variant="secondary">
                 <ShieldCheck className="size-3.5" aria-hidden="true" />
-                Zero fake metrics
+                {t('overview.shadcn.zeroFakeMetrics')}
               </Badge>
             </CardAction>
           </CardHeader>
@@ -823,24 +845,24 @@ export function OverviewView({ request, onNavigate, onUnauthenticated }: Overvie
             {(
               [
                 [
-                  'Subscription tier & org quotas',
-                  'Pending API',
-                  'Requires backend plan, spend-cap, and token-quota read endpoints.',
+                  t('overview.shadcn.state1Title'),
+                  t('overview.providerBar.pendingApi'),
+                  t('overview.shadcn.state1Desc'),
                 ],
                 [
-                  'Active proxy token inventory',
-                  'Pending API',
-                  'Only POST issue and POST revoke by credential ID exist.',
+                  t('overview.shadcn.state2Title'),
+                  t('overview.providerBar.pendingApi'),
+                  t('overview.shadcn.state2Desc'),
                 ],
                 [
-                  'Gateway activation & live health',
-                  'Runtime readiness: unknown',
-                  'Publication does not activate owned routing or probe upstreams.',
+                  t('overview.shadcn.state3Title'),
+                  t('overview.runtimeReadinessUnknown'),
+                  t('overview.shadcn.state3Desc'),
                 ],
                 [
-                  'Browser SSO login & cookie BFF',
-                  'Unimplemented',
-                  'No /auth/* routes exist; host supplies the authorized request port.',
+                  t('overview.shadcn.state4Title'),
+                  t('overview.shadcn.state4Badge'),
+                  t('overview.shadcn.state4Desc'),
                 ],
               ] as const
             ).map(([title, badge, desc]) => (

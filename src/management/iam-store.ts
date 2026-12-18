@@ -1615,6 +1615,34 @@ export function createIamManagementStore(ports: {
       return recordDenial(actor, requestId, operation, 'user', targetId, 'denied');
     },
 
+    async recordDomainAudit(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      operation: string,
+      targetKind: 'user' | 'group' | 'role' | 'policy' | 'simulation' | 'role-session',
+      targetId: string,
+      outcome: 'allowed' | 'denied' | 'conflict' | 'invalid',
+      summary?: Record<string, unknown>,
+    ): Promise<boolean> {
+      try {
+        await auditClient.transaction(async (tx) => {
+          await appendAudit(tx, ports.now(), {
+            requestId,
+            actorId: actor.id,
+            operation,
+            targetKind,
+            targetId,
+            outcome,
+            policyVersions: actor.policyVersions,
+            ...(summary ? { summary } : {}),
+          });
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
     async getCatalog(actor: BuiltinManagementActor, requestId: string): Promise<IamStoreResult> {
       if (!canReadIam(actor)) {
         const ok = await recordDenial(actor, requestId, 'iam.catalog.read', 'policy', '*');

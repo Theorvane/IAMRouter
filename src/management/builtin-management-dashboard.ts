@@ -50,6 +50,9 @@ export interface DashboardSession {
     readonly overview?: boolean;
     readonly accountSessions?: boolean;
     readonly passwordChange?: boolean;
+    readonly routingDryRun?: boolean;
+    readonly routingState?: boolean;
+    readonly routingTraces?: boolean;
   };
   readonly permissions?: {
     readonly isAdmin: boolean;
@@ -63,6 +66,25 @@ export interface DashboardSession {
     readonly routingWrite: boolean;
     readonly auditRead: boolean;
   };
+}
+export interface DashboardI18n {
+  getLocale(): 'en' | 'ko';
+  setLocale(locale: 'en' | 'ko'): void;
+  t(key: string, fallback: string, vars?: Record<string, string | number>): string;
+  translateDynamic?(key: string, fallback: string, vars?: Record<string, string | number>): string;
+  translateErrorCode?(code: string | undefined): string | undefined;
+  subscribe?(listener: (locale: 'en' | 'ko') => void): () => void;
+}
+export interface DashboardTheme {
+  getPreference(): 'system' | 'light' | 'dark';
+  getResolved(): 'light' | 'dark';
+  setPreference(next: 'system' | 'light' | 'dark'): void;
+  subscribe?(
+    listener: (state: {
+      preference: 'system' | 'light' | 'dark';
+      resolved: 'light' | 'dark';
+    }) => void,
+  ): () => void;
 }
 export interface DashboardEnv {
   readonly document: DashboardDocument;
@@ -83,6 +105,10 @@ export interface DashboardEnv {
   readonly initialView?: string;
   /** Optional callback invoked when the user navigates between sections. */
   readonly onNavigate?: (view: string) => void;
+  /** Optional shared i18n controller for en/ko localization. */
+  readonly i18n?: DashboardI18n;
+  /** Optional shared theme controller for system/light/dark appearance. */
+  readonly theme?: DashboardTheme;
 }
 export interface DashboardController {
   open(session: DashboardSession): void;
@@ -93,17 +119,42 @@ export interface DashboardController {
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
   const doc = env.document;
   const svgNs = 'http://www.w3.org/2000/svg';
+  function tr(key: string, fallback: string, vars?: Record<string, string | number>): string {
+    if (env.i18n) {
+      if (typeof env.i18n.translateDynamic === 'function') {
+        return env.i18n.translateDynamic(key, fallback, vars);
+      }
+      return env.i18n.t(key, fallback, vars);
+    }
+    if (!vars) return fallback;
+    return fallback.replace(/\{\{(\w+)\}\}/gu, (match, name: string) =>
+      Object.hasOwn(vars, name) ? String(vars[name]) : match,
+    );
+  }
+  function trErr(errorCode: string | undefined, fallback: string): string {
+    const mapped = env.i18n?.translateErrorCode?.(errorCode);
+    return mapped ?? fallback;
+  }
   type Child = DashboardNode | string | null | undefined | false;
   type Json = Record<string, unknown>;
   type ViewId =
     | 'overview'
     | 'models'
     | 'routing'
+    | 'playground'
     | 'providers'
     | 'tokens'
     | 'history'
     | 'iam'
-    | 'account';
+    | 'account'
+    | 'settings';
+  type DraftRouteStrategy =
+    | 'administrator-priority'
+    | 'priority'
+    | 'weighted'
+    | 'latency'
+    | 'jev-research'
+    | 'jev';
   type DraftCandidate = {
     id: string;
     transportProviderId: string;
@@ -111,11 +162,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     upstreamModelId: string;
     providerSlug: string | null;
     priority: number;
+    weight?: number;
+    description?: string;
   };
   type DraftRoute = {
     id: string;
     alias: string;
+    strategy: DraftRouteStrategy;
+    maxAttempts?: number;
+    totalTimeoutMs?: number;
     sharePrompt: boolean;
+    jevEnabled?: boolean;
+    minProbability?: number;
+    minMargin?: number;
+    timeoutMs?: number;
+    question?: string;
+    onUndecided?: 'priority' | 'weighted' | 'latency';
     candidates: DraftCandidate[];
   };
   type Load<T> =
@@ -132,55 +194,100 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         readonly message?: string;
       };
 
-  const views: readonly { id: ViewId; label: string; route: string; subtitle: string }[] = [
+  const views: readonly {
+    id: ViewId;
+    labelKey: string;
+    labelFallback: string;
+    route: string;
+    subtitleKey: string;
+    subtitleFallback: string;
+  }[] = [
     {
       id: 'overview',
-      label: 'Overview',
+      labelKey: 'nav.overview.label',
+      labelFallback: 'Overview',
       route: '/overview',
-      subtitle: 'Observed usage, recorded outcomes, authorized models and capability boundaries.',
+      subtitleKey: 'nav.overview.subtitle',
+      subtitleFallback:
+        'Observed usage, recorded outcomes, authorized models and capability boundaries.',
     },
     {
       id: 'models',
-      label: 'Models',
+      labelKey: 'nav.models.label',
+      labelFallback: 'Models',
       route: '/models',
-      subtitle: 'Authorized model catalog with published metadata and ordered fallback chains.',
+      subtitleKey: 'nav.models.subtitle',
+      subtitleFallback:
+        'Authorized model catalog with published metadata and ordered fallback chains.',
     },
     {
       id: 'routing',
-      label: 'Routing & Fallbacks',
+      labelKey: 'nav.routing.label',
+      labelFallback: 'Routing & Fallbacks',
       route: '/routing',
-      subtitle:
-        'Edit ordered fallback chains, save immutable revisions and publish configurations.',
+      subtitleKey: 'nav.routing.subtitleV4',
+      subtitleFallback:
+        'Configure multi-stage fallback chains, stage strategies, cooldown/circuit status, and immutable revisions.',
+    },
+    {
+      id: 'playground',
+      labelKey: 'nav.playground.label',
+      labelFallback: 'Playground',
+      route: '/playground',
+      subtitleKey: 'nav.playground.subtitle',
+      subtitleFallback:
+        'Test dry-run multi-stage routing plans, Jev Choice fallbacks, and failure waterfalls without calling upstream providers.',
     },
     {
       id: 'providers',
-      label: 'Providers & Keys',
+      labelKey: 'nav.providers.label',
+      labelFallback: 'Providers & Keys',
       route: '/providers',
-      subtitle: 'Approved provider destinations and owner-scoped write-only encrypted credentials.',
+      subtitleKey: 'nav.providers.subtitle',
+      subtitleFallback:
+        'Approved provider destinations and owner-scoped write-only encrypted credentials.',
     },
     {
       id: 'history',
-      label: 'Analytics & Logs',
+      labelKey: 'nav.history.label',
+      labelFallback: 'Analytics & Logs',
       route: '/analytics',
-      subtitle: 'Durable request analytics, latency, cost attribution and gateway audit logs.',
+      subtitleKey: 'nav.history.subtitle',
+      subtitleFallback:
+        'Durable request analytics, latency, cost attribution and gateway audit logs.',
     },
     {
       id: 'tokens',
-      label: 'Proxy Tokens',
+      labelKey: 'nav.tokens.label',
+      labelFallback: 'Proxy Tokens',
       route: '/proxy-tokens',
-      subtitle: 'Issue and revoke proxy credentials under iam:Manage or token:ManageSelf.',
+      subtitleKey: 'nav.tokens.subtitle',
+      subtitleFallback: 'Issue and revoke proxy credentials under iam:Manage or token:ManageSelf.',
     },
     {
       id: 'iam',
-      label: 'IAM',
+      labelKey: 'nav.iam.label',
+      labelFallback: 'IAM',
       route: '/iam',
-      subtitle: 'Users, groups, assumable roles, composable JSON policies, and policy simulator.',
+      subtitleKey: 'nav.iam.subtitle',
+      subtitleFallback:
+        'Users, groups, assumable roles, composable JSON policies, and policy simulator.',
     },
     {
       id: 'account',
-      label: 'Account',
+      labelKey: 'nav.account.label',
+      labelFallback: 'Account',
       route: '/account',
-      subtitle: 'Signed-in principal, native session policy and operational boundaries.',
+      subtitleKey: 'nav.account.subtitle',
+      subtitleFallback: 'Signed-in principal, native session policy and operational boundaries.',
+    },
+    {
+      id: 'settings',
+      labelKey: 'nav.settings.label',
+      labelFallback: 'Settings',
+      route: '/settings',
+      subtitleKey: 'nav.settings.subtitle',
+      subtitleFallback: 'Display language, color theme, and local browser preferences.',
     },
   ];
 
@@ -253,6 +360,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let draftRoutes: DraftRoute[] | undefined;
   let draftSourceLabel: string | undefined;
   let showRawJson = false;
+  let routingStates: Load<Json[]> = { state: 'idle' };
+  let routingTraces: Load<Json[]> = { state: 'idle' };
+  let playgroundAlias = '';
+  let playgroundUseDraft = false;
+  let playgroundSeed = '1';
+  let playgroundJevMode = 'ok';
+  let playgroundFailures: Record<string, string> = {};
+  let playgroundResult: Load<Json> = { state: 'idle' };
   let providerAccounts: Load<Json[]> = { state: 'idle' };
   let providerFilter = { search: '', kind: '' };
   let providerNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
@@ -370,7 +485,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   function utc(ms: unknown): string {
     const value = num(ms);
-    if (value === undefined) return 'Unknown';
+    if (value === undefined) return tr('common.unknown', 'Unknown');
     return `${new Date(value).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
   }
   /** Sum validated decimal strings per currency without floating-point money. */
@@ -393,7 +508,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         scale,
       });
     }
-    if (counted === 0) return 'None reported';
+    if (counted === 0) return tr('common.noneReported', 'None reported');
     return [...totals.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([currency, { units, scale }]) => {
@@ -410,19 +525,39 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   function statusMessage(status: number, subject: string): { label: string; detail: string } {
     if (status === 403)
-      return { label: 'Denied', detail: `Your IAM policy does not allow ${subject}.` };
+      return {
+        label: tr('common.denied', 'Denied'),
+        detail: tr('error.deniedDetail', 'Your IAM policy does not allow {{subject}}.', {
+          subject,
+        }),
+      };
     if (status === 404)
-      return { label: 'Not available', detail: `${subject} is not configured on this runtime.` };
+      return {
+        label: tr('common.notAvailable', 'Not available'),
+        detail: tr('error.notAvailableDetail', '{{subject}} is not configured on this runtime.', {
+          subject,
+        }),
+      };
     if (status === 400)
-      return { label: 'Invalid', detail: 'The request was rejected. Check the filters.' };
+      return {
+        label: tr('common.invalid', 'Invalid'),
+        detail: tr('error.invalidDetail', 'The request was rejected. Check the filters.'),
+      };
     if (status === 409)
       return {
-        label: 'Conflict',
-        detail: 'Publication changed since it was read. Refresh and review again.',
+        label: tr('common.conflict', 'Conflict'),
+        detail: tr(
+          'error.conflictDetail',
+          'Publication changed since it was read. Refresh and review again.',
+        ),
       };
     return {
-      label: 'Unavailable',
-      detail: `${subject} is unavailable: backend, database grant or durable audit not ready.`,
+      label: tr('common.unavailable', 'Unavailable'),
+      detail: tr(
+        'error.unavailableDetail',
+        '{{subject}} is unavailable: backend, database grant or durable audit not ready.',
+        { subject },
+      ),
     };
   }
   function errorState(status: number, subject: string): DashboardNode {
@@ -440,7 +575,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     return el('div', 'dash-state', badge(label, 'dashed'), text('span', 'dash-state-text', detail));
   }
   function loadingState(): DashboardNode {
-    return el('div', 'dash-state', badge('Loading', 'muted'), text('span', 'dash-state-text', '…'));
+    return el(
+      'div',
+      'dash-state',
+      badge(tr('common.loading', 'Loading'), 'muted'),
+      text('span', 'dash-state-text', '…'),
+    );
   }
   function notice(value: { tone: 'pass' | 'error' | 'info'; text: string } | undefined) {
     if (!value) return null;
@@ -448,7 +588,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'div',
       `dash-notice is-${value.tone}`,
       badge(
-        value.tone === 'pass' ? 'Done' : value.tone === 'error' ? 'Error' : 'Info',
+        value.tone === 'pass'
+          ? tr('common.done', 'Done')
+          : value.tone === 'error'
+            ? tr('common.error', 'Error')
+            : tr('common.info', 'Info'),
         value.tone === 'pass' ? 'pass' : value.tone === 'error' ? 'error' : 'muted',
       ),
       text('span', 'dash-state-text', value.text),
@@ -607,16 +751,168 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     return list(configuration.routes).map((route) => {
       const alias = str(route.alias) ?? '';
       const id = str(route.id) ?? alias;
-      const candidates = sortedCandidates(route).map((cand, index) => ({
-        id: str(cand.id) ?? `candidate-${index + 1}`,
-        transportProviderId: str(cand.transportProviderId) ?? '',
-        providerId: str(cand.providerId) ?? '',
-        upstreamModelId: str(cand.upstreamModelId) ?? '',
-        providerSlug: str(cand.providerSlug) ?? null,
-        priority: num(cand.priority) ?? index * 10,
-      }));
-      return { id, alias, sharePrompt: false, candidates };
+      const rawStrategy = str(route.strategy);
+      const strategy: DraftRouteStrategy =
+        rawStrategy === 'priority' ||
+        rawStrategy === 'weighted' ||
+        rawStrategy === 'latency' ||
+        rawStrategy === 'jev-research' ||
+        rawStrategy === 'jev'
+          ? rawStrategy
+          : 'administrator-priority';
+      const policy = obj(route.policy);
+      const research = obj(route.research);
+      const candidates = sortedCandidates(route).map((cand, index) => {
+        const w = num(cand.weight);
+        const desc = str(cand.description);
+        return {
+          id: str(cand.id) ?? `candidate-${index + 1}`,
+          transportProviderId: str(cand.transportProviderId) ?? '',
+          providerId: str(cand.providerId) ?? '',
+          upstreamModelId: str(cand.upstreamModelId) ?? '',
+          providerSlug: str(cand.providerSlug) ?? null,
+          priority: num(cand.priority) ?? index * 10,
+          ...(w !== undefined ? { weight: w } : {}),
+          ...(desc !== undefined ? { description: desc } : {}),
+        };
+      });
+      const onUndecidedRaw = str(research?.onUndecided);
+      const onUndecided =
+        onUndecidedRaw === 'weighted' || onUndecidedRaw === 'latency'
+          ? onUndecidedRaw
+          : onUndecidedRaw === 'priority'
+            ? 'priority'
+            : undefined;
+      const maxAttempts = num(policy?.maxAttempts);
+      const totalTimeoutMs = num(policy?.totalTimeoutMs);
+      const timeoutMs = num(research?.timeoutMs);
+      const question = str(research?.question);
+      return {
+        id,
+        alias,
+        strategy,
+        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+        ...(totalTimeoutMs !== undefined ? { totalTimeoutMs } : {}),
+        sharePrompt: research?.sharePrompt === true,
+        ...(research?.enabled === true ? { jevEnabled: true } : {}),
+        ...(typeof research?.minProbability === 'number'
+          ? { minProbability: research.minProbability }
+          : {}),
+        ...(typeof research?.minMargin === 'number' ? { minMargin: research.minMargin } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(question !== undefined ? { question } : {}),
+        ...(onUndecided !== undefined ? { onUndecided } : {}),
+        candidates,
+      };
     });
+  }
+  async function loadRoutingStates() {
+    if (session?.capabilities.routingState === false) return;
+    const started = epoch;
+    routingStates = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/routing/state');
+    if (!current(started) || result.state === 'idle') return;
+    routingStates =
+      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.targets) } : result;
+    render();
+  }
+  async function resetRoutingState(targetKey?: string) {
+    const result = await mutate(
+      '/management/v1/routing/state/reset',
+      targetKey ? { targetKey } : {},
+    );
+    if (result.state === 'ready') {
+      routingStates = { state: 'ready', data: list(obj(result.data)?.targets) };
+      routingNotice = {
+        tone: 'pass',
+        text: targetKey
+          ? tr('routing.resetTargetNotice', 'Reset cooldown/circuit state for {{target}}.', {
+              target: targetKey,
+            })
+          : tr('routing.resetAllNotice', 'Reset all target cooldown/circuit states.'),
+      };
+    } else if (result.state === 'error') {
+      routingNotice = {
+        tone: 'error',
+        text: statusMessage(result.status, 'routing state reset').detail,
+      };
+    }
+    render();
+  }
+  async function loadRoutingTraces() {
+    if (session?.capabilities.routingTraces === false) return;
+    const started = epoch;
+    routingTraces = { state: 'loading' };
+    render();
+    const result = await read('/management/v1/routing/traces?limit=25');
+    if (!current(started) || result.state === 'idle') return;
+    routingTraces =
+      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
+    render();
+  }
+  async function runPlaygroundDryRun(routeObj: DraftRoute | Json | undefined, isDraft: boolean) {
+    if (!routeObj) return;
+    const started = epoch;
+    playgroundResult = { state: 'loading' };
+    render();
+    const alias = str(routeObj.alias) ?? playgroundAlias;
+    const seed = Number.parseInt(playgroundSeed, 10);
+    const cands = Array.isArray(routeObj.candidates) ? (routeObj.candidates as Json[]) : [];
+    const body: Record<string, unknown> = {
+      alias,
+      seed: Number.isSafeInteger(seed) && seed >= 0 ? seed : 1,
+      simulatedFailures: Object.fromEntries(
+        cands.map((c) => {
+          const cid = str(c.id) ?? '';
+          return [cid, playgroundFailures[cid] ?? 'ok'];
+        }),
+      ),
+    };
+    const strat = str(routeObj.strategy) ?? 'priority';
+    if (strat === 'jev' || strat === 'jev-research') {
+      body.simulatedJev = { mode: playgroundJevMode };
+    }
+    if (isDraft) {
+      const dr = routeObj as DraftRoute;
+      body.draftRoute = {
+        id: dr.id,
+        alias: dr.alias,
+        strategy: dr.strategy,
+        candidates: dr.candidates.map((c) => ({
+          id: c.id,
+          transportProviderId: c.transportProviderId,
+          providerId: c.providerId,
+          upstreamModelId: c.upstreamModelId,
+          providerSlug: c.providerSlug,
+          priority: c.priority,
+          ...(c.weight !== undefined ? { weight: c.weight } : {}),
+          ...(c.description ? { description: c.description } : {}),
+        })),
+        ...(dr.maxAttempts || dr.totalTimeoutMs
+          ? {
+              policy: {
+                ...(dr.maxAttempts ? { maxAttempts: dr.maxAttempts } : {}),
+                ...(dr.totalTimeoutMs ? { totalTimeoutMs: dr.totalTimeoutMs } : {}),
+              },
+            }
+          : {}),
+        research: {
+          enabled: Boolean(dr.jevEnabled),
+          sharePrompt: dr.sharePrompt,
+          ...(dr.minProbability !== undefined ? { minProbability: dr.minProbability } : {}),
+          ...(dr.minMargin !== undefined ? { minMargin: dr.minMargin } : {}),
+          ...(dr.timeoutMs !== undefined ? { timeoutMs: dr.timeoutMs } : {}),
+          ...(dr.question ? { question: dr.question } : {}),
+          ...(dr.onUndecided ? { onUndecided: dr.onUndecided } : {}),
+        },
+      };
+    }
+    const result = await mutate('/management/v1/routing/dry-run', body);
+    if (!current(started) || result.state === 'idle') return;
+    playgroundResult =
+      result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
+    render();
   }
   async function loadPublishedConfiguration(revision: number) {
     const started = epoch;
@@ -892,7 +1188,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function validateClientPolicyDoc(raw: unknown): string[] {
     const errors: string[] = [];
     const docObj = obj(raw);
-    if (!docObj) return ['Policy document must be a JSON object'];
+    if (!docObj) return [tr('iam.val.mustBeObject', 'Policy document must be a JSON object')];
     const hasCtrl = (value: string): boolean => {
       for (let i = 0; i < value.length; i++) {
         const code = value.charCodeAt(i);
@@ -961,17 +1257,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     const allowedTop = ['Version', 'Id', 'Statement'];
     for (const k of Object.keys(docObj)) {
-      if (!allowedTop.includes(k)) errors.push(`Unknown policy field "${k}"`);
+      if (!allowedTop.includes(k))
+        errors.push(tr('iam.val.unknownField', 'Unknown policy field "{{field}}"', { field: k }));
     }
     if (docObj.Version !== '2026-12-17' && docObj.Version !== '2012-10-17') {
-      errors.push('Version must be "2026-12-17" or "2012-10-17"');
+      errors.push(tr('iam.val.invalidVersion', 'Version must be "2026-12-17" or "2012-10-17"'));
     }
     if (docObj.Id !== undefined && !isValidSid(docObj.Id)) {
-      errors.push('Id must be a non-empty string (max 128 chars)');
+      errors.push(tr('iam.val.invalidId', 'Id must be a non-empty string (max 128 chars)'));
     }
     const stmts = Array.isArray(docObj.Statement) ? docObj.Statement : null;
     if (!stmts || stmts.length === 0 || stmts.length > 256) {
-      errors.push('Statement must be a non-empty array of up to 256 statements');
+      errors.push(
+        tr(
+          'iam.val.invalidStatementArray',
+          'Statement must be a non-empty array of up to 256 statements',
+        ),
+      );
       return errors;
     }
     const allowedStmt = ['Sid', 'Effect', 'Action', 'Resource', 'Condition'];
@@ -990,17 +1292,35 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     stmts.forEach((rawStmt, idx) => {
       const s = obj(rawStmt);
       if (!s) {
-        errors.push(`Statement[${idx}] must be an object`);
+        errors.push(
+          tr('iam.val.stmtMustBeObject', 'Statement[{{index}}] must be an object', { index: idx }),
+        );
         return;
       }
       for (const k of Object.keys(s)) {
-        if (!allowedStmt.includes(k)) errors.push(`Statement[${idx}]: unknown field "${k}"`);
+        if (!allowedStmt.includes(k))
+          errors.push(
+            tr('iam.val.stmtUnknownField', 'Statement[{{index}}]: unknown field "{{field}}"', {
+              index: idx,
+              field: k,
+            }),
+          );
       }
       if (s.Sid !== undefined && !isValidSid(s.Sid)) {
-        errors.push(`Statement[${idx}].Sid must be a non-empty string (max 128 chars)`);
+        errors.push(
+          tr(
+            'iam.val.stmtInvalidSid',
+            'Statement[{{index}}].Sid must be a non-empty string (max 128 chars)',
+            { index: idx },
+          ),
+        );
       }
       if (s.Effect !== 'Allow' && s.Effect !== 'Deny') {
-        errors.push(`Statement[${idx}].Effect must be Allow or Deny`);
+        errors.push(
+          tr('iam.val.stmtInvalidEffect', 'Statement[{{index}}].Effect must be Allow or Deny', {
+            index: idx,
+          }),
+        );
       }
       const actions = Array.isArray(s.Action) ? s.Action : s.Action !== undefined ? [s.Action] : [];
       const resources = Array.isArray(s.Resource)
@@ -1013,41 +1333,81 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         actions.length > 1024 ||
         actions.some((a) => !isValidPattern(a))
       ) {
-        errors.push(`Statement[${idx}].Action must be a non-empty string or string array`);
+        errors.push(
+          tr(
+            'iam.val.stmtInvalidAction',
+            'Statement[{{index}}].Action must be a non-empty string or string array',
+            { index: idx },
+          ),
+        );
       }
       if (
         resources.length === 0 ||
         resources.length > 1024 ||
         resources.some((r) => !isValidPattern(r))
       ) {
-        errors.push(`Statement[${idx}].Resource must be a non-empty string or string array`);
+        errors.push(
+          tr(
+            'iam.val.stmtInvalidResource',
+            'Statement[{{index}}].Resource must be a non-empty string or string array',
+            { index: idx },
+          ),
+        );
       }
       if (s.Condition !== undefined) {
         const cond = obj(s.Condition);
         const condEntriesList = cond ? Object.entries(cond) : [];
         if (!cond || condEntriesList.length === 0 || condEntriesList.length > 32) {
-          errors.push(`Statement[${idx}].Condition must contain 1 to 32 operators`);
+          errors.push(
+            tr(
+              'iam.val.stmtInvalidCondition',
+              'Statement[{{index}}].Condition must contain 1 to 32 operators',
+              { index: idx },
+            ),
+          );
         } else {
           for (const [op, rawKmap] of condEntriesList) {
             if (!allowedOps.includes(op)) {
-              errors.push(`Statement[${idx}].Condition: unknown operator "${op}"`);
+              errors.push(
+                tr(
+                  'iam.val.stmtUnknownOp',
+                  'Statement[{{index}}].Condition: unknown operator "{{op}}"',
+                  { index: idx, op },
+                ),
+              );
               continue;
             }
             const kmap = obj(rawKmap);
             const kEntries = kmap ? Object.entries(kmap) : [];
             if (!kmap || kEntries.length === 0 || kEntries.length > 64) {
-              errors.push(`Statement[${idx}].Condition.${op} must map 1 to 64 keys`);
+              errors.push(
+                tr(
+                  'iam.val.stmtInvalidOpMap',
+                  'Statement[{{index}}].Condition.{{op}} must map 1 to 64 keys',
+                  { index: idx, op },
+                ),
+              );
               continue;
             }
             for (const [ck, rawVal] of kEntries) {
               if (!condKeyRe.test(ck)) {
-                errors.push(`Statement[${idx}].Condition.${op}: invalid condition key "${ck}"`);
+                errors.push(
+                  tr(
+                    'iam.val.stmtInvalidCondKey',
+                    'Statement[{{index}}].Condition.{{op}}: invalid condition key "{{key}}"',
+                    { index: idx, op, key: ck },
+                  ),
+                );
                 continue;
               }
               const vals = Array.isArray(rawVal) ? rawVal : [rawVal];
               if (vals.length === 0 || vals.length > 64) {
                 errors.push(
-                  `Statement[${idx}].Condition.${op}.${ck}: operand must be non-empty (max 64 values)`,
+                  tr(
+                    'iam.val.stmtInvalidOperand',
+                    'Statement[{{index}}].Condition.{{op}}.{{key}}: operand must be non-empty (max 64 values)',
+                    { index: idx, op, key: ck },
+                  ),
                 );
                 continue;
               }
@@ -1061,27 +1421,45 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       Number.isFinite(Number(item)));
                   if (!okNum) {
                     errors.push(
-                      `Statement[${idx}].Condition.${op}.${ck}: value must be a finite number`,
+                      tr(
+                        'iam.val.stmtInvalidNumber',
+                        'Statement[{{index}}].Condition.{{op}}.{{key}}: value must be a finite number',
+                        { index: idx, op, key: ck },
+                      ),
                     );
                     break;
                   }
                 } else if (op === 'Bool') {
                   const okBool = typeof item === 'boolean' || item === 'true' || item === 'false';
                   if (!okBool) {
-                    errors.push(`Statement[${idx}].Condition.${op}.${ck}: value must be a boolean`);
+                    errors.push(
+                      tr(
+                        'iam.val.stmtInvalidBool',
+                        'Statement[{{index}}].Condition.{{op}}.{{key}}: value must be a boolean',
+                        { index: idx, op, key: ck },
+                      ),
+                    );
                     break;
                   }
                 } else if (ipOps.includes(op)) {
                   if (!isValidCidr(item)) {
                     errors.push(
-                      `Statement[${idx}].Condition.${op}.${ck}: value must be a valid IPv4/IPv6 or CIDR`,
+                      tr(
+                        'iam.val.stmtInvalidCidr',
+                        'Statement[{{index}}].Condition.{{op}}.{{key}}: value must be a valid IPv4/IPv6 or CIDR',
+                        { index: idx, op, key: ck },
+                      ),
                     );
                     break;
                   }
                 } else if (stringOps.includes(op)) {
                   if (typeof item !== 'string' || item.length > 512 || hasCtrl(item)) {
                     errors.push(
-                      `Statement[${idx}].Condition.${op}.${ck}: value must be a valid string`,
+                      tr(
+                        'iam.val.stmtInvalidString',
+                        'Statement[{{index}}].Condition.{{op}}.{{key}}: value must be a valid string',
+                        { index: idx, op, key: ck },
+                      ),
                     );
                     break;
                   }
@@ -1100,11 +1478,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     overview: 'M4 11l8-7 8 7M6 10v9h12v-9',
     models: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
     routing: 'M5 12h4c4 0 4-6 8-6h2M9 12c4 0 4 6 8 6h2',
+    playground: 'M7 5l11 7-11 7z',
     providers: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4',
     history: 'M5 20v-8M12 20V5M19 20v-5',
     tokens: 'M14.5 9.5a4 4 0 11-4-4 4 4 0 014 4zM13.3 12.3L20 19M17 16l-2 2',
     iam: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
     account: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4.5 20c1-4 4-5.5 7.5-5.5s6.5 1.5 7.5 5.5',
+    settings:
+      'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z',
   };
   function strokeIcon(name: string, size = 16): DashboardNode {
     const icon = svg('svg', {
@@ -1122,24 +1503,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     return icon;
   }
   const rail = el('nav', 'console-nav');
-  rail.setAttribute('aria-label', 'Management sections');
-  const titleNode = text('h1', 'console-title', 'Overview');
+  rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
+  const titleNode = text('h1', 'console-title', tr('nav.overview.label', 'Overview'));
   const routeNode = text('span', 'route-pill', '/management/overview');
   const subtitleNode = text('p', 'console-subtitle', '');
   const avatarNode = text('span', 'console-avatar', 'U');
   avatarNode.setAttribute('aria-hidden', 'true');
   const principalNode = text('span', 'console-principal mono', '');
   principalNode.setAttribute('id', 'principal-name');
-  const roleFootNode = text('span', 'console-rail-foot', 'Member');
-  const methodNode = text('span', 'badge badge-secure', 'AUTH: STANDARD');
+  const roleFootNode = text('span', 'console-rail-foot', tr('shell.roleMember', 'Member'));
+  const methodNode = text('span', 'badge badge-secure', tr('shell.authStandard', 'AUTH: STANDARD'));
   methodNode.setAttribute('id', 'principal-method');
-  const envPillNode = el(
-    'span',
-    'v4-env',
-    el('span', 'v4-dot ok'),
-    text('span', undefined, 'Session active'),
+  const envPillText = text('span', undefined, tr('shell.sessionActive', 'Session active'));
+  const envPillNode = el('span', 'v4-env', el('span', 'v4-dot ok'), envPillText);
+  const signOutNode = button(tr('shell.signOut', 'Sign out'), 'btn-secondary btn-compact', () =>
+    env.signOut(),
   );
-  const signOutNode = button('Sign out', 'btn-secondary btn-compact', () => env.signOut());
   signOutNode.setAttribute('id', 'signout-btn');
   const content = el('div', 'console-content');
   content.setAttribute('id', 'console-content');
@@ -1222,34 +1601,50 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       content,
     ),
   );
-  const navGroups: readonly { readonly heading: string; readonly items: readonly ViewId[] }[] = [
-    { heading: 'Overview', items: ['overview'] },
-    { heading: 'Routing & Models', items: ['models', 'routing', 'providers'] },
-    { heading: 'Observability', items: ['history'] },
-    { heading: 'Access', items: ['iam', 'tokens', 'account'] },
+  const navGroups: readonly {
+    readonly key: string;
+    readonly fallback: string;
+    readonly items: readonly ViewId[];
+  }[] = [
+    { key: 'nav.group.overview', fallback: 'Overview', items: ['overview'] },
+    {
+      key: 'nav.group.routingModels',
+      fallback: 'Routing & Models',
+      items: ['models', 'routing', 'playground', 'providers'],
+    },
+    { key: 'nav.group.observability', fallback: 'Observability', items: ['history'] },
+    {
+      key: 'nav.group.access',
+      fallback: 'Access',
+      items: ['iam', 'tokens', 'account', 'settings'],
+    },
   ];
-  const navButtons = new Map<ViewId, DashboardNode>();
-  const navGroupHeadings = new Map<string, { node: DashboardNode; items: readonly ViewId[] }>();
+  const navButtons = new Map<ViewId, { button: DashboardNode; label: DashboardNode }>();
+  const navGroupHeadings = new Map<
+    string,
+    { node: DashboardNode; key: string; fallback: string; items: readonly ViewId[] }
+  >();
   for (const group of navGroups) {
-    const headingNode = text('div', 'console-nav-group', group.heading);
-    navGroupHeadings.set(group.heading, { node: headingNode, items: group.items });
+    const headingNode = text('div', 'console-nav-group', tr(group.key, group.fallback));
+    navGroupHeadings.set(group.key, {
+      node: headingNode,
+      key: group.key,
+      fallback: group.fallback,
+      items: group.items,
+    });
     rail.append(headingNode);
     for (const viewId of group.items) {
       const item = views.find((v) => v.id === viewId);
       if (!item) continue;
-      const node = el(
-        'button',
-        'console-nav-btn',
-        strokeIcon(item.id, 16),
-        text('span', undefined, item.label),
-      );
+      const labelNode = text('span', undefined, tr(item.labelKey, item.labelFallback));
+      const node = el('button', 'console-nav-btn', strokeIcon(item.id, 16), labelNode);
       node.setAttribute('type', 'button');
       node.setAttribute('data-view', item.id);
       node.addEventListener('click', (event) => {
         event.preventDefault();
         navigate(item.id);
       });
-      navButtons.set(item.id, node);
+      navButtons.set(item.id, { button: node, label: labelNode });
       rail.append(node);
     }
   }
@@ -1276,6 +1671,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (next === 'routing') {
       if (revisions.state === 'idle') void loadRevisions();
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
+      if (session?.capabilities.routingState && routingStates.state === 'idle')
+        void loadRoutingStates();
+    }
+    if (next === 'playground') {
+      if (publication.state === 'idle') void loadPublication();
+      if (session?.capabilities.routingTraces && routingTraces.state === 'idle')
+        void loadRoutingTraces();
     }
     if (next === 'providers') {
       if (session?.capabilities.providerAccounts && providerAccounts.state === 'idle')
@@ -1293,7 +1695,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     )
       void loadAccountSessions();
     render();
-    navButtons.get(next)?.focus();
+    navButtons.get(next)?.button.focus();
   }
 
   // ---------- views ----------
@@ -1347,16 +1749,32 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       text(
         'span',
         undefined,
-        `${integer(total)} observed tokens · ${segments.length} providers · ${rows.length - excluded} reported records`,
+        tr(
+          'overview.providerBar.meta',
+          '{{tokens}} observed tokens · {{providers}} providers · {{records}} reported records',
+          {
+            tokens: integer(total),
+            providers: segments.length,
+            records: rows.length - excluded,
+          },
+        ),
       ),
-      text('span', undefined, 'Total quota: not available'),
+      text(
+        'span',
+        undefined,
+        tr('overview.providerBar.totalQuotaNotAvailable', 'Total quota: not available'),
+      ),
     );
     const chart = svg('svg', {
       viewBox: '0 0 1000 12',
       preserveAspectRatio: 'none',
       class: 'dash-bar',
       role: 'img',
-      'aria-label': `Observed tokens by inference provider, ${integer(total)} total`,
+      'aria-label': tr(
+        'overview.providerBar.aria',
+        'Observed tokens by inference provider, {{tokens}} total',
+        { tokens: integer(total) },
+      ),
     });
     if (total === 0) {
       chart.append(
@@ -1380,7 +1798,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           class: segment.slot ? `seg seg-${segment.slot}` : 'seg seg-other',
         });
         const tip = svg('title', {});
-        tip.textContent = `${segment.provider}: ${integer(segment.tokens)} tokens, ${segment.requests} requests`;
+        tip.textContent = tr(
+          'overview.providerBar.tooltip',
+          '{{provider}}: {{tokens}} tokens, {{requests}} requests',
+          {
+            provider: segment.provider,
+            tokens: integer(segment.tokens),
+            requests: segment.requests,
+          },
+        );
         rect.append(tip);
         chart.append(rect);
         x += width + gap;
@@ -1397,21 +1823,35 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'span',
             'dash-legend-value mono',
-            `${integer(segment.tokens)} tok · ${segment.requests} req · ${total ? ((segment.tokens / total) * 100).toFixed(1) : '0.0'}%`,
+            tr('overview.providerBar.legendValue', '{{tokens}} tok · {{requests}} req · {{pct}}%', {
+              tokens: integer(segment.tokens),
+              requests: segment.requests,
+              pct: total ? ((segment.tokens / total) * 100).toFixed(1) : '0.0',
+            }),
           ),
         ),
       );
     }
     figure.append(header, chart);
     if (total === 0)
-      figure.append(text('p', 'dash-muted', 'No reported token usage on the current page yet.'));
+      figure.append(
+        text(
+          'p',
+          'dash-muted',
+          tr('overview.providerBar.empty', 'No reported token usage on the current page yet.'),
+        ),
+      );
     else figure.append(legend);
     if (excluded > 0)
       figure.append(
         text(
           'p',
           'dash-muted',
-          `${excluded} records without reported usage are excluded; missing usage is never counted as zero.`,
+          tr(
+            'overview.providerBar.excluded',
+            '{{count}} records without reported usage are excluded; missing usage is never counted as zero.',
+            { count: excluded },
+          ),
         ),
       );
     return panel('dash-bar-panel', figure);
@@ -1441,90 +1881,134 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ...lines,
       );
     const overviewOutcomes = summarizeOutcomes(usageRows);
+    const liveReadTag = tr('common.tagLiveRead', 'LIVE READ');
+    const usageSubj = tr('subject.usageHistory', 'usage history');
+    const catalogSubj = tr('subject.catalog', 'the catalog');
     const usageKpi =
       overviewUsage.state === 'ready'
         ? kpi(
-            'Observed usage',
-            'LIVE READ',
-            `${integer(tokens)} tokens`,
+            tr('overview.observedUsage', 'Observed usage'),
+            liveReadTag,
+            tr('overview.tokensCount', '{{count}} tokens', { count: integer(tokens) }),
             text(
               'p',
               'dash-kpi-line',
-              `${integer(overviewOutcomes.requests)} req · ${overviewOutcomes.succeeded} ok · ${overviewOutcomes.failed} fail`,
+              tr('overview.reqOkFail', '{{requests}} req · {{succeeded}} ok · {{failed}} fail', {
+                requests: integer(overviewOutcomes.requests),
+                succeeded: overviewOutcomes.succeeded,
+                failed: overviewOutcomes.failed,
+              }),
             ),
-            text('p', 'dash-kpi-line', `Est. ${moneyTotals(usageRows, 'estimatedCost')}`),
-            text('p', 'dash-kpi-line', `Billed ${moneyTotals(usageRows, 'upstreamBilledCost')}`),
-            text('p', 'dash-kpi-foot', 'Current page only — not an invoice or all-pages total'),
+            text(
+              'p',
+              'dash-kpi-line',
+              tr('overview.estLine', 'Est. {{value}}', {
+                value: moneyTotals(usageRows, 'estimatedCost'),
+              }),
+            ),
+            text(
+              'p',
+              'dash-kpi-line',
+              tr('overview.billedLine', 'Billed {{value}}', {
+                value: moneyTotals(usageRows, 'upstreamBilledCost'),
+              }),
+            ),
+            text(
+              'p',
+              'dash-kpi-foot',
+              tr(
+                'overview.currentPageFoot',
+                'Current page only — not an invoice or all-pages total',
+              ),
+            ),
           )
         : kpi(
-            'Observed usage',
-            'LIVE READ',
+            tr('overview.observedUsage', 'Observed usage'),
+            liveReadTag,
             overviewUsage.state === 'error'
-              ? statusMessage(overviewUsage.status, 'usage history').label
-              : 'Loading',
+              ? statusMessage(overviewUsage.status, usageSubj).label
+              : tr('common.loading', 'Loading'),
             overviewUsage.state === 'error'
-              ? text(
-                  'p',
-                  'dash-kpi-line',
-                  statusMessage(overviewUsage.status, 'usage history').detail,
-                )
+              ? text('p', 'dash-kpi-line', statusMessage(overviewUsage.status, usageSubj).detail)
               : null,
           );
     const quota = kpi(
-      'Organization quota',
-      'NOT AVAILABLE',
-      'Not available',
+      tr('overview.orgQuota', 'Organization quota'),
+      tr('common.tagNotAvailable', 'NOT AVAILABLE'),
+      tr('common.notAvailable', 'Not available'),
       el('div', 'dash-track-empty'),
-      text('p', 'dash-kpi-line', 'No quota, plan or spend-limit API exists. Remaining: unknown.'),
+      text(
+        'p',
+        'dash-kpi-line',
+        tr('overview.noQuotaApi', 'No quota, plan or spend-limit API exists. Remaining: unknown.'),
+      ),
     );
     const modelCount =
       models.state === 'ready'
         ? kpi(
-            'Authorized models',
-            'LIVE READ',
+            tr('overview.authorizedModels', 'Authorized models'),
+            liveReadTag,
             integer(models.data.length),
-            text('p', 'dash-kpi-line', 'IAM-filtered for this principal.'),
+            text(
+              'p',
+              'dash-kpi-line',
+              tr('overview.iamFiltered', 'IAM-filtered for this principal.'),
+            ),
           )
         : kpi(
-            'Authorized models',
-            'LIVE READ',
+            tr('overview.authorizedModels', 'Authorized models'),
+            liveReadTag,
             models.state === 'error'
-              ? statusMessage(models.status, 'the catalog').label
-              : 'Loading',
+              ? statusMessage(models.status, catalogSubj).label
+              : tr('common.loading', 'Loading'),
           );
     const sessionKpi = kpi(
-      'Signed-in session',
-      'LIVE READ',
-      session?.authMethod === 'sso' ? 'AUTH: SSO' : 'AUTH: STANDARD',
+      tr('overview.signedInSession', 'Signed-in session'),
+      liveReadTag,
+      session?.authMethod === 'sso'
+        ? tr('shell.authSso', 'AUTH: SSO')
+        : tr('shell.authStandard', 'AUTH: STANDARD'),
       text('p', 'dash-kpi-line mono', session?.principalId ?? ''),
       text(
         'p',
         'dash-kpi-line',
         session?.authMethod === 'sso'
-          ? 'Fixed lifetime ≤ 300 s, no sliding refresh.'
-          : '15 min idle · 8 h absolute.',
+          ? tr('overview.ssoLifetime', 'Fixed lifetime ≤ 300 s, no sliding refresh.')
+          : tr('overview.standardLifetime', '15 min idle · 8 h absolute.'),
       ),
     );
     const barCard = card(
-      'Observed tokens by inference provider',
-      'LIVE READ',
+      tr('overview.providerBar.title', 'Observed tokens by inference provider'),
+      liveReadTag,
       overviewUsage.state === 'ready'
         ? providerBar(usageRows)
         : overviewUsage.state === 'error'
-          ? errorState(overviewUsage.status, 'usage history')
+          ? errorState(overviewUsage.status, usageSubj)
           : loadingState(),
       text(
         'p',
         'dash-kpi-foot',
-        'Latest 100 records for this principal. Current page only — not an invoice or all-pages total.',
+        tr(
+          'overview.providerBar.latestFoot',
+          'Latest 100 records for this principal. Current page only — not an invoice or all-pages total.',
+        ),
       ),
     );
     const recent =
       overviewUsage.state === 'ready'
         ? usageRows.length === 0
-          ? emptyState('Empty', 'No usage records for this principal yet.')
+          ? emptyState(
+              tr('common.empty', 'Empty'),
+              tr('overview.recentUsage.empty', 'No usage records for this principal yet.'),
+            )
           : table(
-              ['Occurred (UTC)', 'Model / provider', 'Tokens', 'Est. / billed', 'Outcome'],
+              [
+                tr('overview.recentUsage.colOccurred', 'Occurred (UTC)'),
+                tr('overview.recentUsage.colModelProvider', 'Model / provider'),
+                tr('overview.recentUsage.colTokens', 'Tokens'),
+                tr('overview.recentUsage.colEstBilled', 'Est. / billed'),
+                tr('overview.recentUsage.colOutcome', 'Outcome'),
+              ],
               usageRows.slice(0, 6).map((row) => {
                 const usage = obj(row.usage);
                 const tokenValue = num(usage?.totalTokens);
@@ -1555,7 +2039,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               }),
             )
         : overviewUsage.state === 'error'
-          ? errorState(overviewUsage.status, 'usage history')
+          ? errorState(overviewUsage.status, usageSubj)
           : loadingState();
     const routingStrip =
       publication.state === 'ready'
@@ -1566,20 +2050,39 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'div',
               'dash-strip',
               badge(
-                revision === undefined ? 'Unpublished' : `Published rev ${revision}`,
+                revision === undefined
+                  ? tr('common.unpublished', 'Unpublished')
+                  : tr('overview.routing.publishedRev', 'Published rev {{revision}}', { revision }),
                 revision === undefined ? 'muted' : 'secure',
               ),
-              badge(`Generation ${generation ?? '?'}`, 'secure'),
-              badge('Runtime activation: not wired', 'dashed'),
+              badge(
+                tr('overview.routing.generation', 'Generation {{generation}}', {
+                  generation: generation ?? '?',
+                }),
+                'secure',
+              ),
+              badge(
+                tr('overview.routing.activationNotWired', 'Runtime activation: not wired'),
+                'dashed',
+              ),
             );
           })()
         : publication.state === 'error'
-          ? errorState(publication.status, 'owned routing configuration')
+          ? errorState(
+              publication.status,
+              tr('subject.ownedRouting', 'owned routing configuration'),
+            )
           : loadingState();
     const modelPreview =
       models.state === 'ready'
         ? models.data.length === 0
-          ? emptyState('Empty', 'No models are currently permitted for this principal.')
+          ? emptyState(
+              tr('common.empty', 'Empty'),
+              tr(
+                'overview.modelsSnapshot.empty',
+                'No models are currently permitted for this principal.',
+              ),
+            )
           : el(
               'ul',
               'dash-mini-list',
@@ -1593,29 +2096,67 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     text(
                       'span',
                       'dash-muted',
-                      `${num(model.context_length) ? `${integer(num(model.context_length) ?? 0)} ctx` : 'ctx not published'} · ${strings(obj(model.architecture)?.input_modalities).join('+') || 'modalities not published'}`,
+                      `${num(model.context_length) ? `${integer(num(model.context_length) ?? 0)} ctx` : tr('overview.modelsSnapshot.ctxNotPublished', 'ctx not published')} · ${strings(obj(model.architecture)?.input_modalities).join('+') || tr('overview.modelsSnapshot.modalitiesNotPublished', 'modalities not published')}`,
                     ),
                   ),
                 ),
             )
         : models.state === 'error'
-          ? errorState(models.status, 'the catalog')
+          ? errorState(models.status, catalogSubj)
           : loadingState();
+    const boundaryEntries: readonly [string, boolean][] = [
+      [
+        caps?.overview
+          ? tr('overview.boundaries.overviewEnabled', 'Quota & usage overview: enabled')
+          : tr('overview.boundaries.quotaNotAvailable', 'Quota / plan API: not available'),
+        Boolean(caps?.overview),
+      ],
+      [
+        caps?.overview
+          ? tr('overview.boundaries.tokenInventoryEnabled', 'Proxy-token inventory: enabled')
+          : tr(
+              'overview.boundaries.tokenInventoryNotAvailable',
+              'Proxy-token inventory: not available',
+            ),
+        Boolean(caps?.overview),
+      ],
+      [
+        caps?.iam
+          ? tr('overview.boundaries.iamEnabled', 'IAM management: enabled')
+          : tr('overview.boundaries.iamNotConfigured', 'IAM management: not configured'),
+        Boolean(caps?.iam),
+      ],
+      [tr('overview.boundaries.liveHealthUnknown', 'Live provider health: unknown'), false],
+      [
+        tr('overview.boundaries.routingActivationNotWired', 'Owned routing activation: not wired'),
+        false,
+      ],
+      [
+        caps?.tokenWrites
+          ? tr('overview.boundaries.tokenWritesEnabled', 'Token writes: enabled')
+          : tr('overview.boundaries.tokenWritesNotConfigured', 'Token writes: not configured'),
+        Boolean(caps?.tokenWrites),
+      ],
+      [
+        caps?.routingWrites
+          ? tr('overview.boundaries.routingWritesEnabled', 'Routing writes: enabled')
+          : tr('overview.boundaries.routingWritesNotConfigured', 'Routing writes: not configured'),
+        Boolean(caps?.routingWrites),
+      ],
+      [
+        caps?.providerAccounts
+          ? tr('overview.boundaries.providerCustodyEnabled', 'Provider key custody: enabled')
+          : tr(
+              'overview.boundaries.providerCustodyNotConfigured',
+              'Provider key custody: not configured',
+            ),
+        Boolean(caps?.providerAccounts),
+      ],
+    ];
     const boundaries = el(
       'div',
       'dash-strip',
-      ...[
-        caps?.overview ? 'Quota & usage overview: enabled' : 'Quota / plan API: not available',
-        caps?.overview ? 'Proxy-token inventory: enabled' : 'Proxy-token inventory: not available',
-        caps?.iam ? 'IAM management: enabled' : 'IAM management: not configured',
-        'Live provider health: unknown',
-        'Owned routing activation: not wired',
-        caps?.tokenWrites ? 'Token writes: enabled' : 'Token writes: not configured',
-        caps?.routingWrites ? 'Routing writes: enabled' : 'Routing writes: not configured',
-        caps?.providerAccounts
-          ? 'Provider key custody: enabled'
-          : 'Provider key custody: not configured',
-      ].map((label) => badge(label, label.endsWith('enabled') ? 'secure' : 'dashed')),
+      ...boundaryEntries.map(([label, enabled]) => badge(label, enabled ? 'secure' : 'dashed')),
     );
     const ovData = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
     const ovKpis = obj(ovData?.kpis);
@@ -1666,12 +2207,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   text(
                     'span',
                     undefined,
-                    isSelfScope ? 'Personal request quota' : 'Total request limit & usage',
+                    isSelfScope
+                      ? tr('overview.quota.personalRequestQuota', 'Personal request quota')
+                      : tr('overview.quota.totalRequestLimit', 'Total request limit & usage'),
                   ),
                   badge(
                     mode === 'configured' && reqLimit !== undefined
-                      ? `${reqPct ?? 0}% used`
-                      : 'Unlimited / Not configured',
+                      ? tr('overview.quota.pctUsed', '{{pct}}% used', { pct: reqPct ?? 0 })
+                      : tr('overview.quota.unlimitedNotConfigured', 'Unlimited / Not configured'),
                     mode === 'configured' && reqLimit !== undefined
                       ? (reqPct ?? 0) >= 90
                         ? 'error'
@@ -1683,16 +2226,42 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   'p',
                   'dash-kpi-value mono',
                   reqLimit !== undefined
-                    ? `${integer(reqUsed)} / ${integer(reqLimit)} req`
-                    : `${integer(reqUsed)} req (no limit set)`,
+                    ? tr('overview.quota.reqOfLimit', '{{used}} / {{limit}} req', {
+                        used: integer(reqUsed),
+                        limit: integer(reqLimit),
+                      })
+                    : tr('overview.quota.reqNoLimit', '{{used}} req (no limit set)', {
+                        used: integer(reqUsed),
+                      }),
                 ),
-                progressMeter(reqPct, 'Request quota utilization'),
+                progressMeter(
+                  reqPct,
+                  tr('overview.quota.utilizationAria', 'Request quota utilization'),
+                ),
                 text(
                   'p',
                   'dash-kpi-line',
                   reqRemaining !== undefined
-                    ? `Remaining: ${integer(reqRemaining)} requests${!isSelfScope ? ` across ${integer(configuredPrincipals)} configured principals` : ''}`
-                    : 'Measured usage only; no request limit is configured.',
+                    ? isSelfScope
+                      ? tr(
+                          'overview.quota.remainingPersonal',
+                          'Remaining: {{remaining}} requests',
+                          {
+                            remaining: integer(reqRemaining),
+                          },
+                        )
+                      : tr(
+                          'overview.quota.remainingGlobal',
+                          'Remaining: {{remaining}} requests across {{principals}} configured principals',
+                          {
+                            remaining: integer(reqRemaining),
+                            principals: integer(configuredPrincipals),
+                          },
+                        )
+                    : tr(
+                        'overview.quota.noLimitConfigured',
+                        'Measured usage only; no request limit is configured.',
+                      ),
                 ),
               ),
               el(
@@ -1704,16 +2273,29 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   text(
                     'span',
                     undefined,
-                    isSelfScope ? 'Personal token usage' : 'Total token usage',
+                    isSelfScope
+                      ? tr('overview.quota.personalTokenUsage', 'Personal token usage')
+                      : tr('overview.quota.totalTokenUsage', 'Total token usage'),
                   ),
-                  badge('Measured · Unlimited', 'muted'),
+                  badge(tr('overview.quota.measuredUnlimited', 'Measured · Unlimited'), 'muted'),
                 ),
-                text('p', 'dash-kpi-value mono', `${integer(tokUsed)} tokens`),
+                text(
+                  'p',
+                  'dash-kpi-value mono',
+                  tr('overview.tokensCount', '{{count}} tokens', { count: integer(tokUsed) }),
+                ),
                 el('div', 'dash-track-empty'),
                 text(
                   'p',
                   'dash-kpi-line',
-                  `Prompt ${integer(num(ovKpis?.promptTokens) ?? 0)} · Completion ${integer(num(ovKpis?.completionTokens) ?? 0)} (no token cap configured)`,
+                  tr(
+                    'overview.quota.promptCompletionNoCap',
+                    'Prompt {{prompt}} · Completion {{completion}} (no token cap configured)',
+                    {
+                      prompt: integer(num(ovKpis?.promptTokens) ?? 0),
+                      completion: integer(num(ovKpis?.completionTokens) ?? 0),
+                    },
+                  ),
                 ),
               ),
             ];
@@ -1733,21 +2315,51 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     text(
                       'span',
                       undefined,
-                      `${isSelfScope ? 'Personal' : 'Total'} budget (${curr})`,
+                      isSelfScope
+                        ? tr('overview.quota.budgetPersonal', 'Personal budget ({{currency}})', {
+                            currency: curr,
+                          })
+                        : tr('overview.quota.budgetGlobal', 'Total budget ({{currency}})', {
+                            currency: curr,
+                          }),
                     ),
-                    badge(`${pct}% used`, pct >= 90 ? 'error' : 'secure'),
+                    badge(
+                      tr('overview.quota.pctUsed', '{{pct}}% used', { pct }),
+                      pct >= 90 ? 'error' : 'secure',
+                    ),
                   ),
                   text('p', 'dash-kpi-value mono', `${used} / ${lim} ${curr}`),
-                  progressMeter(pct, `Budget utilization (${curr})`),
-                  text('p', 'dash-kpi-line', `Remaining: ${rem} ${curr}`),
+                  progressMeter(
+                    pct,
+                    tr(
+                      'overview.quota.budgetUtilizationAria',
+                      'Budget utilization ({{currency}})',
+                      {
+                        currency: curr,
+                      },
+                    ),
+                  ),
+                  text(
+                    'p',
+                    'dash-kpi-line',
+                    tr('overview.quota.budgetRemaining', 'Remaining: {{remaining}} {{currency}}', {
+                      remaining: rem,
+                      currency: curr,
+                    }),
+                  ),
                 ),
               );
             }
             return card(
               isSelfScope
-                ? 'Total Available Limit & Usage (Personal)'
-                : 'Total Available Limit & Usage (Global Aggregate)',
-              mode === 'configured' ? 'CONFIGURED QUOTA' : 'UNLIMITED',
+                ? tr('overview.quota.titlePersonal', 'Total Available Limit & Usage (Personal)')
+                : tr(
+                    'overview.quota.titleGlobal',
+                    'Total Available Limit & Usage (Global Aggregate)',
+                  ),
+              mode === 'configured'
+                ? tr('common.tagConfiguredQuota', 'CONFIGURED QUOTA')
+                : tr('common.tagUnlimited', 'UNLIMITED'),
               el('div', 'dash-quota-grid', ...tiles),
             );
           })()
@@ -1766,34 +2378,55 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             const totTok = num(ovKpis.totalTokens) ?? 0;
             const inTok = num(ovKpis.promptTokens) ?? 0;
             const outTok = num(ovKpis.completionTokens) ?? 0;
-            const scopeTag = isSelfScope ? 'PERSONAL' : 'GLOBAL';
+            const scopeTag = isSelfScope
+              ? tr('common.tagPersonal', 'PERSONAL')
+              : tr('common.tagGlobal', 'GLOBAL');
             return el(
               'div',
               'dash-kpis',
               kpi(
-                isSelfScope ? 'My total requests' : 'Total requests',
+                isSelfScope
+                  ? tr('overview.kpi.myTotalRequests', 'My total requests')
+                  : tr('overview.kpi.totalRequests', 'Total requests'),
                 scopeTag,
                 integer(totalReq),
                 text(
                   'p',
                   'dash-kpi-line',
-                  `${integer(okReq)} succeeded · ${integer(failReq)} failed`,
+                  tr(
+                    'overview.kpi.succeededFailed',
+                    '{{succeeded}} succeeded · {{failed}} failed',
+                    {
+                      succeeded: integer(okReq),
+                      failed: integer(failReq),
+                    },
+                  ),
                 ),
               ),
               kpi(
-                isSelfScope ? 'My success / error rate' : 'Success / error rate',
+                isSelfScope
+                  ? tr('overview.kpi.mySuccessError', 'My success / error rate')
+                  : tr('overview.kpi.successError', 'Success / error rate'),
                 scopeTag,
-                succPct === undefined ? 'No requests' : `${succPct}% ok`,
+                succPct === undefined
+                  ? tr('overview.kpi.noRequests', 'No requests')
+                  : tr('overview.kpi.pctOk', '{{pct}}% ok', { pct: succPct }),
                 text(
                   'p',
                   'dash-kpi-line',
-                  errPct === undefined ? 'Waiting for recorded attempts' : `Error rate: ${errPct}%`,
+                  errPct === undefined
+                    ? tr('overview.kpi.waitingAttempts', 'Waiting for recorded attempts')
+                    : tr('overview.kpi.errorRate', 'Error rate: {{pct}}%', { pct: errPct }),
                 ),
               ),
               kpi(
-                isSelfScope ? 'My latency (avg / P95)' : 'Latency (avg / P95)',
+                isSelfScope
+                  ? tr('overview.kpi.myLatency', 'My latency (avg / P95)')
+                  : tr('overview.kpi.latency', 'Latency (avg / P95)'),
                 scopeTag,
-                avgLat === undefined ? 'No data' : `${integer(avgLat)} ms avg`,
+                avgLat === undefined
+                  ? tr('overview.kpi.noData', 'No data')
+                  : tr('overview.kpi.msAvg', '{{ms}} ms avg', { ms: integer(avgLat) }),
                 text(
                   'p',
                   'dash-kpi-line',
@@ -1801,10 +2434,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ),
               ),
               kpi(
-                isSelfScope ? 'My total tokens' : 'Total tokens',
+                isSelfScope
+                  ? tr('overview.kpi.myTotalTokens', 'My total tokens')
+                  : tr('overview.kpi.totalTokens', 'Total tokens'),
                 scopeTag,
-                `${integer(totTok)} tok`,
-                text('p', 'dash-kpi-line', `Input ${integer(inTok)} · Output ${integer(outTok)}`),
+                tr('overview.tokShort', '{{count}} tok', { count: integer(totTok) }),
+                text(
+                  'p',
+                  'dash-kpi-line',
+                  tr('overview.kpi.inputOutput', 'Input {{input}} · Output {{output}}', {
+                    input: integer(inTok),
+                    output: integer(outTok),
+                  }),
+                ),
               ),
             );
           })()
@@ -1815,19 +2457,33 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ? (() => {
             const top = list(ovData.topModels);
             const act = list(ovData.recentActivity);
+            const scopeTag = isSelfScope
+              ? tr('common.tagPersonal', 'PERSONAL')
+              : tr('common.tagGlobal', 'GLOBAL');
             return el(
               'div',
               'dash-grid-2',
               card(
-                isSelfScope ? 'My top models & routes' : 'Top models & routes',
-                isSelfScope ? 'PERSONAL' : 'GLOBAL',
+                isSelfScope
+                  ? tr('overview.topModels.titlePersonal', 'My top models & routes')
+                  : tr('overview.topModels.titleGlobal', 'Top models & routes'),
+                scopeTag,
                 top.length === 0
                   ? emptyState(
-                      'No model usage yet',
-                      'Requests will populate top model breakdown here.',
+                      tr('overview.topModels.emptyTitle', 'No model usage yet'),
+                      tr(
+                        'overview.topModels.emptyDetail',
+                        'Requests will populate top model breakdown here.',
+                      ),
                     )
                   : table(
-                      ['Model / Route', 'Requests', 'Ok / Fail', 'Tokens', 'Avg latency'],
+                      [
+                        tr('overview.topModels.colModel', 'Model / Route'),
+                        tr('overview.topModels.colRequests', 'Requests'),
+                        tr('overview.topModels.colOkFail', 'Ok / Fail'),
+                        tr('overview.topModels.colTokens', 'Tokens'),
+                        tr('overview.topModels.colAvgLatency', 'Avg latency'),
+                      ],
                       top.map((m) => [
                         mono(str(m.modelAlias) ?? '?'),
                         mono(integer(num(m.requests) ?? 0)),
@@ -1842,14 +2498,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     ),
               ),
               card(
-                isSelfScope ? 'My recent request activity' : 'Recent request activity',
-                isSelfScope ? 'PERSONAL' : 'GLOBAL',
+                isSelfScope
+                  ? tr('overview.activity.titlePersonal', 'My recent request activity')
+                  : tr('overview.activity.titleGlobal', 'Recent request activity'),
+                scopeTag,
                 act.length === 0
-                  ? emptyState('No activity yet', 'No requests recorded yet.')
+                  ? emptyState(
+                      tr('overview.activity.emptyTitle', 'No activity yet'),
+                      tr('overview.activity.emptyDetail', 'No requests recorded yet.'),
+                    )
                   : table(
                       isSelfScope
-                        ? ['Time (UTC)', 'Model', 'Latency', 'Tokens', 'Outcome']
-                        : ['Time (UTC)', 'Principal', 'Model', 'Latency', 'Outcome'],
+                        ? [
+                            tr('overview.activity.colTime', 'Time (UTC)'),
+                            tr('overview.activity.colModel', 'Model'),
+                            tr('overview.activity.colLatency', 'Latency'),
+                            tr('overview.activity.colTokens', 'Tokens'),
+                            tr('overview.activity.colOutcome', 'Outcome'),
+                          ]
+                        : [
+                            tr('overview.activity.colTime', 'Time (UTC)'),
+                            tr('overview.activity.colPrincipal', 'Principal'),
+                            tr('overview.activity.colModel', 'Model'),
+                            tr('overview.activity.colLatency', 'Latency'),
+                            tr('overview.activity.colOutcome', 'Outcome'),
+                          ],
                       act.map((a) =>
                         isSelfScope
                           ? [
@@ -1903,12 +2576,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       el(
         'div',
         'dash-badges',
-        badge('Runtime readiness: unknown', 'muted'),
-        badge('Publication ≠ activation', 'dashed'),
+        badge(tr('overview.runtimeReadinessUnknown', 'Runtime readiness: unknown'), 'muted'),
+        badge(tr('overview.publicationNotActivation', 'Publication ≠ activation'), 'dashed'),
         ...(ovScope
           ? [
               badge(
-                isSelfScope ? 'View: Regular User (Personal)' : 'View: Administrator (Global)',
+                isSelfScope
+                  ? tr('overview.viewPersonal', 'View: Regular User (Personal)')
+                  : tr('overview.viewGlobal', 'View: Administrator (Global)'),
                 'secure',
               ),
             ]
@@ -1925,55 +2600,76 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'div',
         'dash-grid-2',
         card(
-          'Recent usage',
-          'LIVE READ',
+          tr('overview.recentUsage.title', 'Recent usage'),
+          liveReadTag,
           recent,
           el(
             'div',
             'dash-actions',
-            button('Open Analytics & Logs', 'inline-switch-btn', () => navigate('history')),
+            button(
+              tr('overview.recentUsage.openAnalytics', 'Open Analytics & Logs'),
+              'inline-switch-btn',
+              () => navigate('history'),
+            ),
           ),
         ),
         card(
-          isSelfScope ? 'Authorized models' : 'Models & routing snapshot',
-          'LIVE READ',
+          isSelfScope
+            ? tr('overview.authorizedModels', 'Authorized models')
+            : tr('overview.modelsSnapshot.title', 'Models & routing snapshot'),
+          liveReadTag,
           modelPreview,
           ...(isSelfScope ? [] : [routingStrip]),
           el(
             'div',
             'dash-actions',
-            button('Models', 'inline-switch-btn', () => navigate('models')),
+            button(tr('nav.models.label', 'Models'), 'inline-switch-btn', () => navigate('models')),
             ...(isViewAllowed('routing')
-              ? [button('Routing & Fallbacks', 'inline-switch-btn', () => navigate('routing'))]
+              ? [
+                  button(tr('nav.routing.label', 'Routing & Fallbacks'), 'inline-switch-btn', () =>
+                    navigate('routing'),
+                  ),
+                ]
               : []),
             ...(isViewAllowed('providers')
-              ? [button('Providers & Keys', 'inline-switch-btn', () => navigate('providers'))]
+              ? [
+                  button(tr('nav.providers.label', 'Providers & Keys'), 'inline-switch-btn', () =>
+                    navigate('providers'),
+                  ),
+                ]
               : []),
             ...(isViewAllowed('iam')
-              ? [button('IAM', 'inline-switch-btn', () => navigate('iam'))]
+              ? [button(tr('nav.iam.label', 'IAM'), 'inline-switch-btn', () => navigate('iam'))]
               : []),
-            button('Proxy Tokens', 'inline-switch-btn', () => navigate('tokens')),
+            button(tr('nav.tokens.label', 'Proxy Tokens'), 'inline-switch-btn', () =>
+              navigate('tokens'),
+            ),
           ),
         ),
       ),
-      card('Capability boundaries', 'HONEST BOUNDARY', boundaries),
+      card(
+        tr('overview.boundaries.title', 'Capability boundaries'),
+        tr('common.tagHonestBoundary', 'HONEST BOUNDARY'),
+        boundaries,
+      ),
     );
     return overviewCards;
   }
 
   function renderModelDetail(detail: { alias: string; load: Load<Json> }): DashboardNode[] {
-    const back = button('Back to models', 'inline-switch-btn', () => {
+    const back = button(tr('models.backToModels', 'Back to models'), 'inline-switch-btn', () => {
       modelDetail = undefined;
       render();
     });
+    const detailTag = tr('common.tagDetail', 'DETAIL');
     if (detail.load.state !== 'ready')
       return [
         card(
           detail.alias,
-          'DETAIL',
+          detailTag,
           back,
           detail.load.state === 'error'
-            ? errorState(detail.load.status, 'this model')
+            ? errorState(detail.load.status, tr('subject.thisModel', 'this model'))
             : loadingState(),
         ),
       ];
@@ -1981,23 +2677,35 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const pricing = obj(model.pricing);
     const top = obj(model.top_provider);
     const architecture = obj(model.architecture);
+    const notPub = tr('common.notPublished', 'Not published');
     const value = (input: unknown, unit = '') =>
       input === undefined
-        ? text('span', 'dash-muted', 'Not published')
+        ? text('span', 'dash-muted', notPub)
         : input === null
-          ? text('span', 'dash-muted', 'Unknown (null)')
+          ? text('span', 'dash-muted', tr('common.unknownNull', 'Unknown (null)'))
           : mono(`${typeof input === 'number' ? integer(input) : String(input)}${unit}`);
     const route = publishedRouteFor(str(model.id) ?? detail.alias);
     const candidates = route ? sortedCandidates(route) : [];
     const fallbackCard = card(
-      'Ordered fallback chain',
-      route ? 'PUBLISHED REVISION' : 'UNROUTED',
+      tr('models.orderedFallbackChain', 'Ordered fallback chain'),
+      route
+        ? tr('common.tagPublishedRevision', 'PUBLISHED REVISION')
+        : tr('common.tagUnrouted', 'UNROUTED'),
       route
         ? table(
-            ['Order', 'Candidate', 'Transport', 'Final provider', 'Upstream model', 'Priority'],
+            [
+              tr('models.colOrder', 'Order'),
+              tr('models.colCandidate', 'Candidate'),
+              tr('models.colTransport', 'Transport'),
+              tr('models.colFinalProvider', 'Final provider'),
+              tr('models.colUpstreamModel', 'Upstream model'),
+              tr('models.colPriority', 'Priority'),
+            ],
             candidates.map((cand, index) => [
               badge(
-                index === 0 ? '#1 Primary' : `#${index + 1} Fallback`,
+                index === 0
+                  ? tr('models.primaryOrder', '#1 Primary')
+                  : tr('models.fallbackOrder', '#{{index}} Fallback', { index: index + 1 }),
                 index === 0 ? 'pass' : 'secure',
               ),
               mono(str(cand.id) ?? ''),
@@ -2008,91 +2716,133 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ]),
           )
         : emptyState(
-            'Not in published revision',
+            tr('models.notInPublishedRev', 'Not in published revision'),
             session?.capabilities.routingConfiguration
-              ? 'No published owned route currently targets this model alias.'
-              : 'Owned routing configuration is not enabled on this runtime.',
+              ? tr(
+                  'models.noPublishedRouteForAlias',
+                  'No published owned route currently targets this model alias.',
+                )
+              : tr(
+                  'models.routingNotEnabled',
+                  'Owned routing configuration is not enabled on this runtime.',
+                ),
           ),
       session?.capabilities.routingWrites
         ? el(
             'div',
             'dash-actions',
-            button('Edit routing & fallbacks', 'btn-primary btn-compact', () => {
-              if (publishedConfig.state === 'ready' && publishedConfig.data) {
-                draftRoutes = extractDraftRoutes(publishedConfig.data);
-                draftSourceLabel = `Published revision ${num(publication.state === 'ready' ? publication.data.revision : undefined) ?? '?'}`;
-              } else {
-                draftRoutes = [];
-                draftSourceLabel = 'New blank draft';
-              }
-              modelDetail = undefined;
-              navigate('routing');
-            }),
+            button(
+              tr('models.editRoutingFallbacks', 'Edit routing & fallbacks'),
+              'btn-primary btn-compact',
+              () => {
+                if (publishedConfig.state === 'ready' && publishedConfig.data) {
+                  draftRoutes = extractDraftRoutes(publishedConfig.data);
+                  draftSourceLabel = tr(
+                    'routing.publishedRevisionSource',
+                    'Published revision {{revision}}',
+                    {
+                      revision:
+                        num(
+                          publication.state === 'ready' ? publication.data.revision : undefined,
+                        ) ?? '?',
+                    },
+                  );
+                } else {
+                  draftRoutes = [];
+                  draftSourceLabel = tr('routing.newBlankDraft', 'New blank draft');
+                }
+                modelDetail = undefined;
+                navigate('routing');
+              },
+            ),
           )
         : null,
     );
     return [
       card(
         str(model.name) ?? detail.alias,
-        'DETAIL',
+        detailTag,
         back,
         el(
           'div',
           'dash-notice is-info',
-          badge('Published metadata', 'muted'),
+          badge(tr('models.publishedMetadataBadge', 'Published metadata'), 'muted'),
           text(
             'span',
             'dash-state-text',
-            'Administrator-published information only; not live capability, health or effective routing limits.',
+            tr(
+              'models.publishedMetadataNotice',
+              'Administrator-published information only; not live capability, health or effective routing limits.',
+            ),
           ),
         ),
         definitions([
-          ['Alias', mono(str(model.id) ?? detail.alias)],
-          ['Name', value(model.name)],
+          [tr('models.fieldAlias', 'Alias'), mono(str(model.id) ?? detail.alias)],
+          [tr('models.fieldName', 'Name'), value(model.name)],
           [
-            'Description',
+            tr('models.fieldDescription', 'Description'),
             model.description === undefined
-              ? text('span', 'dash-muted', 'Not published')
+              ? text('span', 'dash-muted', notPub)
               : str(model.description) === ''
-                ? text('span', 'dash-muted', 'Empty description')
+                ? text('span', 'dash-muted', tr('models.emptyDescription', 'Empty description'))
                 : text('span', 'dash-pre', str(model.description) ?? ''),
           ],
           [
-            'Created',
+            tr('models.fieldCreated', 'Created'),
             value(
               num(model.created) === undefined ? undefined : utc((num(model.created) ?? 0) * 1000),
             ),
           ],
-          ['Context length', value(model.context_length, ' tokens')],
           [
-            'Input modalities',
+            tr('models.fieldContextLength', 'Context length'),
+            value(model.context_length, ' tokens'),
+          ],
+          [
+            tr('models.fieldInputModalities', 'Input modalities'),
             value(
               architecture
-                ? strings(architecture.input_modalities).join(', ') || 'none'
+                ? strings(architecture.input_modalities).join(', ') ||
+                    tr('common.noneLower', 'none')
                 : undefined,
             ),
           ],
           [
-            'Output modalities',
+            tr('models.fieldOutputModalities', 'Output modalities'),
             value(
               architecture
-                ? strings(architecture.output_modalities).join(', ') || 'none'
+                ? strings(architecture.output_modalities).join(', ') ||
+                    tr('common.noneLower', 'none')
                 : undefined,
             ),
           ],
           [
-            'Supported parameters',
+            tr('models.fieldSupportedParameters', 'Supported parameters'),
             value(
               Array.isArray(model.supported_parameters)
-                ? strings(model.supported_parameters).join(', ') || 'none'
+                ? strings(model.supported_parameters).join(', ') || tr('common.noneLower', 'none')
                 : undefined,
             ),
           ],
-          ['Provider context bound', value(top ? top.context_length : undefined)],
-          ['Provider max completion', value(top ? top.max_completion_tokens : undefined)],
-          ['Base prompt price (USD/token)', value(pricing?.prompt)],
-          ['Base completion price (USD/token)', value(pricing?.completion)],
-          ['Live health', badge('Unknown — not monitored', 'dashed')],
+          [
+            tr('models.fieldProviderContextBound', 'Provider context bound'),
+            value(top ? top.context_length : undefined),
+          ],
+          [
+            tr('models.fieldProviderMaxCompletion', 'Provider max completion'),
+            value(top ? top.max_completion_tokens : undefined),
+          ],
+          [
+            tr('models.fieldPromptBasePrice', 'Base prompt price (USD/token)'),
+            value(pricing?.prompt),
+          ],
+          [
+            tr('models.fieldCompletionBasePrice', 'Base completion price (USD/token)'),
+            value(pricing?.completion),
+          ],
+          [
+            tr('models.fieldLiveHealth', 'Live health'),
+            badge(tr('models.liveHealthUnknownNotMonitored', 'Unknown — not monitored'), 'dashed'),
+          ],
         ]),
       ),
       fallbackCard,
@@ -2101,12 +2851,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
   function renderModels(): DashboardNode[] {
     if (modelDetail) return renderModelDetail(modelDetail);
+    const liveReadTag = tr('common.tagLiveRead', 'LIVE READ');
     if (models.state !== 'ready')
       return [
         card(
-          'Authorized models',
-          'LIVE READ',
-          models.state === 'error' ? errorState(models.status, 'the catalog') : loadingState(),
+          tr('overview.authorizedModels', 'Authorized models'),
+          liveReadTag,
+          models.state === 'error'
+            ? errorState(models.status, tr('subject.catalog', 'the catalog'))
+            : loadingState(),
         ),
       ];
     const all = models.data;
@@ -2117,7 +2870,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       ...new Set(all.flatMap((m) => strings(obj(m.architecture)?.output_modalities))),
     ].sort();
     const parameters = [...new Set(all.flatMap((m) => strings(m.supported_parameters)))].sort();
-    const search = input(modelFilter.search, 'Search alias or name', 'search');
+    const search = input(
+      modelFilter.search,
+      tr('models.searchPlaceholder', 'Search alias or name'),
+      'search',
+    );
     search.addEventListener('input', () => {
       modelFilter = { ...modelFilter, search: search.value };
       renderModelRows();
@@ -2135,26 +2892,38 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       node.value = current;
       return node;
     };
-    const inputSelect = select(modelFilter.input, inputs, 'Any input modality');
+    const inputSelect = select(
+      modelFilter.input,
+      inputs,
+      tr('models.anyInputModality', 'Any input modality'),
+    );
     inputSelect.addEventListener('change', () => {
       modelFilter = { ...modelFilter, input: inputSelect.value };
       renderModelRows();
     });
-    const outputSelect = select(modelFilter.output, outputs, 'Any output modality');
+    const outputSelect = select(
+      modelFilter.output,
+      outputs,
+      tr('models.anyOutputModality', 'Any output modality'),
+    );
     outputSelect.addEventListener('change', () => {
       modelFilter = { ...modelFilter, output: outputSelect.value };
       renderModelRows();
     });
-    const parameterSelect = select(modelFilter.parameter, parameters, 'Any supported parameter');
+    const parameterSelect = select(
+      modelFilter.parameter,
+      parameters,
+      tr('models.anySupportedParameter', 'Any supported parameter'),
+    );
     parameterSelect.addEventListener('change', () => {
       modelFilter = { ...modelFilter, parameter: parameterSelect.value };
       renderModelRows();
     });
     const sortSelect = el('select', 'input');
     for (const [val, lbl] of [
-      ['alias-asc', 'Alias (A → Z)'],
-      ['alias-desc', 'Alias (Z → A)'],
-      ['context-desc', 'Context (High → Low)'],
+      ['alias-asc', tr('models.sortAliasAsc', 'Alias (A → Z)')],
+      ['alias-desc', tr('models.sortAliasDesc', 'Alias (Z → A)')],
+      ['context-desc', tr('models.sortContextDesc', 'Context (High → Low)')],
     ] as const) {
       const opt = text('option', undefined, lbl);
       opt.setAttribute('value', val);
@@ -2193,24 +2962,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             );
           return aid.localeCompare(bid);
         });
-      counter.textContent = `${filtered.length} of ${all.length} models`;
+      counter.textContent = tr('models.showingCount', '{{filtered}} of {{total}} models', {
+        filtered: filtered.length,
+        total: all.length,
+      });
+      const notPub = tr('common.notPublished', 'Not published');
       rowsHost.replaceChildren(
         filtered.length === 0
           ? emptyState(
-              'Empty',
+              tr('common.empty', 'Empty'),
               all.length === 0
-                ? 'No models are currently permitted for this principal.'
-                : 'No models match the filters.',
+                ? tr(
+                    'overview.modelsSnapshot.empty',
+                    'No models are currently permitted for this principal.',
+                  )
+                : tr('models.noMatchingModels', 'No models match the filters.'),
             )
           : table(
               [
-                'Alias',
-                'Name',
-                'Fallback chain',
-                'Context',
-                'Modalities',
-                'Base price in / out',
-                'Health',
+                tr('models.colAlias', 'Alias'),
+                tr('models.colName', 'Name'),
+                tr('models.colFallbackChain', 'Fallback chain'),
+                tr('models.colContext', 'Context'),
+                tr('models.colModalities', 'Modalities'),
+                tr('models.colBasePriceInOut', 'Base price in / out'),
+                tr('models.colHealth', 'Health'),
               ],
               filtered.map((model) => {
                 const alias = str(model.id) ?? '';
@@ -2219,13 +2995,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 const chain = route ? sortedCandidates(route) : [];
                 const chainSummary =
                   chain.length > 0
-                    ? `${chain.length} ${chain.length === 1 ? 'candidate' : 'candidates'} · ${chain.map((c) => str(c.providerSlug) ?? str(c.providerId) ?? '?').join(' → ')}`
+                    ? `${chain.length} ${chain.length === 1 ? tr('models.candidateSingular', 'candidate') : tr('models.candidatePlural', 'candidates')} · ${chain.map((c) => str(c.providerSlug) ?? str(c.providerId) ?? '?').join(' → ')}`
                     : publishedConfig.state === 'ready'
-                      ? 'Not in published rev'
+                      ? tr('models.notInPublishedRevShort', 'Not in published rev')
                       : '—';
                 return [
                   button(alias, 'link-btn mono', () => void openModel(alias)),
-                  text('span', undefined, str(model.name) ?? 'Not published'),
+                  text('span', undefined, str(model.name) ?? notPub),
                   mono(chainSummary),
                   mono(
                     num(model.context_length) === undefined
@@ -2237,10 +3013,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     undefined,
                     obj(model.architecture)
                       ? `${strings(obj(model.architecture)?.input_modalities).join('+')} → ${strings(obj(model.architecture)?.output_modalities).join('+')}`
-                      : 'Not published',
+                      : notPub,
                   ),
                   mono(pricing ? `${str(pricing.prompt)} / ${str(pricing.completion)}` : '—'),
-                  badge('Unknown', 'dashed'),
+                  badge(tr('common.unknown', 'Unknown'), 'dashed'),
                 ];
               }),
             ),
@@ -2252,33 +3028,38 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       el(
         'div',
         'dash-filter-row',
-        field('Search', search),
-        field('Input modality', inputSelect),
-        field('Output modality', outputSelect),
-        field('Supported parameter', parameterSelect),
-        field('Sort', sortSelect),
+        field(tr('models.filterSearch', 'Search'), search),
+        field(tr('models.filterInputModality', 'Input modality'), inputSelect),
+        field(tr('models.filterOutputModality', 'Output modality'), outputSelect),
+        field(tr('models.filterSupportedParameter', 'Supported parameter'), parameterSelect),
+        field(tr('models.filterSort', 'Sort'), sortSelect),
       ),
       el(
         'div',
         'dash-actions',
         counter,
-        button('Clear filters', 'inline-switch-btn', () => {
+        button(tr('models.clearFilters', 'Clear filters'), 'inline-switch-btn', () => {
           modelFilter = { search: '', input: '', output: '', parameter: '', sort: 'alias-asc' };
           render();
         }),
-        button('Refresh models', 'inline-switch-btn', () => void loadModels()),
+        button(tr('models.refreshModels', 'Refresh models'), 'inline-switch-btn', () => {
+          void loadModels();
+        }),
       ),
     );
     return [
       card(
-        'Authorized models',
-        'LIVE READ',
+        tr('overview.authorizedModels', 'Authorized models'),
+        liveReadTag,
         filters,
         rowsHost,
         text(
           'p',
           'dash-kpi-foot',
-          'Health is not monitored by any backend; prices are published base prices, not billed cost.',
+          tr(
+            'models.footerDisclaimer',
+            'Health is not monitored by any backend; prices are published base prices, not billed cost.',
+          ),
         ),
       ),
     ];
@@ -2286,7 +3067,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
   function renderConfiguration(data: Json): DashboardNode[] {
     const configuration = obj(data.configuration);
-    if (!configuration) return [emptyState('Empty', 'This revision has no configuration body.')];
+    if (!configuration)
+      return [
+        emptyState(
+          tr('common.empty', 'Empty'),
+          tr('routing.noConfigBody', 'This revision has no configuration body.'),
+        ),
+      ];
     const providers = list(configuration.providers);
     const routes = list(configuration.routes);
     const providerGrid = el(
@@ -2302,7 +3089,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             badge(
               provider.kind === 'openrouter'
                 ? 'OpenRouter'
-                : `Direct · ${str(provider.kind) ?? '?'}`,
+                : tr('routing.directKind', 'Direct · {{kind}}', {
+                    kind: str(provider.kind) ?? '?',
+                  }),
               'secure',
             ),
           ),
@@ -2310,7 +3099,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'p',
             'dash-muted',
-            'Credential reference withheld; secrets stay in the secret manager.',
+            tr(
+              'routing.credRefWithheld',
+              'Credential reference withheld; secrets stay in the secret manager.',
+            ),
           ),
         ),
       ),
@@ -2324,17 +3116,33 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           'div',
           'dash-provider-head',
           mono(str(route.alias) ?? '?'),
-          badge(`Strategy: ${str(route.strategy) ?? '?'}`, 'secure'),
           badge(
-            research?.sharePrompt === true ? 'Prompt sharing: enabled' : 'Prompt sharing: disabled',
+            tr('routing.strategyBadge', 'Strategy: {{strategy}}', {
+              strategy: str(route.strategy) ?? '?',
+            }),
+            'secure',
+          ),
+          badge(
+            research?.sharePrompt === true
+              ? tr('routing.promptSharingEnabled', 'Prompt sharing: enabled')
+              : tr('routing.promptSharingDisabled', 'Prompt sharing: disabled'),
             'muted',
           ),
         ),
         table(
-          ['Order', 'Priority', 'Candidate', 'Transport', 'Final provider', 'Upstream model'],
+          [
+            tr('models.colOrder', 'Order'),
+            tr('models.colPriority', 'Priority'),
+            tr('models.colCandidate', 'Candidate'),
+            tr('models.colTransport', 'Transport'),
+            tr('models.colFinalProvider', 'Final provider'),
+            tr('models.colUpstreamModel', 'Upstream model'),
+          ],
           candidates.map((candidate, index) => [
             badge(
-              index === 0 ? '#1 Primary' : `#${index + 1} Fallback`,
+              index === 0
+                ? tr('models.primaryOrder', '#1 Primary')
+                : tr('models.fallbackOrder', '#{{index}} Fallback', { index: index + 1 }),
               index === 0 ? 'pass' : 'secure',
             ),
             mono(String(num(candidate.priority) ?? '?')),
@@ -2347,50 +3155,69 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       );
     });
     return [
-      text('h3', 'dash-subhead', 'Registered destinations'),
-      providers.length ? providerGrid : emptyState('Empty', 'No providers in this revision.'),
-      text('h3', 'dash-subhead', 'Ordered route candidates'),
+      text('h3', 'dash-subhead', tr('routing.registeredDestinations', 'Registered destinations')),
+      providers.length
+        ? providerGrid
+        : emptyState(
+            tr('common.empty', 'Empty'),
+            tr('routing.noProvidersInRevision', 'No providers in this revision.'),
+          ),
+      text('h3', 'dash-subhead', tr('routing.orderedRouteCandidates', 'Ordered route candidates')),
       ...routeCards,
     ];
   }
 
   function renderRouting(): DashboardNode[] {
     const caps = session?.capabilities;
+    const liveReadTag = tr('common.tagLiveRead', 'LIVE READ');
+    const notAvailTag = tr('common.tagNotAvailable', 'NOT AVAILABLE');
     if (!caps?.routingConfiguration)
       return [
         card(
-          'Owned routing configuration',
-          'NOT AVAILABLE',
-          errorState(404, 'Owned routing configuration'),
+          tr('routing.ownedRoutingConfig', 'Owned routing configuration'),
+          notAvailTag,
+          errorState(404, tr('subject.ownedRoutingCap', 'Owned routing configuration')),
         ),
       ];
     const pub = publication.state === 'ready' ? publication.data : undefined;
     const published = num(pub?.revision);
     const generation = num(pub?.generation);
     const banner = card(
-      'Publication',
-      'LIVE READ',
+      tr('routing.publication', 'Publication'),
+      liveReadTag,
       publication.state === 'error'
-        ? errorState(publication.status, 'owned routing configuration')
+        ? errorState(publication.status, tr('subject.ownedRouting', 'owned routing configuration'))
         : el(
             'div',
             'dash-strip',
             badge(
-              published === undefined ? 'Unpublished' : `Published revision ${published}`,
+              published === undefined
+                ? tr('common.unpublished', 'Unpublished')
+                : tr('routing.publishedRevision', 'Published revision {{revision}}', {
+                    revision: published,
+                  }),
               published === undefined ? 'muted' : 'pass',
             ),
-            badge(`Generation ${generation ?? '?'}`, 'secure'),
-            badge('Runtime readiness: unknown', 'dashed'),
+            badge(
+              tr('overview.routing.generation', 'Generation {{generation}}', {
+                generation: generation ?? '?',
+              }),
+              'secure',
+            ),
+            badge(tr('overview.runtimeReadinessUnknown', 'Runtime readiness: unknown'), 'dashed'),
           ),
       text(
         'p',
         'dash-muted',
-        'Publishing records a revision pointer only. It does not activate owned routing in the inference gateway.',
+        tr(
+          'routing.publicationPointerNote',
+          'Publishing records a revision pointer only. It does not activate owned routing in the inference gateway.',
+        ),
       ),
       el(
         'div',
         'dash-actions',
-        button('Refresh publication', 'inline-switch-btn', () => {
+        button(tr('routing.refreshPublication', 'Refresh publication'), 'inline-switch-btn', () => {
           void loadPublication();
           void loadRevisions();
         }),
@@ -2398,25 +3225,33 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           published !== undefined &&
           publishedConfig.state === 'ready' &&
           publishedConfig.data
-          ? button('Edit published revision', 'btn-primary btn-compact', () => {
-              if (publishedConfig.state === 'ready' && publishedConfig.data) {
-                draftRoutes = extractDraftRoutes(publishedConfig.data);
-                draftSourceLabel = `Copied from published revision ${published}`;
-                if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
-                routingNotice = undefined;
-                render();
-              }
-            })
+          ? button(
+              tr('routing.editPublishedRevision', 'Edit published revision'),
+              'btn-primary btn-compact',
+              () => {
+                if (publishedConfig.state === 'ready' && publishedConfig.data) {
+                  draftRoutes = extractDraftRoutes(publishedConfig.data);
+                  draftSourceLabel = tr(
+                    'routing.copiedFromPublished',
+                    'Copied from published revision {{revision}}',
+                    { revision: published },
+                  );
+                  if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
+                  routingNotice = undefined;
+                  render();
+                }
+              },
+            )
           : null,
       ),
     );
-    const lookup = input('', 'Revision number', 'number');
+    const lookup = input('', tr('routing.revisionNumberPlaceholder', 'Revision number'), 'number');
     lookup.setAttribute('min', '1');
     const lookupForm = el(
       'form',
       'dash-inline-form',
-      field('Saved revision lookup', lookup),
-      text('button', 'inline-switch-btn', 'Inspect'),
+      field(tr('routing.savedRevisionLookup', 'Saved revision lookup'), lookup),
+      text('button', 'inline-switch-btn', tr('common.inspect', 'Inspect')),
     );
     lookupForm.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -2424,25 +3259,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (Number.isSafeInteger(value) && value >= 1) void inspect(value);
     });
     const history = card(
-      'Revision history',
-      'LIVE READ',
+      tr('routing.revisionHistory', 'Revision history'),
+      liveReadTag,
       revisions.state === 'ready'
         ? revisions.data.length === 0
-          ? emptyState('Empty', 'No saved revisions yet.')
+          ? emptyState(
+              tr('common.empty', 'Empty'),
+              tr('routing.noSavedRevisions', 'No saved revisions yet.'),
+            )
           : el(
               'div',
               'dash-strip',
               ...revisions.data.map((row) => {
                 const revision = num(row.revision) ?? 0;
                 return button(
-                  `rev ${revision}${revision === published ? ' · published' : ''}`,
+                  revision === published
+                    ? tr('routing.revPillPublished', 'rev {{revision}} · published', { revision })
+                    : tr('routing.revPill', 'rev {{revision}}', { revision }),
                   inspected?.revision === revision ? 'pill-btn is-active' : 'pill-btn',
                   () => void inspect(revision),
                 );
               }),
             )
         : revisions.state === 'error'
-          ? errorState(revisions.status, 'revision history')
+          ? errorState(revisions.status, tr('subject.revisionHistory', 'revision history'))
           : loadingState(),
       lookupForm,
     );
@@ -2452,60 +3292,93 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         : undefined;
     const inspection = inspected
       ? card(
-          `Revision ${inspected.revision}`,
-          'LIVE READ',
+          tr('routing.revisionLabel', 'Revision {{revision}}', { revision: inspected.revision }),
+          liveReadTag,
           caps.routingWrites
             ? el(
                 'div',
                 'dash-actions',
                 inspectedConfig
-                  ? button('Copy to draft editor', 'inline-switch-btn', () => {
-                      if (!inspectedConfig || !inspected) return;
-                      draftRoutes = extractDraftRoutes(inspectedConfig);
-                      draftSourceLabel = `Copied from revision ${inspected.revision}`;
-                      if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
-                      routingNotice = undefined;
-                      render();
-                    })
+                  ? button(
+                      tr('routing.copyToDraftEditor', 'Copy to draft editor'),
+                      'inline-switch-btn',
+                      () => {
+                        if (!inspectedConfig || !inspected) return;
+                        draftRoutes = extractDraftRoutes(inspectedConfig);
+                        draftSourceLabel = tr(
+                          'routing.copiedFromRevision',
+                          'Copied from revision {{revision}}',
+                          { revision: inspected.revision },
+                        );
+                        if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
+                        routingNotice = undefined;
+                        render();
+                      },
+                    )
                   : null,
                 inspected.revision !== published
-                  ? button(`Publish rev ${inspected.revision}`, 'btn-primary btn-compact', () => {
-                      if (!inspected) return;
-                      pendingPublish = {
+                  ? button(
+                      tr('routing.publishRev', 'Publish rev {{revision}}', {
                         revision: inspected.revision,
-                        expectedRevision: published ?? null,
-                        expectedGeneration: generation ?? 0,
-                      };
-                      render();
-                    })
-                  : badge('Currently published', 'pass'),
+                      }),
+                      'btn-primary btn-compact',
+                      () => {
+                        if (!inspected) return;
+                        pendingPublish = {
+                          revision: inspected.revision,
+                          expectedRevision: published ?? null,
+                          expectedGeneration: generation ?? 0,
+                        };
+                        render();
+                      },
+                    )
+                  : badge(tr('routing.currentlyPublished', 'Currently published'), 'pass'),
               )
             : null,
           ...(inspected.load.state === 'ready'
             ? renderConfiguration(inspected.load.data)
             : inspected.load.state === 'error'
-              ? [errorState(inspected.load.status, `revision ${inspected.revision}`)]
+              ? [
+                  errorState(
+                    inspected.load.status,
+                    tr('subject.revisionNum', 'revision {{revision}}', {
+                      revision: inspected.revision,
+                    }),
+                  ),
+                ]
               : [loadingState()]),
         )
       : card(
-          'Inspect a revision',
+          tr('routing.inspectRevisionTitle', 'Inspect a revision'),
           undefined,
-          emptyState('Select', 'Choose a revision to view its destinations and ordered fallbacks.'),
+          emptyState(
+            tr('common.select', 'Select'),
+            tr(
+              'routing.inspectRevisionEmpty',
+              'Choose a revision to view its destinations and ordered fallbacks.',
+            ),
+          ),
         );
     const jev = card(
-      'Decision routing / Jev',
-      'READ-ONLY SLOT',
+      tr('routing.jevTitle', 'Decision routing / Jev'),
+      tr('common.tagReadOnlySlot', 'READ-ONLY SLOT'),
       panel(
         'dash-slot',
         definitions([
-          ['Strategy', mono('administrator-priority')],
-          ['Jev decision routing', badge('Research-only · disabled', 'dashed')],
+          [tr('routing.fieldStrategy', 'Strategy'), mono('administrator-priority')],
           [
-            'Status DTO',
+            tr('routing.fieldJevRouting', 'Jev decision routing'),
+            badge(tr('routing.jevResearchDisabled', 'Research-only · disabled'), 'dashed'),
+          ],
+          [
+            tr('routing.fieldStatusDto', 'Status DTO'),
             text(
               'span',
               'dash-muted',
-              'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
+              tr(
+                'routing.jevStatusNote',
+                'No read-only Jev status API is wired; values reflect route.strategy and route.research only.',
+              ),
             ),
           ],
         ]),
@@ -2513,36 +3386,130 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     );
     const registryCard = caps.approvedRegistry
       ? card(
-          'Approved registry',
-          'LIVE READ',
+          tr('routing.approvedRegistry', 'Approved registry'),
+          liveReadTag,
           registry.state === 'ready'
             ? el(
                 'div',
                 undefined,
                 definitions([
-                  ['Version', mono(str(registry.data.version) ?? '?')],
-                  ['Providers', mono(String(list(registry.data.providers).length))],
-                  ['Verified mappings', mono(String(list(registry.data.mappings).length))],
+                  [tr('routing.fieldVersion', 'Version'), mono(str(registry.data.version) ?? '?')],
+                  [
+                    tr('routing.fieldProviders', 'Providers'),
+                    mono(String(list(registry.data.providers).length)),
+                  ],
+                  [
+                    tr('routing.fieldVerifiedMappings', 'Verified mappings'),
+                    mono(String(list(registry.data.mappings).length)),
+                  ],
                 ]),
               )
             : registry.state === 'error'
-              ? errorState(registry.status, 'the approved registry')
+              ? errorState(registry.status, tr('subject.approvedRegistry', 'the approved registry'))
               : registry.state === 'loading'
                 ? loadingState()
-                : button('Load approved registry', 'inline-switch-btn', () => void loadRegistry()),
+                : button(
+                    tr('routing.loadApprovedRegistry', 'Load approved registry'),
+                    'inline-switch-btn',
+                    () => void loadRegistry(),
+                  ),
         )
-      : card('Approved registry', 'NOT AVAILABLE', errorState(404, 'The approved registry'));
+      : card(
+          tr('routing.approvedRegistry', 'Approved registry'),
+          notAvailTag,
+          errorState(404, tr('subject.approvedRegistryCap', 'The approved registry')),
+        );
     const writes = caps.routingWrites
       ? renderRoutingWrites(published ?? null, generation ?? 0)
       : card(
-          'Create & publish',
-          'READ-ONLY RUNTIME',
+          tr('routing.createAndPublish', 'Create & publish'),
+          tr('common.tagReadOnlyRuntime', 'READ-ONLY RUNTIME'),
           emptyState(
-            'Not configured',
-            'Routing writes need a separate writer role and a trusted registry loader. No write controls are shown.',
+            tr('common.notConfigured', 'Not configured'),
+            tr(
+              'routing.writesNotConfigured',
+              'Routing writes need a separate writer role and a trusted registry loader. No write controls are shown.',
+            ),
           ),
         );
-    return [banner, writes, el('div', 'dash-grid-2', history, jev), inspection, registryCard];
+    const stateRows = routingStates.state === 'ready' ? routingStates.data : [];
+    const stateCard = caps.routingState
+      ? card(
+          tr('routing.cooldownTitle', 'Cooldown & circuit breaker status'),
+          tr('routing.cooldownTag', 'LIVE STATE'),
+          stateRows.length === 0
+            ? text(
+                'p',
+                'dash-muted',
+                tr(
+                  'routing.cooldownEmpty',
+                  'All routing targets are healthy (closed). Targets appear here once cooldowns, circuits, or latency samples are recorded.',
+                ),
+              )
+            : table(
+                [
+                  tr('routing.colTarget', 'Target'),
+                  tr('routing.colCircuit', 'Circuit'),
+                  tr('routing.colReason', 'Reason'),
+                  tr('routing.colLatencyEma', 'Latency EMA'),
+                  tr('providers.colActions', 'Actions'),
+                ],
+                stateRows.map((st) => {
+                  const key = str(st.targetKey) ?? '?';
+                  const circuit = str(st.circuit) ?? 'closed';
+                  const reason = str(st.reason) ?? '—';
+                  const ema = num(st.latencyEmaMs);
+                  const samples = num(st.samples) ?? 0;
+                  return [
+                    mono(key),
+                    badge(
+                      circuit === 'closed'
+                        ? tr('routing.circuitHealthy', 'Healthy')
+                        : circuit === 'half-open'
+                          ? tr('routing.circuitProbing', 'Probing')
+                          : reason === 'rate-limit'
+                            ? tr('routing.circuitCooldown', 'Cooldown')
+                            : tr('routing.circuitOpen', 'Circuit open'),
+                      circuit === 'closed' ? 'pass' : 'dashed',
+                    ),
+                    text('span', 'dash-muted', reason),
+                    mono(ema !== undefined ? `${ema}ms (${samples})` : '—'),
+                    caps.routingWrites && circuit !== 'closed'
+                      ? button(
+                          tr('routing.resetBtn', 'Reset'),
+                          'inline-switch-btn',
+                          () => void resetRoutingState(key),
+                        )
+                      : text('span', 'dash-muted', '—'),
+                  ];
+                }),
+              ),
+          el(
+            'div',
+            'dash-actions',
+            button(
+              tr('routing.refreshStatus', 'Refresh status'),
+              'inline-switch-btn',
+              () => void loadRoutingStates(),
+            ),
+            caps.routingWrites && stateRows.length > 0
+              ? button(
+                  tr('routing.resetAllStatesBtn', 'Reset all states'),
+                  'inline-switch-btn',
+                  () => void resetRoutingState(),
+                )
+              : null,
+          ),
+        )
+      : null;
+    return [
+      banner,
+      ...(stateCard ? [stateCard] : []),
+      writes,
+      el('div', 'dash-grid-2', history, jev),
+      inspection,
+      registryCard,
+    ];
   }
 
   function renderRoutingWrites(published: number | null, generation: number): DashboardNode {
@@ -2585,7 +3552,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     async function saveVisualDraft() {
       if (!draftRoutes || draftRoutes.length === 0) {
-        routingNotice = { tone: 'error', text: 'Add at least one approved route before saving.' };
+        routingNotice = {
+          tone: 'error',
+          text: tr(
+            'routing.errAddRouteBeforeSave',
+            'Add at least one approved route before saving.',
+          ),
+        };
         render();
         return;
       }
@@ -2593,7 +3566,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (route.candidates.length === 0) {
           routingNotice = {
             tone: 'error',
-            text: `Route ${route.alias} requires at least one candidate.`,
+            text: tr(
+              'routing.errRouteNeedsCandidate',
+              'Route {{alias}} requires at least one candidate.',
+              { alias: route.alias },
+            ),
           };
           render();
           return;
@@ -2601,7 +3578,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (route.candidates.some((c) => !Number.isSafeInteger(c.priority))) {
           routingNotice = {
             tone: 'error',
-            text: 'Every candidate priority must be a safe integer.',
+            text: tr(
+              'routing.errPrioritySafeInt',
+              'Every candidate priority must be a safe integer.',
+            ),
           };
           render();
           return;
@@ -2621,7 +3601,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (providers.length !== neededIds.size) {
         routingNotice = {
           tone: 'error',
-          text: 'One or more providers are missing from the approved registry. Reload the registry and review.',
+          text: tr(
+            'routing.errMissingProviders',
+            'One or more providers are missing from the approved registry. Reload the registry and review.',
+          ),
         };
         render();
         return;
@@ -2629,17 +3612,49 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const configuration = {
         schemaVersion: 1,
         providers,
-        routes: draftRoutes.map((route) => ({
-          id: route.id,
-          alias: route.alias,
-          strategy: 'administrator-priority',
-          candidates: sortDraftCandidates(route.candidates),
-          research: {
-            enabled: false,
-            environment: 'research',
-            sharePrompt: route.sharePrompt,
-          },
-        })),
+        routes: draftRoutes.map((route) => {
+          const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
+          const hasPolicy = route.maxAttempts !== undefined || route.totalTimeoutMs !== undefined;
+          return {
+            id: route.id,
+            alias: route.alias,
+            strategy: route.strategy ?? 'administrator-priority',
+            candidates: sortDraftCandidates(route.candidates).map((c) => ({
+              id: c.id,
+              transportProviderId: c.transportProviderId,
+              providerId: c.providerId,
+              upstreamModelId: c.upstreamModelId,
+              providerSlug: c.providerSlug,
+              priority: c.priority,
+              ...(c.weight !== undefined && c.weight !== 1 ? { weight: c.weight } : {}),
+              ...(c.description ? { description: c.description } : {}),
+            })),
+            ...(hasPolicy
+              ? {
+                  policy: {
+                    ...(route.maxAttempts !== undefined ? { maxAttempts: route.maxAttempts } : {}),
+                    ...(route.totalTimeoutMs !== undefined
+                      ? { totalTimeoutMs: route.totalTimeoutMs }
+                      : {}),
+                  },
+                }
+              : {}),
+            research: {
+              enabled: isJev ? Boolean(route.jevEnabled) : false,
+              environment: 'research',
+              sharePrompt: route.sharePrompt,
+              ...(isJev && route.minProbability !== undefined
+                ? { minProbability: route.minProbability }
+                : {}),
+              ...(isJev && route.minMargin !== undefined ? { minMargin: route.minMargin } : {}),
+              ...(isJev && route.timeoutMs !== undefined ? { timeoutMs: route.timeoutMs } : {}),
+              ...(isJev && route.onUndecided !== undefined
+                ? { onUndecided: route.onUndecided }
+                : {}),
+              ...(isJev && route.question ? { question: route.question } : {}),
+            },
+          };
+        }),
       };
       const result = await mutate('/management/v1/routing-configurations/create', {
         configuration,
@@ -2651,14 +3666,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         draftSourceLabel = undefined;
         routingNotice = {
           tone: 'pass',
-          text: `Saved revision ${createdRev ?? '?'}. Review and publish to activate pointer.`,
+          text: tr(
+            'routing.savedRevisionNotice',
+            'Saved revision {{revision}}. Review and publish to activate pointer.',
+            { revision: createdRev ?? '?' },
+          ),
         };
         void loadRevisions();
         if (createdRev !== undefined) void inspect(createdRev);
       } else {
         routingNotice = {
           tone: 'error',
-          text: statusMessage(result.status, 'routing writes').detail,
+          text: statusMessage(result.status, tr('subject.routingWrites', 'routing writes')).detail,
         };
       }
       render();
@@ -2668,36 +3687,50 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'div',
       'dash-actions',
       published !== null && publishedConfig.state === 'ready' && publishedConfig.data
-        ? button('Load published into draft', 'inline-switch-btn', () => {
-            if (publishedConfig.state === 'ready' && publishedConfig.data) {
-              draftRoutes = extractDraftRoutes(publishedConfig.data);
-              draftSourceLabel = `Copied from published revision ${published}`;
-              if (session?.capabilities.approvedRegistry && registry.state === 'idle')
-                void loadRegistry();
-              routingNotice = undefined;
-              render();
-            }
-          })
+        ? button(
+            tr('routing.loadPublishedIntoDraft', 'Load published into draft'),
+            'inline-switch-btn',
+            () => {
+              if (publishedConfig.state === 'ready' && publishedConfig.data) {
+                draftRoutes = extractDraftRoutes(publishedConfig.data);
+                draftSourceLabel = tr(
+                  'routing.copiedFromPublished',
+                  'Copied from published revision {{revision}}',
+                  { revision: published },
+                );
+                if (session?.capabilities.approvedRegistry && registry.state === 'idle')
+                  void loadRegistry();
+                routingNotice = undefined;
+                render();
+              }
+            },
+          )
         : null,
-      button('Start blank draft', 'inline-switch-btn', () => {
+      button(tr('routing.startBlankDraft', 'Start blank draft'), 'inline-switch-btn', () => {
         draftRoutes = [];
-        draftSourceLabel = 'New blank draft';
+        draftSourceLabel = tr('routing.newBlankDraft', 'New blank draft');
         if (session?.capabilities.approvedRegistry && registry.state === 'idle')
           void loadRegistry();
         routingNotice = undefined;
         render();
       }),
       draftRoutes !== undefined
-        ? button('Discard draft', 'inline-switch-btn', () => {
+        ? button(tr('routing.discardDraft', 'Discard draft'), 'inline-switch-btn', () => {
             draftRoutes = undefined;
             draftSourceLabel = undefined;
             render();
           })
         : null,
-      button(showRawJson ? 'Hide raw JSON' : 'Raw JSON editor', 'inline-switch-btn', () => {
-        showRawJson = !showRawJson;
-        render();
-      }),
+      button(
+        showRawJson
+          ? tr('routing.hideRawJson', 'Hide raw JSON')
+          : tr('routing.rawJsonEditor', 'Raw JSON editor'),
+        'inline-switch-btn',
+        () => {
+          showRawJson = !showRawJson;
+          render();
+        },
+      ),
     );
 
     const editorBlocks: Child[] = [];
@@ -2721,8 +3754,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? el(
               'div',
               'dash-inline-form',
-              field('Add approved model alias', aliasSelect),
-              button('Add route', 'inline-switch-btn', () => {
+              field(tr('routing.addApprovedAlias', 'Add approved model alias'), aliasSelect),
+              button(tr('routing.addRoute', 'Add route'), 'inline-switch-btn', () => {
                 const alias = aliasSelect.value;
                 if (!alias || !draftRoutes) return;
                 const mappings = regMappings.filter((m) => str(m.alias) === alias);
@@ -2735,6 +3768,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   {
                     id: routeId,
                     alias,
+                    strategy: 'administrator-priority',
                     sharePrompt: false,
                     candidates: mappings.map((m, idx) => ({
                       id: `candidate-${idx + 1}`,
@@ -2743,12 +3777,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       upstreamModelId: str(m.upstreamModelId) ?? '',
                       providerSlug: str(m.providerSlug) ?? null,
                       priority: idx * 10,
+                      weight: 1,
                     })),
                   },
                 ];
                 routingNotice = {
                   tone: 'info',
-                  text: `Added route ${alias} with ${mappings.length} approved candidates.`,
+                  text: tr(
+                    'routing.addedRouteNotice',
+                    'Added route {{alias}} with {{count}} approved candidates.',
+                    { alias, count: mappings.length },
+                  ),
                 };
                 render();
               }),
@@ -2757,8 +3796,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'p',
               'dash-muted',
               registry.state === 'ready'
-                ? 'All approved aliases in the registry are already in this draft.'
-                : 'Load the approved registry to add additional aliases.',
+                ? tr(
+                    'routing.allAliasesInDraft',
+                    'All approved aliases in the registry are already in this draft.',
+                  )
+                : tr(
+                    'routing.loadRegistryForAliases',
+                    'Load the approved registry to add additional aliases.',
+                  ),
             );
 
       const routeEditors = draftRoutes.map((route) => {
@@ -2791,17 +3836,132 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         });
         addCandSelect.value = unusedMappings.length > 0 ? '0' : '';
 
+        const strategyButtons = (
+          [
+            ['administrator-priority', tr('routing.strategyPriority', 'Priority')],
+            ['weighted', tr('routing.strategyWeighted', 'Weighted')],
+            ['latency', tr('routing.strategyLatency', 'Latency')],
+            ['jev-research', tr('routing.strategyJevChoice', 'Jev Choice')],
+          ] as const
+        ).map(([stratId, label]) => {
+          const isSelected =
+            route.strategy === stratId ||
+            (stratId === 'administrator-priority' && route.strategy === 'priority') ||
+            (stratId === 'jev-research' && route.strategy === 'jev');
+          const b = button(label, 'dash-seg-btn', () => {
+            if (!draftRoutes) return;
+            draftRoutes = draftRoutes.map((r) =>
+              r.id === route.id ? { ...r, strategy: stratId } : r,
+            );
+            render();
+          });
+          b.setAttribute('aria-pressed', String(isSelected));
+          b.setAttribute('data-strategy', stratId);
+          return b;
+        });
+
+        const stagesMap = new Map<number, DraftCandidate[]>();
+        for (const c of ordered) {
+          const bucket = stagesMap.get(c.priority) ?? [];
+          bucket.push(c);
+          stagesMap.set(c.priority, bucket);
+        }
+        const stageEntries = [...stagesMap.entries()].sort(([a], [b]) => a - b);
+        const stateByKey = new Map(
+          (routingStates.state === 'ready' ? routingStates.data : []).map((st) => [
+            str(st.targetKey) ?? '',
+            st,
+          ]),
+        );
+        const stagePipeline = el(
+          'div',
+          'dash-pipe',
+          ...stageEntries.map(([stageNum, stageCands], sIdx) =>
+            el(
+              'div',
+              'dash-stage-lane',
+              el(
+                'div',
+                'dash-stage-head',
+                text(
+                  'span',
+                  undefined,
+                  tr('routing.stageLabel', 'Stage {{index}} (prio {{prio}})', {
+                    index: sIdx + 1,
+                    prio: stageNum,
+                  }),
+                ),
+                badge(`${stageCands.length}`, 'muted'),
+              ),
+              ...stageCands.map((c) => {
+                const st = stateByKey.get(c.id);
+                const circuit = str(st?.circuit) ?? 'closed';
+                return el(
+                  'div',
+                  'dash-stage-card',
+                  el(
+                    'div',
+                    'dash-strip',
+                    mono(c.id),
+                    badge(`w=${c.weight ?? 1}`, 'muted'),
+                    circuit !== 'closed' ? badge(str(st?.reason) ?? circuit, 'dashed') : null,
+                  ),
+                  text(
+                    'span',
+                    'dash-muted',
+                    `${c.providerSlug ?? c.providerId} / ${c.upstreamModelId}`,
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+
+        const maxAttemptsInput = input(
+          String(route.maxAttempts ?? Math.max(1, Math.min(4, ordered.length))),
+          '4',
+          'number',
+        );
+        maxAttemptsInput.setAttribute('class', 'input dash-prio-input');
+        maxAttemptsInput.addEventListener('change', () => {
+          const parsed = Number(maxAttemptsInput.value);
+          if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 32 || !draftRoutes) return;
+          draftRoutes = draftRoutes.map((r) =>
+            r.id === route.id ? { ...r, maxAttempts: parsed } : r,
+          );
+          render();
+        });
+        const budgetInput = input(String(route.totalTimeoutMs ?? 45000), '45000', 'number');
+        budgetInput.setAttribute('class', 'input dash-prio-input');
+        budgetInput.addEventListener('change', () => {
+          const parsed = Number(budgetInput.value);
+          if (!Number.isSafeInteger(parsed) || parsed < 1000 || parsed > 300000 || !draftRoutes)
+            return;
+          draftRoutes = draftRoutes.map((r) =>
+            r.id === route.id ? { ...r, totalTimeoutMs: parsed } : r,
+          );
+          render();
+        });
+
         return panel(
           'dash-route',
           el(
             'div',
             'dash-provider-head',
             mono(route.alias),
-            badge(`Route ID: ${route.id}`, 'secure'),
-            badge('Strategy: administrator-priority', 'secure'),
-            badge('Jev: research-only disabled', 'dashed'),
+            badge(tr('routing.routeIdBadge', 'Route ID: {{id}}', { id: route.id }), 'secure'),
+            el('div', 'dash-seg', ...strategyButtons),
+            button(tr('routing.dryRunDraft', 'Dry-run draft'), 'inline-switch-btn', () => {
+              playgroundAlias = route.alias;
+              playgroundUseDraft = true;
+              playgroundFailures = {};
+              navigate('playground');
+              void runPlaygroundDryRun(route, true);
+            }),
             button(
-              route.sharePrompt ? 'Withdraw prompt consent' : 'Record prompt consent',
+              route.sharePrompt
+                ? tr('routing.withdrawPromptConsent', 'Withdraw prompt consent')
+                : tr('routing.recordPromptConsent', 'Record prompt consent'),
               'inline-switch-btn',
               () => {
                 if (!draftRoutes) return;
@@ -2811,21 +3971,29 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 render();
               },
             ),
-            button('Remove route', 'inline-switch-btn', () => {
+            button(tr('routing.removeRoute', 'Remove route'), 'inline-switch-btn', () => {
               if (!draftRoutes) return;
               draftRoutes = draftRoutes.filter((r) => r.id !== route.id);
               render();
             }),
           ),
+          el(
+            'div',
+            'dash-inline-form',
+            field(tr('routing.maxAttempts', 'Max attempts'), maxAttemptsInput),
+            field(tr('routing.totalDeadlineMs', 'Total deadline (ms)'), budgetInput),
+          ),
+          stagePipeline,
           table(
             [
-              'Order',
-              'Candidate',
-              'Transport',
-              'Final provider',
-              'Upstream model',
-              'Priority',
-              'Reorder',
+              tr('models.colOrder', 'Order'),
+              tr('models.colCandidate', 'Candidate'),
+              tr('models.colTransport', 'Transport'),
+              tr('models.colFinalProvider', 'Final provider'),
+              tr('models.colUpstreamModel', 'Upstream model'),
+              tr('routing.colStagePriority', 'Stage / Priority'),
+              tr('routing.colWeight', 'Weight'),
+              tr('routing.colReorder', 'Reorder'),
             ],
             ordered.map((cand, idx) => {
               const prioInput = input(String(cand.priority), '0', 'number');
@@ -2845,22 +4013,44 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 );
                 render();
               });
-              const upBtn = button('Move up', 'inline-switch-btn', () =>
+              const weightInput = input(String(cand.weight ?? 1), '1', 'number');
+              weightInput.setAttribute('class', 'input dash-prio-input');
+              weightInput.setAttribute('min', '1');
+              weightInput.addEventListener('change', () => {
+                const parsed = Number(weightInput.value);
+                if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1000 || !draftRoutes)
+                  return;
+                draftRoutes = draftRoutes.map((r) =>
+                  r.id === route.id
+                    ? {
+                        ...r,
+                        candidates: r.candidates.map((item) =>
+                          item.id === cand.id ? { ...item, weight: parsed } : item,
+                        ),
+                      }
+                    : r,
+                );
+                render();
+              });
+              const upBtn = button(tr('routing.moveUp', 'Move up'), 'inline-switch-btn', () =>
                 moveDraftCandidate(route.id, cand.id, -1),
               );
               upBtn.setAttribute('data-action', `move-up:${route.id}:${cand.id}`);
               if (idx === 0) upBtn.disabled = true;
-              const downBtn = button('Move down', 'inline-switch-btn', () =>
+              const downBtn = button(tr('routing.moveDown', 'Move down'), 'inline-switch-btn', () =>
                 moveDraftCandidate(route.id, cand.id, 1),
               );
               downBtn.setAttribute('data-action', `move-down:${route.id}:${cand.id}`);
               if (idx === ordered.length - 1) downBtn.disabled = true;
-              const rmBtn = button('Remove', 'inline-switch-btn', () => {
+              const rmBtn = button(tr('common.remove', 'Remove'), 'inline-switch-btn', () => {
                 if (!draftRoutes) return;
                 if (ordered.length < 2) {
                   routingNotice = {
                     tone: 'error',
-                    text: 'A route requires at least one candidate. Remove the route instead.',
+                    text: tr(
+                      'routing.errMinOneCandidate',
+                      'A route requires at least one candidate. Remove the route instead.',
+                    ),
                   };
                   render();
                   return;
@@ -2875,7 +4065,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               rmBtn.setAttribute('data-action', `remove:${route.id}:${cand.id}`);
               return [
                 badge(
-                  idx === 0 ? '#1 Primary' : `#${idx + 1} Fallback`,
+                  idx === 0
+                    ? tr('models.primaryOrder', '#1 Primary')
+                    : tr('models.fallbackOrder', '#{{index}} Fallback', { index: idx + 1 }),
                   idx === 0 ? 'pass' : 'secure',
                 ),
                 mono(cand.id),
@@ -2883,6 +4075,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 mono(cand.providerSlug ?? cand.providerId),
                 mono(cand.upstreamModelId),
                 prioInput,
+                weightInput,
                 el('div', 'dash-actions', upBtn, downBtn, rmBtn),
               ];
             }),
@@ -2891,8 +4084,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ? el(
                 'div',
                 'dash-inline-form',
-                field('Add approved fallback candidate', addCandSelect),
-                button('Add candidate', 'inline-switch-btn', () => {
+                field(
+                  tr('routing.addApprovedCandidate', 'Add approved fallback candidate'),
+                  addCandSelect,
+                ),
+                button(tr('routing.addCandidate', 'Add candidate'), 'inline-switch-btn', () => {
                   const chosen = unusedMappings[Number(addCandSelect.value)];
                   if (!chosen || !draftRoutes) return;
                   const maxPrio = ordered.reduce((m, c) => Math.max(m, c.priority), -10);
@@ -2930,23 +4126,35 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           el(
             'div',
             'dash-provider-head',
-            text('h3', 'dash-subhead', 'Route & fallback editor'),
+            text('h3', 'dash-subhead', tr('routing.editorTitle', 'Route & fallback editor')),
             draftSourceLabel ? badge(draftSourceLabel, 'muted') : null,
-            badge('Server binds credentialRef', 'secure'),
+            badge(tr('routing.serverBindsCredRef', 'Server binds credentialRef'), 'secure'),
           ),
           text(
             'p',
             'dash-muted',
-            'Lower priority wins (#1 Primary first). Saving creates a complete immutable revision; credential references are bound server-side from the approved registry.',
+            tr(
+              'routing.editorHint',
+              'Lower priority wins (#1 Primary first). Saving creates a complete immutable revision; credential references are bound server-side from the approved registry.',
+            ),
           ),
           addRouteBar,
           ...(routeEditors.length > 0
             ? routeEditors
-            : [emptyState('Empty draft', 'Add at least one approved model alias above.')]),
+            : [
+                emptyState(
+                  tr('routing.emptyDraftTitle', 'Empty draft'),
+                  tr('routing.emptyDraftDetail', 'Add at least one approved model alias above.'),
+                ),
+              ]),
           el(
             'div',
             'dash-actions',
-            button('Save new revision', 'btn-primary btn-compact', () => void saveVisualDraft()),
+            button(
+              tr('routing.saveNewRevision', 'Save new revision'),
+              'btn-primary btn-compact',
+              () => void saveVisualDraft(),
+            ),
           ),
         ),
       );
@@ -2963,11 +4171,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'form',
       'dash-form',
       field(
-        'Configuration JSON (schemaVersion 1)',
+        tr('routing.configJsonLabel', 'Configuration JSON (schemaVersion 1)'),
         area,
-        'Validated against the approved registry on the server. Cleared after a successful save.',
+        tr(
+          'routing.configJsonHint',
+          'Validated against the approved registry on the server. Cleared after a successful save.',
+        ),
       ),
-      text('button', 'btn-primary btn-compact', 'Save JSON revision'),
+      text(
+        'button',
+        'btn-primary btn-compact',
+        tr('routing.saveJsonRevision', 'Save JSON revision'),
+      ),
     );
     createForm.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -2975,7 +4190,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       try {
         configuration = JSON.parse(createDraft);
       } catch {
-        routingNotice = { tone: 'error', text: 'Configuration is not valid JSON.' };
+        routingNotice = {
+          tone: 'error',
+          text: tr('routing.errInvalidJson', 'Configuration is not valid JSON.'),
+        };
         render();
         return;
       }
@@ -2988,35 +4206,46 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const rev = num(obj(result.data)?.revision);
         routingNotice = {
           tone: 'pass',
-          text: `Saved revision ${rev ?? '?'}. Not published.`,
+          text: tr('routing.savedJsonNotice', 'Saved revision {{revision}}. Not published.', {
+            revision: rev ?? '?',
+          }),
         };
         void loadRevisions();
         if (rev !== undefined) void inspect(rev);
       } else
         routingNotice = {
           tone: 'error',
-          text: statusMessage(result.status, 'routing writes').detail,
+          text: statusMessage(result.status, tr('subject.routingWrites', 'routing writes')).detail,
         };
       render();
     });
 
-    const target = input('', 'Revision to publish', 'number');
+    const target = input('', tr('routing.publishPlaceholder', 'Revision to publish'), 'number');
     target.setAttribute('min', '1');
     const publishForm = el(
       'form',
       'dash-inline-form',
       field(
-        'Publish revision',
+        tr('routing.publishRevisionLabel', 'Publish revision'),
         target,
-        `Current: ${published === null ? 'unpublished' : `rev ${published}`} · generation ${generation}`,
+        tr('routing.publishCurrentHint', 'Current: {{current}} · generation {{generation}}', {
+          current:
+            published === null
+              ? tr('common.unpublished', 'unpublished')
+              : tr('routing.revPill', 'rev {{revision}}', { revision: published }),
+          generation,
+        }),
       ),
-      text('button', 'inline-switch-btn', 'Review publication'),
+      text('button', 'inline-switch-btn', tr('routing.reviewPublication', 'Review publication')),
     );
     publishForm.addEventListener('submit', (event) => {
       event.preventDefault();
       const revision = Number(target.value);
       if (!Number.isSafeInteger(revision) || revision < 1) {
-        routingNotice = { tone: 'error', text: 'Enter a positive revision number.' };
+        routingNotice = {
+          tone: 'error',
+          text: tr('routing.errPositiveRevision', 'Enter a positive revision number.'),
+        };
         render();
         return;
       }
@@ -3031,32 +4260,59 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'dash-confirm-text',
             pendingPublish.expectedRevision !== null &&
               pendingPublish.revision < pendingPublish.expectedRevision
-              ? `Rollback warning: publication moves from revision ${pendingPublish.expectedRevision} back to older revision ${pendingPublish.revision}.`
-              : `Publish revision ${pendingPublish.revision} (expected current ${pendingPublish.expectedRevision ?? 'unpublished'}, generation ${pendingPublish.expectedGeneration}).`,
+              ? tr(
+                  'routing.rollbackWarning',
+                  'Rollback warning: publication moves from revision {{from}} back to older revision {{to}}.',
+                  { from: pendingPublish.expectedRevision, to: pendingPublish.revision },
+                )
+              : tr(
+                  'routing.publishConfirmText',
+                  'Publish revision {{revision}} (expected current {{expected}}, generation {{generation}}).',
+                  {
+                    revision: pendingPublish.revision,
+                    expected:
+                      pendingPublish.expectedRevision ?? tr('common.unpublished', 'unpublished'),
+                    generation: pendingPublish.expectedGeneration,
+                  },
+                ),
           ),
           el(
             'div',
             'dash-actions',
-            button('Confirm publication', 'btn-primary btn-compact', async () => {
-              const body = pendingPublish;
-              if (!body || busy) return;
-              const result = await mutate('/management/v1/routing-configurations/publish', body);
-              pendingPublish = undefined;
-              if (result.state === 'idle') return;
-              routingNotice =
-                result.state === 'ready'
-                  ? {
-                      tone: 'pass',
-                      text: `Published revision ${num(obj(result.data)?.revision) ?? '?'} at generation ${num(obj(result.data)?.generation) ?? '?'}. Not activated.`,
-                    }
-                  : {
-                      tone: 'error',
-                      text: statusMessage(result.status, 'routing publication').detail,
-                    };
-              void loadPublication();
-              render();
-            }),
-            button('Cancel', 'inline-switch-btn', () => {
+            button(
+              tr('routing.confirmPublication', 'Confirm publication'),
+              'btn-primary btn-compact',
+              async () => {
+                const body = pendingPublish;
+                if (!body || busy) return;
+                const result = await mutate('/management/v1/routing-configurations/publish', body);
+                pendingPublish = undefined;
+                if (result.state === 'idle') return;
+                routingNotice =
+                  result.state === 'ready'
+                    ? {
+                        tone: 'pass',
+                        text: tr(
+                          'routing.publishedSuccess',
+                          'Published revision {{revision}} at generation {{generation}}. Not activated.',
+                          {
+                            revision: num(obj(result.data)?.revision) ?? '?',
+                            generation: num(obj(result.data)?.generation) ?? '?',
+                          },
+                        ),
+                      }
+                    : {
+                        tone: 'error',
+                        text: statusMessage(
+                          result.status,
+                          tr('subject.routingPublication', 'routing publication'),
+                        ).detail,
+                      };
+                void loadPublication();
+                render();
+              },
+            ),
+            button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
               pendingPublish = undefined;
               render();
             }),
@@ -3064,8 +4320,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         )
       : null;
     return card(
-      'Route & fallback editor',
-      'OPT-IN WRITE',
+      tr('routing.editorTitle', 'Route & fallback editor'),
+      tr('common.tagOptInWrite', 'OPT-IN WRITE'),
       notice(routingNotice),
       toolbar,
       ...editorBlocks,
@@ -3081,11 +4337,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!caps?.providerAccounts) {
       cards.push(
         card(
-          'Provider accounts & encrypted credentials',
-          'NOT CONFIGURED',
+          tr('providers.title', 'Provider accounts & encrypted credentials'),
+          tr('common.tagNotConfigured', 'NOT CONFIGURED'),
           emptyState(
-            'Unavailable',
-            'Encrypted credential custody is not wired on this runtime. Provider account writes and write-only key storage remain disabled until a reviewed encrypted-storage custody port is configured.',
+            tr('common.unavailable', 'Unavailable'),
+            tr(
+              'providers.notConfiguredDetail',
+              'Encrypted credential custody is not wired on this runtime. Provider account writes and write-only key storage remain disabled until a reviewed encrypted-storage custody port is configured.',
+            ),
           ),
         ),
       );
@@ -3094,17 +4353,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (providerAccounts.state === 'loading' || providerAccounts.state === 'idle') {
         accountsBody.push(loadingState());
       } else if (providerAccounts.state === 'error') {
-        accountsBody.push(errorState(providerAccounts.status, 'provider accounts'));
+        accountsBody.push(
+          errorState(providerAccounts.status, tr('subject.providerAccounts', 'provider accounts')),
+        );
       } else if (providerAccounts.state === 'ready') {
         const allAccounts = providerAccounts.data;
-        const searchInput = input(providerFilter.search, 'Search account ID or label', 'search');
+        const searchInput = input(
+          providerFilter.search,
+          tr('providers.searchPlaceholder', 'Search account ID or label'),
+          'search',
+        );
         searchInput.addEventListener('input', () => {
           providerFilter = { ...providerFilter, search: searchInput.value };
           render();
         });
         const kindFilter = el('select', 'input');
         for (const [val, lbl] of [
-          ['', 'All providers'],
+          ['', tr('providers.allProviders', 'All providers')],
           ['openai', 'OpenAI'],
           ['anthropic', 'Anthropic'],
           ['google', 'Google Gemini'],
@@ -3133,8 +4398,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             el(
               'div',
               'dash-filter-row',
-              field('Search accounts', searchInput),
-              field('Provider', kindFilter),
+              field(tr('providers.searchAccounts', 'Search accounts'), searchInput),
+              field(tr('providers.providerLabel', 'Provider'), kindFilter),
             ),
             el(
               'div',
@@ -3142,30 +4407,40 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               text(
                 'span',
                 'dash-muted mono',
-                `${filtered.length} of ${allAccounts.length} accounts`,
+                tr('providers.showingCount', '{{filtered}} of {{total}} accounts', {
+                  filtered: filtered.length,
+                  total: allAccounts.length,
+                }),
               ),
-              button('Refresh accounts', 'inline-switch-btn', () => void loadProviderAccounts()),
+              button(
+                tr('providers.refreshAccounts', 'Refresh accounts'),
+                'inline-switch-btn',
+                () => void loadProviderAccounts(),
+              ),
             ),
           ),
         );
         accountsBody.push(
           filtered.length === 0
             ? emptyState(
-                'Empty',
+                tr('common.empty', 'Empty'),
                 allAccounts.length === 0
-                  ? 'No provider accounts have been registered yet.'
-                  : 'No provider accounts match the current filters.',
+                  ? tr(
+                      'providers.emptyNoneRegistered',
+                      'No provider accounts have been registered yet.',
+                    )
+                  : tr('providers.emptyNoMatch', 'No provider accounts match the current filters.'),
               )
             : table(
                 [
-                  'Account ID',
-                  'Provider',
-                  'Label',
-                  'Origin',
-                  'Status',
-                  'Credential',
-                  'Updated',
-                  'Actions',
+                  tr('providers.colAccountId', 'Account ID'),
+                  tr('providers.colProvider', 'Provider'),
+                  tr('providers.colLabel', 'Label'),
+                  tr('providers.colOrigin', 'Origin'),
+                  tr('providers.colStatus', 'Status'),
+                  tr('providers.colCredential', 'Credential'),
+                  tr('providers.colUpdated', 'Updated'),
+                  tr('providers.colActions', 'Actions'),
                 ],
                 filtered.map((acct) => {
                   const accountId = str(acct.accountId) ?? '';
@@ -3173,7 +4448,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   const configured = acct.credentialConfigured === true;
                   const keyVer = str(acct.credentialKeyVersion);
                   const toggleBtn = button(
-                    enabled ? 'Disable' : 'Enable',
+                    enabled ? tr('common.disable', 'Disable') : tr('common.enable', 'Enable'),
                     'inline-switch-btn',
                     async () => {
                       const res = await mutate('/management/v1/provider-accounts/write', {
@@ -3186,38 +4461,61 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         res.state === 'ready'
                           ? {
                               tone: 'pass',
-                              text: `${accountId} ${!enabled ? 'enabled' : 'disabled'}.`,
+                              text: tr('providers.toggledNotice', '{{accountId}} {{state}}.', {
+                                accountId,
+                                state: !enabled
+                                  ? tr('common.enabled', 'enabled')
+                                  : tr('common.disabled', 'disabled'),
+                              }),
                             }
                           : {
                               tone: 'error',
-                              text: statusMessage(res.status, 'provider account update').detail,
+                              text: statusMessage(
+                                res.status,
+                                tr('subject.providerAccountUpdate', 'provider account update'),
+                              ).detail,
                             };
                       void loadProviderAccounts();
                     },
                   );
                   toggleBtn.setAttribute('data-action', `pa-toggle:${accountId}`);
-                  const rotateBtn = button('Rotate key', 'inline-switch-btn', () => {
-                    rotatingAccountId = accountId;
-                    editingAccountId = undefined;
-                    providerNotice = undefined;
-                    render();
-                  });
+                  const rotateBtn = button(
+                    tr('providers.rotateKey', 'Rotate key'),
+                    'inline-switch-btn',
+                    () => {
+                      rotatingAccountId = accountId;
+                      editingAccountId = undefined;
+                      providerNotice = undefined;
+                      render();
+                    },
+                  );
                   rotateBtn.setAttribute('data-action', `pa-rotate:${accountId}`);
-                  const editBtn = button('Edit label', 'inline-switch-btn', () => {
-                    editingAccountId = accountId;
-                    rotatingAccountId = undefined;
-                    providerNotice = undefined;
-                    render();
-                  });
+                  const editBtn = button(
+                    tr('providers.editLabel', 'Edit label'),
+                    'inline-switch-btn',
+                    () => {
+                      editingAccountId = accountId;
+                      rotatingAccountId = undefined;
+                      providerNotice = undefined;
+                      render();
+                    },
+                  );
                   editBtn.setAttribute('data-action', `pa-edit:${accountId}`);
                   return [
                     mono(accountId),
                     badge(str(acct.providerKind) ?? '?', 'secure'),
                     text('span', undefined, str(acct.label) ?? ''),
                     mono(str(acct.origin) ?? ''),
-                    badge(enabled ? 'Enabled' : 'Disabled', enabled ? 'pass' : 'muted'),
                     badge(
-                      configured ? `Encrypted (${keyVer ?? 'configured'})` : 'Unconfigured',
+                      enabled ? tr('common.enabled', 'Enabled') : tr('common.disabled', 'Disabled'),
+                      enabled ? 'pass' : 'muted',
+                    ),
+                    badge(
+                      configured
+                        ? tr('providers.encryptedBadge', 'Encrypted ({{version}})', {
+                            version: keyVer ?? tr('providers.configuredLower', 'configured'),
+                          })
+                        : tr('providers.unconfigured', 'Unconfigured'),
                       configured ? 'pass' : 'dashed',
                     ),
                     mono(utc(acct.updatedAtMs)),
@@ -3229,7 +4527,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
         if (rotatingAccountId) {
           const targetId = rotatingAccountId;
-          const secretInput = input('', 'Paste replacement provider API key', 'password');
+          const secretInput = input(
+            '',
+            tr('providers.rotatePlaceholder', 'Paste replacement provider API key'),
+            'password',
+          );
           secretInput.setAttribute('data-field', 'pa-rotate-secret');
           const rotateForm = el(
             'form',
@@ -3237,14 +4539,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             text(
               'p',
               'dash-confirm-text',
-              `Rotate write-only encrypted credential for ${targetId}. The submitted key is encrypted server-side and never displayed again.`,
+              tr(
+                'providers.rotateConfirmCopy',
+                'Rotate write-only encrypted credential for {{accountId}}. The submitted key is encrypted server-side and never displayed again.',
+                { accountId: targetId },
+              ),
             ),
-            field('New provider API key (write-only)', secretInput),
+            field(
+              tr('providers.rotateFieldLabel', 'New provider API key (write-only)'),
+              secretInput,
+            ),
             el(
               'div',
               'dash-actions',
-              text('button', 'btn-primary btn-compact', 'Confirm key rotation'),
-              button('Cancel', 'inline-switch-btn', () => {
+              text(
+                'button',
+                'btn-primary btn-compact',
+                tr('providers.confirmKeyRotation', 'Confirm key rotation'),
+              ),
+              button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
                 secretInput.value = '';
                 rotatingAccountId = undefined;
                 render();
@@ -3257,7 +4570,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             const credential = secretInput.value;
             secretInput.value = '';
             if (!credential) {
-              providerNotice = { tone: 'error', text: 'Enter a non-empty provider key.' };
+              providerNotice = {
+                tone: 'error',
+                text: tr('providers.errEmptyKey', 'Enter a non-empty provider key.'),
+              };
               render();
               return;
             }
@@ -3275,11 +4591,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               res.state === 'ready'
                 ? {
                     tone: 'pass',
-                    text: `Rotated encrypted credential for ${targetId} (${updatedVer ?? 'updated'}). Key value withheld.`,
+                    text: tr(
+                      'providers.rotatedNotice',
+                      'Rotated encrypted credential for {{accountId}} ({{version}}). Key value withheld.',
+                      {
+                        accountId: targetId,
+                        version: updatedVer ?? tr('providers.updatedLower', 'updated'),
+                      },
+                    ),
                   }
                 : {
                     tone: 'error',
-                    text: statusMessage(res.status, 'credential rotation').detail,
+                    text: statusMessage(
+                      res.status,
+                      tr('subject.credentialRotation', 'credential rotation'),
+                    ).detail,
                   };
             void loadProviderAccounts();
           });
@@ -3289,17 +4615,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (editingAccountId) {
           const targetId = editingAccountId;
           const currentRow = allAccounts.find((a) => str(a.accountId) === targetId);
-          const labelInput = input(str(currentRow?.label) ?? '', 'Display label');
+          const labelInput = input(
+            str(currentRow?.label) ?? '',
+            tr('providers.displayLabelPlaceholder', 'Display label'),
+          );
           labelInput.setAttribute('data-field', 'pa-edit-label');
           const editForm = el(
             'form',
             'dash-form',
-            field(`Update label for ${targetId}`, labelInput),
+            field(
+              tr('providers.updateLabelFor', 'Update label for {{accountId}}', {
+                accountId: targetId,
+              }),
+              labelInput,
+            ),
             el(
               'div',
               'dash-actions',
-              text('button', 'btn-primary btn-compact', 'Save label'),
-              button('Cancel', 'inline-switch-btn', () => {
+              text('button', 'btn-primary btn-compact', tr('providers.saveLabel', 'Save label')),
+              button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
                 editingAccountId = undefined;
                 render();
               }),
@@ -3309,7 +4643,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             event.preventDefault();
             const label = labelInput.value.trim();
             if (!label) {
-              providerNotice = { tone: 'error', text: 'Enter a non-empty label.' };
+              providerNotice = {
+                tone: 'error',
+                text: tr('providers.errEmptyLabel', 'Enter a non-empty label.'),
+              };
               render();
               return;
             }
@@ -3323,15 +4660,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             if (res.state === 'idle') return;
             providerNotice =
               res.state === 'ready'
-                ? { tone: 'pass', text: `Updated metadata for ${targetId}.` }
-                : { tone: 'error', text: statusMessage(res.status, 'account update').detail };
+                ? {
+                    tone: 'pass',
+                    text: tr(
+                      'providers.updatedMetadataNotice',
+                      'Updated metadata for {{accountId}}.',
+                      {
+                        accountId: targetId,
+                      },
+                    ),
+                  }
+                : {
+                    tone: 'error',
+                    text: statusMessage(res.status, tr('subject.accountUpdate', 'account update'))
+                      .detail,
+                  };
             void loadProviderAccounts();
           });
           accountsBody.push(panel('dash-confirm', editForm));
         }
       }
 
-      const acctIdInput = input('', 'e.g. openai-prod');
+      const acctIdInput = input('', tr('providers.accountIdPlaceholder', 'e.g. openai-prod'));
       acctIdInput.setAttribute('data-field', 'pa-account-id');
       const kindSelect = el('select', 'input');
       kindSelect.setAttribute('data-field', 'pa-kind');
@@ -3346,11 +4696,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         kindSelect.append(opt);
       }
       kindSelect.value = 'openai';
-      const labelInput = input('', 'e.g. OpenAI Production');
+      const labelInput = input('', tr('providers.labelPlaceholder', 'e.g. OpenAI Production'));
       labelInput.setAttribute('data-field', 'pa-label');
-      const originInput = input('', 'Exact HTTPS origin (no path)');
+      const originInput = input(
+        '',
+        tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
+      );
       originInput.setAttribute('data-field', 'pa-origin');
-      const keyInput = input('', 'Write-only provider API key', 'password');
+      const keyInput = input(
+        '',
+        tr('providers.keyPlaceholder', 'Write-only provider API key'),
+        'password',
+      );
       keyInput.setAttribute('data-field', 'pa-credential');
       const createForm = el(
         'form',
@@ -3358,21 +4715,32 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         el(
           'div',
           'dash-filter-row',
-          field('Account ID', acctIdInput, '1–64 letters, digits, dot, underscore or hyphen.'),
-          field('Provider', kindSelect),
-          field('Label', labelInput),
           field(
-            'HTTPS origin',
+            tr('providers.colAccountId', 'Account ID'),
+            acctIdInput,
+            tr('providers.accountIdHint', '1–64 letters, digits, dot, underscore or hyphen.'),
+          ),
+          field(tr('providers.providerLabel', 'Provider'), kindSelect),
+          field(tr('providers.colLabel', 'Label'), labelInput),
+          field(
+            tr('providers.httpsOriginLabel', 'HTTPS origin'),
             originInput,
-            'Strict HTTPS origin only; no trailing slash or path.',
+            tr('providers.httpsOriginHint', 'Strict HTTPS origin only; no trailing slash or path.'),
           ),
         ),
         field(
-          'Provider API key (write-only)',
+          tr('providers.apiKeyLabel', 'Provider API key (write-only)'),
           keyInput,
-          'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
+          tr(
+            'providers.apiKeyHint',
+            'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
+          ),
         ),
-        text('button', 'btn-primary btn-compact', 'Register provider account'),
+        text(
+          'button',
+          'btn-primary btn-compact',
+          tr('providers.registerAccount', 'Register provider account'),
+        ),
       );
       createForm.setAttribute('data-form', 'pa-create');
       createForm.addEventListener('submit', async (event) => {
@@ -3386,7 +4754,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (!accountId || !label || !originVal || !credential) {
           providerNotice = {
             tone: 'error',
-            text: 'Account ID, provider, label, HTTPS origin, and API key are all required.',
+            text: tr(
+              'providers.errAllFieldsRequired',
+              'Account ID, provider, label, HTTPS origin, and API key are all required.',
+            ),
           };
           render();
           return;
@@ -3407,22 +4778,39 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           originInput.value = '';
           providerNotice = {
             tone: 'pass',
-            text: `Registered provider account ${accountId}. Credential stored encrypted and redacted.`,
+            text: tr(
+              'providers.registeredNotice',
+              'Registered provider account {{accountId}}. Credential stored encrypted and redacted.',
+              { accountId },
+            ),
           };
           void loadProviderAccounts();
         } else {
           providerNotice = {
             tone: 'error',
-            text: statusMessage(res.status, 'provider account registration').detail,
+            text: statusMessage(
+              res.status,
+              tr('subject.providerRegistration', 'provider account registration'),
+            ).detail,
           };
           render();
         }
       });
 
       cards.push(
-        card('Provider accounts & encrypted credentials', 'WRITE-ONLY CUSTODY', ...accountsBody),
+        card(
+          tr('providers.title', 'Provider accounts & encrypted credentials'),
+          tr('common.tagWriteOnlyCustody', 'WRITE-ONLY CUSTODY'),
+          ...accountsBody,
+        ),
       );
-      cards.push(card('Add provider account', 'CSRF · WRITE-ONLY', createForm));
+      cards.push(
+        card(
+          tr('providers.addAccountTitle', 'Add provider account'),
+          tr('common.tagCsrfWriteOnly', 'CSRF · WRITE-ONLY'),
+          createForm,
+        ),
+      );
     }
 
     const regProviders =
@@ -3433,8 +4821,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           : [];
     cards.push(
       card(
-        'Approved routing destinations',
-        caps?.routingConfiguration ? 'LIVE READ' : 'NOT AVAILABLE',
+        tr('providers.approvedDestinationsTitle', 'Approved routing destinations'),
+        caps?.routingConfiguration
+          ? tr('common.tagLiveRead', 'LIVE READ')
+          : tr('common.tagNotAvailable', 'NOT AVAILABLE'),
         regProviders.length > 0
           ? el(
               'div',
@@ -3449,7 +4839,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     badge(
                       provider.kind === 'openrouter'
                         ? 'OpenRouter'
-                        : `Direct · ${str(provider.kind) ?? '?'}`,
+                        : tr('routing.directKind', 'Direct · {{kind}}', {
+                            kind: str(provider.kind) ?? '?',
+                          }),
                       'secure',
                     ),
                   ),
@@ -3457,16 +4849,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   text(
                     'p',
                     'dash-muted',
-                    'Secret references stay server-side and are never disclosed to the browser.',
+                    tr(
+                      'providers.secretRefNote',
+                      'Secret references stay server-side and are never disclosed to the browser.',
+                    ),
                   ),
                 ),
               ),
             )
           : emptyState(
-              'No destinations loaded',
+              tr('providers.noDestinationsTitle', 'No destinations loaded'),
               caps?.routingConfiguration
-                ? 'No approved destinations are currently loaded in the published configuration or registry.'
-                : 'Owned routing configuration is not enabled on this runtime.',
+                ? tr(
+                    'providers.noDestinationsLoaded',
+                    'No approved destinations are currently loaded in the published configuration or registry.',
+                  )
+                : tr(
+                    'models.routingNotEnabled',
+                    'Owned routing configuration is not enabled on this runtime.',
+                  ),
             ),
       ),
     );
@@ -3478,11 +4879,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const policy = el(
       'div',
       'dash-notice is-info',
-      badge('Policy', 'secure'),
+      badge(tr('tokens.policyBadge', 'Policy'), 'secure'),
       text(
         'span',
         'dash-state-text',
-        'Server enforces iam:Manage on the target principal, mandatory decision audit, and lifetime caps of 30 days (human) or 90 days (service).',
+        tr(
+          'tokens.policyText',
+          'Server enforces iam:Manage on the target principal, mandatory decision audit, and lifetime caps of 30 days (human) or 90 days (service).',
+        ),
       ),
     );
     const selfOnlyTokens =
@@ -3492,12 +4896,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const inventory =
       tokenList.state === 'ready'
         ? card(
-            selfOnlyTokens ? 'My API keys' : 'Active token inventory',
-            'LIVE READ',
+            selfOnlyTokens
+              ? tr('tokens.myApiKeys', 'My API keys')
+              : tr('tokens.activeInventory', 'Active token inventory'),
+            tr('common.tagLiveRead', 'LIVE READ'),
             tokenList.data.length === 0
-              ? emptyState('No API keys', 'No proxy tokens have been issued yet.')
+              ? emptyState(
+                  tr('tokens.noApiKeysTitle', 'No API keys'),
+                  tr('tokens.noApiKeysDetail', 'No proxy tokens have been issued yet.'),
+                )
               : table(
-                  ['Credential ID', 'Principal', 'Expires (UTC)', 'Status'],
+                  [
+                    tr('tokens.colCredentialId', 'Credential ID'),
+                    tr('tokens.colPrincipal', 'Principal'),
+                    tr('tokens.colExpiresUtc', 'Expires (UTC)'),
+                    tr('tokens.colStatus', 'Status'),
+                  ],
                   tokenList.data.map((row) => [
                     mono(str(row.credentialId) ?? ''),
                     mono(str(row.principalId) ?? ''),
@@ -3514,44 +4928,53 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ),
           )
         : card(
-            'Active token inventory',
-            'NOT AVAILABLE',
+            tr('tokens.activeInventory', 'Active token inventory'),
+            tr('common.tagNotAvailable', 'NOT AVAILABLE'),
             emptyState(
-              'Not available',
-              'No proxy-token listing API is wired. Track credential IDs at issuance; no rows are shown.',
+              tr('common.notAvailable', 'Not available'),
+              tr(
+                'tokens.inventoryNotWired',
+                'No proxy-token listing API is wired. Track credential IDs at issuance; no rows are shown.',
+              ),
             ),
           );
     if (!caps?.tokenWrites)
       return [
         card(
-          'Proxy tokens',
-          'READ-ONLY RUNTIME',
+          tr('tokens.title', 'Proxy tokens'),
+          tr('common.tagReadOnlyRuntime', 'READ-ONLY RUNTIME'),
           policy,
           emptyState(
-            'Not configured',
-            'Token issue and revoke need IAMROUTER_MANAGEMENT_TOKEN_WRITES=1 and a separate writer role. No write controls are shown.',
+            tr('common.notConfigured', 'Not configured'),
+            tr(
+              'tokens.notConfiguredDetail',
+              'Token issue and revoke need IAMROUTER_MANAGEMENT_TOKEN_WRITES=1 and a separate writer role. No write controls are shown.',
+            ),
           ),
         ),
         inventory,
       ];
     const principal = input(
       selfOnlyTokens ? (session?.principalId ?? '') : '',
-      'principal ID, e.g. service:ci',
+      tr('tokens.principalPlaceholder', 'principal ID, e.g. service:ci'),
     );
     if (selfOnlyTokens) principal.disabled = true;
-    const days = input('7', 'days', 'number');
+    const days = input('7', tr('tokens.daysPlaceholder', 'days'), 'number');
     days.setAttribute('min', '1');
     days.setAttribute('max', selfOnlyTokens ? '30' : '90');
     const issueForm = el(
       'form',
       'dash-form',
-      field('Target principal ID', principal),
+      field(tr('tokens.targetPrincipalLabel', 'Target principal ID'), principal),
       field(
-        'Lifetime (days)',
+        tr('tokens.lifetimeDaysLabel', 'Lifetime (days)'),
         days,
-        'Expiry is computed from now in UTC; the server rejects lifetimes above the cap.',
+        tr(
+          'tokens.lifetimeHint',
+          'Expiry is computed from now in UTC; the server rejects lifetimes above the cap.',
+        ),
       ),
-      text('button', 'inline-switch-btn', 'Review issuance'),
+      text('button', 'inline-switch-btn', tr('tokens.reviewIssuance', 'Review issuance')),
     );
     issueForm.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -3559,7 +4982,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (!principal.value.trim() || !Number.isInteger(count) || count < 1 || count > 90) {
         tokenNotice = {
           tone: 'error',
-          text: 'Enter a principal ID and a lifetime of 1 to 90 days.',
+          text: tr(
+            'tokens.errPrincipalAndDays',
+            'Enter a principal ID and a lifetime of 1 to 90 days.',
+          ),
         };
         render();
         return;
@@ -3577,39 +5003,61 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'p',
             'dash-confirm-text',
-            `Issue a proxy token for ${pendingIssue.principalId}, expiring ${utc(pendingIssue.expiresAt)}.`,
+            tr(
+              'tokens.issueConfirmText',
+              'Issue a proxy token for {{principalId}}, expiring {{expiresAt}}.',
+              {
+                principalId: pendingIssue.principalId,
+                expiresAt: utc(pendingIssue.expiresAt),
+              },
+            ),
           ),
           el(
             'div',
             'dash-actions',
-            button('Confirm issuance', 'btn-primary btn-compact', async () => {
-              const body = pendingIssue;
-              if (!body || busy) return;
-              const started = secretEpoch;
-              const result = await mutate('/management/v1/proxy-tokens', body);
-              if (result.state === 'idle') return;
-              if (pendingIssue === body) pendingIssue = undefined;
-              if (result.state === 'ready') {
-                const data = obj(result.data);
-                const credentialId = str(data?.credentialId);
-                const token = str(data?.token);
-                if (credentialId && started !== secretEpoch) {
+            button(
+              tr('tokens.confirmIssuance', 'Confirm issuance'),
+              'btn-primary btn-compact',
+              async () => {
+                const body = pendingIssue;
+                if (!body || busy) return;
+                const started = secretEpoch;
+                const result = await mutate('/management/v1/proxy-tokens', body);
+                if (result.state === 'idle') return;
+                if (pendingIssue === body) pendingIssue = undefined;
+                if (result.state === 'ready') {
+                  const data = obj(result.data);
+                  const credentialId = str(data?.credentialId);
+                  const token = str(data?.token);
+                  if (credentialId && started !== secretEpoch) {
+                    tokenNotice = {
+                      tone: 'info',
+                      text: tr(
+                        'tokens.discardedNotice',
+                        'Credential {{credentialId}} was issued after its one-time token was cleared, so the token was discarded. Revoke this credential and issue a new one.',
+                        { credentialId },
+                      ),
+                    };
+                  } else if (credentialId && token) {
+                    issuedSecret = { credentialId, token };
+                    tokenNotice = undefined;
+                  } else
+                    tokenNotice = {
+                      tone: 'error',
+                      text: tr('tokens.unexpectedTokenResponse', 'Unexpected issuance response.'),
+                    };
+                } else
                   tokenNotice = {
-                    tone: 'info',
-                    text: `Credential ${credentialId} was issued after its one-time token was cleared, so the token was discarded. Revoke this credential and issue a new one.`,
+                    tone: 'error',
+                    text: statusMessage(
+                      result.status,
+                      tr('subject.tokenIssuance', 'token issuance'),
+                    ).detail,
                   };
-                } else if (credentialId && token) {
-                  issuedSecret = { credentialId, token };
-                  tokenNotice = undefined;
-                } else tokenNotice = { tone: 'error', text: 'Unexpected issuance response.' };
-              } else
-                tokenNotice = {
-                  tone: 'error',
-                  text: statusMessage(result.status, 'token issuance').detail,
-                };
-              render();
-            }),
-            button('Cancel', 'inline-switch-btn', () => {
+                render();
+              },
+            ),
+            button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
               pendingIssue = undefined;
               render();
             }),
@@ -3623,37 +5071,50 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'p',
             'dash-secret-label',
-            'One-time token — copy it now. It is held only in this page and cleared when you leave this view.',
+            tr(
+              'tokens.oneTimeBanner',
+              'One-time token — copy it now. It is held only in this page and cleared when you leave this view.',
+            ),
           ),
           definitions([
-            ['Credential ID', mono(issuedSecret.credentialId)],
-            ['Token', text('code', 'dash-secret-value', issuedSecret.token)],
+            [tr('tokens.colCredentialId', 'Credential ID'), mono(issuedSecret.credentialId)],
+            [
+              tr('tokens.fieldToken', 'Token'),
+              text('code', 'dash-secret-value', issuedSecret.token),
+            ],
           ]),
           el(
             'div',
             'dash-actions',
-            button('Copy token', 'inline-switch-btn', () => {
+            button(tr('tokens.copyToken', 'Copy token'), 'inline-switch-btn', () => {
               const secret = issuedSecret;
               if (secret) void env.copy(secret.token).catch(() => {});
             }),
-            button('Clear secret', 'inline-switch-btn', () => {
+            button(tr('tokens.clearSecret', 'Clear secret'), 'inline-switch-btn', () => {
               issuedSecret = undefined;
               render();
             }),
           ),
         )
       : null;
-    const credential = input('', 'credential ID');
+    const credential = input('', tr('tokens.credentialIdPlaceholder', 'credential ID'));
     const revokeForm = el(
       'form',
       'dash-form',
-      field('Credential ID', credential, 'Non-secret identifier returned at issuance.'),
-      text('button', 'inline-switch-btn', 'Review revocation'),
+      field(
+        tr('tokens.colCredentialId', 'Credential ID'),
+        credential,
+        tr('tokens.credentialIdHint', 'Non-secret identifier returned at issuance.'),
+      ),
+      text('button', 'inline-switch-btn', tr('tokens.reviewRevocation', 'Review revocation')),
     );
     revokeForm.addEventListener('submit', (event) => {
       event.preventDefault();
       if (!credential.value.trim()) {
-        tokenNotice = { tone: 'error', text: 'Enter a credential ID.' };
+        tokenNotice = {
+          tone: 'error',
+          text: tr('tokens.errEnterCredentialId', 'Enter a credential ID.'),
+        };
         render();
         return;
       }
@@ -3667,45 +5128,84 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             text(
               'p',
               'dash-confirm-text',
-              `Revoke credential ${pendingRevoke}. Requests using it will be rejected.`,
+              tr(
+                'tokens.revokeConfirmText',
+                'Revoke credential {{credentialId}}. Requests using it will be rejected.',
+                { credentialId: pendingRevoke },
+              ),
             ),
             el(
               'div',
               'dash-actions',
-              button('Confirm revocation', 'btn-primary btn-compact', async () => {
-                const credentialId = pendingRevoke;
-                if (credentialId === undefined || busy) return;
-                const result = await mutate('/management/v1/proxy-tokens/revoke', { credentialId });
-                pendingRevoke = undefined;
-                if (result.state === 'idle') return;
-                tokenNotice =
-                  result.state === 'ready'
-                    ? obj(result.data)?.revoked === true
-                      ? { tone: 'pass', text: `Revoked ${credentialId}.` }
+              button(
+                tr('tokens.confirmRevocation', 'Confirm revocation'),
+                'btn-primary btn-compact',
+                async () => {
+                  const credentialId = pendingRevoke;
+                  if (credentialId === undefined || busy) return;
+                  const result = await mutate('/management/v1/proxy-tokens/revoke', {
+                    credentialId,
+                  });
+                  pendingRevoke = undefined;
+                  if (result.state === 'idle') return;
+                  tokenNotice =
+                    result.state === 'ready'
+                      ? obj(result.data)?.revoked === true
+                        ? {
+                            tone: 'pass',
+                            text: tr('tokens.revokedNotice', 'Revoked {{credentialId}}.', {
+                              credentialId,
+                            }),
+                          }
+                        : {
+                            tone: 'info',
+                            text: tr(
+                              'tokens.alreadyRevokedNotice',
+                              '{{credentialId}} was already revoked or does not exist.',
+                              { credentialId },
+                            ),
+                          }
                       : {
-                          tone: 'info',
-                          text: `${credentialId} was already revoked or does not exist.`,
-                        }
-                    : {
-                        tone: 'error',
-                        text: statusMessage(result.status, 'token revocation').detail,
-                      };
-                render();
-              }),
-              button('Cancel', 'inline-switch-btn', () => {
+                          tone: 'error',
+                          text: statusMessage(
+                            result.status,
+                            tr('subject.tokenRevocation', 'token revocation'),
+                          ).detail,
+                        };
+                  render();
+                },
+              ),
+              button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
                 pendingRevoke = undefined;
                 render();
               }),
             ),
           )
         : null;
+    const csrfTwoStep = tr('common.tagCsrfTwoStep', 'CSRF · 2-STEP');
     return [
-      card('Proxy tokens', 'OPT-IN WRITE', policy, notice(tokenNotice)),
+      card(
+        tr('tokens.title', 'Proxy tokens'),
+        tr('common.tagOptInWrite', 'OPT-IN WRITE'),
+        policy,
+        notice(tokenNotice),
+      ),
       el(
         'div',
         'dash-grid-2',
-        card('Issue proxy token', 'CSRF · 2-STEP', issueForm, issueConfirm, reveal),
-        card('Revoke proxy token', 'CSRF · 2-STEP', revokeForm, revokeConfirm),
+        card(
+          tr('tokens.issueCardTitle', 'Issue proxy token'),
+          csrfTwoStep,
+          issueForm,
+          issueConfirm,
+          reveal,
+        ),
+        card(
+          tr('tokens.revokeCardTitle', 'Revoke proxy token'),
+          csrfTwoStep,
+          revokeForm,
+          revokeConfirm,
+        ),
       ),
       inventory,
     ];
@@ -3719,20 +5219,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     indicator.setAttribute('aria-hidden', 'true');
     tabs.append(indicator);
     for (const mode of ['usage', 'audit'] as const) {
-      const tab = button(mode === 'usage' ? 'Usage' : 'Audit', 'tab-btn', () => {
-        if (historyMode === mode) return;
-        historyMode = mode;
-        historyCursor = null;
-        historyCursors = [];
-        void loadHistory();
-      });
+      const tab = button(
+        mode === 'usage' ? tr('history.tabUsage', 'Usage') : tr('history.tabAudit', 'Audit'),
+        'tab-btn',
+        () => {
+          if (historyMode === mode) return;
+          historyMode = mode;
+          historyCursor = null;
+          historyCursors = [];
+          void loadHistory();
+        },
+      );
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(historyMode === mode));
       tabs.append(tab);
     }
-    const principal = input(historyFilters.principal, 'empty = yourself');
-    const model = input(historyFilters.model, 'model alias');
-    const requestId = input(historyFilters.requestId, 'request ID');
+    const principal = input(
+      historyFilters.principal,
+      tr('history.principalPlaceholder', 'empty = yourself'),
+    );
+    const model = input(historyFilters.model, tr('history.modelPlaceholder', 'model alias'));
+    const requestId = input(
+      historyFilters.requestId,
+      tr('history.requestIdPlaceholder', 'request ID'),
+    );
     const from = input(historyFilters.from, 'UTC ms', 'number');
     const to = input(historyFilters.to, 'UTC ms', 'number');
     const form = el(
@@ -3741,24 +5251,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       el(
         'div',
         'dash-filter-row',
-        field('Principal', principal),
-        field('Model', model),
-        field('Request ID', requestId),
-        field('From (UTC ms)', from),
-        field('To (UTC ms)', to),
+        field(tr('tokens.colPrincipal', 'Principal'), principal),
+        field(tr('overview.activity.colModel', 'Model'), model),
+        field(tr('history.requestIdPlaceholder', 'Request ID'), requestId),
+        field(tr('history.fromLabel', 'From (UTC ms)'), from),
+        field(tr('history.toLabel', 'To (UTC ms)'), to),
       ),
       el(
         'div',
         'dash-actions',
-        text('button', 'btn-primary btn-compact', 'Apply filters'),
-        button('Clear', 'inline-switch-btn', () => {
+        text('button', 'btn-primary btn-compact', tr('history.applyFilters', 'Apply filters')),
+        button(tr('common.clear', 'Clear'), 'inline-switch-btn', () => {
           historyFilters = { principal: '', model: '', requestId: '', from: '', to: '' };
           historyCursor = null;
           historyCursors = [];
           void loadHistory();
         }),
-        button('Refresh', 'inline-switch-btn', () => void loadHistory()),
-        button('Export current page CSV', 'inline-switch-btn', () => void exportHistory()),
+        button(tr('common.refresh', 'Refresh'), 'inline-switch-btn', () => void loadHistory()),
+        button(tr('history.exportCsv', 'Export current page CSV'), 'inline-switch-btn', () => {
+          void exportHistory();
+        }),
       ),
     );
     form.addEventListener('submit', (event) => {
@@ -3817,9 +5329,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           attempts: number,
         ): string =>
           tokens.total === null || tokens.measured === 0
-            ? 'Unknown'
+            ? tr('common.unknown', 'Unknown')
             : tokens.measured < attempts
-              ? `${integer(tokens.total)} (${tokens.measured} of ${attempts})`
+              ? tr('history.groupTokensPartial', '{{tokens}} ({{measured}} of {{attempts}})', {
+                  tokens: integer(tokens.total),
+                  measured: tokens.measured,
+                  attempts,
+                })
               : integer(tokens.total);
         const modelRows = [...modelGroups.entries()]
           .map(([alias, group]) => {
@@ -3842,55 +5358,103 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           );
 
         body.push(
-          text('p', 'dash-kpi-foot', 'Current page only — not an invoice or all-pages total'),
+          text(
+            'p',
+            'dash-kpi-foot',
+            tr('overview.currentPageFoot', 'Current page only — not an invoice or all-pages total'),
+          ),
           el(
             'div',
             'dash-kpis',
             tile(
-              'Recorded outcomes',
-              `Distinct requests: ${outcomes.requests}`,
-              `Succeeded: ${outcomes.succeeded} · Failed: ${outcomes.failed} · Unknown: ${outcomes.unknown}`,
+              tr('history.recordedOutcomes', 'Recorded outcomes'),
+              tr('history.distinctRequests', 'Distinct requests: {{count}}', {
+                count: outcomes.requests,
+              }),
+              tr(
+                'history.outcomesBreakdown',
+                'Succeeded: {{succeeded}} · Failed: {{failed}} · Unknown: {{unknown}}',
+                {
+                  succeeded: outcomes.succeeded,
+                  failed: outcomes.failed,
+                  unknown: outcomes.unknown,
+                },
+              ),
             ),
             tile(
-              'Measured latency',
+              tr('history.measuredLatency', 'Measured latency'),
               latency
-                ? `Min ${integer(latency.minMs)} ms · Avg ${integer(latency.avgMs)} ms · Max ${integer(latency.maxMs)} ms`
-                : 'None reported',
+                ? tr(
+                    'history.latencyMinAvgMax',
+                    'Min {{min}} ms · Avg {{avg}} ms · Max {{max}} ms',
+                    {
+                      min: integer(latency.minMs),
+                      avg: integer(latency.avgMs),
+                      max: integer(latency.maxMs),
+                    },
+                  )
+                : tr('common.noneReported', 'None reported'),
               latency
-                ? `${latency.count} of ${rows.length} attempts measured`
-                : 'No latency values on page',
+                ? tr('history.attemptsMeasured', '{{measured}} of {{total}} attempts measured', {
+                    measured: latency.count,
+                    total: rows.length,
+                  })
+                : tr('history.noLatencyValues', 'No latency values on page'),
             ),
             tile(
-              'Estimated cost',
+              tr('history.estimatedCost', 'Estimated cost'),
               moneyTotals(rows, 'estimatedCost'),
-              `${rows.filter((r) => r.estimatedCost).length} of ${rows.length} records estimated`,
+              tr('history.recordsEstimated', '{{count}} of {{total}} records estimated', {
+                count: rows.filter((r) => r.estimatedCost).length,
+                total: rows.length,
+              }),
             ),
             tile(
-              'Provider-billed cost',
+              tr('history.providerBilledCost', 'Provider-billed cost'),
               moneyTotals(rows, 'upstreamBilledCost'),
-              `${rows.filter((r) => r.upstreamBilledCost).length} of ${rows.length} records reported`,
+              tr('history.recordsReported', '{{count}} of {{total}} records reported', {
+                count: rows.filter((r) => r.upstreamBilledCost).length,
+                total: rows.length,
+              }),
             ),
             tile(
-              'Usage availability',
+              tr('history.usageAvailability', 'Usage availability'),
               ...(['reported', 'partial', 'missing', 'invalid'] as const).map(
                 (state) => `${state}: ${rows.filter((r) => obj(r.usage)?.status === state).length}`,
               ),
             ),
             tile(
-              'Accounting flags',
-              `Possibly billed: ${rows.filter((r) => r.possiblyBilled === true).length}`,
-              `Possible duplicates: ${rows.filter((r) => r.possibleDuplicate === true).length} (included, not deduplicated)`,
+              tr('history.accountingFlags', 'Accounting flags'),
+              tr('history.possiblyBilledCount', 'Possibly billed: {{count}}', {
+                count: rows.filter((r) => r.possiblyBilled === true).length,
+              }),
+              tr(
+                'history.possibleDuplicatesIncluded',
+                'Possible duplicates: {{count}} (included, not deduplicated)',
+                { count: rows.filter((r) => r.possibleDuplicate === true).length },
+              ),
             ),
           ),
         );
         if (rows.length === 0) {
-          body.push(emptyState('Empty', 'No usage records match.'));
+          body.push(
+            emptyState(
+              tr('common.empty', 'Empty'),
+              tr('history.noUsageMatch', 'No usage records match.'),
+            ),
+          );
         } else {
           body.push(
-            text('h3', 'dash-subhead', 'By inference provider'),
+            text('h3', 'dash-subhead', tr('history.byProvider', 'By inference provider')),
             providerBar(rows),
             table(
-              ['Provider', 'Attempts', 'Succeeded / Failed', 'Tokens', 'Est. / billed'],
+              [
+                tr('history.colProvider', 'Provider'),
+                tr('history.colAttempts', 'Attempts'),
+                tr('history.colSucceededFailed', 'Succeeded / Failed'),
+                tr('overview.topModels.colTokens', 'Tokens'),
+                tr('overview.recentUsage.colEstBilled', 'Est. / billed'),
+              ],
               providerRows.map(({ providerId, group, po, pTok }) => [
                 mono(providerId),
                 mono(String(group.length)),
@@ -3901,16 +5465,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ),
               ]),
             ),
-            text('h3', 'dash-subhead', 'By model'),
+            text('h3', 'dash-subhead', tr('history.byModel', 'By model')),
             table(
               [
-                'Model',
-                'Distinct reqs',
-                'Attempts',
-                'Outcomes (ok/fail/unk)',
-                'Tokens',
-                'Avg latency',
-                'Est. / billed',
+                tr('overview.activity.colModel', 'Model'),
+                tr('history.colDistinctReqs', 'Distinct reqs'),
+                tr('history.colAttempts', 'Attempts'),
+                tr('history.colOutcomes', 'Outcomes (ok/fail/unk)'),
+                tr('overview.topModels.colTokens', 'Tokens'),
+                tr('overview.topModels.colAvgLatency', 'Avg latency'),
+                tr('overview.recentUsage.colEstBilled', 'Est. / billed'),
               ],
               modelRows.map(({ alias, group, mo, ml, mTok }) => [
                 mono(alias),
@@ -3924,18 +5488,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ),
               ]),
             ),
-            text('h3', 'dash-subhead', 'Recorded attempts'),
+            text('h3', 'dash-subhead', tr('history.recordedAttempts', 'Recorded attempts')),
             table(
               [
-                'Occurred',
-                'Model',
-                'Provider',
-                'Tokens',
-                'Latency',
-                'Est. / billed',
-                'Outcome',
-                'Flags',
-                'Request',
+                tr('history.colOccurred', 'Occurred'),
+                tr('overview.activity.colModel', 'Model'),
+                tr('history.colProvider', 'Provider'),
+                tr('overview.topModels.colTokens', 'Tokens'),
+                tr('overview.activity.colLatency', 'Latency'),
+                tr('overview.recentUsage.colEstBilled', 'Est. / billed'),
+                tr('overview.activity.colOutcome', 'Outcome'),
+                tr('history.colFlags', 'Flags'),
+                tr('history.colRequest', 'Request'),
               ],
               rows.map((row) => {
                 const usage = obj(row.usage);
@@ -3965,8 +5529,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   el(
                     'span',
                     'dash-flags',
-                    row.possiblyBilled === true ? badge('Possibly billed', 'muted') : null,
-                    row.possibleDuplicate === true ? badge('Possible duplicate', 'error') : null,
+                    row.possiblyBilled === true
+                      ? badge(tr('history.possiblyBilled', 'Possibly billed'), 'muted')
+                      : null,
+                    row.possibleDuplicate === true
+                      ? badge(tr('history.possibleDuplicate', 'Possible duplicate'), 'error')
+                      : null,
                   ),
                   mono(str(row.requestId) ?? ''),
                 ];
@@ -3977,9 +5545,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       } else {
         body.push(
           rows.length === 0
-            ? emptyState('Empty', 'No audit events match.')
+            ? emptyState(
+                tr('common.empty', 'Empty'),
+                tr('history.noAuditMatch', 'No audit events match.'),
+              )
             : table(
-                ['Event', 'Occurred', 'Kind', 'Request', 'Principal', 'Details'],
+                [
+                  tr('history.colEvent', 'Event'),
+                  tr('history.colOccurred', 'Occurred'),
+                  tr('history.colKind', 'Kind'),
+                  tr('history.colRequest', 'Request'),
+                  tr('tokens.colPrincipal', 'Principal'),
+                  tr('history.colDetails', 'Details'),
+                ],
                 rows.map((row) => [
                   mono(String(row.eventId ?? '')),
                   mono(utc(row.occurredAt)),
@@ -4000,30 +5578,429 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           'div',
           'dash-actions',
           historyCursors.length > 0
-            ? button('Previous page', 'inline-switch-btn', () => {
+            ? button(tr('history.previousPage', 'Previous page'), 'inline-switch-btn', () => {
                 historyCursor = historyCursors.pop() ?? null;
                 void loadHistory();
               })
             : null,
           page.nextCursor
-            ? button('Next page', 'inline-switch-btn', () => {
+            ? button(tr('history.nextPage', 'Next page'), 'inline-switch-btn', () => {
                 historyCursors.push(historyCursor);
                 historyCursor = page.nextCursor;
                 void loadHistory();
               })
-            : text('span', 'dash-muted', 'End of results'),
+            : text('span', 'dash-muted', tr('history.endOfResults', 'End of results')),
         ),
       );
     } else if (historyPage.state === 'error') {
       body.push(
-        errorState(historyPage.status, historyMode === 'usage' ? 'usage history' : 'audit history'),
+        errorState(
+          historyPage.status,
+          historyMode === 'usage'
+            ? tr('subject.usageHistory', 'usage history')
+            : tr('subject.auditHistory', 'audit history'),
+        ),
       );
     } else body.push(loadingState());
-    return [card('Analytics & Logs', 'LIVE READ', tabs, panel('dash-filters', form), ...body)];
+    return [
+      card(
+        tr('nav.history.label', 'Analytics & Logs'),
+        tr('common.tagLiveRead', 'LIVE READ'),
+        tabs,
+        panel('dash-filters', form),
+        ...body,
+      ),
+    ];
   }
 
   function utf8ByteLength(value: string): number {
     return new TextEncoder().encode(value).length;
+  }
+
+  function renderPlayground(): DashboardNode[] {
+    const pubRoutes =
+      publishedConfig.state === 'ready' && publishedConfig.data
+        ? list(publishedConfig.data.routes)
+        : [];
+    const hasDraft = Boolean(draftRoutes && draftRoutes.length > 0);
+    if (!hasDraft) playgroundUseDraft = false;
+    const sourceRoutes: (DraftRoute | Json)[] =
+      playgroundUseDraft && draftRoutes ? draftRoutes : pubRoutes;
+    if (!playgroundAlias && sourceRoutes.length > 0) {
+      playgroundAlias = str(sourceRoutes[0]?.alias) ?? '';
+    }
+    const activeRoute =
+      sourceRoutes.find((r) => str(r.alias) === playgroundAlias) ?? sourceRoutes[0];
+    const activeCands = activeRoute
+      ? Array.isArray(activeRoute.candidates)
+        ? (activeRoute.candidates as Json[])
+        : []
+      : [];
+
+    const routeSelect = el('select', 'input');
+    routeSelect.setAttribute('data-field', 'playground-route');
+    for (const r of sourceRoutes) {
+      const a = str(r.alias) ?? '';
+      const s = str(r.strategy) ?? 'priority';
+      const opt = text('option', undefined, `${a} (${s})`);
+      opt.setAttribute('value', a);
+      routeSelect.append(opt);
+    }
+    routeSelect.value = str(activeRoute?.alias) ?? '';
+    routeSelect.addEventListener('change', () => {
+      playgroundAlias = routeSelect.value;
+      playgroundFailures = {};
+      render();
+    });
+
+    const seedInput = input(playgroundSeed, '1', 'number');
+    seedInput.setAttribute('data-field', 'playground-seed');
+    seedInput.addEventListener('input', () => {
+      playgroundSeed = seedInput.value;
+    });
+
+    const jevSelect = el('select', 'input');
+    jevSelect.setAttribute('data-field', 'playground-jev-mode');
+    for (const [val, lbl] of [
+      ['ok', tr('playground.jevOpt.ok', 'Auto / Selected')],
+      ['low-confidence', tr('playground.jevOpt.low-confidence', 'Low confidence (fallback)')],
+      ['timeout', tr('playground.jevOpt.timeout', 'Timeout (fallback)')],
+      ['error', tr('playground.jevOpt.error', 'Jev error (fallback)')],
+      ['disabled', tr('playground.jevOpt.disabled', 'Disabled (fallback)')],
+    ] as const) {
+      const opt = text('option', undefined, lbl);
+      opt.setAttribute('value', val);
+      jevSelect.append(opt);
+    }
+    jevSelect.value = playgroundJevMode;
+    jevSelect.addEventListener('change', () => {
+      playgroundJevMode = jevSelect.value;
+    });
+
+    const failureControls = activeCands.map((cand) => {
+      const cid = str(cand.id) ?? '?';
+      const sel = el('select', 'input');
+      sel.setAttribute('data-failure-candidate', cid);
+      for (const [val, lbl] of [
+        ['ok', tr('playground.failOpt.ok', 'OK (200)')],
+        ['429', tr('playground.failOpt.429', '429 Rate Limit')],
+        ['503', tr('playground.failOpt.503', '503 Service Unavailable')],
+        ['500', tr('playground.failOpt.500', '500 Internal Error')],
+        ['timeout', tr('playground.failOpt.timeout', 'Timeout (504)')],
+        ['400', tr('playground.failOpt.400', '400 Bad Request')],
+        ['401', tr('playground.failOpt.401', '401 Unauthorized')],
+        ['content-cut', tr('playground.failOpt.content-cut', 'Mid-stream Cut')],
+      ] as const) {
+        const opt = text('option', undefined, lbl);
+        opt.setAttribute('value', val);
+        sel.append(opt);
+      }
+      sel.value = playgroundFailures[cid] ?? 'ok';
+      sel.addEventListener('change', () => {
+        playgroundFailures = { ...playgroundFailures, [cid]: sel.value };
+      });
+      return [
+        mono(cid),
+        badge(
+          tr('routing.stageNum', 'Stage {{stage}}', { stage: num(cand.priority) ?? 0 }),
+          'muted',
+        ),
+        mono(str(cand.upstreamModelId) ?? '?'),
+        sel,
+      ];
+    });
+
+    const controlsCard = card(
+      tr('playground.scenarioTitle', 'Dry-run scenario'),
+      tr('playground.scenarioTag', 'ZERO UPSTREAM CALLS'),
+      hasDraft
+        ? el(
+            'div',
+            'dash-actions',
+            button(
+              tr('playground.publishedRoutesBtn', 'Published routes'),
+              playgroundUseDraft ? 'inline-switch-btn' : 'btn-primary btn-compact',
+              () => {
+                playgroundUseDraft = false;
+                playgroundAlias = '';
+                render();
+              },
+            ),
+            button(
+              tr('playground.currentDraftBtn', 'Current draft'),
+              playgroundUseDraft ? 'btn-primary btn-compact' : 'inline-switch-btn',
+              () => {
+                playgroundUseDraft = true;
+                playgroundAlias = '';
+                render();
+              },
+            ),
+          )
+        : null,
+      el(
+        'div',
+        'dash-inline-form',
+        field(tr('playground.routeAlias', 'Route alias'), routeSelect),
+        field(tr('playground.rngSeedLower', 'RNG seed'), seedInput),
+        field(tr('playground.jevModeLabel', 'Jev Choice mode'), jevSelect),
+      ),
+      activeCands.length > 0
+        ? table(
+            [
+              tr('models.colCandidate', 'Candidate'),
+              tr('playground.colStage', 'Stage'),
+              tr('models.colUpstreamModel', 'Upstream model'),
+              tr('playground.colSimulatedOutcome', 'Simulated outcome'),
+            ],
+            failureControls,
+          )
+        : emptyState(
+            tr('playground.noRouteLoadedTitle', 'No route loaded'),
+            tr(
+              'playground.noRouteLoadedDesc',
+              'Publish a routing configuration or load a draft first.',
+            ),
+          ),
+      el(
+        'div',
+        'dash-actions',
+        button(
+          tr('playground.runDryRunPlan', 'Run dry-run plan'),
+          'btn-primary btn-compact',
+          () => {
+            void runPlaygroundDryRun(activeRoute, playgroundUseDraft);
+          },
+        ),
+        button(
+          tr('playground.refreshTraces', 'Refresh traces'),
+          'inline-switch-btn',
+          () => void loadRoutingTraces(),
+        ),
+      ),
+    );
+
+    const resultNodes: Child[] = [];
+    if (playgroundResult.state === 'loading') {
+      resultNodes.push(loadingState());
+    } else if (playgroundResult.state === 'error') {
+      resultNodes.push(
+        errorState(playgroundResult.status, tr('playground.subjectDryRun', 'routing dry-run')),
+      );
+    } else if (playgroundResult.state === 'ready') {
+      const res = playgroundResult.data;
+      const trace = obj(res.trace);
+      const attempts = list(trace?.attempts);
+      const excluded = list(res.excluded);
+      const planned = list(res.attemptsPlanned);
+      const jev = obj(res.jev);
+      const totalMs = Math.max(1, num(trace?.totalDurationMs) ?? 1);
+      const outcome = str(trace?.outcome) ?? 'planned';
+
+      resultNodes.push(
+        el(
+          'div',
+          'dash-strip',
+          badge(
+            tr('playground.aliasBadge', 'Alias: {{alias}}', { alias: str(res.alias) ?? '?' }),
+            'secure',
+          ),
+          badge(
+            tr('routing.strategyBadge', 'Strategy: {{strategy}}', {
+              strategy: str(res.strategy) ?? '?',
+            }),
+            'secure',
+          ),
+          badge(
+            tr('playground.outcomeBadge', 'Outcome: {{outcome}}', { outcome }),
+            outcome === 'succeeded' || outcome === 'planned' ? 'pass' : 'dashed',
+          ),
+          badge(
+            tr('playground.plannedExcludedBadge', '{{planned}} planned · {{excluded}} excluded', {
+              planned: planned.length,
+              excluded: excluded.length,
+            }),
+            'muted',
+          ),
+        ),
+      );
+      if (excluded.length > 0) {
+        resultNodes.push(
+          table(
+            [
+              tr('playground.colExcludedCand', 'Excluded candidate'),
+              tr('playground.colStage', 'Stage'),
+              tr('history.colProvider', 'Provider'),
+              tr('routing.colReason', 'Reason'),
+            ],
+            excluded.map((e) => [
+              mono(str(e.candidateId) ?? '?'),
+              mono(String(num(e.stage) ?? 0)),
+              mono(str(e.providerId) ?? '?'),
+              badge(str(e.reason) ?? 'excluded', 'dashed'),
+            ]),
+          ),
+        );
+      }
+      if (jev) {
+        const opts = list(jev.options);
+        resultNodes.push(
+          panel(
+            'dash-slot',
+            el(
+              'div',
+              'dash-strip',
+              badge(
+                tr('playground.jevChoiceBadge', 'Jev Choice: {{outcome}}', {
+                  outcome: str(jev.outcome) ?? '?',
+                }),
+                'secure',
+              ),
+              badge(
+                tr('playground.fallbackBadge', 'Fallback: {{strategy}}', {
+                  strategy: str(jev.fallbackStrategy) ?? 'priority',
+                }),
+                'muted',
+              ),
+            ),
+            ...opts.map((opt) => {
+              const prob = typeof opt.probability === 'number' ? opt.probability : 0;
+              const pct = Math.min(100, Math.max(0, Math.round(prob * 100)));
+              const bar = svg('svg', {
+                class: 'dash-wf-svg',
+                viewBox: '0 0 100 10',
+                preserveAspectRatio: 'none',
+                'aria-hidden': 'true',
+              });
+              bar.append(
+                svg('rect', {
+                  class: 'dash-wf-fill is-jev',
+                  x: '0',
+                  y: '0',
+                  width: String(pct),
+                  height: '10',
+                  rx: '2',
+                }),
+              );
+              return el(
+                'div',
+                'dash-wf-row',
+                mono(str(opt.candidateId) ?? '?'),
+                el('div', 'dash-wf-track', bar),
+                mono(`${pct}%`),
+              );
+            }),
+          ),
+        );
+      }
+      if (attempts.length > 0) {
+        resultNodes.push(
+          el(
+            'div',
+            undefined,
+            ...attempts.map((a) => {
+              const ms = num(a.latencyMs) ?? 0;
+              const statusVal = str(a.status) ?? 'failed';
+              const ok = statusVal === 'succeeded';
+              const skipped = statusVal === 'skipped';
+              const pct = Math.max(4, Math.min(100, Math.round((ms / totalMs) * 100)));
+              const bar = svg('svg', {
+                class: 'dash-wf-svg',
+                viewBox: '0 0 100 10',
+                preserveAspectRatio: 'none',
+                'aria-hidden': 'true',
+              });
+              bar.append(
+                svg('rect', {
+                  class: ok
+                    ? 'dash-wf-fill'
+                    : skipped
+                      ? 'dash-wf-fill is-jev'
+                      : 'dash-wf-fill is-fail',
+                  x: '0',
+                  y: '0',
+                  width: String(pct),
+                  height: '10',
+                  rx: '2',
+                }),
+              );
+              const statusTag = ok
+                ? 'HTTP 200 · OK'
+                : skipped
+                  ? tr('playground.skippedReason', 'skipped ({{reason}})', {
+                      reason: str(a.fallbackReason) ?? 'unavailable',
+                    })
+                  : `HTTP ${num(a.httpStatus) ?? '?'} · ${str(a.disposition) ?? 'stop'} (${str(a.fallbackReason) ?? str(a.errorClass) ?? 'error'})`;
+              return el(
+                'div',
+                'dash-wf-row',
+                text(
+                  'span',
+                  undefined,
+                  skipped
+                    ? `Skipped ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`
+                    : `#${num(a.attemptNumber) ?? 1} ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`,
+                ),
+                el('div', 'dash-wf-track', bar),
+                text('span', 'dash-muted', `${ms}ms · ${statusTag}`),
+              );
+            }),
+          ),
+        );
+      }
+    } else {
+      resultNodes.push(
+        emptyState(
+          tr('playground.readyTitle', 'Ready'),
+          tr(
+            'playground.readyDesc',
+            'Configure a route and simulated failures above, then click Run dry-run plan.',
+          ),
+        ),
+      );
+    }
+
+    const planCard = card(
+      tr('playground.waterfallTitle', 'Step-by-step routing plan & trace waterfall'),
+      tr('playground.waterfallTag', 'UNIFIED PLANNER'),
+      ...resultNodes,
+    );
+
+    const traceRows = routingTraces.state === 'ready' ? routingTraces.data : [];
+    const tracesCard = card(
+      tr('playground.tracesTitle', 'Recent per-attempt routing traces'),
+      tr('playground.tracesTag', 'NON-SECRET TELEMETRY'),
+      traceRows.length === 0
+        ? text(
+            'p',
+            'dash-muted',
+            tr(
+              'playground.tracesEmptyBuiltin',
+              'No live routing traces recorded on this runtime yet.',
+            ),
+          )
+        : table(
+            [
+              tr('playground.colRequestId', 'Request ID'),
+              tr('models.colAlias', 'Alias'),
+              tr('routing.fieldStrategy', 'Strategy'),
+              tr('overview.activity.colOutcome', 'Outcome'),
+              tr('history.colAttempts', 'Attempts'),
+              tr('playground.colDuration', 'Duration'),
+              tr('playground.colFinalTarget', 'Final Target'),
+            ],
+            traceRows.map((row) => [
+              mono(str(row.requestId) ?? '?'),
+              mono(str(row.modelAlias) ?? '?'),
+              badge(str(row.strategy) ?? 'priority', 'secure'),
+              badge(str(row.outcome) ?? '?', str(row.outcome) === 'succeeded' ? 'pass' : 'dashed'),
+              mono(String(list(row.attempts).length)),
+              mono(`${num(row.totalDurationMs) ?? 0}ms`),
+              mono(str(row.finalCandidateId) ?? '—'),
+            ]),
+          ),
+    );
+
+    return [controlsCard, planCard, tracesCard];
   }
 
   function renderAccount(): DashboardNode[] {
@@ -4034,45 +6011,70 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     let passwordCard: DashboardNode;
     if (isSso) {
       passwordCard = card(
-        'Change password',
-        'SSO ACCOUNT',
+        tr('account.changePasswordTitle', 'Change password'),
+        tr('common.tagSsoAccount', 'SSO ACCOUNT'),
         emptyState(
-          'Managed by SSO',
-          'You signed in with SSO. Local password changes are only available for built-in standard accounts.',
+          tr('account.managedBySso', 'Managed by SSO'),
+          tr(
+            'account.ssoPasswordDetail',
+            'You signed in with SSO. Local password changes are only available for built-in standard accounts.',
+          ),
         ),
       );
     } else if (!canChangePassword) {
       passwordCard = card(
-        'Change password',
-        'NOT AVAILABLE',
+        tr('account.changePasswordTitle', 'Change password'),
+        tr('common.tagNotAvailable', 'NOT AVAILABLE'),
         emptyState(
-          'Not available',
-          'Self-service password change requires IAM write support (IAMROUTER_MANAGEMENT_IAM_WRITES=1) on this runtime.',
+          tr('common.notAvailable', 'Not available'),
+          tr(
+            'account.passwordUnavailableDetail',
+            'Self-service password change requires IAM write support (IAMROUTER_MANAGEMENT_IAM_WRITES=1) on this runtime.',
+          ),
         ),
       );
     } else {
-      const currentPwInput = input('', 'Current password', 'password');
+      const currentPwInput = input(
+        '',
+        tr('account.currentPassword', 'Current password'),
+        'password',
+      );
       currentPwInput.setAttribute('data-field', 'account-current-password');
       currentPwInput.setAttribute('autocomplete', 'current-password');
-      const newPwInput = input('', 'New password (12+ UTF-8 bytes)', 'password');
+      const newPwInput = input(
+        '',
+        tr('account.newPasswordPlaceholder', 'New password (12+ UTF-8 bytes)'),
+        'password',
+      );
       newPwInput.setAttribute('data-field', 'account-new-password');
       newPwInput.setAttribute('autocomplete', 'new-password');
-      const confirmPwInput = input('', 'Confirm new password', 'password');
+      const confirmPwInput = input(
+        '',
+        tr('account.confirmNewPassword', 'Confirm new password'),
+        'password',
+      );
       confirmPwInput.setAttribute('data-field', 'account-confirm-password');
       confirmPwInput.setAttribute('autocomplete', 'new-password');
-      const pwSubmitBtn = text('button', 'btn-primary btn-compact', 'Update password');
+      const pwSubmitBtn = text(
+        'button',
+        'btn-primary btn-compact',
+        tr('account.updatePassword', 'Update password'),
+      );
       pwSubmitBtn.setAttribute('type', 'submit');
       pwSubmitBtn.disabled = busy;
       const pwForm = el(
         'form',
         'dash-form',
-        field('Current password', currentPwInput),
+        field(tr('account.currentPassword', 'Current password'), currentPwInput),
         field(
-          'New password',
+          tr('account.newPassword', 'New password'),
           newPwInput,
-          'Must be 12 to 1024 UTF-8 bytes, without NUL characters, and different from your current password.',
+          tr(
+            'account.newPasswordHint',
+            'Must be 12 to 1024 UTF-8 bytes, without NUL characters, and different from your current password.',
+          ),
         ),
-        field('Confirm new password', confirmPwInput),
+        field(tr('account.confirmNewPassword', 'Confirm new password'), confirmPwInput),
         el('div', 'dash-actions', pwSubmitBtn),
       );
       pwForm.addEventListener('submit', (event) => {
@@ -4082,7 +6084,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const nextPw = newPwInput.value;
         const confirmPw = confirmPwInput.value;
         if (!cur) {
-          accountPasswordNotice = { tone: 'error', text: 'Enter your current password.' };
+          accountPasswordNotice = {
+            tone: 'error',
+            text: tr('account.errEnterCurrentPassword', 'Enter your current password.'),
+          };
           render();
           return;
         }
@@ -4090,7 +6095,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (nextBytes < 12 || nextBytes > 1024 || nextPw.includes('\0')) {
           accountPasswordNotice = {
             tone: 'error',
-            text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+            text: tr(
+              'account.errPasswordBytes',
+              'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+            ),
           };
           render();
           return;
@@ -4098,7 +6106,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (nextPw !== confirmPw) {
           accountPasswordNotice = {
             tone: 'error',
-            text: 'New password confirmation does not match.',
+            text: tr('account.errConfirmMismatch', 'New password confirmation does not match.'),
           };
           render();
           return;
@@ -4106,7 +6114,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (nextPw === cur) {
           accountPasswordNotice = {
             tone: 'error',
-            text: 'New password must be different from your current password.',
+            text: tr(
+              'account.errSamePassword',
+              'New password must be different from your current password.',
+            ),
           };
           render();
           return;
@@ -4129,23 +6140,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               tone: 'pass',
               text:
                 revokedOther > 0
-                  ? `Password updated. Current session rotated and ${integer(revokedOther)} other session(s) signed out.`
-                  : 'Password updated and current session rotated.',
+                  ? tr(
+                      'account.passwordUpdatedRevoked',
+                      'Password updated. Current session rotated and {{count}} other session(s) signed out.',
+                      { count: integer(revokedOther) },
+                    )
+                  : tr('account.passwordUpdated', 'Password updated and current session rotated.'),
             };
             if (hasSessionsApi) await loadAccountSessions();
             else render();
           } else {
             accountPasswordNotice = {
               tone: 'error',
-              text: res.message ?? statusMessage(res.status, 'password change').detail,
+              text: trErr(
+                res.errorCode,
+                res.message ??
+                  statusMessage(res.status, tr('subject.passwordChange', 'password change')).detail,
+              ),
             };
             render();
           }
         })();
       });
       passwordCard = card(
-        'Change password',
-        'CSRF · ROTATES SESSION',
+        tr('account.changePasswordTitle', 'Change password'),
+        tr('common.tagCsrfRotatesSession', 'CSRF · ROTATES SESSION'),
         notice(accountPasswordNotice),
         pwForm,
       );
@@ -4155,21 +6174,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const loadedSessions = accountSessions;
     if (!hasSessionsApi) {
       sessionsCard = card(
-        'Sessions',
-        'NOT AVAILABLE',
+        tr('account.sessionsTitle', 'Sessions'),
+        tr('common.tagNotAvailable', 'NOT AVAILABLE'),
         emptyState(
-          'Not available',
-          'No session inventory or remote sign-out API exists. Sessions are process-local and end on sign-out, expiry or restart.',
+          tr('common.notAvailable', 'Not available'),
+          tr(
+            'account.sessionsNotAvailable',
+            'No session inventory or remote sign-out API exists. Sessions are process-local and end on sign-out, expiry or restart.',
+          ),
         ),
       );
     } else if (loadedSessions.state === 'loading' || loadedSessions.state === 'idle') {
-      sessionsCard = card('Active sessions', 'LOADING', loadingState());
+      sessionsCard = card(
+        tr('account.activeSessionsTitle', 'Active sessions'),
+        tr('common.tagLoading', 'LOADING'),
+        loadingState(),
+      );
     } else if (loadedSessions.state === 'error') {
       sessionsCard = card(
-        'Active sessions',
-        'ERROR',
+        tr('account.activeSessionsTitle', 'Active sessions'),
+        tr('common.tagError', 'ERROR'),
         notice(accountSessionsNotice),
-        errorState(loadedSessions.status, 'active sessions'),
+        errorState(loadedSessions.status, tr('subject.activeSessions', 'active sessions')),
       );
     } else if (loadedSessions.state === 'ready') {
       const items = loadedSessions.data;
@@ -4188,14 +6214,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               tone: 'pass',
               text:
                 scope === 'others'
-                  ? `Signed out ${integer(count)} other active session(s).`
-                  : 'Revoked selected session.',
+                  ? tr(
+                      'account.revokedOthersNotice',
+                      'Signed out {{count}} other active session(s).',
+                      { count: integer(count) },
+                    )
+                  : tr('account.revokedSingleNotice', 'Revoked selected session.'),
             };
             await loadAccountSessions();
           } else {
             accountSessionsNotice = {
               tone: 'error',
-              text: res.message ?? statusMessage(res.status, 'session revocation').detail,
+              text: trErr(
+                res.errorCode,
+                res.message ??
+                  statusMessage(res.status, tr('subject.sessionRevocation', 'session revocation'))
+                    .detail,
+              ),
             };
             render();
           }
@@ -4204,43 +6239,65 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const sessionRows = items.map((item) => {
         const sid = str(item.sessionId) ?? '';
         const masked = str(item.maskedId) ?? sid;
-        const method = str(item.authMethod) === 'sso' ? 'SSO' : 'Standard';
+        const isSsoRow = str(item.authMethod) === 'sso';
+        const method = isSsoRow ? tr('common.sso', 'SSO') : tr('common.standard', 'Standard');
         const isCurrent = item.isCurrent === true;
-        const revokeBtn = button('Revoke', 'inline-switch-btn', () => revokeOther('single', sid));
+        const revokeBtn = button(tr('common.revoke', 'Revoke'), 'inline-switch-btn', () =>
+          revokeOther('single', sid),
+        );
         revokeBtn.setAttribute('data-action', `revoke-session:${sid}`);
         revokeBtn.disabled = busy;
         return [
           mono(masked),
-          badge(method, method === 'SSO' ? 'secure' : 'muted'),
+          badge(method, isSsoRow ? 'secure' : 'muted'),
           text('span', 'mono', utc(item.createdAt)),
           text('span', 'mono', utc(item.lastSeenAt)),
           text('span', 'mono', utc(item.expiresAt)),
-          isCurrent ? badge('Current', 'pass') : revokeBtn,
+          isCurrent ? badge(tr('common.current', 'Current'), 'pass') : revokeBtn,
         ];
       });
       const signOutOthersBtn = button(
-        'Sign out all other sessions',
+        tr('account.signOutOtherSessions', 'Sign out all other sessions'),
         'btn-secondary btn-compact',
         () => revokeOther('others'),
       );
       signOutOthersBtn.setAttribute('data-action', 'revoke-other-sessions');
       signOutOthersBtn.disabled = busy || otherCount === 0;
       sessionsCard = card(
-        'Active sessions',
-        `${integer(items.length)} LIVE`,
+        tr('account.activeSessionsTitle', 'Active sessions'),
+        tr('account.sessionsLiveTag', '{{count}} LIVE', { count: integer(items.length) }),
         notice(accountSessionsNotice),
         el(
           'div',
           'dash-actions',
-          button('Refresh sessions', 'inline-switch-btn', () => void loadAccountSessions()),
+          button(tr('account.refreshSessions', 'Refresh sessions'), 'inline-switch-btn', () => {
+            void loadAccountSessions();
+          }),
           signOutOthersBtn,
         ),
         items.length === 0
-          ? emptyState('No active sessions', 'No live management sessions were returned.')
-          : table(['Session', 'Method', 'Created', 'Last seen', 'Expires', 'Action'], sessionRows),
+          ? emptyState(
+              tr('account.noActiveSessionsTitle', 'No active sessions'),
+              tr('account.noActiveSessionsDetail', 'No live management sessions were returned.'),
+            )
+          : table(
+              [
+                tr('account.colSession', 'Session'),
+                tr('account.colMethod', 'Method'),
+                tr('account.colCreated', 'Created'),
+                tr('account.colLastSeen', 'Last seen'),
+                tr('account.colExpires', 'Expires'),
+                tr('account.colAction', 'Action'),
+              ],
+              sessionRows,
+            ),
       );
     } else {
-      sessionsCard = card('Active sessions', 'LOADING', loadingState());
+      sessionsCard = card(
+        tr('account.activeSessionsTitle', 'Active sessions'),
+        tr('common.tagLoading', 'LOADING'),
+        loadingState(),
+      );
     }
 
     return [
@@ -4248,74 +6305,252 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'div',
         'dash-grid-2',
         card(
-          'Authenticated principal',
-          'LIVE READ',
+          tr('account.authenticatedPrincipal', 'Authenticated principal'),
+          tr('common.tagLiveRead', 'LIVE READ'),
           definitions([
-            ['Principal ID', mono(session?.principalId ?? '')],
-            ['Kind', mono('human')],
-            ['Auth method', badge(isSso ? 'AUTH: SSO' : 'AUTH: STANDARD', 'secure')],
+            [tr('account.fieldPrincipalId', 'Principal ID'), mono(session?.principalId ?? '')],
+            [tr('account.fieldKind', 'Kind'), mono('human')],
             [
-              'Session policy',
+              tr('account.fieldAuthMethod', 'Auth method'),
+              badge(
+                isSso
+                  ? tr('shell.authSso', 'AUTH: SSO')
+                  : tr('shell.authStandard', 'AUTH: STANDARD'),
+                'secure',
+              ),
+            ],
+            [
+              tr('account.fieldSessionPolicy', 'Session policy'),
               text(
                 'span',
                 undefined,
                 isSso
-                  ? 'Absolute lifetime ≤ 300 s from the identity token; no sliding refresh.'
-                  : '15 minutes idle, 8 hours absolute; restart invalidates every session.',
+                  ? tr(
+                      'account.sessionPolicySso',
+                      'Absolute lifetime ≤ 300 s from the identity token; no sliding refresh.',
+                    )
+                  : tr(
+                      'account.sessionPolicyStandard',
+                      '15 minutes idle, 8 hours absolute; restart invalidates every session.',
+                    ),
               ),
             ],
             [
-              'IAM scope',
+              tr('account.fieldIamScope', 'IAM scope'),
               text(
                 'span',
                 undefined,
-                'Signing in grants no rights. usage:ReadAll, audit:Read, routing:* and iam:Manage are evaluated per request.',
+                tr(
+                  'account.iamScopeNote',
+                  'Signing in grants no rights. usage:ReadAll, audit:Read, routing:* and iam:Manage are evaluated per request.',
+                ),
               ),
             ],
           ]),
           el(
             'div',
             'dash-actions',
-            button('Sign out', 'btn-secondary btn-compact', () => env.signOut()),
+            button(tr('shell.signOut', 'Sign out'), 'btn-secondary btn-compact', () =>
+              env.signOut(),
+            ),
           ),
         ),
         passwordCard,
       ),
       sessionsCard,
       card(
-        'Offline provider account import (#1125)',
-        'HONEST BOUNDARY',
+        tr('account.offlineImportTitle', 'Offline provider account import (#1125)'),
+        tr('common.tagHonestBoundary', 'HONEST BOUNDARY'),
         panel(
           'dash-slot',
           text(
             'p',
             'dash-muted',
-            'Provider account import runs only through the offline operator CLI (npm run protected-import). It stages strictly inactive rows and never accepts secrets in the browser.',
+            tr(
+              'account.offlineImportDetail',
+              'Provider account import runs only through the offline operator CLI (npm run protected-import). It stages strictly inactive rows and never accepts secrets in the browser.',
+            ),
           ),
           definitions([
-            ['Snapshot status', badge('HTTP summary not wired', 'dashed')],
-            ['Credential health', badge('Unknown', 'dashed')],
+            [
+              tr('account.snapshotStatus', 'Snapshot status'),
+              badge(tr('account.httpSummaryNotWired', 'HTTP summary not wired'), 'dashed'),
+            ],
+            [
+              tr('account.credentialHealth', 'Credential health'),
+              badge(tr('common.unknown', 'Unknown'), 'dashed'),
+            ],
           ]),
         ),
       ),
       session?.capabilities.iam
         ? card(
-            'IAM administration',
-            'AVAILABLE',
+            tr('account.iamAdminTitle', 'IAM administration'),
+            tr('common.tagAvailable', 'AVAILABLE'),
             text(
               'p',
               'dash-muted',
-              'Manage Users, Groups, assumable Roles, versioned JSON Policies, and the Policy Simulator from the IAM section.',
+              tr(
+                'account.iamAdminDetail',
+                'Manage Users, Groups, assumable Roles, versioned JSON Policies, and the Policy Simulator from the IAM section.',
+              ),
             ),
           )
         : card(
-            'Operator accounts & IAM policy',
-            'NOT AVAILABLE',
+            tr('account.operatorAccountsTitle', 'Operator accounts & IAM policy'),
+            tr('common.tagNotAvailable', 'NOT AVAILABLE'),
             emptyState(
-              'Not available',
-              'Accounts are enrolled with the operator CLI; IAM policy editing is not configured on this server.',
+              tr('common.notAvailable', 'Not available'),
+              tr(
+                'account.operatorAccountsDetail',
+                'Accounts are enrolled with the operator CLI; IAM policy editing is not configured on this server.',
+              ),
             ),
           ),
+    ];
+  }
+
+  function renderSettings(): DashboardNode[] {
+    const activeLocale: 'en' | 'ko' = env.i18n ? env.i18n.getLocale() : 'en';
+    const activeThemePref: 'system' | 'light' | 'dark' = env.theme
+      ? env.theme.getPreference()
+      : 'system';
+    const resolvedTheme: 'light' | 'dark' = env.theme ? env.theme.getResolved() : 'light';
+
+    const localeOptions: readonly { id: 'ko' | 'en'; title: string; subtitle: string }[] = [
+      { id: 'ko', title: tr('lang.ko', '한국어'), subtitle: 'Korean (ko)' },
+      { id: 'en', title: tr('lang.en', 'English'), subtitle: 'English (en)' },
+    ];
+    const localeGroup = el('div', 'settings-option-grid');
+    localeGroup.setAttribute('role', 'group');
+    localeGroup.setAttribute('aria-label', tr('lang.switchAria', 'Select interface language'));
+    for (const opt of localeOptions) {
+      const btn = el(
+        'button',
+        'settings-option-card',
+        text('span', 'settings-option-title', opt.title),
+        text('span', 'settings-option-desc mono', opt.subtitle),
+      );
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('data-locale-option', opt.id);
+      btn.setAttribute('aria-pressed', String(activeLocale === opt.id));
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (env.i18n) {
+          env.i18n.setLocale(opt.id);
+          if (!env.i18n.subscribe) render();
+        } else {
+          render();
+        }
+      });
+      localeGroup.append(btn);
+    }
+
+    const themeOptions: readonly {
+      id: 'system' | 'light' | 'dark';
+      title: string;
+      desc: string;
+    }[] = [
+      {
+        id: 'system',
+        title: tr('theme.system', 'System'),
+        desc: tr('theme.systemDesc', 'Follow your operating system color scheme automatically.'),
+      },
+      {
+        id: 'light',
+        title: tr('theme.light', 'Light'),
+        desc: tr('theme.lightDesc', 'Clean high-contrast light surfaces for bright environments.'),
+      },
+      {
+        id: 'dark',
+        title: tr('theme.dark', 'Dark'),
+        desc: tr('theme.darkDesc', 'High-contrast dark surfaces designed for low-glare reading.'),
+      },
+    ];
+    const themeGroup = el('div', 'settings-option-grid');
+    themeGroup.setAttribute('role', 'group');
+    themeGroup.setAttribute('aria-label', tr('theme.switchAria', 'Select color theme'));
+    for (const opt of themeOptions) {
+      const btn = el(
+        'button',
+        'settings-option-card',
+        text('span', 'settings-option-title', opt.title),
+        text('span', 'settings-option-desc', opt.desc),
+      );
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('data-theme-option', opt.id);
+      btn.setAttribute('aria-pressed', String(activeThemePref === opt.id));
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (env.theme) {
+          env.theme.setPreference(opt.id);
+          if (!env.theme.subscribe) render();
+        } else {
+          render();
+        }
+      });
+      themeGroup.append(btn);
+    }
+
+    return [
+      card(
+        tr('lang.cardTitle', 'Language'),
+        tr('lang.cardTag', 'BROWSER LOCAL'),
+        text(
+          'p',
+          'dash-muted',
+          tr(
+            'lang.cardDescription',
+            'Choose the display language for the management login screen and console. Saved only in this browser.',
+          ),
+        ),
+        localeGroup,
+        text(
+          'p',
+          'dash-kpi-foot',
+          tr(
+            'lang.autoDetectedNote',
+            'On first visit, your browser language is detected automatically (ko* → 한국어, otherwise English).',
+          ),
+        ),
+      ),
+      card(
+        tr('theme.cardTitle', 'Theme'),
+        tr('theme.cardTag', 'APPEARANCE'),
+        text(
+          'p',
+          'dash-muted',
+          tr(
+            'theme.cardDescription',
+            'Choose between System, Light, and Dark appearance. Saved only in this browser.',
+          ),
+        ),
+        themeGroup,
+        el(
+          'div',
+          'dash-badges',
+          badge(
+            tr('theme.effectiveStatus', 'Effective theme: {{resolved}}', {
+              resolved:
+                resolvedTheme === 'dark' ? tr('theme.dark', 'Dark') : tr('theme.light', 'Light'),
+            }),
+            'secure',
+          ),
+        ),
+      ),
+      el(
+        'div',
+        'dash-notice is-info',
+        badge(tr('common.info', 'Info'), 'muted'),
+        text(
+          'span',
+          'dash-state-text',
+          tr(
+            'settings.localOnlyNote',
+            'Language and theme preferences are stored locally in this browser only and never sent to the server or mixed with authentication state.',
+          ),
+        ),
+      ),
     ];
   }
 
@@ -4753,13 +6988,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? [raw]
           : [];
     const shortRes = (r: string) =>
-      r === '*' ? 'All resources' : r.replace(/^arn:iamrouter::/u, '');
+      r === '*' ? tr('iam.allResources', 'All resources') : r.replace(/^arn:iamrouter::/u, '');
+    const locPolicyDesc = (pid: string, kind: string, desc: string): string =>
+      kind === 'managed' ? tr(`managedPolicy.${pid}.desc`, desc) : desc;
+    const locActionCat = (cat: string): string => tr(`actionCategory.${cat}`, cat);
+    const locActionLabel = (id: string, label: string): string => tr(`action.${id}`, label);
+    const locCondOpLabel = (id: string, label: string): string => tr(`conditionOp.${id}`, label);
+    const locCondKeyLabel = (id: string, label: string): string => tr(`conditionKey.${id}`, label);
+    const locTplName = (id: string, name: string): string => tr(`template.${id}.name`, name);
+    const locTplDesc = (id: string, desc: string): string => tr(`template.${id}.desc`, desc);
+    const locTplCat = (cat: string): string => tr(`templateCategory.${cat}`, cat);
     const summarizeStmt = (s: Json): string => {
       const acts = asStrArr(s.Action);
       const ress = asStrArr(s.Resource);
       const actText =
         acts.length === 0
-          ? 'No action'
+          ? tr('iam.noAction', 'No action')
           : acts.slice(0, 2).join(', ') + (acts.length > 2 ? ` +${acts.length - 2}` : '');
       const resText =
         ress.length === 0
@@ -4769,7 +7013,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const condObj = obj(s.Condition);
       const condSuffix =
         condObj && Object.keys(condObj).length > 0
-          ? ` · if ${Object.keys(condObj).join(', ')}`
+          ? ` · ${tr('iam.summaryIf', 'if {{keys}}', { keys: Object.keys(condObj).join(', ') })}`
           : '';
       return `${actText} → ${resText}${condSuffix}`;
     };
@@ -4777,11 +7021,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const subtabs = el('div', 'iam-subtabs');
     subtabs.setAttribute('role', 'tablist');
     for (const [key, label] of [
-      ['users', `Users (${usersList.length})`],
-      ['groups', `Groups (${groupsList.length})`],
-      ['roles', `Roles (${rolesList.length})`],
-      ['policies', `Policies (${policiesList.length})`],
-      ['simulator', 'Policy Simulator'],
+      ['users', tr('iam.tabUsers', 'Users ({{count}})', { count: usersList.length })],
+      ['groups', tr('iam.tabGroups', 'Groups ({{count}})', { count: groupsList.length })],
+      ['roles', tr('iam.tabRoles', 'Roles ({{count}})', { count: rolesList.length })],
+      ['policies', tr('iam.tabPolicies', 'Policies ({{count}})', { count: policiesList.length })],
+      ['simulator', tr('iam.tabSimulator', 'Policy Simulator')],
     ] as const) {
       const btn = button(label, 'iam-subtab', () => {
         iamTab = key;
@@ -4797,7 +7041,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const headerActions = el(
       'div',
       'dash-actions',
-      button('Refresh IAM', 'inline-switch-btn', () => void loadIamAll()),
+      button(tr('iam.refreshIam', 'Refresh IAM'), 'inline-switch-btn', () => void loadIamAll()),
     );
 
     async function iamMutate(
@@ -4818,8 +7062,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           tone: 'error',
           text:
             res.status === 409
-              ? 'Conflict: action blocked (e.g., last-admin lockout protection, duplicate ID, or attached/managed policy).'
-              : statusMessage(res.status, 'IAM mutation').detail,
+              ? tr(
+                  'iam.conflictDetail',
+                  'Conflict: action blocked (e.g., last-admin lockout protection, duplicate ID, or attached/managed policy).',
+                )
+              : trErr(
+                  res.errorCode,
+                  statusMessage(res.status, tr('subject.iamMutation', 'IAM mutation')).detail,
+                ),
         };
         render();
       }
@@ -4863,7 +7113,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             : `Cloned from ${sourceId}`,
           document: sourceDoc,
         },
-        `Cloned ${sourceId} into custom policy ${nextId}.`,
+        tr('iam.clonedNotice', 'Cloned {{sourceId}} into custom policy {{nextId}}.', {
+          sourceId,
+          nextId,
+        }),
         () => {
           iamSelectedPolicy = nextId;
           iamEditorDoc = JSON.parse(JSON.stringify(sourceDoc)) as Json;
@@ -4917,7 +7170,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         else iamRolePolicyFilter = f;
       };
 
-      const searchInput = input(getSearch(), 'Search policies by name, action, or description…');
+      const searchInput = input(
+        getSearch(),
+        tr('iam.pickerSearchPlaceholder', 'Search policies by name, action, or description…'),
+      );
       searchInput.setAttribute('data-iam-policy-search', scope);
       searchInput.setAttribute('class', 'input v4-picker-search');
 
@@ -4930,8 +7186,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             const kind = str(p.kind) ?? 'custom';
             if (filt !== 'all' && kind !== filt) return false;
             if (!q) return true;
+            const pid = str(p.policyId) ?? '';
+            const desc = locPolicyDesc(pid, kind, str(p.description) ?? '');
             const hay =
-              `${str(p.policyId) ?? ''} ${str(p.description) ?? ''} ${JSON.stringify(p.document ?? {})}`.toLowerCase();
+              `${pid} ${str(p.description) ?? ''} ${desc} ${JSON.stringify(p.document ?? {})}`.toLowerCase();
             return hay.includes(q);
           })
           .sort((a, b) => {
@@ -4943,8 +7201,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (matched.length === 0) {
           listContainer.replaceChildren(
             emptyState(
-              'No matching policies',
-              'Adjust your search or filter to see available policies.',
+              tr('iam.pickerNoMatchTitle', 'No matching policies'),
+              tr(
+                'iam.pickerNoMatchDetail',
+                'Adjust your search or filter to see available policies.',
+              ),
             ),
           );
           return;
@@ -4954,7 +7215,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           const pid = str(p.policyId) ?? '';
           const kind = str(p.kind) ?? 'custom';
           const ver = str(p.version) ?? 'v1';
-          const desc = str(p.description) ?? '';
+          const desc = locPolicyDesc(pid, kind, str(p.description) ?? '');
           const isAttached = attachedIds.includes(pid);
           const docObj = obj(p.document);
           const stmts = list(docObj?.Statement);
@@ -4966,32 +7227,47 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'v4-pkl-top',
             button(pid, 'link-btn mono', () => openPolicyInEditor(p)),
             badge(
-              kind === 'managed' ? 'Managed' : 'Custom',
+              kind === 'managed' ? tr('common.managed', 'Managed') : tr('common.custom', 'Custom'),
               kind === 'managed' ? 'secure' : 'muted',
             ),
             badge(ver, 'muted'),
-            allowCount > 0 ? badge(`${allowCount} Allow`, 'pass') : null,
-            denyCount > 0 ? badge(`${denyCount} Deny`, 'error') : null,
+            allowCount > 0
+              ? badge(tr('iam.allowCountBadge', '{{count}} Allow', { count: allowCount }), 'pass')
+              : null,
+            denyCount > 0
+              ? badge(tr('iam.denyCountBadge', '{{count}} Deny', { count: denyCount }), 'error')
+              : null,
           );
           const summaryRow = el(
             'div',
             'v4-pkl-summary',
-            text('span', undefined, desc || (stmts[0] ? summarizeStmt(stmts[0]) : 'No statements')),
+            text(
+              'span',
+              undefined,
+              desc ||
+                (stmts[0] ? summarizeStmt(stmts[0]) : tr('iam.noStatements', 'No statements')),
+            ),
           );
           const actionBtn = canWrite
             ? isAttached
               ? (() => {
-                  const b = button('Detach', 'inline-switch-btn is-danger', () => onDetach(pid));
+                  const b = button(
+                    tr('common.detach', 'Detach'),
+                    'inline-switch-btn is-danger',
+                    () => onDetach(pid),
+                  );
                   b.setAttribute('data-detach-policy', pid);
                   return b;
                 })()
               : (() => {
-                  const b = button('+ Attach', 'btn-primary btn-compact', () => onAttach(pid));
+                  const b = button(tr('common.attach', '+ Attach'), 'btn-primary btn-compact', () =>
+                    onAttach(pid),
+                  );
                   b.setAttribute('data-attach-policy', pid);
                   return b;
                 })()
             : isAttached
-              ? badge('Attached', 'pass')
+              ? badge(tr('common.attached', 'Attached'), 'pass')
               : null;
 
           return el(
@@ -5012,9 +7288,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const filterSeg = el('div', 'v4-seg');
       filterSeg.setAttribute('role', 'group');
       for (const [f, lbl] of [
-        ['all', 'All'],
-        ['managed', 'Managed'],
-        ['custom', 'Custom'],
+        ['all', tr('common.all', 'All')],
+        ['managed', tr('common.managed', 'Managed')],
+        ['custom', tr('common.custom', 'Custom')],
       ] as const) {
         const fb = button(lbl, 'v4-seg-btn', () => {
           setFilter(f);
@@ -5045,14 +7321,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const stmts = list(obj(pol?.document)?.Statement);
         for (const s of stmts) items.push({ source, policyId, stmt: s });
       };
-      for (const pid of attachedPolicyIds) pushPolicy('Direct', pid);
+      for (const pid of attachedPolicyIds) pushPolicy(tr('common.direct', 'Direct'), pid);
       for (const grp of groupPolicyPairs) {
-        for (const pid of grp.policyIds) pushPolicy(`Group ${grp.groupId}`, pid);
+        for (const pid of grp.policyIds)
+          pushPolicy(tr('iam.groupSource', 'Group {{groupId}}', { groupId: grp.groupId }), pid);
       }
       for (const inl of extraInlinePolicies) {
         const nm = str(inl.name) ?? 'inline';
         for (const s of list(obj(inl.document)?.Statement)) {
-          items.push({ source: 'Inline', policyId: nm, stmt: s });
+          items.push({ source: tr('common.inline', 'Inline'), policyId: nm, stmt: s });
         }
       }
       const denies = items.filter((x) => str(x.stmt.Effect) === 'Deny');
@@ -5068,7 +7345,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             text('span', 'v4-cmp-sub', sub),
           ),
           ...(rows.length === 0
-            ? [text('p', 'dash-muted', 'None')]
+            ? [text('p', 'dash-muted', tr('common.none', 'None'))]
             : rows.map((x) =>
                 el(
                   'div',
@@ -5084,15 +7361,35 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
 
       return card(
-        'Composed Effective Rules',
-        `${denies.length} DENY · ${allows.length} ALLOW`,
+        tr('iam.composedTitle', 'Composed Effective Rules'),
+        tr('iam.composedTag', '{{denies}} DENY · {{allows}} ALLOW', {
+          denies: denies.length,
+          allows: allows.length,
+        }),
         el(
           'div',
           'v4-cmpw',
-          buildCol('Deny', 'Explicit Deny', 'Evaluated first — always wins', denies),
-          buildCol('Allow', 'Allow', 'Evaluated if no Deny matches', allows),
+          buildCol(
+            'Deny',
+            tr('iam.composedExplicitDeny', 'Explicit Deny'),
+            tr('iam.composedDenySub', 'Evaluated first — always wins'),
+            denies,
+          ),
+          buildCol(
+            'Allow',
+            tr('common.allow', 'Allow'),
+            tr('iam.composedAllowSub', 'Evaluated if no Deny matches'),
+            allows,
+          ),
         ),
-        text('p', 'dash-muted', 'Requests matching neither Deny nor Allow are implicitly denied.'),
+        text(
+          'p',
+          'dash-muted',
+          tr(
+            'iam.composedImplicitNote',
+            'Requests matching neither Deny nor Allow are implicitly denied.',
+          ),
+        ),
       );
     }
 
@@ -5100,9 +7397,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     if (iamTab === 'users') {
       if (iamUsers.state === 'error') {
-        bodyCards.push(card('Users', 'ERROR', errorState(iamUsers.status, 'IAM users')));
+        bodyCards.push(
+          card(
+            tr('iam.usersTitle', 'Users'),
+            tr('common.tagError', 'ERROR'),
+            errorState(iamUsers.status, tr('subject.iamUsers', 'IAM users')),
+          ),
+        );
       } else if (iamUsers.state === 'loading' || iamUsers.state === 'idle') {
-        bodyCards.push(card('Users', 'LOADING', loadingState()));
+        bodyCards.push(
+          card(tr('iam.usersTitle', 'Users'), tr('common.tagLoading', 'LOADING'), loadingState()),
+        );
       } else {
         const rows = usersList.map((u) => {
           const pid = str(u.principalId) ?? '';
@@ -5121,15 +7426,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               iamSelectedUser = pid;
               render();
             }),
-            badge(kind === 'service' ? 'Service' : 'Human', kind === 'service' ? 'vio' : 'muted'),
+            badge(
+              kind === 'service' ? tr('common.service', 'Service') : tr('common.human', 'Human'),
+              kind === 'service' ? 'vio' : 'muted',
+            ),
             text('span', 'mono', grps.join(', ') || '—'),
             text(
               'span',
               'mono',
-              `${pols.length} direct · ${grpPolCount} group · ${inl.length} inline`,
+              tr(
+                'iam.userPolicyBreakdown',
+                '{{direct}} direct · {{group}} group · {{inline}} inline',
+                { direct: pols.length, group: grpPolCount, inline: inl.length },
+              ),
             ),
             badge(
-              active ? (isAdm ? 'Active · Admin' : 'Active') : 'Disabled',
+              active
+                ? isAdm
+                  ? tr('iam.activeAdmin', 'Active · Admin')
+                  : tr('common.active', 'Active')
+                : tr('common.disabled', 'Disabled'),
               active ? 'pass' : 'error',
             ),
           ];
@@ -5139,16 +7455,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           const pidInput = input('', 'human:dev01 or service:ci-bot');
           const kindSel = selectEl(
             [
-              ['human', 'Human user'],
-              ['service', 'Service account'],
+              ['human', tr('iam.humanUser', 'Human user')],
+              ['service', tr('iam.serviceAccount', 'Service account')],
             ],
             'human',
           );
           const form = el(
             'form',
             'dash-form',
-            el('div', 'dash-filter-row', field('Principal ID', pidInput), field('Kind', kindSel)),
-            text('button', 'btn-primary btn-compact', 'Create user'),
+            el(
+              'div',
+              'dash-filter-row',
+              field(tr('iam.colPrincipalId', 'Principal ID'), pidInput),
+              field(tr('account.fieldKind', 'Kind'), kindSel),
+            ),
+            text('button', 'btn-primary btn-compact', tr('iam.createUser', 'Create user')),
           );
           form.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5157,7 +7478,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             void iamMutate(
               '/management/v1/iam/users/write',
               { action: 'create', principalId: createdId, kind: kindSel.value },
-              `Created user ${createdId}.`,
+              tr('iam.createdUserNotice', 'Created user {{principalId}}.', {
+                principalId: createdId,
+              }),
               () => {
                 iamSelectedUser = createdId;
               },
@@ -5167,12 +7490,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
         bodyCards.push(
           card(
-            'Users & Service Accounts',
-            `${integer(usersList.length)} TOTAL`,
+            tr('iam.usersAndServicesTitle', 'Users & Service Accounts'),
+            tr('iam.totalTag', '{{count}} TOTAL', { count: integer(usersList.length) }),
             ...createChildren,
             usersList.length === 0
-              ? emptyState('No users', 'No IAM principals found.')
-              : table(['Principal ID', 'Kind', 'Groups', 'Attached policies', 'Status'], rows),
+              ? emptyState(
+                  tr('iam.noUsersTitle', 'No users'),
+                  tr('iam.noUsersDetail', 'No IAM principals found.'),
+                )
+              : table(
+                  [
+                    tr('iam.colPrincipalId', 'Principal ID'),
+                    tr('account.fieldKind', 'Kind'),
+                    tr('iam.colGroups', 'Groups'),
+                    tr('iam.colAttachedPolicies', 'Attached policies'),
+                    tr('providers.colStatus', 'Status'),
+                  ],
+                  rows,
+                ),
           ),
         );
 
@@ -5195,7 +7530,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               ? text(
                   'p',
                   'dash-muted',
-                  'No direct policies attached yet. Pick from the catalog below.',
+                  tr(
+                    'iam.noDirectPolicies',
+                    'No direct policies attached yet. Pick from the catalog below.',
+                  ),
                 )
               : el(
                   'div',
@@ -5207,7 +7545,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                           void iamMutate(
                             '/management/v1/iam/users/write',
                             { action: 'detach-policy', principalId: pid, policyId: p },
-                            `Detached ${p} from ${pid}.`,
+                            tr('iam.detachedFrom', 'Detached {{policyId}} from {{target}}.', {
+                              policyId: p,
+                              target: pid,
+                            }),
                           );
                         })
                       : null;
@@ -5226,8 +7567,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              `Attached Policies · ${pid}`,
-              `${directPols.length} DIRECT`,
+              tr('iam.attachedPoliciesFor', 'Attached Policies · {{target}}', { target: pid }),
+              tr('iam.directTag', '{{count}} DIRECT', { count: directPols.length }),
               attachedChips,
               renderPolicyPicker(
                 'user',
@@ -5236,14 +7577,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   void iamMutate(
                     '/management/v1/iam/users/write',
                     { action: 'attach-policy', principalId: pid, policyId },
-                    `Attached ${policyId} to ${pid}.`,
+                    tr('iam.attachedTo', 'Attached {{policyId}} to {{target}}.', {
+                      policyId,
+                      target: pid,
+                    }),
                   );
                 },
                 (policyId) => {
                   void iamMutate(
                     '/management/v1/iam/users/write',
                     { action: 'detach-policy', principalId: pid, policyId },
-                    `Detached ${policyId} from ${pid}.`,
+                    tr('iam.detachedFrom', 'Detached {{policyId}} from {{target}}.', {
+                      policyId,
+                      target: pid,
+                    }),
                   );
                 },
               ),
@@ -5255,25 +7602,37 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              `User Controls · ${pid}`,
-              active ? 'ACTIVE' : 'DISABLED',
+              tr('iam.userControlsFor', 'User Controls · {{principalId}}', { principalId: pid }),
+              active ? tr('common.tagActive', 'ACTIVE') : tr('common.tagDisabled', 'DISABLED'),
               el(
                 'div',
                 'dash-actions',
-                button('Simulate permissions', 'btn-primary btn-compact', () => {
-                  iamSimPrincipal = pid;
-                  iamTab = 'simulator';
-                  render();
-                }),
+                button(
+                  tr('iam.simulatePermissions', 'Simulate permissions'),
+                  'btn-primary btn-compact',
+                  () => {
+                    iamSimPrincipal = pid;
+                    iamTab = 'simulator';
+                    render();
+                  },
+                ),
                 canWrite
                   ? button(
-                      active ? 'Disable user' : 'Enable user',
+                      active
+                        ? tr('iam.disableUser', 'Disable user')
+                        : tr('iam.enableUser', 'Enable user'),
                       active ? 'inline-switch-btn is-danger' : 'inline-switch-btn',
                       () => {
                         void iamMutate(
                           '/management/v1/iam/users/write',
                           { action: 'set-active', principalId: pid, active: !active },
-                          `${active ? 'Disabled' : 'Enabled'} ${pid}.`,
+                          active
+                            ? tr('iam.disabledTargetNotice', 'Disabled {{principalId}}.', {
+                                principalId: pid,
+                              })
+                            : tr('iam.enabledTargetNotice', 'Enabled {{principalId}}.', {
+                                principalId: pid,
+                              }),
                         );
                       },
                     )
@@ -5281,10 +7640,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               ),
             ),
             card(
-              'Group Memberships',
-              `${grps.length} GROUPS`,
+              tr('iam.groupMemberships', 'Group Memberships'),
+              tr('iam.groupsTag', '{{count}} GROUPS', { count: grps.length }),
               groupsList.length === 0
-                ? text('p', 'dash-muted', 'No groups configured yet.')
+                ? text('p', 'dash-muted', tr('iam.noGroupsConfigured', 'No groups configured yet.'))
                 : el(
                     'div',
                     'iam-chips',
@@ -5302,7 +7661,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                           void iamMutate(
                             '/management/v1/iam/users/write',
                             { action: 'set-groups', principalId: pid, groupIds: nextGroups },
-                            `Updated groups for ${pid}.`,
+                            tr('iam.updatedGroupsNotice', 'Updated groups for {{principalId}}.', {
+                              principalId: pid,
+                            }),
                           );
                         },
                       );
@@ -5310,13 +7671,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   ),
             ),
             card(
-              'Inline Policies',
+              tr('iam.inlinePolicies', 'Inline Policies'),
               `${inlPols.length}`,
               inlPols.length === 0
                 ? text(
                     'p',
                     'dash-muted',
-                    'Single-principal rules only. Prefer reusable managed or custom policies when sharing rules.',
+                    tr(
+                      'iam.inlinePoliciesHint',
+                      'Single-principal rules only. Prefer reusable managed or custom policies when sharing rules.',
+                    ),
                   )
                 : el(
                     'div',
@@ -5332,7 +7696,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                               void iamMutate(
                                 '/management/v1/iam/users/write',
                                 { action: 'delete-inline-policy', principalId: pid, name: nm },
-                                `Deleted inline policy ${nm}.`,
+                                tr('iam.deletedInlineNotice', 'Deleted inline policy {{name}}.', {
+                                  name: nm,
+                                }),
                               );
                             })
                           : null,
@@ -5345,23 +7711,38 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             if (!hasLocalPassword) {
               rightCol.append(
                 card(
-                  'Reset local password',
-                  'NO LOCAL PASSWORD',
+                  tr('iam.resetLocalPassword', 'Reset local password'),
+                  tr('common.tagNoLocalPassword', 'NO LOCAL PASSWORD'),
                   text(
                     'p',
                     'dash-muted',
-                    'This user has no enabled local management credential (SSO-only or not enrolled).',
+                    tr(
+                      'iam.noLocalPasswordDetail',
+                      'This user has no enabled local management credential (SSO-only or not enrolled).',
+                    ),
                   ),
                 ),
               );
             } else {
-              const resetPwInput = input('', 'New password (12+ UTF-8 bytes)', 'password');
+              const resetPwInput = input(
+                '',
+                tr('account.newPasswordPlaceholder', 'New password (12+ UTF-8 bytes)'),
+                'password',
+              );
               resetPwInput.setAttribute('data-field', 'iam-reset-password');
               resetPwInput.setAttribute('autocomplete', 'new-password');
-              const resetConfirmInput = input('', 'Confirm new password', 'password');
+              const resetConfirmInput = input(
+                '',
+                tr('account.confirmNewPassword', 'Confirm new password'),
+                'password',
+              );
               resetConfirmInput.setAttribute('data-field', 'iam-reset-password-confirm');
               resetConfirmInput.setAttribute('autocomplete', 'new-password');
-              const resetSubmitBtn = text('button', 'btn-primary btn-compact', 'Reset password');
+              const resetSubmitBtn = text(
+                'button',
+                'btn-primary btn-compact',
+                tr('iam.resetPasswordBtn', 'Reset password'),
+              );
               resetSubmitBtn.setAttribute('type', 'submit');
               resetSubmitBtn.disabled = busy;
               const resetForm = el(
@@ -5370,13 +7751,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 el(
                   'div',
                   'dash-filter-row',
-                  field('New password', resetPwInput),
-                  field('Confirm new password', resetConfirmInput),
+                  field(tr('account.newPassword', 'New password'), resetPwInput),
+                  field(
+                    tr('account.confirmNewPassword', 'Confirm new password'),
+                    resetConfirmInput,
+                  ),
                 ),
                 text(
                   'p',
                   'field-hint',
-                  'Resets the local password and immediately revokes all active management sessions for this user.',
+                  tr(
+                    'iam.resetPasswordHint',
+                    'Resets the local password and immediately revokes all active management sessions for this user.',
+                  ),
                 ),
                 el('div', 'dash-actions', resetSubmitBtn),
               );
@@ -5389,7 +7776,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 if (nextBytes < 12 || nextBytes > 1024 || nextPw.includes('\0')) {
                   iamNotice = {
                     tone: 'error',
-                    text: 'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+                    text: tr(
+                      'account.errPasswordBytes',
+                      'New password must be 12 to 1024 UTF-8 bytes without NUL characters.',
+                    ),
                   };
                   render();
                   return;
@@ -5397,7 +7787,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 if (nextPw !== confirmPw) {
                   iamNotice = {
                     tone: 'error',
-                    text: 'Password confirmation does not match.',
+                    text: tr(
+                      'iam.errPasswordConfirmMismatch',
+                      'Password confirmation does not match.',
+                    ),
                   };
                   render();
                   return;
@@ -5415,7 +7808,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     const revoked = num(obj(res.data)?.revokedSessions) ?? 0;
                     iamNotice = {
                       tone: 'pass',
-                      text: `Reset local password for ${pid} and revoked ${integer(revoked)} active session(s).`,
+                      text: tr(
+                        'iam.resetPasswordSuccess',
+                        'Reset local password for {{principalId}} and revoked {{count}} active session(s).',
+                        { principalId: pid, count: integer(revoked) },
+                      ),
                     };
                     if (pid === session?.principalId) {
                       env.unauthorized();
@@ -5425,13 +7822,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   } else {
                     iamNotice = {
                       tone: 'error',
-                      text: res.message ?? statusMessage(res.status, 'password reset').detail,
+                      text: trErr(
+                        res.errorCode,
+                        res.message ??
+                          statusMessage(res.status, tr('subject.passwordReset', 'password reset'))
+                            .detail,
+                      ),
                     };
                     render();
                   }
                 })();
               });
-              rightCol.append(card('Reset local password', 'CSRF · REVOKES SESSIONS', resetForm));
+              rightCol.append(
+                card(
+                  tr('iam.resetLocalPassword', 'Reset local password'),
+                  tr('common.tagCsrfRevokesSessions', 'CSRF · REVOKES SESSIONS'),
+                  resetForm,
+                ),
+              );
             }
           }
 
@@ -5449,11 +7857,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               el(
                 'div',
                 undefined,
-                text('strong', 'v4-how-title', 'Compose reusable JSON policies'),
+                text(
+                  'strong',
+                  'v4-how-title',
+                  tr('iam.howStep1Title', 'Compose reusable JSON policies'),
+                ),
                 text(
                   'span',
                   'v4-how-desc',
-                  'Use pre-built managed presets or build small Allow and Deny guardrails visually or in JSON.',
+                  tr(
+                    'iam.howStep1Desc',
+                    'Use pre-built managed presets or build small Allow and Deny guardrails visually or in JSON.',
+                  ),
                 ),
               ),
             ),
@@ -5464,11 +7879,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               el(
                 'div',
                 undefined,
-                text('strong', 'v4-how-title', 'Attach to Users, Groups & Roles'),
+                text(
+                  'strong',
+                  'v4-how-title',
+                  tr('iam.howStep2Title', 'Attach to Users, Groups & Roles'),
+                ),
                 text(
                   'span',
                   'v4-how-desc',
-                  'Stack multiple policies on any principal or group with instant searchable attachment.',
+                  tr(
+                    'iam.howStep2Desc',
+                    'Stack multiple policies on any principal or group with instant searchable attachment.',
+                  ),
                 ),
               ),
             ),
@@ -5479,11 +7901,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               el(
                 'div',
                 undefined,
-                text('strong', 'v4-how-title', 'Fail-closed evaluation order'),
+                text(
+                  'strong',
+                  'v4-how-title',
+                  tr('iam.howStep3Title', 'Fail-closed evaluation order'),
+                ),
                 text(
                   'span',
                   'v4-how-desc',
-                  'Explicit Deny always overrides Allow; unmatched requests are implicitly denied.',
+                  tr(
+                    'iam.howStep3Desc',
+                    'Explicit Deny always overrides Allow; unmatched requests are implicitly denied.',
+                  ),
                 ),
               ),
             ),
@@ -5492,24 +7921,32 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       }
     } else if (iamTab === 'groups') {
       if (iamGroups.state === 'error') {
-        bodyCards.push(card('Groups', 'ERROR', errorState(iamGroups.status, 'IAM groups')));
+        bodyCards.push(
+          card(
+            tr('iam.groupsTitle', 'Groups'),
+            tr('common.tagError', 'ERROR'),
+            errorState(iamGroups.status, tr('subject.iamGroups', 'IAM groups')),
+          ),
+        );
       } else if (iamGroups.state === 'loading' || iamGroups.state === 'idle') {
-        bodyCards.push(card('Groups', 'LOADING', loadingState()));
+        bodyCards.push(
+          card(tr('iam.groupsTitle', 'Groups'), tr('common.tagLoading', 'LOADING'), loadingState()),
+        );
       } else {
         const createGroupUi: Child[] = [];
         if (canWrite) {
           const gidInput = input('', 'developers');
-          const descInput = input('', 'Group description');
+          const descInput = input('', tr('iam.groupDescPlaceholder', 'Group description'));
           const form = el(
             'form',
             'dash-form',
             el(
               'div',
               'dash-filter-row',
-              field('Group ID', gidInput),
-              field('Description', descInput),
+              field(tr('iam.groupIdLabel', 'Group ID'), gidInput),
+              field(tr('iam.colDescription', 'Description'), descInput),
             ),
-            text('button', 'btn-primary btn-compact', 'Create group'),
+            text('button', 'btn-primary btn-compact', tr('iam.createGroup', 'Create group')),
           );
           form.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5522,7 +7959,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 groupId: createdGid,
                 description: descInput.value.trim(),
               },
-              `Created group ${createdGid}.`,
+              tr('iam.createdGroupNotice', 'Created group {{groupId}}.', { groupId: createdGid }),
               () => {
                 iamSelectedGroup = createdGid;
               },
@@ -5532,16 +7969,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
         bodyCards.push(
           card(
-            'Groups',
-            `${integer(groupsList.length)} TOTAL`,
+            tr('iam.groupsTitle', 'Groups'),
+            tr('iam.totalTag', '{{count}} TOTAL', { count: integer(groupsList.length) }),
             ...createGroupUi,
             groupsList.length === 0
               ? emptyState(
-                  'No groups',
-                  'Create a group to attach composable policies to collections of users.',
+                  tr('iam.noGroupsTitle', 'No groups'),
+                  tr(
+                    'iam.noGroupsDetail',
+                    'Create a group to attach composable policies to collections of users.',
+                  ),
                 )
               : table(
-                  ['Group ID', 'Description', 'Members', 'Attached policies'],
+                  [
+                    tr('iam.groupIdLabel', 'Group ID'),
+                    tr('iam.colDescription', 'Description'),
+                    tr('iam.colMembers', 'Members'),
+                    tr('iam.colAttachedPolicies', 'Attached policies'),
+                  ],
                   groupsList.map((g) => {
                     const gid = str(g.groupId) ?? '';
                     return [
@@ -5567,10 +8012,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              `Attached Policies · ${gid}`,
-              `${pols.length} POLICIES`,
+              tr('iam.attachedPoliciesFor', 'Attached Policies · {{target}}', { target: gid }),
+              tr('iam.policiesTag', '{{count}} POLICIES', { count: pols.length }),
               pols.length === 0
-                ? text('p', 'dash-muted', 'No policies attached to this group yet.')
+                ? text(
+                    'p',
+                    'dash-muted',
+                    tr('iam.noGroupPolicies', 'No policies attached to this group yet.'),
+                  )
                 : el(
                     'div',
                     'iam-chips',
@@ -5587,7 +8036,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                               void iamMutate(
                                 '/management/v1/iam/groups/write',
                                 { action: 'detach-policy', groupId: gid, policyId: p },
-                                `Detached ${p} from group ${gid}.`,
+                                tr(
+                                  'iam.detachedFromGroup',
+                                  'Detached {{policyId}} from group {{groupId}}.',
+                                  { policyId: p, groupId: gid },
+                                ),
                               );
                             })
                           : null,
@@ -5601,14 +8054,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   void iamMutate(
                     '/management/v1/iam/groups/write',
                     { action: 'attach-policy', groupId: gid, policyId },
-                    `Attached ${policyId} to group ${gid}.`,
+                    tr('iam.attachedToGroup', 'Attached {{policyId}} to group {{groupId}}.', {
+                      policyId,
+                      groupId: gid,
+                    }),
                   );
                 },
                 (policyId) => {
                   void iamMutate(
                     '/management/v1/iam/groups/write',
                     { action: 'detach-policy', groupId: gid, policyId },
-                    `Detached ${policyId} from group ${gid}.`,
+                    tr('iam.detachedFromGroup', 'Detached {{policyId}} from group {{groupId}}.', {
+                      policyId,
+                      groupId: gid,
+                    }),
                   );
                 },
               ),
@@ -5620,10 +8079,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              'Group Members',
-              `${members.length} MEMBERS`,
+              tr('iam.groupMembers', 'Group Members'),
+              tr('iam.membersTag', '{{count}} MEMBERS', { count: members.length }),
               usersList.length === 0
-                ? text('p', 'dash-muted', 'No users available.')
+                ? text('p', 'dash-muted', tr('iam.noUsersAvailable', 'No users available.'))
                 : el(
                     'div',
                     'iam-chips',
@@ -5642,7 +8101,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                           void iamMutate(
                             '/management/v1/iam/users/write',
                             { action: 'set-groups', principalId: uid, groupIds: nextGroups },
-                            `${isMem ? 'Removed' : 'Added'} ${uid} ${isMem ? 'from' : 'to'} ${gid}.`,
+                            isMem
+                              ? tr(
+                                  'iam.removedMemberNotice',
+                                  'Removed {{principalId}} from {{groupId}}.',
+                                  { principalId: uid, groupId: gid },
+                                )
+                              : tr(
+                                  'iam.addedMemberNotice',
+                                  'Added {{principalId}} to {{groupId}}.',
+                                  { principalId: uid, groupId: gid },
+                                ),
                           );
                         },
                       );
@@ -5652,16 +8121,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ? el(
                     'div',
                     'dash-actions',
-                    button('Delete group', 'inline-switch-btn is-danger', () => {
-                      void iamMutate(
-                        '/management/v1/iam/groups/write',
-                        { action: 'delete', groupId: gid },
-                        `Deleted group ${gid}.`,
-                        () => {
-                          iamSelectedGroup = undefined;
-                        },
-                      );
-                    }),
+                    button(
+                      tr('iam.deleteGroup', 'Delete group'),
+                      'inline-switch-btn is-danger',
+                      () => {
+                        void iamMutate(
+                          '/management/v1/iam/groups/write',
+                          { action: 'delete', groupId: gid },
+                          tr('iam.deletedGroupNotice', 'Deleted group {{groupId}}.', {
+                            groupId: gid,
+                          }),
+                          () => {
+                            iamSelectedGroup = undefined;
+                          },
+                        );
+                      },
+                    ),
                   )
                 : null,
             ),
@@ -5672,14 +8147,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       }
     } else if (iamTab === 'roles') {
       if (iamRoles.state === 'error') {
-        bodyCards.push(card('Assumable roles', 'ERROR', errorState(iamRoles.status, 'IAM roles')));
+        bodyCards.push(
+          card(
+            tr('iam.rolesTitleLower', 'Assumable roles'),
+            tr('common.tagError', 'ERROR'),
+            errorState(iamRoles.status, tr('subject.iamRoles', 'IAM roles')),
+          ),
+        );
       } else if (iamRoles.state === 'loading' || iamRoles.state === 'idle') {
-        bodyCards.push(card('Assumable roles', 'LOADING', loadingState()));
+        bodyCards.push(
+          card(
+            tr('iam.rolesTitleLower', 'Assumable roles'),
+            tr('common.tagLoading', 'LOADING'),
+            loadingState(),
+          ),
+        );
       } else {
         const createRoleUi: Child[] = [];
         if (canWrite) {
           const ridInput = input('', 'coding-agent');
-          const descInput = input('', 'Temporary role description');
+          const descInput = input('', tr('iam.roleDescPlaceholder', 'Temporary role description'));
           const maxSecInput = input('3600', '3600', 'number');
           const trustInput = el('textarea', 'iam-json-editor');
           trustInput.value = JSON.stringify(
@@ -5705,12 +8192,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             el(
               'div',
               'dash-filter-row',
-              field('Role ID', ridInput),
-              field('Description', descInput),
-              field('Max session (seconds)', maxSecInput),
+              field(tr('iam.roleIdLabel', 'Role ID'), ridInput),
+              field(tr('iam.colDescription', 'Description'), descInput),
+              field(tr('iam.maxSessionLabel', 'Max session (seconds)'), maxSecInput),
             ),
-            field('Trust policy JSON', trustInput),
-            text('button', 'btn-primary btn-compact', 'Create role'),
+            field(tr('iam.trustPolicyJsonLabel', 'Trust policy JSON'), trustInput),
+            text('button', 'btn-primary btn-compact', tr('iam.createRole', 'Create role')),
           );
           form.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5727,13 +8214,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   maxSessionSeconds: Number(maxSecInput.value) || 3600,
                   trustPolicy,
                 },
-                `Created role ${createdRid}.`,
+                tr('iam.createdRoleNotice', 'Created role {{roleId}}.', { roleId: createdRid }),
                 () => {
                   iamSelectedRole = createdRid;
                 },
               );
             } catch {
-              iamNotice = { tone: 'error', text: 'Trust policy must be valid JSON.' };
+              iamNotice = {
+                tone: 'error',
+                text: tr('iam.errTrustPolicyJson', 'Trust policy must be valid JSON.'),
+              };
               render();
             }
           });
@@ -5741,16 +8231,25 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
         bodyCards.push(
           card(
-            'Assumable Roles',
-            `${integer(rolesList.length)} TOTAL`,
+            tr('iam.rolesTitle', 'Assumable Roles'),
+            tr('iam.totalTag', '{{count}} TOTAL', { count: integer(rolesList.length) }),
             ...createRoleUi,
             rolesList.length === 0
               ? emptyState(
-                  'No roles',
-                  'Create a temporary assumable role with an explicit trust policy and max session duration.',
+                  tr('iam.noRolesTitle', 'No roles'),
+                  tr(
+                    'iam.noRolesDetail',
+                    'Create a temporary assumable role with an explicit trust policy and max session duration.',
+                  ),
                 )
               : table(
-                  ['Role ID', 'Description', 'Attached policies', 'Max session', 'Active sessions'],
+                  [
+                    tr('iam.roleIdLabel', 'Role ID'),
+                    tr('iam.colDescription', 'Description'),
+                    tr('iam.colAttachedPolicies', 'Attached policies'),
+                    tr('iam.colMaxSession', 'Max session'),
+                    tr('iam.colActiveSessions', 'Active sessions'),
+                  ],
                   rolesList.map((r) => {
                     const rid = str(r.roleId) ?? '';
                     return [
@@ -5776,10 +8275,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              `Attached Policies · ${rid}`,
-              `${pols.length} POLICIES`,
+              tr('iam.attachedPoliciesFor', 'Attached Policies · {{target}}', { target: rid }),
+              tr('iam.policiesTag', '{{count}} POLICIES', { count: pols.length }),
               pols.length === 0
-                ? text('p', 'dash-muted', 'No policies attached to this role yet.')
+                ? text(
+                    'p',
+                    'dash-muted',
+                    tr('iam.noRolePolicies', 'No policies attached to this role yet.'),
+                  )
                 : el(
                     'div',
                     'iam-chips',
@@ -5796,7 +8299,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                               void iamMutate(
                                 '/management/v1/iam/roles/write',
                                 { action: 'detach-policy', roleId: rid, policyId: p },
-                                `Detached ${p} from role ${rid}.`,
+                                tr(
+                                  'iam.detachedFromRole',
+                                  'Detached {{policyId}} from role {{roleId}}.',
+                                  { policyId: p, roleId: rid },
+                                ),
                               );
                             })
                           : null,
@@ -5810,14 +8317,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   void iamMutate(
                     '/management/v1/iam/roles/write',
                     { action: 'attach-policy', roleId: rid, policyId },
-                    `Attached ${policyId} to role ${rid}.`,
+                    tr('iam.attachedToRole', 'Attached {{policyId}} to role {{roleId}}.', {
+                      policyId,
+                      roleId: rid,
+                    }),
                   );
                 },
                 (policyId) => {
                   void iamMutate(
                     '/management/v1/iam/roles/write',
                     { action: 'detach-policy', roleId: rid, policyId },
-                    `Detached ${policyId} from role ${rid}.`,
+                    tr('iam.detachedFromRole', 'Detached {{policyId}} from role {{roleId}}.', {
+                      policyId,
+                      roleId: rid,
+                    }),
                   );
                 },
               ),
@@ -5828,21 +8341,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'v4-col',
             card(
-              `Role Controls · ${rid}`,
-              `${integer(num(selRole.maxSessionSeconds) ?? 3600)}s MAX`,
+              tr('iam.roleControlsFor', 'Role Controls · {{roleId}}', { roleId: rid }),
+              tr('iam.maxSecTag', '{{seconds}}s MAX', {
+                seconds: integer(num(selRole.maxSessionSeconds) ?? 3600),
+              }),
               el(
                 'div',
                 'dash-actions',
-                button('Simulate as this role', 'btn-primary btn-compact', () => {
-                  iamSimPrincipal = `role:${rid}`;
-                  iamTab = 'simulator';
-                  render();
-                }),
+                button(
+                  tr('iam.simulateAsRole', 'Simulate as this role'),
+                  'btn-primary btn-compact',
+                  () => {
+                    iamSimPrincipal = `role:${rid}`;
+                    iamTab = 'simulator';
+                    render();
+                  },
+                ),
               ),
               text(
                 'p',
                 'dash-muted',
-                'Only principals explicitly allowed by the trust policy can assume this role.',
+                tr(
+                  'iam.trustPolicyNote',
+                  'Only principals explicitly allowed by the trust policy can assume this role.',
+                ),
               ),
               text('pre', 'dash-pre mono', JSON.stringify(selRole.trustPolicy ?? null, null, 2)),
             ),
@@ -5852,16 +8374,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       }
     } else if (iamTab === 'policies') {
       if (iamPolicies.state === 'error') {
-        bodyCards.push(card('Policies', 'ERROR', errorState(iamPolicies.status, 'IAM policies')));
+        bodyCards.push(
+          card(
+            tr('iam.policiesTitle', 'Policies'),
+            tr('common.tagError', 'ERROR'),
+            errorState(iamPolicies.status, tr('subject.iamPolicies', 'IAM policies')),
+          ),
+        );
       } else if (iamPolicies.state === 'loading' || iamPolicies.state === 'idle') {
-        bodyCards.push(card('Policies', 'LOADING', loadingState()));
+        bodyCards.push(
+          card(
+            tr('iam.policiesTitle', 'Policies'),
+            tr('common.tagLoading', 'LOADING'),
+            loadingState(),
+          ),
+        );
       } else {
         const filterSeg = el('div', 'v4-seg');
         filterSeg.setAttribute('role', 'group');
         for (const [f, lbl] of [
-          ['all', 'All policies'],
-          ['custom', 'Custom'],
-          ['managed', 'Managed'],
+          ['all', tr('iam.allPolicies', 'All policies')],
+          ['custom', tr('common.custom', 'Custom')],
+          ['managed', tr('common.managed', 'Managed')],
         ] as const) {
           const fb = button(lbl, 'v4-seg-btn', () => {
             iamPolicyFilter = f;
@@ -5870,7 +8404,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           fb.setAttribute('aria-pressed', String(iamPolicyFilter === f));
           filterSeg.append(fb);
         }
-        const polSearch = input(iamPolicySearch, 'Filter policies by ID or description…');
+        const polSearch = input(
+          iamPolicySearch,
+          tr('iam.filterPoliciesPlaceholder', 'Filter policies by ID or description…'),
+        );
         polSearch.setAttribute('class', 'input v4-picker-search');
         polSearch.addEventListener('change', () => {
           iamPolicySearch = polSearch.value;
@@ -5880,22 +8417,30 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
         const qPol = iamPolicySearch.trim().toLowerCase();
         const filtered = policiesList.filter((p) => {
-          if (iamPolicyFilter !== 'all' && str(p.kind) !== iamPolicyFilter) return false;
+          const kind = str(p.kind) ?? 'custom';
+          if (iamPolicyFilter !== 'all' && kind !== iamPolicyFilter) return false;
           if (!qPol) return true;
-          return `${str(p.policyId) ?? ''} ${str(p.description) ?? ''}`
-            .toLowerCase()
-            .includes(qPol);
+          const pid = str(p.policyId) ?? '';
+          const locDesc = locPolicyDesc(pid, kind, str(p.description) ?? '');
+          return `${pid} ${str(p.description) ?? ''} ${locDesc}`.toLowerCase().includes(qPol);
         });
 
         const createPolicyUi: Child[] = [];
         if (canWrite) {
           const nameInput = input('', 'DevLimits');
-          const descInput = input('', 'Composable JSON policy description');
+          const descInput = input(
+            '',
+            tr('iam.policyDescPlaceholder', 'Composable JSON policy description'),
+          );
           const tplSelect = selectEl(
             [
-              ['__blank__', 'Blank Allow Route starter'],
+              ['__blank__', tr('iam.blankStarter', 'Blank Allow Route starter')],
               ...catalogTemplates.map(
-                (t) => [t.id, `${t.name} (${t.category})`] as [string, string],
+                (t) =>
+                  [t.id, `${locTplName(t.id, t.name)} (${locTplCat(t.category)})`] as [
+                    string,
+                    string,
+                  ],
               ),
             ],
             '__blank__',
@@ -5906,11 +8451,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             el(
               'div',
               'dash-filter-row',
-              field('New custom policy ID', nameInput),
-              field('Start from template', tplSelect),
-              field('Description', descInput),
+              field(tr('iam.newCustomPolicyId', 'New custom policy ID'), nameInput),
+              field(tr('iam.startFromTemplate', 'Start from template'), tplSelect),
+              field(tr('iam.colDescription', 'Description'), descInput),
             ),
-            text('button', 'btn-primary btn-compact', 'Create custom policy'),
+            text(
+              'button',
+              'btn-primary btn-compact',
+              tr('iam.createCustomPolicy', 'Create custom policy'),
+            ),
           );
           form.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5938,7 +8487,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 description: descInput.value.trim() || chosenTpl?.description || '',
                 document: starterDoc,
               },
-              `Created policy ${createdPid}.`,
+              tr('iam.createdPolicyNotice', 'Created policy {{policyId}}.', {
+                policyId: createdPid,
+              }),
               () => {
                 iamSelectedPolicy = createdPid;
                 iamEditorDoc = starterDoc;
@@ -5953,16 +8504,24 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
         bodyCards.push(
           card(
-            'Composable JSON Policies',
-            `${integer(filtered.length)} SHOWN`,
+            tr('iam.composablePoliciesTitle', 'Composable JSON Policies'),
+            tr('iam.shownTag', '{{count}} SHOWN', { count: integer(filtered.length) }),
             filterRow,
             ...createPolicyUi,
             table(
-              ['Policy ID', 'Kind', 'Statements', 'Attached to', 'Version', 'Actions'],
+              [
+                tr('iam.colPolicyId', 'Policy ID'),
+                tr('account.fieldKind', 'Kind'),
+                tr('iam.colStatements', 'Statements'),
+                tr('iam.colAttachedTo', 'Attached to'),
+                tr('iam.colVersion', 'Version'),
+                tr('providers.colActions', 'Actions'),
+              ],
               filtered.map((p) => {
                 const pid = str(p.policyId) ?? '';
                 const kind = str(p.kind) ?? 'custom';
-                const desc = str(p.description) ?? '';
+                const rawDesc = str(p.description) ?? '';
+                const desc = locPolicyDesc(pid, kind, rawDesc);
                 const stmts = list(obj(p.document)?.Statement);
                 const att = obj(p.attachedTo);
                 const attCount =
@@ -5985,12 +8544,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         text('span', undefined, summarizeStmt(s)),
                       ),
                     ),
-                  stmts.length > 2 ? text('span', 'dash-muted', `+${stmts.length - 2} more`) : null,
+                  stmts.length > 2
+                    ? text(
+                        'span',
+                        'dash-muted',
+                        tr('iam.moreCount', '+{{count}} more', { count: stmts.length - 2 }),
+                      )
+                    : null,
                 );
                 const cloneBtn = canWrite
                   ? (() => {
-                      const b = button('Clone', 'inline-switch-btn', () =>
-                        clonePolicyAsCustom(pid, desc, obj(p.document) ?? {}),
+                      const b = button(tr('common.clone', 'Clone'), 'inline-switch-btn', () =>
+                        clonePolicyAsCustom(pid, rawDesc, obj(p.document) ?? {}),
                       );
                       b.setAttribute('data-clone-policy', pid);
                       return b;
@@ -6004,16 +8569,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     desc ? text('p', 'dash-muted', desc) : null,
                   ),
                   badge(
-                    kind === 'managed' ? 'Managed' : 'Custom',
+                    kind === 'managed'
+                      ? tr('common.managed', 'Managed')
+                      : tr('common.custom', 'Custom'),
                     kind === 'managed' ? 'secure' : 'muted',
                   ),
                   stmtPreview,
-                  mono(`${attCount} attached`),
+                  mono(tr('iam.attachedCount', '{{count}} attached', { count: attCount })),
                   mono(str(p.version) ?? 'v1'),
                   el(
                     'div',
                     'dash-actions',
-                    button('Inspect', 'inline-switch-btn', () => openPolicyInEditor(p)),
+                    button(tr('common.inspect', 'Inspect'), 'inline-switch-btn', () =>
+                      openPolicyInEditor(p),
+                    ),
                     cloneBtn,
                   ),
                 ];
@@ -6025,12 +8594,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         // One-click Starter Templates & Guardrails Catalog
         bodyCards.push(
           card(
-            'Policy Templates & Guardrail Presets',
-            `${catalogTemplates.length} TEMPLATES`,
+            tr('iam.templatesTitle', 'Policy Templates & Guardrail Presets'),
+            tr('iam.templatesTag', '{{count}} TEMPLATES', { count: catalogTemplates.length }),
             text(
               'p',
               'dash-muted',
-              'Start a custom reusable policy in one click from AWS-style guardrail and access templates.',
+              tr(
+                'iam.templatesDesc',
+                'Start a custom reusable policy in one click from AWS-style guardrail and access templates.',
+              ),
             ),
             el(
               'div',
@@ -6040,26 +8612,34 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 const firstEff = str(stmts[0]?.Effect) === 'Deny' ? 'Deny' : 'Allow';
                 const useBtn = canWrite
                   ? (() => {
-                      const b = button('Use template', 'inline-switch-btn', () => {
-                        const nextId = uniqueCustomPolicyId(tpl.id);
-                        void iamMutate(
-                          '/management/v1/iam/policies/write',
-                          {
-                            action: 'create',
-                            policyId: nextId,
-                            description: tpl.description,
-                            document: tpl.document,
-                          },
-                          `Created custom policy ${nextId} from template ${tpl.id}.`,
-                          () => {
-                            iamSelectedPolicy = nextId;
-                            iamEditorDoc = JSON.parse(JSON.stringify(tpl.document)) as Json;
-                            iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
-                            iamEditorBaselineText = iamEditorText;
-                            iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
-                          },
-                        );
-                      });
+                      const b = button(
+                        tr('iam.useTemplate', 'Use template'),
+                        'inline-switch-btn',
+                        () => {
+                          const nextId = uniqueCustomPolicyId(tpl.id);
+                          void iamMutate(
+                            '/management/v1/iam/policies/write',
+                            {
+                              action: 'create',
+                              policyId: nextId,
+                              description: tpl.description,
+                              document: tpl.document,
+                            },
+                            tr(
+                              'iam.createdFromTemplateNotice',
+                              'Created custom policy {{policyId}} from template {{templateId}}.',
+                              { policyId: nextId, templateId: tpl.id },
+                            ),
+                            () => {
+                              iamSelectedPolicy = nextId;
+                              iamEditorDoc = JSON.parse(JSON.stringify(tpl.document)) as Json;
+                              iamEditorText = JSON.stringify(iamEditorDoc, null, 2);
+                              iamEditorBaselineText = iamEditorText;
+                              iamEditorErrors = validateClientPolicyDoc(iamEditorDoc);
+                            },
+                          );
+                        },
+                      );
                       b.setAttribute('data-use-template', tpl.id);
                       return b;
                     })()
@@ -6073,8 +8653,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     text('strong', 'mono', tpl.id),
                     badge(firstEff, firstEff === 'Deny' ? 'error' : 'pass'),
                   ),
-                  text('span', 'dash-muted', tpl.description),
-                  el('div', 'dash-actions', badge(tpl.category, 'muted'), useBtn),
+                  text('span', 'dash-muted', locTplDesc(tpl.id, tpl.description)),
+                  el('div', 'dash-actions', badge(locTplCat(tpl.category), 'muted'), useBtn),
                 );
               }),
             ),
@@ -6107,8 +8687,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           const statusBadgeEl = badge(
             iamEditorErrors.length === 0
-              ? 'Schema valid'
-              : `${iamEditorErrors.length} validation error(s)`,
+              ? tr('iam.schemaValid', 'Schema valid')
+              : tr('iam.validationErrorsCount', '{{count}} validation error(s)', {
+                  count: iamEditorErrors.length,
+                }),
             iamEditorErrors.length === 0 ? 'pass' : 'error',
           );
           const errorSlotEl = el('div', 'iam-editor-errors');
@@ -6122,45 +8704,63 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           };
           syncErrorSlot();
 
-          const saveBtnEl = button('Save new version & apply', 'btn-primary btn-compact', () => {
-            if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
-            void iamMutate(
-              '/management/v1/iam/policies/write',
-              {
-                action: 'create-version',
-                policyId: pid,
-                document: iamEditorDoc,
-                setAsDefault: true,
-              },
-              `Saved and activated new version of ${pid}.`,
-              () => {
-                iamEditorBaselineText = JSON.stringify(iamEditorDoc, null, 2);
-              },
-            );
-          });
+          const saveBtnEl = button(
+            tr('iam.saveNewVersion', 'Save new version & apply'),
+            'btn-primary btn-compact',
+            () => {
+              if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
+              void iamMutate(
+                '/management/v1/iam/policies/write',
+                {
+                  action: 'create-version',
+                  policyId: pid,
+                  document: iamEditorDoc,
+                  setAsDefault: true,
+                },
+                tr(
+                  'iam.savedNewVersionNotice',
+                  'Saved and activated new version of {{policyId}}.',
+                  {
+                    policyId: pid,
+                  },
+                ),
+                () => {
+                  iamEditorBaselineText = JSON.stringify(iamEditorDoc, null, 2);
+                },
+              );
+            },
+          );
           saveBtnEl.disabled = iamEditorErrors.length > 0;
 
           const modeSeg = el('div', 'v4-seg');
           modeSeg.setAttribute('role', 'group');
-          const visBtn = button('Visual Rule Builder', 'v4-seg-btn', () => {
-            if (iamEditorMode === 'json') {
-              if (iamEditorErrors.length > 0) {
-                iamNotice = {
-                  tone: 'error',
-                  text: `Fix JSON validation error before switching to Visual Builder: ${iamEditorErrors[0] ?? ''}`,
-                };
-                render();
-                return;
+          const visBtn = button(
+            tr('iam.visualBuilder', 'Visual Rule Builder'),
+            'v4-seg-btn',
+            () => {
+              if (iamEditorMode === 'json') {
+                if (iamEditorErrors.length > 0) {
+                  iamNotice = {
+                    tone: 'error',
+                    text: tr(
+                      'iam.fixJsonBeforeVisual',
+                      'Fix JSON validation error before switching to Visual Builder: {{error}}',
+                      { error: iamEditorErrors[0] ?? '' },
+                    ),
+                  };
+                  render();
+                  return;
+                }
+                try {
+                  iamEditorDoc = JSON.parse(iamEditorText) as Json;
+                } catch {}
               }
-              try {
-                iamEditorDoc = JSON.parse(iamEditorText) as Json;
-              } catch {}
-            }
-            iamEditorMode = 'visual';
-            render();
-          });
+              iamEditorMode = 'visual';
+              render();
+            },
+          );
           visBtn.setAttribute('aria-pressed', String(iamEditorMode === 'visual'));
-          const jsonBtn = button('JSON Editor', 'v4-seg-btn', () => {
+          const jsonBtn = button(tr('iam.jsonEditor', 'JSON Editor'), 'v4-seg-btn', () => {
             if (iamEditorMode === 'visual' && iamEditorDoc) {
               syncDocToText();
             }
@@ -6170,24 +8770,32 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           jsonBtn.setAttribute('aria-pressed', String(iamEditorMode === 'json'));
           modeSeg.append(visBtn, jsonBtn);
 
-          const testSimBtn = button('Test in Simulator', 'inline-switch-btn', () => {
-            const firstStmt = list(iamEditorDoc?.Statement)[0];
-            const firstAct = asStrArr(firstStmt?.Action)[0];
-            const firstRes = asStrArr(firstStmt?.Resource)[0];
-            if (firstAct && firstAct !== '*') iamSimAction = firstAct;
-            if (firstRes && firstRes !== '*') iamSimResource = firstRes;
-            if (attUsers[0]) iamSimPrincipal = attUsers[0];
-            else if (attRoles[0]) iamSimPrincipal = `role:${attRoles[0]}`;
-            iamTab = 'simulator';
-            render();
-          });
+          const testSimBtn = button(
+            tr('iam.testInSimulator', 'Test in Simulator'),
+            'inline-switch-btn',
+            () => {
+              const firstStmt = list(iamEditorDoc?.Statement)[0];
+              const firstAct = asStrArr(firstStmt?.Action)[0];
+              const firstRes = asStrArr(firstStmt?.Resource)[0];
+              if (firstAct && firstAct !== '*') iamSimAction = firstAct;
+              if (firstRes && firstRes !== '*') iamSimResource = firstRes;
+              if (attUsers[0]) iamSimPrincipal = attUsers[0];
+              else if (attRoles[0]) iamSimPrincipal = `role:${attRoles[0]}`;
+              iamTab = 'simulator';
+              render();
+            },
+          );
 
           const cloneDetailBtn = canWrite
             ? (() => {
-                const b = button('Clone as Custom Policy', 'inline-switch-btn', () => {
-                  if (iamEditorErrors.length > 0) return;
-                  clonePolicyAsCustom(pid, polDesc, iamEditorDoc ?? obj(selPol.document) ?? {});
-                });
+                const b = button(
+                  tr('iam.cloneAsCustom', 'Clone as Custom Policy'),
+                  'inline-switch-btn',
+                  () => {
+                    if (iamEditorErrors.length > 0) return;
+                    clonePolicyAsCustom(pid, polDesc, iamEditorDoc ?? obj(selPol.document) ?? {});
+                  },
+                );
                 b.setAttribute('data-clone-policy', pid);
                 b.disabled = iamEditorErrors.length > 0;
                 return b;
@@ -6196,7 +8804,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           const formatJsonBtn =
             iamEditorMode === 'json' && !readonlyPol
-              ? button('Format JSON', 'inline-switch-btn', () => {
+              ? button(tr('iam.formatJson', 'Format JSON'), 'inline-switch-btn', () => {
                   try {
                     const parsed = JSON.parse(iamEditorText);
                     iamEditorErrors = validateClientPolicyDoc(parsed);
@@ -6204,7 +8812,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     if (iamEditorErrors.length === 0) iamEditorDoc = parsed as Json;
                     render();
                   } catch {
-                    iamEditorErrors = ['Invalid JSON syntax'];
+                    iamEditorErrors = [tr('iam.invalidJsonSyntax', 'Invalid JSON syntax')];
                     render();
                   }
                 })
@@ -6212,14 +8820,23 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           const copyJsonBtn =
             iamEditorMode === 'json'
-              ? button('Copy JSON', 'inline-switch-btn', () => {
+              ? button(tr('iam.copyJson', 'Copy JSON'), 'inline-switch-btn', () => {
                   void env.copy(iamEditorText).then(
                     () => {
-                      iamNotice = { tone: 'pass', text: 'Copied policy JSON to clipboard.' };
+                      iamNotice = {
+                        tone: 'pass',
+                        text: tr('iam.copiedJsonNotice', 'Copied policy JSON to clipboard.'),
+                      };
                       render();
                     },
                     () => {
-                      iamNotice = { tone: 'info', text: 'Select the JSON text to copy manually.' };
+                      iamNotice = {
+                        tone: 'info',
+                        text: tr(
+                          'iam.manualCopyJsonNotice',
+                          'Select the JSON text to copy manually.',
+                        ),
+                      };
                       render();
                     },
                   );
@@ -6231,7 +8848,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'dash-actions',
             modeSeg,
             statusBadgeEl,
-            isManaged ? badge('Managed · Read-only', 'secure') : null,
+            isManaged
+              ? badge(tr('iam.managedReadOnlyBadge', 'Managed · Read-only'), 'secure')
+              : null,
             formatJsonBtn,
             copyJsonBtn,
             testSimBtn,
@@ -6242,7 +8861,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           if (iamEditorMode === 'json') {
             const ta = el('textarea', 'iam-json-editor');
-            ta.setAttribute('aria-label', 'Policy JSON editor');
+            ta.setAttribute('aria-label', tr('iam.policyJsonEditorAria', 'Policy JSON editor'));
             ta.setAttribute('spellcheck', 'false');
             ta.value = iamEditorText;
             if (readonlyPol) ta.disabled = true;
@@ -6253,13 +8872,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 iamEditorErrors = validateClientPolicyDoc(parsed);
                 if (iamEditorErrors.length === 0) iamEditorDoc = parsed as Json;
               } catch {
-                iamEditorErrors = ['Invalid JSON syntax'];
+                iamEditorErrors = [tr('iam.invalidJsonSyntax', 'Invalid JSON syntax')];
               }
               // Update validation status & Save button in place so textarea preserves focus & cursor.
               statusBadgeEl.textContent =
                 iamEditorErrors.length === 0
-                  ? 'Schema valid'
-                  : `${iamEditorErrors.length} validation error(s)`;
+                  ? tr('iam.schemaValid', 'Schema valid')
+                  : tr('iam.validationErrorsCount', '{{count}} validation error(s)', {
+                      count: iamEditorErrors.length,
+                    });
               statusBadgeEl.setAttribute(
                 'class',
                 `badge badge-${iamEditorErrors.length === 0 ? 'pass' : 'error'}`,
@@ -6319,7 +8940,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   if (seenPairs.has(pairKey)) {
                     iamNotice = {
                       tone: 'error',
-                      text: `Condition "${row.op}" for "${row.key}" already exists on this statement. Edit the existing clause or choose a different operator.`,
+                      text: tr(
+                        'iam.duplicateConditionNotice',
+                        'Condition "{{op}}" for "{{key}}" already exists on this statement. Edit the existing clause or choose a different operator.',
+                        { op: row.op, key: row.key },
+                      ),
                     };
                     return false;
                   }
@@ -6384,7 +9009,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 effSeg.append(eb);
               }
 
-              const sidInput = input(str(st.Sid) ?? '', 'Statement Sid (e.g., AllowCodingRoutes)');
+              const sidInput = input(
+                str(st.Sid) ?? '',
+                tr('iam.sidPlaceholder', 'Statement Sid (e.g., AllowCodingRoutes)'),
+              );
               sidInput.setAttribute('class', 'input v4-stc-sid');
               if (readonlyPol) sidInput.disabled = true;
               sidInput.addEventListener('change', () => {
@@ -6397,15 +9025,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
               const dupBtn = !readonlyPol
                 ? (() => {
-                    const b = button('Duplicate', 'inline-switch-btn', () => {
-                      const cloned = JSON.parse(JSON.stringify(st)) as Json;
-                      if (typeof cloned.Sid === 'string' && cloned.Sid) {
-                        cloned.Sid = `${cloned.Sid}Copy`;
-                      }
-                      stmts.splice(idx + 1, 0, cloned);
-                      syncDocToText();
-                      render();
-                    });
+                    const b = button(
+                      tr('common.duplicate', 'Duplicate'),
+                      'inline-switch-btn',
+                      () => {
+                        const cloned = JSON.parse(JSON.stringify(st)) as Json;
+                        if (typeof cloned.Sid === 'string' && cloned.Sid) {
+                          cloned.Sid = `${cloned.Sid}Copy`;
+                        }
+                        stmts.splice(idx + 1, 0, cloned);
+                        syncDocToText();
+                        render();
+                      },
+                    );
                     b.setAttribute('data-stmt-duplicate', String(idx));
                     return b;
                   })()
@@ -6413,7 +9045,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
               const removeStmtBtn =
                 !readonlyPol && stmts.length > 1
-                  ? button('Remove', 'inline-switch-btn is-danger', () => {
+                  ? button(tr('common.remove', 'Remove'), 'inline-switch-btn is-danger', () => {
                       stmts.splice(idx, 1);
                       if (iamActionPickerOpen === idx) iamActionPickerOpen = null;
                       syncDocToText();
@@ -6442,7 +9074,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ),
                 !readonlyPol
                   ? button(
-                      iamActionPickerOpen === idx ? 'Hide action catalog' : '+ Choose actions',
+                      iamActionPickerOpen === idx
+                        ? tr('iam.hideActionCatalog', 'Hide action catalog')
+                        : tr('iam.chooseActions', '+ Choose actions'),
                       'inline-switch-btn',
                       () => {
                         iamActionPickerOpen = iamActionPickerOpen === idx ? null : idx;
@@ -6457,7 +9091,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               if (!readonlyPol && iamActionPickerOpen === idx) {
                 const actSearchInput = input(
                   iamActionSearch,
-                  'Search actions (e.g., route, model, token, iam)…',
+                  tr(
+                    'iam.searchActionsPlaceholder',
+                    'Search actions (e.g., route, model, token, iam)…',
+                  ),
                 );
                 const catContainer = el('div', 'v4-col');
                 const renderActionCatalog = () => {
@@ -6470,12 +9107,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       el(
                         'div',
                         'v4-cat-group',
-                        el('div', 'v4-cat-head', text('span', undefined, 'Global Wildcard')),
+                        el(
+                          'div',
+                          'v4-cat-head',
+                          text('span', undefined, tr('iam.globalWildcard', 'Global Wildcard')),
+                        ),
                         el(
                           'div',
                           'v4-chip-grid',
                           button(
-                            allSelected ? '✓ * (All actions)' : '+ * (All actions)',
+                            allSelected
+                              ? tr('iam.allActionsSelected', '✓ * (All actions)')
+                              : tr('iam.allActionsAdd', '+ * (All actions)'),
                             allSelected ? 'v4-action-chip is-selected' : 'v4-action-chip',
                             () => {
                               st.Action = allSelected ? actionsArr.filter((x) => x !== '*') : ['*'];
@@ -6488,13 +9131,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     );
                   }
                   for (const cat of actionCategories) {
+                    const locCat = locActionCat(cat);
                     const items = catalogActions.filter(
                       (a) =>
                         a.category === cat &&
                         (!q ||
                           a.id.toLowerCase().includes(q) ||
                           a.label.toLowerCase().includes(q) ||
-                          cat.toLowerCase().includes(q)),
+                          locActionLabel(a.id, a.label).toLowerCase().includes(q) ||
+                          cat.toLowerCase().includes(q) ||
+                          locCat.toLowerCase().includes(q)),
                     );
                     if (items.length === 0) continue;
                     const catIds = items.map((a) => a.id);
@@ -6506,9 +9152,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         el(
                           'div',
                           'v4-cat-head',
-                          text('span', undefined, cat),
+                          text('span', undefined, locCat),
                           button(
-                            allCatSelected ? 'Clear category' : 'Select all',
+                            allCatSelected
+                              ? tr('iam.clearCategory', 'Clear category')
+                              : tr('iam.selectAll', 'Select all'),
                             'link-btn',
                             () => {
                               const next = allCatSelected
@@ -6548,12 +9196,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   iamActionSearch = actSearchInput.value;
                   renderActionCatalog();
                 });
-                const customActInput = input('', 'Custom wildcard action (e.g., route:*)');
+                const customActInput = input(
+                  '',
+                  tr('iam.customActionPlaceholder', 'Custom wildcard action (e.g., route:*)'),
+                );
                 const addCustomActRow = el(
                   'div',
                   'dash-actions',
                   customActInput,
-                  button('+ Add custom', 'inline-switch-btn', () => {
+                  button(tr('iam.addCustom', '+ Add custom'), 'inline-switch-btn', () => {
                     const v = customActInput.value.trim();
                     if (!v || actionsArr.includes(v)) return;
                     st.Action = [...actionsArr, v];
@@ -6604,14 +9255,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 : null;
               const customResInput = input(
                 '',
-                'Custom ARN or resource (e.g., arn:iamrouter::model/openai/*)',
+                tr(
+                  'iam.customResourcePlaceholder',
+                  'Custom ARN or resource (e.g., arn:iamrouter::model/openai/*)',
+                ),
               );
               const customResRow = !readonlyPol
                 ? el(
                     'div',
                     'dash-actions',
                     customResInput,
-                    button('+ Add resource', 'inline-switch-btn', () => {
+                    button(tr('iam.addResource', '+ Add resource'), 'inline-switch-btn', () => {
                       const v = customResInput.value.trim();
                       if (!v || resArr.includes(v)) return;
                       st.Resource = [...resArr, v];
@@ -6625,7 +9279,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               const condNodes: Child[] = condEntries.map((ce, cIdx) => {
                 const keyOptions: [string, string][] = [
                   ...catalogConditionKeys.map(
-                    (k) => [k.id, `${k.id} (${k.label})`] as [string, string],
+                    (k) =>
+                      [k.id, `${k.id} (${locCondKeyLabel(k.id, k.label)})`] as [string, string],
                   ),
                   ...(catalogConditionKeys.some((k) => k.id === ce.key)
                     ? []
@@ -6633,7 +9288,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 ];
                 const keySel = selectEl(keyOptions, ce.key);
                 const opSel = selectEl(
-                  catalogOperators.map((o) => [o.id, o.label]),
+                  catalogOperators.map((o) => [o.id, locCondOpLabel(o.id, o.label)]),
                   ce.op,
                 );
                 const opMeta = catalogOperators.find((o) => o.id === ce.op);
@@ -6648,7 +9303,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       )
                     : input(
                         ce.val,
-                        opMeta?.valueType === 'cidr' ? '10.0.0.0/8' : 'Value(s), comma-separated',
+                        opMeta?.valueType === 'cidr'
+                          ? '10.0.0.0/8'
+                          : tr('iam.conditionValuesPlaceholder', 'Value(s), comma-separated'),
                       );
                 if (readonlyPol) {
                   keySel.disabled = true;
@@ -6685,7 +9342,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   if (!matchingOp) {
                     iamNotice = {
                       tone: 'error',
-                      text: `Condition for "${nextKeyId}" already exists with all matching operators on this statement.`,
+                      text: tr(
+                        'iam.allOpsUsedNotice',
+                        'Condition for "{{key}}" already exists with all matching operators on this statement.',
+                        { key: nextKeyId },
+                      ),
                     };
                     render();
                     return;
@@ -6721,14 +9382,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 );
               });
               if (condNodes.length === 0) {
-                condNodes.push(text('span', 'dash-muted', 'Always applies (no conditions).'));
+                condNodes.push(
+                  text(
+                    'span',
+                    'dash-muted',
+                    tr('iam.noConditions', 'Always applies (no conditions).'),
+                  ),
+                );
               }
               if (!readonlyPol) {
                 condNodes.push(
                   el(
                     'div',
                     'dash-actions',
-                    button('+ Add condition', 'inline-switch-btn', () => {
+                    button(tr('iam.addCondition', '+ Add condition'), 'inline-switch-btn', () => {
                       const usedPairs = new Set(condEntries.map((c) => `${c.op}\u0000${c.key}`));
                       let chosenKey = catalogConditionKeys.find(
                         (k) => !condEntries.some((c) => c.key === k.id),
@@ -6753,7 +9420,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       if (!chosenKey || !chosenOp) {
                         iamNotice = {
                           tone: 'error',
-                          text: 'All catalog condition (operator, key) combinations already exist on this statement.',
+                          text: tr(
+                            'iam.allCondPairsUsedNotice',
+                            'All catalog condition (operator, key) combinations already exist on this statement.',
+                          ),
                         };
                         render();
                         return;
@@ -6782,19 +9452,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   el(
                     'div',
                     'v4-sr',
-                    text('span', 'v4-sr-label', 'Actions'),
+                    text('span', 'v4-sr-label', tr('iam.labelActions', 'Actions')),
                     el('div', 'v4-sr-body', ...actionBodyChildren),
                   ),
                   el(
                     'div',
                     'v4-sr',
-                    text('span', 'v4-sr-label', 'Resources'),
+                    text('span', 'v4-sr-label', tr('iam.labelResources', 'Resources')),
                     el('div', 'v4-sr-body', resChips, resQuickRow, customResRow),
                   ),
                   el(
                     'div',
                     'v4-sr',
-                    text('span', 'v4-sr-label', 'Conditions'),
+                    text('span', 'v4-sr-label', tr('iam.labelConditions', 'Conditions')),
                     el('div', 'v4-sr-body', ...condNodes),
                   ),
                 ),
@@ -6816,34 +9486,34 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 el(
                   'div',
                   'v4-blk',
-                  text('span', 'v4-blk-title', 'Quick rule blocks'),
-                  addBlock('Allow Route', {
+                  text('span', 'v4-blk-title', tr('iam.quickRuleBlocks', 'Quick rule blocks')),
+                  addBlock(tr('iam.blockAllowRoute', 'Allow Route'), {
                     Sid: 'AllowRoute',
                     Effect: 'Allow',
                     Action: ['route:Invoke', 'jev:Ask'],
                     Resource: ['arn:iamrouter::route/auto'],
                   }),
-                  addBlock('Allow Models & Providers', {
+                  addBlock(tr('iam.blockAllowModelsProviders', 'Allow Models & Providers'), {
                     Sid: 'AllowModelsAndProviders',
                     Effect: 'Allow',
                     Action: ['model:Use', 'provider:Use'],
                     Resource: ['arn:iamrouter::model/*', 'arn:iamrouter::provider/*'],
                   }),
-                  addBlock('Daily Budget Cap (Deny)', {
+                  addBlock(tr('iam.blockDailyBudgetCap', 'Daily Budget Cap (Deny)'), {
                     Sid: 'StopAtBudget',
                     Effect: 'Deny',
                     Action: 'route:Invoke',
                     Resource: 'arn:iamrouter::route/*',
                     Condition: { NumericGreaterThanEquals: { 'iam:SpendTodayUsd': 5 } },
                   }),
-                  addBlock('Rate Limit (Deny)', {
+                  addBlock(tr('iam.blockRateLimit', 'Rate Limit (Deny)'), {
                     Sid: 'SlowDown',
                     Effect: 'Deny',
                     Action: 'route:Invoke',
                     Resource: 'arn:iamrouter::route/*',
                     Condition: { NumericGreaterThan: { 'iam:RequestsLastMinute': 30 } },
                   }),
-                  addBlock('Deny High-Cost Models', {
+                  addBlock(tr('iam.blockDenyHighCost', 'Deny High-Cost Models'), {
                     Sid: 'DenyHighCostModels',
                     Effect: 'Deny',
                     Action: ['model:Use', 'llm:InvokeModel'],
@@ -6857,14 +9527,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       'model:openai/o3-pro*',
                     ],
                   }),
-                  addBlock('Corporate IP Only (Deny)', {
+                  addBlock(tr('iam.blockCorporateIp', 'Corporate IP Only (Deny)'), {
                     Sid: 'RequireCorporateNetwork',
                     Effect: 'Deny',
                     Action: 'route:Invoke',
                     Resource: 'arn:iamrouter::route/*',
                     Condition: { NotIpAddress: { 'iam:SourceIp': ['10.0.0.0/8'] } },
                   }),
-                  addBlock('Blank Statement', {
+                  addBlock(tr('iam.blockBlankStatement', 'Blank Statement'), {
                     Sid: `Statement${stmts.length + 1}`,
                     Effect: 'Allow',
                     Action: ['route:Invoke'],
@@ -6888,35 +9558,50 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     'strong',
                     undefined,
                     hasChanges
-                      ? 'Unsaved policy changes'
-                      : `Editing ${pid} (${str(selPol.version) ?? 'v1'})`,
+                      ? tr('iam.unsavedChanges', 'Unsaved policy changes')
+                      : tr('iam.editingVersion', 'Editing {{policyId}} ({{version}})', {
+                          policyId: pid,
+                          version: str(selPol.version) ?? 'v1',
+                        }),
                   ),
                   text(
                     'span',
                     'v4-pubbar-sub',
                     iamEditorErrors.length > 0
-                      ? 'Resolve schema validation errors before saving.'
-                      : 'Saving creates a new immutable version and activates it atomically.',
+                      ? tr(
+                          'iam.resolveErrorsBeforeSave',
+                          'Resolve schema validation errors before saving.',
+                        )
+                      : tr(
+                          'iam.saveImmutableHint',
+                          'Saving creates a new immutable version and activates it atomically.',
+                        ),
                   ),
                 ),
                 el(
                   'div',
                   'dash-actions',
-                  button('Preview impact (dry run)', 'inline-switch-btn', async () => {
-                    if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
-                    const res = await mutate('/management/v1/iam/policies/write', {
-                      action: 'create-version',
-                      policyId: pid,
-                      document: iamEditorDoc,
-                      dryRun: true,
-                    });
-                    if (res.state === 'ready') {
-                      iamImpactPreview = strings(obj(res.data)?.impacts);
-                      render();
-                    }
-                  }),
+                  button(
+                    tr('iam.previewImpact', 'Preview impact (dry run)'),
+                    'inline-switch-btn',
+                    async () => {
+                      if (iamEditorErrors.length > 0 || !iamEditorDoc) return;
+                      const res = await mutate('/management/v1/iam/policies/write', {
+                        action: 'create-version',
+                        policyId: pid,
+                        document: iamEditorDoc,
+                        dryRun: true,
+                      });
+                      if (res.state === 'ready') {
+                        iamImpactPreview = strings(obj(res.data)?.impacts);
+                        render();
+                      }
+                    },
+                  ),
                   hasChanges
-                    ? button('Revert', 'inline-switch-btn', () => openPolicyInEditor(selPol))
+                    ? button(tr('common.revert', 'Revert'), 'inline-switch-btn', () =>
+                        openPolicyInEditor(selPol),
+                      )
                     : null,
                   saveBtnEl,
                 ),
@@ -6930,8 +9615,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 tone: 'info',
                 text:
                   iamImpactPreview.length === 0
-                    ? 'Impact preview: no effective permission changes detected on probed resources.'
-                    : `Impact preview: ${iamImpactPreview.join('; ')}`,
+                    ? tr(
+                        'iam.impactNone',
+                        'Impact preview: no effective permission changes detected on probed resources.',
+                      )
+                    : tr('iam.impactChanges', 'Impact preview: {{changes}}', {
+                        changes: iamImpactPreview.join('; '),
+                      }),
               }),
             );
           }
@@ -6939,36 +9629,51 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           // Attached Entities Card
           const attachedChips: DashboardNode[] = [
             ...attUsers.map((uid) =>
-              button(`User · ${uid}`, 'v4-action-chip', () => {
-                iamSelectedUser = uid;
-                iamTab = 'users';
-                render();
-              }),
+              button(
+                tr('iam.userChipPrefix', 'User · {{id}}', { id: uid }),
+                'v4-action-chip',
+                () => {
+                  iamSelectedUser = uid;
+                  iamTab = 'users';
+                  render();
+                },
+              ),
             ),
             ...attGroups.map((gid) =>
-              button(`Group · ${gid}`, 'v4-action-chip', () => {
-                iamSelectedGroup = gid;
-                iamTab = 'groups';
-                render();
-              }),
+              button(
+                tr('iam.groupChipPrefix', 'Group · {{id}}', { id: gid }),
+                'v4-action-chip',
+                () => {
+                  iamSelectedGroup = gid;
+                  iamTab = 'groups';
+                  render();
+                },
+              ),
             ),
             ...attRoles.map((rid) =>
-              button(`Role · ${rid}`, 'v4-action-chip', () => {
-                iamSelectedRole = rid;
-                iamTab = 'roles';
-                render();
-              }),
+              button(
+                tr('iam.roleChipPrefix', 'Role · {{id}}', { id: rid }),
+                'v4-action-chip',
+                () => {
+                  iamSelectedRole = rid;
+                  iamTab = 'roles';
+                  render();
+                },
+              ),
             ),
           ];
           editorBody.push(
             card(
-              'Attached Entities',
-              `${attachedChips.length} ATTACHMENTS`,
+              tr('iam.attachedEntities', 'Attached Entities'),
+              tr('iam.attachmentsTag', '{{count}} ATTACHMENTS', { count: attachedChips.length }),
               attachedChips.length === 0
                 ? text(
                     'p',
                     'dash-muted',
-                    'Not attached to any user, group, or role yet. Attach this policy from the Users, Groups, or Roles tab.',
+                    tr(
+                      'iam.noAttachedEntities',
+                      'Not attached to any user, group, or role yet. Attach this policy from the Users, Groups, or Roles tab.',
+                    ),
                   )
                 : el('div', 'iam-chips', ...attachedChips),
             ),
@@ -6978,33 +9683,57 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           if (versions.length > 0) {
             editorBody.push(
               card(
-                'Policy Versions',
-                `${versions.length} VERSIONS`,
+                tr('iam.policyVersions', 'Policy Versions'),
+                tr('iam.versionsTag', '{{count}} VERSIONS', { count: versions.length }),
                 table(
-                  ['Version', 'Author', 'Status', 'Action'],
+                  [
+                    tr('iam.colVersion', 'Version'),
+                    tr('iam.colAuthor', 'Author'),
+                    tr('providers.colStatus', 'Status'),
+                    tr('account.colAction', 'Action'),
+                  ],
                   versions.map((v) => {
                     const vn = num(v.versionNumber) ?? 1;
                     const isDef = vn === num(selPol.defaultVersion);
                     return [
                       mono(str(v.versionLabel) ?? `v${vn}`),
                       mono(str(v.createdBy) ?? ''),
-                      badge(isDef ? 'Default (Active)' : 'Archived', isDef ? 'pass' : 'muted'),
+                      badge(
+                        isDef
+                          ? tr('iam.defaultActive', 'Default (Active)')
+                          : tr('iam.archived', 'Archived'),
+                        isDef ? 'pass' : 'muted',
+                      ),
                       !isDef && !readonlyPol
-                        ? button('Set as default', 'inline-switch-btn', () => {
-                            void iamMutate(
-                              '/management/v1/iam/policies/write',
-                              { action: 'set-default', policyId: pid, versionNumber: vn },
-                              `Switched ${pid} default to v${vn}.`,
-                              () => {
-                                iamEditorDoc = undefined;
-                                iamEditorText = '';
-                                iamEditorBaselineText = '';
-                                iamEditorErrors = [];
-                                iamImpactPreview = undefined;
-                              },
-                            );
-                          })
-                        : text('span', 'dash-muted', isDef ? 'Active' : 'Read-only'),
+                        ? button(
+                            tr('iam.setAsDefault', 'Set as default'),
+                            'inline-switch-btn',
+                            () => {
+                              void iamMutate(
+                                '/management/v1/iam/policies/write',
+                                { action: 'set-default', policyId: pid, versionNumber: vn },
+                                tr(
+                                  'iam.switchedDefaultNotice',
+                                  'Switched {{policyId}} default to v{{version}}.',
+                                  { policyId: pid, version: vn },
+                                ),
+                                () => {
+                                  iamEditorDoc = undefined;
+                                  iamEditorText = '';
+                                  iamEditorBaselineText = '';
+                                  iamEditorErrors = [];
+                                  iamImpactPreview = undefined;
+                                },
+                              );
+                            },
+                          )
+                        : text(
+                            'span',
+                            'dash-muted',
+                            isDef
+                              ? tr('common.active', 'Active')
+                              : tr('common.readOnly', 'Read-only'),
+                          ),
                     ];
                   }),
                 ),
@@ -7014,8 +9743,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
           bodyCards.unshift(
             card(
-              `Policy editor: ${pid}`,
-              readonlyPol ? 'MANAGED · READ-ONLY' : `ACTIVE ${str(selPol.version) ?? 'v1'}`,
+              tr('iam.policyEditorTitle', 'Policy editor: {{policyId}}', { policyId: pid }),
+              readonlyPol
+                ? tr('common.tagManagedReadOnly', 'MANAGED · READ-ONLY')
+                : tr('iam.activeVersionTag', 'ACTIVE {{version}}', {
+                    version: str(selPol.version) ?? 'v1',
+                  }),
               ...editorBody,
             ),
           );
@@ -7025,11 +9758,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const principalOptions: [string, string][] = [
         ...usersList.map(
           (u) =>
-            [str(u.principalId) ?? '', `User: ${str(u.principalId) ?? ''}`] as [string, string],
+            [
+              str(u.principalId) ?? '',
+              tr('iam.simUserOption', 'User: {{id}}', { id: str(u.principalId) ?? '' }),
+            ] as [string, string],
         ),
         ...rolesList.map(
           (r) =>
-            [`role:${str(r.roleId) ?? ''}`, `Role: ${str(r.roleId) ?? ''}`] as [string, string],
+            [
+              `role:${str(r.roleId) ?? ''}`,
+              tr('iam.simRoleOption', 'Role: {{id}}', { id: str(r.roleId) ?? '' }),
+            ] as [string, string],
         ),
       ];
       if (!iamSimPrincipal && principalOptions.length > 0) {
@@ -7043,31 +9782,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ctx: Record<string, string>;
       }[] = [
         {
-          label: 'Route invoke (normal)',
+          label: tr('iam.simPresetNormal', 'Route invoke (normal)'),
           action: 'route:Invoke',
           resource: 'arn:iamrouter::route/auto',
           ctx: { 'iam:SpendTodayUsd': '1.2', 'iam:RequestsLastMinute': '4' },
         },
         {
-          label: 'Over $5 budget cap',
+          label: tr('iam.simPresetOverBudget', 'Over $5 budget cap'),
           action: 'route:Invoke',
           resource: 'arn:iamrouter::route/auto',
           ctx: { 'iam:SpendTodayUsd': '5.5' },
         },
         {
-          label: 'High-cost model check',
+          label: tr('iam.simPresetHighCost', 'High-cost model check'),
           action: 'model:Use',
           resource: 'arn:iamrouter::model/anthropic/claude-opus-4',
           ctx: {},
         },
         {
-          label: 'Self-service own keys',
+          label: tr('iam.simPresetSelfKeys', 'Self-service own keys'),
           action: 'token:ManageSelf',
           resource: `arn:iamrouter::user/${iamSimPrincipal || 'human:alice'}`,
           ctx: {},
         },
         {
-          label: 'Jev with prompt shared',
+          label: tr('iam.simPresetJevPrompt', 'Jev with prompt shared'),
           action: 'jev:Ask',
           resource: 'arn:iamrouter::route/auto',
           ctx: { 'jev:PromptShared': 'true' },
@@ -7095,8 +9834,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const aInput = input(iamSimAction, 'route:Invoke');
       const aQuick = selectEl(
         [
-          ['', 'Quick pick action…'],
-          ...catalogActions.map((a) => [a.id, `${a.id} · ${a.label}`] as [string, string]),
+          ['', tr('iam.simQuickPickAction', 'Quick pick action…')],
+          ...catalogActions.map(
+            (a) => [a.id, `${a.id} · ${locActionLabel(a.id, a.label)}`] as [string, string],
+          ),
         ],
         '',
       );
@@ -7121,9 +9862,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           'iam:SourceIp',
         ].includes(k.id),
       )) {
-        const inp = input(iamSimContext[ck.id] ?? '', ck.placeholder || 'optional');
+        const inp = input(
+          iamSimContext[ck.id] ?? '',
+          ck.placeholder || tr('common.optional', 'optional'),
+        );
         ctxInputs[ck.id] = inp;
-        ctxFields.push(field(`${ck.label} (${ck.id})`, inp));
+        ctxFields.push(field(`${locCondKeyLabel(ck.id, ck.label)} (${ck.id})`, inp));
       }
 
       const simForm = el(
@@ -7132,12 +9876,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         el(
           'div',
           'dash-filter-row',
-          field('Principal (User or Role)', pSel),
-          field('Quick action', aQuick),
+          field(tr('iam.simPrincipalLabel', 'Principal (User or Role)'), pSel),
+          field(tr('iam.simQuickActionLabel', 'Quick action'), aQuick),
         ),
-        el('div', 'dash-filter-row', field('Action', aInput), field('Resource', rInput)),
+        el(
+          'div',
+          'dash-filter-row',
+          field(tr('iam.simActionLabel', 'Action'), aInput),
+          field(tr('iam.simResourceLabel', 'Resource'), rInput),
+        ),
         el('div', 'dash-filter-row', ...ctxFields),
-        text('button', 'btn-primary btn-compact', 'Run policy simulation'),
+        text('button', 'btn-primary btn-compact', tr('iam.simRunBtn', 'Run policy simulation')),
       );
       simForm.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -7194,14 +9943,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               : 'iam-verdict is-implicit';
         const verdictTitle =
           eff === 'Allow'
-            ? 'ALLOW'
+            ? tr('iam.simVerdictAllow', 'ALLOW')
             : reason === 'explicit-deny'
-              ? 'EXPLICIT DENY'
+              ? tr('iam.simVerdictExplicitDeny', 'EXPLICIT DENY')
               : reason === 'trust-denied'
-                ? 'TRUST POLICY DENIED'
+                ? tr('iam.simVerdictTrustDenied', 'TRUST POLICY DENIED')
                 : reason === 'inactive'
-                  ? 'PRINCIPAL INACTIVE (DENY)'
-                  : 'IMPLICIT DENY';
+                  ? tr('iam.simVerdictInactive', 'PRINCIPAL INACTIVE (DENY)')
+                  : tr('iam.simVerdictImplicitDeny', 'IMPLICIT DENY');
         simResultNodes.push(
           el(
             'div',
@@ -7211,8 +9960,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'span',
               'mono',
               deciding
-                ? `Decided by ${str(deciding.policyId) ?? ''} (${str(deciding.policyVersion) ?? ''}) / ${str(deciding.sid) ?? `#${num(deciding.statementIndex) ?? 0}`} via ${str(deciding.source) ?? ''}`
-                : 'No matching Allow statement found across attached policies.',
+                ? tr(
+                    'iam.simDecidedBy',
+                    'Decided by {{policyId}} ({{policyVersion}}) / {{sid}} via {{source}}',
+                    {
+                      policyId: str(deciding.policyId) ?? '',
+                      policyVersion: str(deciding.policyVersion) ?? '',
+                      sid: str(deciding.sid) ?? `#${num(deciding.statementIndex) ?? 0}`,
+                      source: str(deciding.source) ?? '',
+                    },
+                  )
+                : tr(
+                    'iam.simNoMatchingAllow',
+                    'No matching Allow statement found across attached policies.',
+                  ),
             ),
           ),
         );
@@ -7226,25 +9987,37 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'v4-evs',
             step(
               reason === 'inactive' ? 'is-stop-bad' : 'is-done',
-              '1. Principal Status',
-              reason === 'inactive' ? 'Disabled (stop)' : 'Active',
+              tr('iam.simStep1', '1. Principal Status'),
+              reason === 'inactive'
+                ? tr('iam.simStep1Disabled', 'Disabled (stop)')
+                : tr('common.active', 'Active'),
             ),
             step(
               reason === 'inactive' ? '' : reason === 'explicit-deny' ? 'is-stop-bad' : 'is-done',
-              '2. Explicit Deny',
-              reason === 'inactive' ? 'Skipped' : `${hitDenies}/${denyStmts.length} matched`,
+              tr('iam.simStep2', '2. Explicit Deny'),
+              reason === 'inactive'
+                ? tr('iam.simStepSkipped', 'Skipped')
+                : tr('iam.simStepMatched', '{{hits}}/{{total}} matched', {
+                    hits: hitDenies,
+                    total: denyStmts.length,
+                  }),
             ),
             step(
               eff === 'Allow' ? 'is-stop-ok' : reason === 'implicit-deny' ? 'is-done' : '',
-              '3. Allow',
+              tr('iam.simStep3', '3. Allow'),
               reason === 'explicit-deny' || reason === 'inactive'
-                ? 'Skipped'
-                : `${hitAllows}/${allowStmts.length} matched`,
+                ? tr('iam.simStepSkipped', 'Skipped')
+                : tr('iam.simStepMatched', '{{hits}}/{{total}} matched', {
+                    hits: hitAllows,
+                    total: allowStmts.length,
+                  }),
             ),
             step(
               reason === 'implicit-deny' ? 'is-stop-mut' : '',
-              '4. Implicit Deny',
-              reason === 'implicit-deny' ? 'Default deny' : 'Not reached',
+              tr('iam.simStep4', '4. Implicit Deny'),
+              reason === 'implicit-deny'
+                ? tr('iam.simStepDefaultDeny', 'Default deny')
+                : tr('iam.simStepNotReached', 'Not reached'),
             ),
           ),
         );
@@ -7282,7 +10055,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     : text('strong', 'mono', `${pId} (${pVer})`),
                   badge(src, 'muted'),
                   isDecidingGroup
-                    ? badge('Deciding policy', eff === 'Allow' ? 'pass' : 'error')
+                    ? badge(
+                        tr('iam.simDecidingPolicy', 'Deciding policy'),
+                        eff === 'Allow' ? 'pass' : 'error',
+                      )
                     : null,
                 ),
                 ...rows.map((s) => {
@@ -7306,10 +10082,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       text(
                         'span',
                         'mono',
-                        str(s.sid) ?? `Statement #${num(s.statementIndex) ?? 0}`,
+                        str(s.sid) ??
+                          tr('iam.simStatementNum', 'Statement #{{index}}', {
+                            index: num(s.statementIndex) ?? 0,
+                          }),
                       ),
                     ),
-                    badge(sMatch, matchTone),
+                    badge(tr(`iam.simMatch.${sMatch}`, sMatch), matchTone),
                   );
                 }),
               ),
@@ -7317,22 +10096,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           }
         }
       } else if (iamSimResult.state === 'error') {
-        simResultNodes.push(errorState(iamSimResult.status, 'policy simulation'));
+        simResultNodes.push(
+          errorState(iamSimResult.status, tr('subject.policySimulation', 'policy simulation')),
+        );
       } else if (iamSimResult.state === 'loading') {
         simResultNodes.push(loadingState());
       } else {
         simResultNodes.push(
           emptyState(
-            'Ready to simulate',
-            'Select a principal, action, and resource (or click a scenario preset above) to inspect which policy statement decides.',
+            tr('iam.simReadyTitle', 'Ready to simulate'),
+            tr(
+              'iam.simReadyDetail',
+              'Select a principal, action, and resource (or click a scenario preset above) to inspect which policy statement decides.',
+            ),
           ),
         );
       }
 
       bodyCards.push(
         card(
-          'Interactive Policy Simulator',
-          'EVALUATE LIVE POLICIES',
+          tr('iam.simTitle', 'Interactive Policy Simulator'),
+          tr('common.tagEvaluateLivePolicies', 'EVALUATE LIVE POLICIES'),
           presetBar,
           el(
             'div',
@@ -7346,8 +10130,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     return [
       card(
-        'IAM Administration',
-        canWrite ? 'READ / WRITE' : 'READ-ONLY',
+        tr('iam.title', 'IAM Administration'),
+        canWrite
+          ? tr('common.tagReadWrite', 'READ / WRITE')
+          : tr('common.tagReadOnly', 'READ-ONLY'),
         subtabs,
         notice(iamNotice),
         headerActions,
@@ -7361,17 +10147,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!isViewAllowed(view)) view = 'overview';
     const meta = views.find((item) => item.id === view) ?? views[0];
     if (!meta) return;
-    titleNode.textContent = meta.label;
+    rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
+    titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
     routeNode.textContent = `/management${meta.route}`;
-    subtitleNode.textContent = meta.subtitle;
-    for (const [id, node] of navButtons) {
+    subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
+    roleFootNode.textContent =
+      session.permissions?.isAdmin || session.permissions?.iamWrite
+        ? tr('shell.roleAdmin', 'Administrator')
+        : tr('shell.roleMember', 'Member');
+    methodNode.textContent =
+      session.authMethod === 'sso'
+        ? tr('shell.authSso', 'AUTH: SSO')
+        : tr('shell.authStandard', 'AUTH: STANDARD');
+    envPillText.textContent = tr('shell.sessionActive', 'Session active');
+    signOutNode.textContent = tr('shell.signOut', 'Sign out');
+    for (const [id, entry] of navButtons) {
+      const itemMeta = views.find((v) => v.id === id);
+      if (itemMeta) entry.label.textContent = tr(itemMeta.labelKey, itemMeta.labelFallback);
       const visible = isViewAllowed(id);
-      if (visible) node.removeAttribute('hidden');
-      else node.setAttribute('hidden', 'hidden');
-      if (id === view) node.setAttribute('aria-current', 'page');
-      else node.removeAttribute('aria-current');
+      if (visible) entry.button.removeAttribute('hidden');
+      else entry.button.setAttribute('hidden', 'hidden');
+      if (id === view) entry.button.setAttribute('aria-current', 'page');
+      else entry.button.removeAttribute('aria-current');
     }
     for (const group of navGroupHeadings.values()) {
+      group.node.textContent = tr(group.key, group.fallback);
       const anyVisible = group.items.some((id) => isViewAllowed(id));
       if (anyVisible) group.node.removeAttribute('hidden');
       else group.node.setAttribute('hidden', 'hidden');
@@ -7383,15 +10183,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? renderModels()
           : view === 'routing'
             ? renderRouting()
-            : view === 'providers'
-              ? renderProviders()
-              : view === 'tokens'
-                ? renderTokens()
-                : view === 'history'
-                  ? renderHistory()
-                  : view === 'iam'
-                    ? renderIam()
-                    : renderAccount();
+            : view === 'playground'
+              ? renderPlayground()
+              : view === 'providers'
+                ? renderProviders()
+                : view === 'tokens'
+                  ? renderTokens()
+                  : view === 'history'
+                    ? renderHistory()
+                    : view === 'iam'
+                      ? renderIam()
+                      : view === 'settings'
+                        ? renderSettings()
+                        : renderAccount();
     content.replaceChildren(...nodes);
   }
 
@@ -7451,6 +10255,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     draftRoutes = undefined;
     draftSourceLabel = undefined;
     showRawJson = false;
+    routingStates = { state: 'idle' };
+    routingTraces = { state: 'idle' };
+    playgroundAlias = '';
+    playgroundUseDraft = false;
+    playgroundSeed = '1';
+    playgroundJevMode = 'ok';
+    playgroundFailures = {};
+    playgroundResult = { state: 'idle' };
     providerAccounts = { state: 'idle' };
     providerFilter = { search: '', kind: '' };
     providerNotice = undefined;
@@ -7471,6 +10283,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     content.replaceChildren();
   }
 
+  if (env.i18n?.subscribe) {
+    env.i18n.subscribe(() => {
+      if (session) render();
+    });
+  }
+  if (env.theme?.subscribe) {
+    env.theme.subscribe(() => {
+      if (session && view === 'settings') render();
+    });
+  }
+
   return {
     open(next: DashboardSession) {
       reset();
@@ -7480,8 +10303,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const cleanInitial = next.principalId.replace(/^(?:human|service):/u, '').slice(0, 1);
       avatarNode.textContent = (cleanInitial || 'U').toUpperCase();
       roleFootNode.textContent =
-        next.permissions?.isAdmin || next.permissions?.iamWrite ? 'Administrator' : 'Member';
-      methodNode.textContent = next.authMethod === 'sso' ? 'AUTH: SSO' : 'AUTH: STANDARD';
+        next.permissions?.isAdmin || next.permissions?.iamWrite
+          ? tr('shell.roleAdmin', 'Administrator')
+          : tr('shell.roleMember', 'Member');
+      methodNode.textContent =
+        next.authMethod === 'sso'
+          ? tr('shell.authSso', 'AUTH: SSO')
+          : tr('shell.authStandard', 'AUTH: STANDARD');
       env.root.replaceChildren(shell);
       render();
       void loadModels();
@@ -7491,6 +10319,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (view === 'routing') {
         void loadRevisions();
         if (next.capabilities.approvedRegistry) void loadRegistry();
+        if (next.capabilities.routingState) void loadRoutingStates();
+      } else if (view === 'playground') {
+        if (next.capabilities.routingTraces) void loadRoutingTraces();
       } else if (view === 'providers') {
         if (next.capabilities.providerAccounts) void loadProviderAccounts();
         if (next.capabilities.approvedRegistry) void loadRegistry();

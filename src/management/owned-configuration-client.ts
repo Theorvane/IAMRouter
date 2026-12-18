@@ -11,7 +11,20 @@ export interface Destination {
   readonly upstreamModelId: string;
   readonly providerSlug: string | null;
   readonly priority: number;
+  readonly weight?: number;
   readonly description?: string;
+}
+export type ConfigurationRouteStrategy =
+  | 'administrator-priority'
+  | 'priority'
+  | 'weighted'
+  | 'latency'
+  | 'jev-research'
+  | 'jev';
+export interface ConfigurationRoutePolicy {
+  readonly maxAttempts?: number;
+  readonly totalTimeoutMs?: number;
+  readonly firstTokenTimeoutMs?: number;
 }
 export interface ConfigurationDisplay {
   readonly providers: readonly {
@@ -22,10 +35,16 @@ export interface ConfigurationDisplay {
   readonly routes: readonly {
     readonly id: string;
     readonly alias: string;
-    readonly strategy: 'administrator-priority' | 'jev-research';
+    readonly strategy: ConfigurationRouteStrategy;
     readonly candidates: readonly Destination[];
+    readonly policy?: ConfigurationRoutePolicy;
     readonly sharePrompt: boolean;
     readonly jevEnabled?: boolean;
+    readonly minProbability?: number;
+    readonly minMargin?: number;
+    readonly timeoutMs?: number;
+    readonly question?: string;
+    readonly onUndecided?: 'priority' | 'weighted' | 'latency';
   }[];
 }
 export interface ConfigurationRead {
@@ -99,14 +118,20 @@ function display(value: unknown): ConfigurationDisplay {
   unique(providers.map((p) => p.id));
   const routes = list(row.routes).map((value) => {
     const route = object(value);
-    const strategy: 'administrator-priority' | 'jev-research' =
-      route.strategy === 'administrator-priority'
-        ? 'administrator-priority'
-        : route.strategy === 'jev-research'
-          ? 'jev-research'
-          : (() => {
-              throw new Error();
-            })();
+    const validStrategies: readonly ConfigurationRouteStrategy[] = [
+      'administrator-priority',
+      'priority',
+      'weighted',
+      'latency',
+      'jev-research',
+      'jev',
+    ];
+    const strategy = validStrategies.includes(route.strategy as ConfigurationRouteStrategy)
+      ? (route.strategy as ConfigurationRouteStrategy)
+      : (() => {
+          throw new Error();
+        })();
+    const isJevStrategy = strategy === 'jev-research' || strategy === 'jev';
     const research = object(route.research);
     if (
       typeof research.enabled !== 'boolean' ||
@@ -114,10 +139,7 @@ function display(value: unknown): ConfigurationDisplay {
       typeof research.sharePrompt !== 'boolean'
     )
       throw new Error();
-    if (
-      strategy === 'administrator-priority' &&
-      (research.enabled || research.credentialRef !== undefined)
-    )
+    if (!isJevStrategy && (research.enabled || research.credentialRef !== undefined))
       throw new Error();
     if (
       research.credentialRef !== undefined &&
@@ -127,7 +149,7 @@ function display(value: unknown): ConfigurationDisplay {
         /[\s\p{Cc}]/u.test(research.credentialRef))
     )
       throw new Error();
-    if (strategy === 'jev-research' && research.enabled && research.credentialRef === undefined)
+    if (isJevStrategy && research.enabled && research.credentialRef === undefined)
       throw new Error();
     for (const key of ['minProbability', 'minMargin'] as const) {
       const threshold = research[key];
@@ -139,6 +161,19 @@ function display(value: unknown): ConfigurationDisplay {
           threshold > 1)
       )
         throw new Error();
+    }
+    let policy: ConfigurationRoutePolicy | undefined;
+    if (route.policy !== undefined) {
+      const p = object(route.policy);
+      policy = {
+        ...(p.maxAttempts === undefined ? {} : { maxAttempts: integer(p.maxAttempts, 1) }),
+        ...(p.totalTimeoutMs === undefined
+          ? {}
+          : { totalTimeoutMs: integer(p.totalTimeoutMs, 1000) }),
+        ...(p.firstTokenTimeoutMs === undefined
+          ? {}
+          : { firstTokenTimeoutMs: integer(p.firstTokenTimeoutMs, 500) }),
+      };
     }
     const candidates = list(route.candidates).map((value) => {
       const candidate = object(value);
@@ -154,6 +189,8 @@ function display(value: unknown): ConfigurationDisplay {
           throw new Error();
         description = trimmed;
       }
+      const weight = candidate.weight === undefined ? undefined : integer(candidate.weight, 1);
+      if (weight !== undefined && weight > 1000) throw new Error();
       const result: Destination = {
         id: id(candidate.id),
         transportProviderId: id(candidate.transportProviderId),
@@ -161,6 +198,7 @@ function display(value: unknown): ConfigurationDisplay {
         upstreamModelId: id(candidate.upstreamModelId),
         providerSlug: candidate.providerSlug === null ? null : id(candidate.providerSlug),
         priority: integer(candidate.priority, Number.MIN_SAFE_INTEGER),
+        ...(weight === undefined ? {} : { weight }),
         ...(description === undefined ? {} : { description }),
       };
       const provider = providers.find((p) => p.id === result.transportProviderId);
@@ -179,13 +217,29 @@ function display(value: unknown): ConfigurationDisplay {
         JSON.stringify([c.transportProviderId, c.providerId, c.upstreamModelId]),
       ),
     );
+    const onUndecided: 'priority' | 'weighted' | 'latency' | undefined =
+      research.onUndecided === 'priority' ||
+      research.onUndecided === 'weighted' ||
+      research.onUndecided === 'latency'
+        ? research.onUndecided
+        : undefined;
     return {
       id: id(route.id),
       alias: id(route.alias),
       strategy,
       candidates,
+      ...(policy === undefined ? {} : { policy }),
       sharePrompt: research.sharePrompt,
       ...(research.enabled ? { jevEnabled: true } : {}),
+      ...(typeof research.minProbability === 'number'
+        ? { minProbability: research.minProbability }
+        : {}),
+      ...(typeof research.minMargin === 'number' ? { minMargin: research.minMargin } : {}),
+      ...(typeof research.timeoutMs === 'number' && Number.isSafeInteger(research.timeoutMs)
+        ? { timeoutMs: research.timeoutMs }
+        : {}),
+      ...(typeof research.question === 'string' ? { question: research.question } : {}),
+      ...(onUndecided === undefined ? {} : { onUndecided }),
     };
   });
   unique(routes.map((r) => r.id));

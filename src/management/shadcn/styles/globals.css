@@ -1,7 +1,8 @@
 @import "tailwindcss" source("../");
 @import "../ds/tokens.css";
 
-/* shadcn/ui variable contract: stock geometry, colours mapped onto the deck colour tokens (#1182). */
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -30,6 +31,9 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/* shadcn/ui variable contract: stock geometry, colours mapped onto the deck colour tokens
+   (#1182). ds/tokens.css switches the --ds-* values for the dark theme, so this one mapping
+   serves Light, Dark and System. */
 :root {
   --radius: 0.625rem;
   --background: var(--ds-surface);
@@ -51,6 +55,12 @@
   --border: var(--ds-line);
   --input: var(--ds-line-strong);
   --ring: var(--ds-brand);
+  color-scheme: light;
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 @layer base {

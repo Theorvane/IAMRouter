@@ -1,5 +1,7 @@
 import { once } from 'node:events';
 import { managementBrowserResponse } from '../management/builtin-management-browser.ts';
+import type { RoutingTraceStore } from '../routing/routing-trace.ts';
+import type { RoutingTargetStateStore } from '../routing/target-state.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
 import type { MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
@@ -49,6 +51,8 @@ export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly iamWrites?: {
     readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   };
+  readonly targetStateStore?: RoutingTargetStateStore;
+  readonly traceStore?: RoutingTraceStore;
 }
 
 export async function startBuiltinManagementRuntime(
@@ -140,6 +144,8 @@ export async function startBuiltinManagementRuntime(
     ...(ports.bootstrapSignup ? { bootstrapSignup: ports.bootstrapSignup } : {}),
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
     ...(providerAccountsPort ? { providerAccounts: providerAccountsPort } : {}),
+    ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
+    ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
   });
   const server = createBuiltinManagementServer(
     origin,

@@ -1,35 +1,218 @@
 import { validateBuiltinManagementSsoOrigin } from '../gateway/builtin-management-sso-config.ts';
 import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
+import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
 import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
+import { THEME_STORAGE_KEY } from './theme/index.ts';
 
 /** Serialized typed source; the runtime strips erasable types, so this is plain JavaScript. */
 const dashboardSource = mountManagementDashboard.toString();
+const i18nBundleJson = JSON.stringify(DICTIONARIES)
+  .replace(/</gu, '\\u003c')
+  .replace(/>/gu, '\\u003e')
+  .replace(/\u2028/gu, '\\u2028')
+  .replace(/\u2029/gu, '\\u2029');
 
 const script = `(function () {
   const svgNs = 'http://www.w3.org/2000/svg';
+  const I18N_DICTS = ${i18nBundleJson};
+  const LOCALE_KEY = ${JSON.stringify(LOCALE_STORAGE_KEY)};
+  const THEME_KEY = ${JSON.stringify(THEME_STORAGE_KEY)};
   const mountManagementDashboard = ${dashboardSource};
+
+  function normalizeLocale(val) {
+    if (typeof val !== 'string') return undefined;
+    const cleaned = val.trim().toLowerCase().replace(/_/g, '-');
+    if (cleaned === 'ko' || cleaned.startsWith('ko-')) return 'ko';
+    if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en';
+    return undefined;
+  }
+
+  function safeStorageGet(key) {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) localStorage.setItem(key, value);
+    } catch {}
+  }
+
+  function detectInitialLocale() {
+    const stored = normalizeLocale(safeStorageGet(LOCALE_KEY));
+    if (stored) return stored;
+    if (typeof navigator !== 'undefined' && navigator) {
+      if (Array.isArray(navigator.languages)) {
+        for (const candidate of navigator.languages) {
+          const hit = normalizeLocale(candidate);
+          if (hit) return hit;
+        }
+      }
+      const single = normalizeLocale(navigator.language);
+      if (single) return single;
+    }
+    return 'en';
+  }
+
+  function interpolateText(template, vars) {
+    if (!vars) return template;
+    return template.replace(/\\{\\{(\\w+)\\}\\}/g, function (match, key) {
+      return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match;
+    });
+  }
+
+  let currentLocale = detectInitialLocale();
+  const localeListeners = new Set();
+
+  function syncDocLang() {
+    try {
+      if (document && document.documentElement) document.documentElement.lang = currentLocale;
+    } catch {}
+  }
+  syncDocLang();
+
+  const i18n = {
+    getLocale: function () { return currentLocale; },
+    setLocale: function (next) {
+      const normalized = normalizeLocale(next) || 'en';
+      currentLocale = normalized;
+      safeStorageSet(LOCALE_KEY, normalized);
+      syncDocLang();
+      for (const listener of localeListeners) listener(normalized);
+    },
+    t: function (key, fallback, vars) {
+      const dict = I18N_DICTS[currentLocale] || I18N_DICTS.en;
+      const base = Object.prototype.hasOwnProperty.call(dict, key)
+        ? dict[key]
+        : Object.prototype.hasOwnProperty.call(I18N_DICTS.en, key)
+          ? I18N_DICTS.en[key]
+          : fallback;
+      return interpolateText(base, vars);
+    },
+    translateErrorCode: function (code) {
+      if (!code) return undefined;
+      const key = 'error.code.' + code;
+      const dict = I18N_DICTS[currentLocale] || I18N_DICTS.en;
+      return Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : undefined;
+    },
+    subscribe: function (listener) {
+      localeListeners.add(listener);
+      return function () { localeListeners.delete(listener); };
+    },
+  };
+
+  function normalizeThemePref(val) {
+    if (typeof val !== 'string') return undefined;
+    const cleaned = val.trim().toLowerCase();
+    return cleaned === 'system' || cleaned === 'light' || cleaned === 'dark' ? cleaned : undefined;
+  }
+
+  let themeMedia = null;
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+    }
+  } catch {}
+  let prefersDark = Boolean(themeMedia && themeMedia.matches);
+  let themePreference = normalizeThemePref(safeStorageGet(THEME_KEY)) || 'system';
+  let resolvedTheme = themePreference === 'system' ? (prefersDark ? 'dark' : 'light') : themePreference;
+  const themeListeners = new Set();
+
+  function syncDocTheme() {
+    try {
+      const el = document && document.documentElement;
+      if (!el) return;
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('data-theme', resolvedTheme);
+        el.setAttribute('data-theme-preference', themePreference);
+      }
+      if (el.classList && typeof el.classList.toggle === 'function') {
+        el.classList.toggle('dark', resolvedTheme === 'dark');
+      }
+    } catch {}
+  }
+  syncDocTheme();
+
+  if (themeMedia && typeof themeMedia.addEventListener === 'function') {
+    themeMedia.addEventListener('change', function (ev) {
+      prefersDark = Boolean(ev && ev.matches);
+      const nextResolved = themePreference === 'system' ? (prefersDark ? 'dark' : 'light') : themePreference;
+      if (nextResolved !== resolvedTheme) {
+        resolvedTheme = nextResolved;
+        syncDocTheme();
+        for (const listener of themeListeners) {
+          listener({ preference: themePreference, resolved: resolvedTheme });
+        }
+      }
+    });
+  }
+
+  const theme = {
+    getPreference: function () { return themePreference; },
+    getResolved: function () { return resolvedTheme; },
+    setPreference: function (next) {
+      const normalized = normalizeThemePref(next) || 'system';
+      themePreference = normalized;
+      resolvedTheme = normalized === 'system' ? (prefersDark ? 'dark' : 'light') : normalized;
+      safeStorageSet(THEME_KEY, normalized);
+      syncDocTheme();
+      for (const listener of themeListeners) {
+        listener({ preference: themePreference, resolved: resolvedTheme });
+      }
+    },
+    subscribe: function (listener) {
+      themeListeners.add(listener);
+      return function () { themeListeners.delete(listener); };
+    },
+  };
+
+  function tr(key, fallback, vars) {
+    return i18n.t(key, fallback, vars);
+  }
   const tabsContainer = document.getElementById('auth-tabs');
   const tabStandard = document.getElementById('tab-standard');
   const tabSso = document.getElementById('tab-sso');
+  const tabSsoLabel = document.getElementById('tab-sso-label');
   const panelStandard = document.getElementById('panel-standard');
   const panelSso = document.getElementById('panel-sso');
+  const loginLangKo = document.getElementById('login-lang-ko');
+  const loginLangEn = document.getElementById('login-lang-en');
+  const loginLangSwitch = document.getElementById('login-lang-switch');
+  const loginTitleLine1 = document.getElementById('login-title-line1');
+  const loginTitleLine2 = document.getElementById('login-title-line2');
+  const loginDescription = document.getElementById('login-description');
 
   const standardLoginForm = document.getElementById('standard-login-form');
+  const standardSecureBadgeText = document.getElementById('standard-secure-badge-text');
   const standardStatusBadge = document.getElementById('standard-status-badge');
+  const accountLabel = document.getElementById('account-label');
   const accountInput = document.getElementById('account-input');
+  const passwordLabel = document.getElementById('password-label');
   const passwordInput = document.getElementById('password-input');
   const pwToggle = document.getElementById('pw-toggle');
   const standardStatus = document.getElementById('standard-status');
   const signinBtn = document.getElementById('signin-btn');
 
   const bootstrapBanner = document.getElementById('bootstrap-banner');
+  const bootstrapBannerTitle = document.getElementById('bootstrap-banner-title');
+  const bootstrapBannerSub = document.getElementById('bootstrap-banner-sub');
   const openSignupBtn = document.getElementById('open-signup-btn');
   const bootstrapSignupForm = document.getElementById('bootstrap-signup-form');
+  const signupSecureBadgeText = document.getElementById('signup-secure-badge-text');
+  const signupOneTimeBadgeText = document.getElementById('signup-onetime-badge-text');
+  const signupAccountLabel = document.getElementById('signup-account-label');
+  const signupAccountHint = document.getElementById('signup-account-hint');
   const signupAccountInput = document.getElementById('signup-account-input');
+  const signupPasswordLabel = document.getElementById('signup-password-label');
   const signupPasswordInput = document.getElementById('signup-password-input');
   const signupPwToggle = document.getElementById('signup-pw-toggle');
+  const signupConfirmLabel = document.getElementById('signup-confirm-label');
   const signupConfirmInput = document.getElementById('signup-confirm-input');
+  const signupTokenLabel = document.getElementById('signup-token-label');
   const signupTokenInput = document.getElementById('signup-token-input');
   const signupTokenToggle = document.getElementById('signup-token-toggle');
   const signupStatus = document.getElementById('signup-status');
@@ -45,13 +228,23 @@ const script = `(function () {
   const ssoCsrfInput = document.getElementById('sso-csrf-input');
   const ssoContinueBtn = document.getElementById('sso-continue-btn');
 
+  const helpLine1 = document.getElementById('help-line-1');
+  const helpLine2 = document.getElementById('help-line-2');
   const loginStage = document.getElementById('login-stage');
   const loginView = document.getElementById('login-view');
   const sessionView = document.getElementById('session-view');
   const sessionStatus = document.getElementById('session-status');
   const dashboardRoot = document.getElementById('dashboard-root');
+  const footerBar = document.getElementById('status-bar');
+  const footerCsp = document.getElementById('footer-csp');
+  const footerConsole = document.getElementById('footer-console');
   const footerSession = document.getElementById('footer-session');
   let signingOut = false;
+  let sessionActiveState = false;
+  let lastMethodsPayload = { standard: { enabled: true }, sso: { enabled: false } };
+  let standardNoticeState = null;
+  let signupNoticeState = null;
+  let sessionNoticeState = null;
 
   let csrf = '';
   let standardAvailable = true;
@@ -106,24 +299,32 @@ const script = `(function () {
     ]);
   }
 
-  function renderErrorInto(container, message) {
+  function renderErrorInto(container, key, fallback) {
+    const message = tr(key, fallback);
+    if (container === standardStatus) standardNoticeState = { kind: 'error', key: key, fallback: fallback };
+    else if (container === signupStatus) signupNoticeState = { kind: 'error', key: key, fallback: fallback };
+    else if (container === sessionStatus) sessionNoticeState = { kind: 'error', key: key, fallback: fallback };
     container.classList.remove('is-empty', 'is-hidden');
     const badge = document.createElement('span');
     badge.className = 'badge badge-error';
     badge.appendChild(createErrorIcon());
-    badge.appendChild(document.createTextNode(' Error'));
+    badge.appendChild(document.createTextNode(' ' + tr('login.badgeError', 'Error')));
     const msg = document.createElement('span');
     msg.className = 'status-msg';
     msg.textContent = message;
     container.replaceChildren(badge, msg);
   }
 
-  function renderSuccessInto(container, message) {
+  function renderSuccessInto(container, key, fallback) {
+    const message = tr(key, fallback);
+    if (container === standardStatus) standardNoticeState = { kind: 'success', key: key, fallback: fallback };
+    else if (container === signupStatus) signupNoticeState = { kind: 'success', key: key, fallback: fallback };
+    else if (container === sessionStatus) sessionNoticeState = { kind: 'success', key: key, fallback: fallback };
     container.classList.remove('is-empty', 'is-hidden');
     const badge = document.createElement('span');
     badge.className = 'badge badge-pass';
     badge.appendChild(createCheckIcon());
-    badge.appendChild(document.createTextNode(' Ready'));
+    badge.appendChild(document.createTextNode(' ' + tr('login.badgeReady', 'Ready')));
     const msg = document.createElement('span');
     msg.className = 'status-msg is-success';
     msg.textContent = message;
@@ -131,16 +332,19 @@ const script = `(function () {
   }
 
   function clearStandardStatus() {
+    standardNoticeState = null;
     standardStatus.classList.add('is-empty');
     standardStatus.replaceChildren();
   }
 
   function clearSignupStatus() {
+    signupNoticeState = null;
     signupStatus.classList.add('is-empty');
     signupStatus.replaceChildren();
   }
 
   function clearSessionStatus() {
+    sessionNoticeState = null;
     sessionStatus.classList.add('is-hidden');
     sessionStatus.replaceChildren();
   }
@@ -148,7 +352,7 @@ const script = `(function () {
   function resetPasswordVisibility() {
     passwordInput.type = 'password';
     pwToggle.setAttribute('aria-pressed', 'false');
-    pwToggle.setAttribute('aria-label', 'Show password');
+    pwToggle.setAttribute('aria-label', tr('login.showPassword', 'Show password'));
   }
 
   function resetSignupSecretFields() {
@@ -157,10 +361,10 @@ const script = `(function () {
     signupTokenInput.value = '';
     signupPasswordInput.type = 'password';
     signupPwToggle.setAttribute('aria-pressed', 'false');
-    signupPwToggle.setAttribute('aria-label', 'Show password');
+    signupPwToggle.setAttribute('aria-label', tr('login.showPassword', 'Show password'));
     signupTokenInput.type = 'password';
     signupTokenToggle.setAttribute('aria-pressed', 'false');
-    signupTokenToggle.setAttribute('aria-label', 'Show setup token');
+    signupTokenToggle.setAttribute('aria-label', tr('login.showSetupToken', 'Show setup token'));
   }
 
   function syncSignupVisibility() {
@@ -206,17 +410,21 @@ const script = `(function () {
   }
 
   function applyMethods(methods) {
+    lastMethodsPayload = methods || { standard: { enabled: true }, sso: { enabled: false } };
     standardAvailable = Boolean(methods && methods.standard && methods.standard.enabled);
     ssoAvailable = Boolean(methods && methods.sso && methods.sso.enabled);
 
     if (standardAvailable) {
       standardStatusBadge.className = 'badge badge-pass';
-      standardStatusBadge.replaceChildren(createCheckIcon(), document.createTextNode(' Enabled'));
+      standardStatusBadge.replaceChildren(
+        createCheckIcon(),
+        document.createTextNode(' ' + tr('login.badgeEnabled', 'Enabled')),
+      );
       signinBtn.disabled = false;
       signinBtn.setAttribute('aria-disabled', 'false');
     } else {
       standardStatusBadge.className = 'badge badge-muted';
-      standardStatusBadge.textContent = 'Disabled';
+      standardStatusBadge.textContent = tr('login.badgeDisabled', 'Disabled');
       signinBtn.disabled = true;
       signinBtn.setAttribute('aria-disabled', 'true');
     }
@@ -225,32 +433,158 @@ const script = `(function () {
       const label =
         methods && methods.sso && typeof methods.sso.label === 'string' && methods.sso.label
           ? methods.sso.label
-          : 'OIDC Identity Provider';
+          : tr('login.ssoDefaultProvider', 'OIDC Identity Provider');
       ssoTabDot.classList.add('is-ready');
       ssoStatusBadge.className = 'badge badge-pass';
-      ssoStatusBadge.replaceChildren(createCheckIcon(), document.createTextNode(' Configured'));
+      ssoStatusBadge.replaceChildren(
+        createCheckIcon(),
+        document.createTextNode(' ' + tr('login.badgeConfigured', 'Configured')),
+      );
       ssoProviderTitle.textContent = label;
-      ssoProviderSub.textContent = 'Status: Ready';
-      ssoGuidance.textContent =
-        'Federated operator sign-in is ready. Continue to authenticate with your configured identity provider within the 120-second login window.';
-      ssoStateLabel.textContent = 'STATE: READY';
+      ssoProviderSub.textContent = tr('login.ssoStatusReady', 'Status: Ready');
+      ssoGuidance.textContent = tr(
+        'login.ssoGuidanceReady',
+        'Federated operator sign-in is ready. Continue to authenticate with your configured identity provider within the 120-second login window.',
+      );
+      ssoStateLabel.textContent = tr('login.ssoStateReady', 'STATE: READY');
       ssoContinueBtn.disabled = false;
       ssoContinueBtn.setAttribute('aria-disabled', 'false');
-      ssoContinueBtn.textContent = 'Continue with SSO';
+      ssoContinueBtn.textContent = tr('login.ssoContinue', 'Continue with SSO');
     } else {
       ssoTabDot.classList.remove('is-ready');
       ssoStatusBadge.className = 'badge badge-muted';
-      ssoStatusBadge.textContent = 'Not configured';
-      ssoProviderTitle.textContent = 'External Identity Provider';
-      ssoProviderSub.textContent = 'Status: Unconfigured';
-      ssoGuidance.textContent = 'SSO is not configured on this instance. Contact your operator or sign in with Standard Authentication.';
-      ssoStateLabel.textContent = 'State: Disabled';
+      ssoStatusBadge.textContent = tr('login.badgeNotConfigured', 'Not configured');
+      ssoProviderTitle.textContent = tr('login.ssoExternalProvider', 'External Identity Provider');
+      ssoProviderSub.textContent = tr('login.ssoStatusUnconfigured', 'Status: Unconfigured');
+      ssoGuidance.textContent = tr(
+        'login.ssoGuidanceUnconfigured',
+        'SSO is not configured on this instance. Contact your operator or sign in with Standard Authentication.',
+      );
+      ssoStateLabel.textContent = tr('login.ssoStateDisabled', 'State: Disabled');
       ssoCsrfInput.value = '';
       ssoContinueBtn.disabled = true;
       ssoContinueBtn.setAttribute('aria-disabled', 'true');
-      ssoContinueBtn.textContent = 'Continue with SSO (Not configured)';
+      ssoContinueBtn.textContent = tr(
+        'login.ssoContinueUnconfigured',
+        'Continue with SSO (Not configured)',
+      );
     }
   }
+
+  function applyLoginLocale() {
+    try {
+      if (typeof document.title === 'string') {
+        document.title = tr('login.pageTitle', 'IAMRouter — Management Console');
+      }
+    } catch {}
+    const loc = i18n.getLocale();
+    if (loginLangSwitch) loginLangSwitch.setAttribute('aria-label', tr('lang.switchAria', 'Select interface language'));
+    if (loginLangKo) loginLangKo.setAttribute('aria-pressed', String(loc === 'ko'));
+    if (loginLangEn) loginLangEn.setAttribute('aria-pressed', String(loc === 'en'));
+    if (loginTitleLine1) loginTitleLine1.textContent = tr('login.titleLine1', 'Unified Built-in');
+    if (loginTitleLine2) loginTitleLine2.textContent = tr('login.titleLine2', 'Management Login Screen');
+    if (loginDescription) loginDescription.textContent = tr('login.description', 'Sign in to access the private LLM routing and IAM console. Authorized operators only.');
+    if (tabsContainer) tabsContainer.setAttribute('aria-label', tr('login.tabsAria', 'Authentication method'));
+    if (tabStandard) tabStandard.textContent = tr('login.tabStandard', 'Standard Authentication');
+    if (tabSsoLabel) tabSsoLabel.textContent = tr('login.tabSso', 'SSO Authentication');
+    if (standardSecureBadgeText) standardSecureBadgeText.textContent = tr('login.badgeSecureAccess', 'Secure Access');
+    if (accountLabel) accountLabel.textContent = tr('login.fieldAccount', 'Account');
+    if (accountInput) accountInput.setAttribute('placeholder', tr('login.fieldAccountPlaceholder', 'Enter your operator account'));
+    if (passwordLabel) passwordLabel.textContent = tr('login.fieldPassword', 'Password');
+    if (passwordInput) passwordInput.setAttribute('placeholder', tr('login.fieldPasswordPlaceholder', 'Enter your password'));
+    if (pwToggle) {
+      pwToggle.setAttribute(
+        'aria-label',
+        passwordInput && passwordInput.type === 'text'
+          ? tr('login.hidePassword', 'Hide password')
+          : tr('login.showPassword', 'Show password'),
+      );
+    }
+    if (signinBtn) signinBtn.textContent = tr('login.signIn', 'Sign in');
+    if (bootstrapBannerTitle) bootstrapBannerTitle.textContent = tr('login.bootstrapTitle', 'No owner account enrolled');
+    if (bootstrapBannerSub) bootstrapBannerSub.textContent = tr('login.bootstrapSub', '0-ACCOUNT WINDOW · ONE-TIME TOKEN REQUIRED');
+    if (openSignupBtn) openSignupBtn.textContent = tr('login.bootstrapOpenBtn', 'Initial Owner Setup');
+    if (signupSecureBadgeText) signupSecureBadgeText.textContent = tr('login.badgeInitialSetup', 'Initial Owner Setup');
+    if (signupOneTimeBadgeText) signupOneTimeBadgeText.textContent = tr('login.badgeOneTime', 'One-Time');
+    if (signupAccountLabel) signupAccountLabel.textContent = tr('login.fieldAccount', 'Account');
+    if (signupAccountHint) signupAccountHint.textContent = tr('login.signupAccountHint', 'Lowercase a-z, 0-9, ., _, - (starts with letter or digit)');
+    if (signupPasswordLabel) signupPasswordLabel.textContent = tr('login.fieldPassword', 'Password');
+    if (signupPasswordInput) signupPasswordInput.setAttribute('placeholder', tr('login.signupPasswordPlaceholder', 'At least 12 UTF-8 bytes'));
+    if (bootstrapSignupForm && typeof bootstrapSignupForm.querySelectorAll === 'function') {
+      const hints = bootstrapSignupForm.querySelectorAll('.field-hint');
+      if (hints && hints.length >= 2 && hints[1]) {
+        hints[1].textContent = tr('login.signupPasswordHint', '12-1024 UTF-8 bytes');
+      }
+    }
+    if (signupPwToggle) {
+      signupPwToggle.setAttribute(
+        'aria-label',
+        signupPasswordInput && signupPasswordInput.type === 'text'
+          ? tr('login.hidePassword', 'Hide password')
+          : tr('login.showPassword', 'Show password'),
+      );
+    }
+    if (signupConfirmLabel) signupConfirmLabel.textContent = tr('login.signupConfirmLabel', 'Confirm Password');
+    if (signupConfirmInput) signupConfirmInput.setAttribute('placeholder', tr('login.signupConfirmPlaceholder', 'Re-enter your password'));
+    if (signupTokenLabel) signupTokenLabel.textContent = tr('login.signupTokenLabel', 'One-Time Setup Token');
+    if (signupTokenInput) signupTokenInput.setAttribute('placeholder', tr('login.signupTokenPlaceholder', 'Paste operator bootstrap token'));
+    if (signupTokenToggle) {
+      signupTokenToggle.setAttribute(
+        'aria-label',
+        signupTokenInput && signupTokenInput.type === 'text'
+          ? tr('login.hideSetupToken', 'Hide setup token')
+          : tr('login.showSetupToken', 'Show setup token'),
+      );
+    }
+    if (signupSubmitBtn) signupSubmitBtn.textContent = tr('login.signupSubmit', 'Create owner account');
+    if (signupBackBtn) signupBackBtn.textContent = tr('login.signupBack', 'Back to Sign in');
+    if (helpLine1) helpLine1.textContent = tr('login.helpLine1', 'Operator-enrolled accounts only. Contact your administrator if you need access.');
+    if (helpLine2) helpLine2.textContent = tr('login.helpLine2', 'Remember: This is a sensitive system. Handle with care.');
+    if (sessionView) sessionView.setAttribute('aria-label', tr('login.dashboardAria', 'Management dashboard'));
+    if (footerBar) footerBar.setAttribute('aria-label', tr('login.footerAria', 'Console status'));
+    if (footerCsp) footerCsp.textContent = tr('login.footerCsp', 'Strict CSP · Same-origin');
+    if (footerConsole) footerConsole.textContent = tr('login.footerConsole', 'Management Console');
+    if (footerSession) {
+      footerSession.textContent = sessionActiveState
+        ? tr('login.footerSessionActive', 'Session active')
+        : tr('login.footerSignedOut', 'Signed out');
+    }
+    applyMethods(lastMethodsPayload);
+    if (standardNoticeState) {
+      if (standardNoticeState.kind === 'error') {
+        renderErrorInto(standardStatus, standardNoticeState.key, standardNoticeState.fallback);
+      } else {
+        renderSuccessInto(standardStatus, standardNoticeState.key, standardNoticeState.fallback);
+      }
+    }
+    if (signupNoticeState) {
+      if (signupNoticeState.kind === 'error') {
+        renderErrorInto(signupStatus, signupNoticeState.key, signupNoticeState.fallback);
+      } else {
+        renderSuccessInto(signupStatus, signupNoticeState.key, signupNoticeState.fallback);
+      }
+    }
+    if (sessionNoticeState) {
+      if (sessionNoticeState.kind === 'error') {
+        renderErrorInto(sessionStatus, sessionNoticeState.key, sessionNoticeState.fallback);
+      } else {
+        renderSuccessInto(sessionStatus, sessionNoticeState.key, sessionNoticeState.fallback);
+      }
+    }
+  }
+
+  if (loginLangKo) {
+    loginLangKo.addEventListener('click', function () {
+      i18n.setLocale('ko');
+    });
+  }
+  if (loginLangEn) {
+    loginLangEn.addEventListener('click', function () {
+      i18n.setLocale('en');
+    });
+  }
+  i18n.subscribe(applyLoginLocale);
+  applyLoginLocale();
 
   function applyCapabilities(payload) {
     applyMethods(payload && payload.methods);
@@ -334,6 +668,8 @@ const script = `(function () {
       return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error());
     },
     initialView: initialHashView,
+    i18n: i18n,
+    theme: theme,
     onNavigate: function (viewId) {
       if (
         typeof window !== 'undefined' &&
@@ -350,17 +686,18 @@ const script = `(function () {
 
   function showSignedOut() {
     csrf = '';
+    sessionActiveState = false;
     dashboard.close();
     clearSessionStatus();
     sessionView.classList.add('is-hidden');
     loginStage.classList.remove('is-hidden');
     loginView.classList.remove('is-hidden');
-    footerSession.textContent = 'Signed out';
+    footerSession.textContent = tr('login.footerSignedOut', 'Signed out');
   }
 
   function showUnavailable() {
     showSignedOut();
-    renderErrorInto(standardStatus, 'Management unavailable.');
+    renderErrorInto(standardStatus, 'login.errUnavailable', 'Management unavailable.');
   }
 
   async function refresh() {
@@ -386,10 +723,11 @@ const script = `(function () {
     const perms = session.permissions && typeof session.permissions === 'object' ? session.permissions : undefined;
 
     clearSessionStatus();
+    sessionActiveState = true;
     loginStage.classList.add('is-hidden');
     loginView.classList.add('is-hidden');
     sessionView.classList.remove('is-hidden');
-    footerSession.textContent = 'Session active';
+    footerSession.textContent = tr('login.footerSessionActive', 'Session active');
     dashboard.open({
       principalId: typeof me.principalId === 'string' ? me.principalId : String(session.principalId),
       authMethod: session.authMethod === 'sso' ? 'sso' : 'standard',
@@ -450,21 +788,21 @@ const script = `(function () {
     const isPassword = passwordInput.type === 'password';
     passwordInput.type = isPassword ? 'text' : 'password';
     pwToggle.setAttribute('aria-pressed', String(isPassword));
-    pwToggle.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+    pwToggle.setAttribute('aria-label', isPassword ? tr('login.hidePassword', 'Hide password') : tr('login.showPassword', 'Show password'));
   });
 
   signupPwToggle.addEventListener('click', function () {
     const isPassword = signupPasswordInput.type === 'password';
     signupPasswordInput.type = isPassword ? 'text' : 'password';
     signupPwToggle.setAttribute('aria-pressed', String(isPassword));
-    signupPwToggle.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+    signupPwToggle.setAttribute('aria-label', isPassword ? tr('login.hidePassword', 'Hide password') : tr('login.showPassword', 'Show password'));
   });
 
   signupTokenToggle.addEventListener('click', function () {
     const isPassword = signupTokenInput.type === 'password';
     signupTokenInput.type = isPassword ? 'text' : 'password';
     signupTokenToggle.setAttribute('aria-pressed', String(isPassword));
-    signupTokenToggle.setAttribute('aria-label', isPassword ? 'Hide setup token' : 'Show setup token');
+    signupTokenToggle.setAttribute('aria-label', isPassword ? tr('login.hideSetupToken', 'Hide setup token') : tr('login.showSetupToken', 'Show setup token'));
   });
 
   openSignupBtn.addEventListener('click', function () {
@@ -479,13 +817,13 @@ const script = `(function () {
   standardLoginForm.addEventListener('submit', async function (event) {
     event.preventDefault();
     if (!standardAvailable) {
-      renderErrorInto(standardStatus, 'Standard authentication is disabled on this instance.');
+      renderErrorInto(standardStatus, 'login.errStandardDisabled', 'Standard authentication is disabled on this instance.');
       return;
     }
     const account = accountInput.value;
     const password = passwordInput.value;
     if (!account || !password) {
-      renderErrorInto(standardStatus, 'Access blocked: Operator account and password required');
+      renderErrorInto(standardStatus, 'login.errMissingCredentials', 'Access blocked: Operator account and password required');
       if (!account) accountInput.focus();
       else passwordInput.focus();
       return;
@@ -505,7 +843,7 @@ const script = `(function () {
       await refresh();
       document.getElementById('signout-btn')?.focus();
     } catch {
-      renderErrorInto(standardStatus, 'Sign-in unavailable. Check credentials or try again later.');
+      renderErrorInto(standardStatus, 'login.errSignInUnavailable', 'Sign-in unavailable. Check credentials or try again later.');
       void loadCapabilities();
     } finally {
       passwordInput.value = '';
@@ -518,7 +856,7 @@ const script = `(function () {
     event.preventDefault();
     if (!signupAvailable) {
       closeSignupView();
-      renderErrorInto(standardStatus, 'Initial owner setup is disabled on this instance.');
+      renderErrorInto(standardStatus, 'login.errSignupDisabled', 'Initial owner setup is disabled on this instance.');
       return;
     }
     const account = signupAccountInput.value;
@@ -530,23 +868,24 @@ const script = `(function () {
     if (!accountPattern.test(account)) {
       renderErrorInto(
         signupStatus,
+        'login.errSignupAccountPattern',
         'Account must be 1-64 lowercase letters, digits, dot, underscore, or hyphen starting with a letter or digit.',
       );
       signupAccountInput.focus();
       return;
     }
     if (passwordBytes < 12 || passwordBytes > 1024 || password.includes('\\u0000')) {
-      renderErrorInto(signupStatus, 'Password must be 12 to 1024 UTF-8 bytes.');
+      renderErrorInto(signupStatus, 'login.errSignupPasswordBytes', 'Password must be 12 to 1024 UTF-8 bytes.');
       signupPasswordInput.focus();
       return;
     }
     if (password !== confirmPassword) {
-      renderErrorInto(signupStatus, 'Passwords do not match.');
+      renderErrorInto(signupStatus, 'login.errSignupPasswordMismatch', 'Passwords do not match.');
       signupConfirmInput.focus();
       return;
     }
     if (bootstrapToken.length < 32) {
-      renderErrorInto(signupStatus, 'A valid one-time setup token is required.');
+      renderErrorInto(signupStatus, 'login.errSignupTokenRequired', 'A valid one-time setup token is required.');
       signupTokenInput.focus();
       return;
     }
@@ -564,6 +903,7 @@ const script = `(function () {
       if (!signupAvailable) {
         renderErrorInto(
           standardStatus,
+          'login.errSignupNoLongerAvailable',
           'Initial owner setup is no longer available. Sign in with an existing account.',
         );
         return;
@@ -584,6 +924,7 @@ const script = `(function () {
         resetPasswordVisibility();
         renderSuccessInto(
           standardStatus,
+          'login.signupSuccess',
           'Owner account created. Bootstrap signup is now disabled. Sign in with your new account.',
         );
         passwordInput.focus();
@@ -594,10 +935,11 @@ const script = `(function () {
         if (!signupAvailable) {
           renderErrorInto(
             standardStatus,
+            'login.errSignupLocked',
             'Initial owner setup has been locked after repeated invalid attempts.',
           );
         } else {
-          renderErrorInto(signupStatus, 'Too many setup attempts. Wait before trying again.');
+          renderErrorInto(signupStatus, 'login.errSignupTooMany', 'Too many setup attempts. Wait before trying again.');
         }
         return;
       }
@@ -606,19 +948,21 @@ const script = `(function () {
         if (!signupAvailable) {
           renderErrorInto(
             standardStatus,
+            'login.errSignupDisabledExisting',
             'Initial owner setup is disabled. Sign in with an existing account.',
           );
         } else {
-          renderErrorInto(signupStatus, 'Setup request rejected. Verify the one-time token and try again.');
+          renderErrorInto(signupStatus, 'login.errSignupRejected', 'Setup request rejected. Verify the one-time token and try again.');
         }
         return;
       }
       renderErrorInto(
         signupStatus,
+        'login.errSignupFailed',
         'Initial owner setup failed. Verify the account, password, and one-time setup token.',
       );
     } catch {
-      renderErrorInto(signupStatus, 'Initial owner setup unavailable. Try again later.');
+      renderErrorInto(signupStatus, 'login.errSignupUnavailable', 'Initial owner setup unavailable. Try again later.');
     } finally {
       resetSignupSecretFields();
       signupSubmitBtn.disabled = false;
@@ -671,7 +1015,7 @@ const script = `(function () {
       await refresh();
       accountInput.focus();
     } catch {
-      renderErrorInto(sessionStatus, 'Sign-out could not be confirmed. Refresh to check the session.');
+      renderErrorInto(sessionStatus, 'login.errSignOutUnconfirmed', 'Sign-out could not be confirmed. Refresh to check the session.');
     } finally {
       signingOut = false;
     }
@@ -710,12 +1054,18 @@ const document = `<!DOCTYPE html>
           </div>
           <span class="wordmark">IAMRouter</span>
         </div>
-        <span class="route-pill">/management</span>
+        <div class="brand-right">
+          <div class="login-lang-switch" id="login-lang-switch" role="group" aria-label="Select interface language">
+            <button type="button" class="login-lang-btn" id="login-lang-ko" aria-pressed="false">한국어</button>
+            <button type="button" class="login-lang-btn" id="login-lang-en" aria-pressed="true">EN</button>
+          </div>
+          <span class="route-pill">/management</span>
+        </div>
       </header>
 
       <div class="header-copy">
-        <h1 class="title" id="login-title">Unified Built-in<br>Management Login Screen</h1>
-        <p class="description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
+        <h1 class="title" id="login-title"><span id="login-title-line1">Unified Built-in</span><br><span id="login-title-line2">Management Login Screen</span></h1>
+        <p class="description" id="login-description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
       </div>
 
       <div class="auth-body">
@@ -739,7 +1089,7 @@ const document = `<!DOCTYPE html>
             aria-controls="panel-sso"
           >
             <span class="tab-dot" id="sso-tab-dot" aria-hidden="true"></span>
-            <span>SSO Authentication</span>
+            <span id="tab-sso-label">SSO Authentication</span>
           </button>
         </div>
 
@@ -754,10 +1104,10 @@ const document = `<!DOCTYPE html>
 
               <div class="badge-row">
                 <span class="badge badge-secure">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                   </svg>
-                  Secure Access
+                  <span id="standard-secure-badge-text">Secure Access</span>
                 </span>
                 <span class="badge badge-pass" id="standard-status-badge">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#3b8251" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -769,7 +1119,7 @@ const document = `<!DOCTYPE html>
 
               <div class="field-group">
                 <div class="field">
-                  <label class="field-label" for="account-input">Account</label>
+                  <label class="field-label" id="account-label" for="account-input">Account</label>
                   <div class="input-wrap">
                     <input
                       class="input"
@@ -785,7 +1135,7 @@ const document = `<!DOCTYPE html>
                 </div>
 
                 <div class="field">
-                  <label class="field-label" for="password-input">Password</label>
+                  <label class="field-label" id="password-label" for="password-input">Password</label>
                   <div class="input-wrap">
                     <input
                       class="input has-toggle"
@@ -819,8 +1169,8 @@ const document = `<!DOCTYPE html>
             <!-- Temporary 0-account bootstrap banner (hidden by default and after enrollment) -->
             <div id="bootstrap-banner" class="bootstrap-banner is-hidden">
               <div class="bootstrap-banner-copy">
-                <span class="bootstrap-banner-title">No owner account enrolled</span>
-                <span class="bootstrap-banner-sub">0-ACCOUNT WINDOW · ONE-TIME TOKEN REQUIRED</span>
+                <span class="bootstrap-banner-title" id="bootstrap-banner-title">No owner account enrolled</span>
+                <span class="bootstrap-banner-sub" id="bootstrap-banner-sub">0-ACCOUNT WINDOW · ONE-TIME TOKEN REQUIRED</span>
               </div>
               <button type="button" class="inline-switch-btn" id="open-signup-btn">Initial Owner Setup</button>
             </div>
@@ -838,22 +1188,22 @@ const document = `<!DOCTYPE html>
 
               <div class="badge-row">
                 <span class="badge badge-secure">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                   </svg>
-                  Initial Owner Setup
+                  <span id="signup-secure-badge-text">Initial Owner Setup</span>
                 </span>
                 <span class="badge badge-pass">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#3b8251" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="20 6 9 17 4 12" />
                   </svg>
-                  One-Time
+                  <span id="signup-onetime-badge-text">One-Time</span>
                 </span>
               </div>
 
               <div class="field-group">
                 <div class="field">
-                  <label class="field-label" for="signup-account-input">Account</label>
+                  <label class="field-label" id="signup-account-label" for="signup-account-input">Account</label>
                   <div class="input-wrap">
                     <input
                       class="input"
@@ -866,11 +1216,11 @@ const document = `<!DOCTYPE html>
                       required
                     >
                   </div>
-                  <span class="field-hint">Lowercase a-z, 0-9, ., _, - (starts with letter or digit)</span>
+                  <span class="field-hint" id="signup-account-hint">Lowercase a-z, 0-9, ., _, - (starts with letter or digit)</span>
                 </div>
 
                 <div class="field">
-                  <label class="field-label" for="signup-password-input">Password</label>
+                  <label class="field-label" id="signup-password-label" for="signup-password-input">Password</label>
                   <div class="input-wrap">
                     <input
                       class="input has-toggle"
@@ -898,7 +1248,7 @@ const document = `<!DOCTYPE html>
                 </div>
 
                 <div class="field">
-                  <label class="field-label" for="signup-confirm-input">Confirm Password</label>
+                  <label class="field-label" id="signup-confirm-label" for="signup-confirm-input">Confirm Password</label>
                   <div class="input-wrap">
                     <input
                       class="input"
@@ -913,7 +1263,7 @@ const document = `<!DOCTYPE html>
                 </div>
 
                 <div class="field">
-                  <label class="field-label" for="signup-token-input">One-Time Setup Token</label>
+                  <label class="field-label" id="signup-token-label" for="signup-token-input">One-Time Setup Token</label>
                   <div class="input-wrap">
                     <input
                       class="input has-toggle"
@@ -959,7 +1309,7 @@ const document = `<!DOCTYPE html>
 
             <div class="badge-row">
               <span class="badge badge-secure">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#773ed5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
                 </svg>
                 OIDC / Keycloak
@@ -991,8 +1341,8 @@ const document = `<!DOCTYPE html>
         </form>
 
         <div class="help-block">
-          <p>Operator-enrolled accounts only. Contact your administrator if you need access.</p>
-          <p>Remember: This is a sensitive system. Handle with care.</p>
+          <p id="help-line-1">Operator-enrolled accounts only. Contact your administrator if you need access.</p>
+          <p id="help-line-2">Remember: This is a sensitive system. Handle with care.</p>
         </div>
       </div>
     </section>
@@ -1006,15 +1356,15 @@ const document = `<!DOCTYPE html>
   </div>
 
   <!-- Bottom Monospace Status Line: page facts only, never inferred system health -->
-  <footer class="status-bar" aria-label="Console status">
+  <footer class="status-bar" id="status-bar" aria-label="Console status">
     <span class="status-item">
       <span class="status-dot" aria-hidden="true"></span>
-      <span>Strict CSP · Same-origin</span>
+      <span id="footer-csp">Strict CSP · Same-origin</span>
     </span>
 
     <span class="status-item">
       <span class="status-dot" aria-hidden="true"></span>
-      <span>Management Console</span>
+      <span id="footer-console">Management Console</span>
     </span>
 
     <span class="status-item">

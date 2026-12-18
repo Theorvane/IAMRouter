@@ -19,6 +19,10 @@
     - Surfaces: a lavender canvas behind white cards, with larger gaps between sections.
     - Actions: refresh and repeated row actions are outline, leaving one primary call to action per section.
     - The built-in console gets a matching type-and-surface layer.
+  - Sync with `main` after #1180 (routing core and Playground) and #1181 (en/ko i18n, Settings, Light/Dark/System theme):
+    - Main's views and App were taken as the base and rebuilt on the design system with translated `PageHeader`, `StatCard`, `SideNav`, session `DropdownMenu`, `Tooltip`, the IAM `SegmentedControl`s, `Select`, `Textarea` and the reset-password `Dialog`. New `shell.*Tooltip` and `iam.*Aria` keys are in both dictionaries.
+    - Dark-theme `--ds-*` values let the one shadcn mapping serve Light, Dark and System. The built-in console's dark theme moves from cool slate and blue to deck violet; semantic green, red and amber stay.
+    - Main's blue accent classes become brand tokens, and the native check now expects ten console sections.
   - Add `img-src 'self'` to both management document CSPs so the fixed same-origin `/favicon.svg` loads without a CSP violation, and update the native-browser regression to expect eight console sections.
 - Out of scope: API, routing, IAM, usage or audit behavior; web fonts (the CSP forbids external fonts and `url()`, so the deck's embedded font is not reused; the stack prefers Apple SD Gothic Neo and system fonts); FreeLLMAPI import UI; chart series palettes beyond the first series.
 - User-visible behavior and API or data contract: Visual only, plus `img-src 'self'` in the CSP. DOM structure, ids, classes and data attributes relied on by tests are unchanged. `contracts/builtin-management-auth.md` records the CSP change.
