@@ -280,10 +280,10 @@ export function ManagementShadcnApp({
           </aside>
 
           {/* Main Workspace */}
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 flex-1 flex-col bg-sunken">
             <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="text-[15px] font-semibold tracking-tight text-foreground">
+                <span className="text-sm font-medium text-muted-foreground">
                   {currentMeta?.label ?? 'Overview'}
                 </span>
                 {currentMeta ? (
@@ -313,7 +313,7 @@ export function ManagementShadcnApp({
               </Tooltip>
             </header>
 
-            <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
+            <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
               {view === 'overview' ? (
                 <OverviewView
                   request={request}

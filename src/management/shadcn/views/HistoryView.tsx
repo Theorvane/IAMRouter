@@ -166,7 +166,7 @@ export function HistoryView({
             <Button
               role="tab"
               aria-selected={tab === 'usage'}
-              variant={tab === 'usage' ? 'default' : 'ghost'}
+              variant={tab === 'usage' ? 'outline' : 'ghost'}
               size="sm"
               className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
               onClick={() => setTab('usage')}
@@ -176,7 +176,7 @@ export function HistoryView({
             <Button
               role="tab"
               aria-selected={tab === 'audit'}
-              variant={tab === 'audit' ? 'default' : 'ghost'}
+              variant={tab === 'audit' ? 'outline' : 'ghost'}
               size="sm"
               className="w-full min-h-11 sm:w-auto md:min-h-9 px-4"
               onClick={() => setTab('audit')}

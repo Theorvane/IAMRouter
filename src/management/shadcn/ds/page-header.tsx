@@ -23,13 +23,15 @@ function PageHeader({
         className,
       )}
     >
-      <div className="min-w-0 max-w-3xl space-y-1">
+      <div className="min-w-0 max-w-3xl space-y-1.5">
         {eyebrow ? <Eyebrow>{eyebrow}</Eyebrow> : null}
-        <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+        <h1 className="m-0 text-2xl leading-tight font-bold tracking-tight text-balance text-foreground sm:text-[1.75rem]">
           {title}
         </h1>
         {description ? (
-          <p className="m-0 text-xs text-muted-foreground sm:text-sm">{description}</p>
+          <p className="m-0 max-w-prose pt-1 text-sm leading-relaxed text-pretty text-muted-foreground">
+            {description}
+          </p>
         ) : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
@@ -41,7 +43,7 @@ function Eyebrow({ className, ...props }: React.ComponentProps<'p'>) {
   return (
     <p
       data-slot="eyebrow"
-      className={cn('m-0 text-xs font-medium text-primary', className)}
+      className={cn('m-0 text-xs font-semibold tracking-wider text-primary uppercase', className)}
       {...props}
     />
   );

@@ -284,7 +284,11 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
           </>
         }
         actions={
-          <Button className="w-full min-h-11 sm:w-auto md:min-h-9" onClick={loadList}>
+          <Button
+            variant="outline"
+            className="w-full min-h-11 sm:w-auto md:min-h-9"
+            onClick={loadList}
+          >
             <RefreshCw className="size-4" aria-hidden="true" />
             Refresh models
           </Button>

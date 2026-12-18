@@ -725,8 +725,9 @@ export function IamView({
                 ) : (
                   <Button
                     size="sm"
+                    variant="outline"
                     disabled={busy}
-                    className="h-7 bg-brand text-xs text-ink-inverse hover:bg-brand-strong"
+                    className="h-7 text-xs text-primary"
                     onClick={() => onAttach(p.policyId)}
                   >
                     + Attach

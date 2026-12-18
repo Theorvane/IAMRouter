@@ -38,17 +38,19 @@ function StatCard({
       {...props}
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="m-0 text-xs font-medium text-muted-foreground sm:text-sm">{label}</p>
+        <p className="m-0 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+          {label}
+        </p>
         {icon ? (
           <span className="text-primary [&_svg]:size-4" aria-hidden="true">
             {icon}
           </span>
         ) : null}
       </div>
-      <div className="min-w-0 text-lg leading-tight font-semibold tracking-tight break-words sm:text-2xl">
+      <div className="min-w-0 text-xl leading-tight font-bold tracking-tight tabular-nums break-words text-foreground sm:text-[1.75rem]">
         {value}
       </div>
-      {hint ? <div className="text-xs text-muted-foreground">{hint}</div> : null}
+      {hint ? <div className="text-xs leading-relaxed text-muted-foreground">{hint}</div> : null}
     </section>
   );
 }

@@ -2715,7 +2715,6 @@ body {
 
 .console-nav-group,
 .dash-subhead,
-.dash-kpi-label,
 .v4-how-num {
   color: var(--ds-brand);
 }
@@ -2757,10 +2756,6 @@ body {
 .iam-stmt-card,
 .v4-tpl-card {
   border-color: var(--ds-line);
-}
-
-.dash-table th {
-  color: var(--ds-brand);
 }
 
 .dash-table tbody tr:hover {
@@ -2818,6 +2813,79 @@ body {
 
 .v4-pubbar {
   background: var(--ds-brand);
+}
+
+/* ---------- Type and surface hierarchy (#1182) ----------
+   Clear steps from page title to section title, key figures, body text and
+   captions. The canvas is set apart from white cards. Geometry is unchanged. */
+.card,
+.console {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.title {
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.description {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.console-main {
+  background-color: var(--ds-surface-sunken);
+}
+
+.console-content {
+  gap: 24px;
+}
+
+.console-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.console-subtitle {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dash-card-title {
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.dash-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ds-ink-muted);
+}
+
+.dash-kpi-value {
+  font-family: var(--font-sans);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.dash-table th {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ds-ink-muted);
+  background-color: var(--ds-surface-rail);
+}
+
+.dash-table td {
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 1100px) {

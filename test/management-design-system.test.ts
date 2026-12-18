@@ -60,6 +60,26 @@ test('only colours are themed: component geometry stays the shadcn/ui and consol
   }
 });
 
+test('type and surface hierarchy separates titles, figures, body and captions', async () => {
+  const read = (name: string) => readFile(new URL(name, ds), 'utf8');
+  assert.match(
+    await read('page-header.tsx'),
+    /<h1 className="[^"]*\bfont-bold\b[^"]*\btracking-tight\b/u,
+  );
+  assert.match(await read('card.tsx'), /'text-base leading-snug font-semibold/u);
+  assert.match(await read('stat-card.tsx'), /font-bold[^"]*tabular-nums/u);
+  assert.match(await read('table.tsx'), /text-xs font-semibold tracking-wide[^']*uppercase/u);
+  const globals = await readFile(new URL('styles/globals.css', shadcn), 'utf8');
+  assert.match(globals, /word-break:\s*keep-all;/u);
+  const app = await readFile(new URL('App.tsx', shadcn), 'utf8');
+  assert.match(app, /flex min-w-0 flex-1 flex-col bg-sunken/u, 'canvas is set apart from cards');
+  assert.match(
+    managementStylesheet,
+    /\.console-main \{\s*background-color: var\(--ds-surface-sunken\);/u,
+  );
+  assert.match(managementStylesheet, /\.dash-kpi-value \{\s*font-family: var\(--font-sans\);/u);
+});
+
 test('design system wraps Radix primitives into accessible components', async () => {
   const index = await readFile(new URL('index.ts', ds), 'utf8');
   for (const name of [

@@ -292,7 +292,7 @@ export function AccountView({
           <>Manage your authenticated principal, local password, and active management sessions.</>
         }
         actions={
-          <Button className="min-h-11 md:min-h-9" onClick={refresh}>
+          <Button variant="outline" className="min-h-11 md:min-h-9" onClick={refresh}>
             <RefreshCw className="size-4" aria-hidden="true" />
             Refresh account
           </Button>

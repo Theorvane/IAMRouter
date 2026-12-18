@@ -24,6 +24,18 @@ The tokens are defined in `ds/tokens.css` and mapped to Tailwind utilities with 
 
 Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them. Do not add geometry tokens or override radius, border widths or shadows; the test also rejects that.
 
+## Hierarchy
+
+| Level | Treatment |
+| --- | --- |
+| Page title (`PageHeader`) | Uppercase brand eyebrow; H1 `text-2xl`/`28px` bold, tight tracking; muted lead paragraph |
+| Section title (`CardTitle`) | `text-base` semibold, tight tracking; muted `CardDescription` |
+| Key figure (`StatCard`) | Uppercase muted caption; bold tabular figure up to `28px` |
+| Table | Uppercase `text-xs` muted headings on a muted header row; tabular figures |
+| Body and captions | `text-sm` body, muted `text-xs` captions, monospace for IDs; `word-break: keep-all` |
+| Surfaces | Lavender canvas (`bg-sunken`), white cards, muted insets; wider gaps between sections than inside them |
+| Actions | One primary button per section; refresh, navigation and repeated row actions are outline or ghost; destructive actions are separate and confirmed |
+
 ## Components
 
 | Component | Base | Notes |
