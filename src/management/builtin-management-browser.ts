@@ -187,7 +187,6 @@ const script = `(function () {
   const loginDescription = document.getElementById('login-description');
 
   const standardLoginForm = document.getElementById('standard-login-form');
-  const standardSecureBadgeText = document.getElementById('standard-secure-badge-text');
   const standardStatusBadge = document.getElementById('standard-status-badge');
   const accountLabel = document.getElementById('account-label');
   const accountInput = document.getElementById('account-input');
@@ -229,16 +228,11 @@ const script = `(function () {
   const ssoContinueBtn = document.getElementById('sso-continue-btn');
 
   const helpLine1 = document.getElementById('help-line-1');
-  const helpLine2 = document.getElementById('help-line-2');
   const loginStage = document.getElementById('login-stage');
   const loginView = document.getElementById('login-view');
   const sessionView = document.getElementById('session-view');
   const sessionStatus = document.getElementById('session-status');
   const dashboardRoot = document.getElementById('dashboard-root');
-  const footerBar = document.getElementById('status-bar');
-  const footerCsp = document.getElementById('footer-csp');
-  const footerConsole = document.getElementById('footer-console');
-  const footerSession = document.getElementById('footer-session');
   let signingOut = false;
   let sessionActiveState = false;
   let lastMethodsPayload = { standard: { enabled: true }, sso: { enabled: false } };
@@ -487,7 +481,6 @@ const script = `(function () {
     if (tabsContainer) tabsContainer.setAttribute('aria-label', tr('login.tabsAria', 'Authentication method'));
     if (tabStandard) tabStandard.textContent = tr('login.tabStandard', 'Standard Authentication');
     if (tabSsoLabel) tabSsoLabel.textContent = tr('login.tabSso', 'SSO Authentication');
-    if (standardSecureBadgeText) standardSecureBadgeText.textContent = tr('login.badgeSecureAccess', 'Secure Access');
     if (accountLabel) accountLabel.textContent = tr('login.fieldAccount', 'Account');
     if (accountInput) accountInput.setAttribute('placeholder', tr('login.fieldAccountPlaceholder', 'Enter your operator account'));
     if (passwordLabel) passwordLabel.textContent = tr('login.fieldPassword', 'Password');
@@ -539,16 +532,7 @@ const script = `(function () {
     if (signupSubmitBtn) signupSubmitBtn.textContent = tr('login.signupSubmit', 'Create owner account');
     if (signupBackBtn) signupBackBtn.textContent = tr('login.signupBack', 'Back to Sign in');
     if (helpLine1) helpLine1.textContent = tr('login.helpLine1', 'Operator-enrolled accounts only. Contact your administrator if you need access.');
-    if (helpLine2) helpLine2.textContent = tr('login.helpLine2', 'Remember: This is a sensitive system. Handle with care.');
     if (sessionView) sessionView.setAttribute('aria-label', tr('login.dashboardAria', 'Management dashboard'));
-    if (footerBar) footerBar.setAttribute('aria-label', tr('login.footerAria', 'Console status'));
-    if (footerCsp) footerCsp.textContent = tr('login.footerCsp', 'Strict CSP · Same-origin');
-    if (footerConsole) footerConsole.textContent = tr('login.footerConsole', 'Management Console');
-    if (footerSession) {
-      footerSession.textContent = sessionActiveState
-        ? tr('login.footerSessionActive', 'Session active')
-        : tr('login.footerSignedOut', 'Signed out');
-    }
     applyMethods(lastMethodsPayload);
     if (standardNoticeState) {
       if (standardNoticeState.kind === 'error') {
@@ -692,7 +676,6 @@ const script = `(function () {
     sessionView.classList.add('is-hidden');
     loginStage.classList.remove('is-hidden');
     loginView.classList.remove('is-hidden');
-    footerSession.textContent = tr('login.footerSignedOut', 'Signed out');
   }
 
   function showUnavailable() {
@@ -727,7 +710,6 @@ const script = `(function () {
     loginStage.classList.add('is-hidden');
     loginView.classList.add('is-hidden');
     sessionView.classList.remove('is-hidden');
-    footerSession.textContent = tr('login.footerSessionActive', 'Session active');
     dashboard.open({
       principalId: typeof me.principalId === 'string' ? me.principalId : String(session.principalId),
       authMethod: session.authMethod === 'sso' ? 'sso' : 'standard',
@@ -1059,7 +1041,6 @@ const document = `<!DOCTYPE html>
             <button type="button" class="login-lang-btn" id="login-lang-ko" aria-pressed="false">한국어</button>
             <button type="button" class="login-lang-btn" id="login-lang-en" aria-pressed="true">EN</button>
           </div>
-          <span class="route-pill">/management</span>
         </div>
       </header>
 
@@ -1103,12 +1084,6 @@ const document = `<!DOCTYPE html>
               <span class="tick tick-br" aria-hidden="true"></span>
 
               <div class="badge-row">
-                <span class="badge badge-secure">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
-                  </svg>
-                  <span id="standard-secure-badge-text">Secure Access</span>
-                </span>
                 <span class="badge badge-pass" id="standard-status-badge">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#3b8251" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="20 6 9 17 4 12" />
@@ -1342,7 +1317,6 @@ const document = `<!DOCTYPE html>
 
         <div class="help-block">
           <p id="help-line-1">Operator-enrolled accounts only. Contact your administrator if you need access.</p>
-          <p id="help-line-2">Remember: This is a sensitive system. Handle with care.</p>
         </div>
       </div>
     </section>
@@ -1355,23 +1329,6 @@ const document = `<!DOCTYPE html>
     <div class="console-root" id="dashboard-root"></div>
   </div>
 
-  <!-- Bottom Monospace Status Line: page facts only, never inferred system health -->
-  <footer class="status-bar" id="status-bar" aria-label="Console status">
-    <span class="status-item">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span id="footer-csp">Strict CSP · Same-origin</span>
-    </span>
-
-    <span class="status-item">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span id="footer-console">Management Console</span>
-    </span>
-
-    <span class="status-item">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span id="footer-session">Signed out</span>
-    </span>
-  </footer>
 
   <script src="/management.js" defer></script>
 </body>

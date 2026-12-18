@@ -44,7 +44,7 @@ test('only colours are themed: component geometry stays the shadcn/ui and consol
     assert.doesNotMatch(css, /border-radius:\s*0\s*!important/u);
   }
   assert.match(managementStylesheet, /--radius-card:\s*12px;/u);
-  assert.match(managementStylesheet, /--radius-input:\s*6px;/u);
+  assert.match(managementStylesheet, /--radius-input:\s*8px;/u);
   for (const file of await readdir(ds)) {
     if (!file.endsWith('.tsx')) continue;
     const source = await readFile(new URL(file, ds), 'utf8');
@@ -148,7 +148,7 @@ test('console views are built on the design system, not legacy UI or hard-coded 
   const app = await readFile(new URL('App.tsx', shadcn), 'utf8');
   assert.match(app, /<SideNav\b/u);
   assert.match(app, /<DropdownMenu\b/u);
-  assert.match(app, /<Tooltip\b/u);
+  assert.match(app, /<TooltipProvider\b/u);
   for (const view of [
     'OverviewView',
     'ModelsView',
@@ -245,4 +245,121 @@ test('review 6404480614: swatches, selects and dark-mode contrast stay readable'
   const sub = /\.v4-pubbar-sub\s*\{[^}]*color:\s*([^;]+);/u.exec(managementStylesheet);
   assert.ok(sub, '.v4-pubbar-sub must declare a colour');
   assert.notEqual(sub[1]?.trim(), '#b9a8d6', 'pubbar caption must contrast with the brand bar');
+});
+
+/** Max channel spread of a #rrggbb colour: 0 is a pure grey. */
+function chroma(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  return Math.max(r ?? 0, g ?? 0, b ?? 0) - Math.min(r ?? 0, g ?? 0, b ?? 0);
+}
+
+function darkValue(css: string, token: string): string {
+  const block =
+    /(?:\.dark,\s*\[data-theme="dark"\]|:root\[data-theme="dark"\])\s*\{([^}]*)\}/u.exec(css);
+  assert.ok(block, 'dark theme block must exist');
+  const value = new RegExp(`${token}:\\s*(#[0-9a-f]{6})`, 'iu').exec(block[1] ?? '');
+  assert.ok(value, `dark theme must declare ${token}`);
+  return value[1] ?? '';
+}
+
+test('dark mode uses neutral surfaces with purple kept as an accent', async () => {
+  const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
+  const neutral = [
+    '--ds-ink',
+    '--ds-ink-muted',
+    '--ds-surface',
+    '--ds-surface-stage',
+    '--ds-surface-sunken',
+    '--ds-surface-rail',
+    '--ds-line',
+    '--ds-line-strong',
+  ];
+  for (const css of [tokens, managementStylesheet]) {
+    for (const token of neutral) {
+      const value = darkValue(css, token);
+      assert.ok(chroma(value) <= 10, `dark ${token} must be a neutral grey, got ${value}`);
+    }
+    assert.ok(chroma(darkValue(css, '--ds-brand')) > 100, 'dark brand stays the purple accent');
+  }
+});
+
+test('sidebar and login controls use neutral dark accents and stock rounded corners', async () => {
+  const globals = await readFile(new URL('styles/globals.css', shadcn), 'utf8');
+  const dark = /\.dark,\s*\[data-theme="dark"\]\s*\{([^}]*)\}/u.exec(globals);
+  assert.ok(dark, 'globals.css must have a dark block');
+  assert.match(dark[1] ?? '', /--accent:\s*var\(--ds-surface-track\)/u, 'dark accent is neutral');
+
+  const activeDark =
+    /:root\[data-theme="dark"\] \.console-nav-btn\[aria-current="page"\]\s*\{[^}]*background-color:\s*(#[0-9a-f]{6})/iu.exec(
+      managementStylesheet,
+    );
+  assert.ok(activeDark, 'dark active nav background must be declared');
+  assert.ok(
+    chroma(activeDark[1] ?? '') <= 10,
+    `dark active nav must be neutral, got ${activeDark[1]}`,
+  );
+  assert.doesNotMatch(
+    managementStylesheet,
+    /\.console-nav-group,[^{]*\{\s*color:\s*var\(--ds-brand\)/u,
+    'sidebar group headings are muted, not brand purple',
+  );
+
+  assert.match(managementStylesheet, /--radius-panel:\s*10px;/u, 'login panel uses rounded-lg');
+  assert.match(
+    managementStylesheet,
+    /\.tick\s*\{[^}]*display:\s*none;/u,
+    'square corner ticks are hidden',
+  );
+});
+
+test('console chrome shows core content only: no decorative session or route chips', async () => {
+  const html = await readFile(
+    new URL('../src/management/builtin-management-browser.ts', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(html, /id="status-bar"/u, 'no status footer');
+  assert.doesNotMatch(html, /class="route-pill"/u, 'no login route chip');
+  assert.doesNotMatch(html, /Remember: This is a sensitive system/u);
+  assert.doesNotMatch(html, /standard-secure-badge-text/u);
+
+  const dashboard = await readFile(
+    new URL('../src/management/builtin-management-dashboard.ts', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(dashboard, /'console-identity'/u, 'no session/auth chips in the topbar');
+  assert.doesNotMatch(dashboard, /text\('span', 'route-pill'/u, 'no route chip next to the title');
+
+  const app = await readFile(new URL('App.tsx', shadcn), 'utf8');
+  assert.doesNotMatch(
+    app,
+    /shell\.deepLinkTooltip|shell\.adminConsole/u,
+    'no route or console badges',
+  );
+});
+
+test('login follows the theme: light canvas in light mode, dark before the script runs', () => {
+  const lightCanvas = /:root\s*\{[^}]*--bg-canvas:\s*(#[0-9a-f]{6})/iu.exec(managementStylesheet);
+  assert.ok(lightCanvas, 'light canvas must be declared');
+  const hex = lightCanvas[1] ?? '#000000';
+  const luminance = Number.parseInt(hex.slice(1, 3), 16) + Number.parseInt(hex.slice(3, 5), 16);
+  assert.ok(luminance > 400, `light login canvas must be light, got ${hex}`);
+
+  const media = managementStylesheet.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(media > 0, 'system dark must apply before /management.js sets data-theme');
+  const fallback = managementStylesheet.slice(media);
+  assert.match(fallback, /:root:not\(\[data-theme\]\)\s*\{[^}]*--bg-canvas:\s*#09090b/u);
+  assert.match(fallback, /:root:not\(\[data-theme\]\) \.input/u);
+});
+
+test('login emblem: the icon fills its circle in both themes', () => {
+  const emblem = /\n\.emblem\s*\{([^}]*)\}/u.exec(managementStylesheet)?.[1] ?? '';
+  assert.match(
+    emblem,
+    /background-color:\s*#0f172a;/iu,
+    'circle uses the icon tile colour, not the theme ink',
+  );
+  assert.match(emblem, /overflow:\s*hidden;/u, 'the icon tile is clipped to the circle');
+  const svg = /\n\.emblem svg\s*\{([^}]*)\}/u.exec(managementStylesheet)?.[1] ?? '';
+  assert.match(svg, /width:\s*100%;/u);
+  assert.match(svg, /height:\s*100%;/u);
 });

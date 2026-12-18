@@ -61,6 +61,8 @@
 .dark,
 [data-theme="dark"] {
   color-scheme: dark;
+  /* Neutral hover and active states in dark mode; purple stays on icons and primary actions. */
+  --accent: var(--ds-surface-track);
 }
 
 @layer base {

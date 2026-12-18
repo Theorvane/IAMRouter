@@ -1,5 +1,5 @@
 /** Built-in /management stylesheet; colours follow the owner's presentation deck (#1182). */
-export const managementStylesheet = `
+const baseStylesheet = `
 :root {
   /* Colour tokens (#1182): same --ds-* names and values as
      src/management/shadcn/ds/tokens.css, taken from the owner's presentation deck. */
@@ -25,9 +25,9 @@ export const managementStylesheet = `
   --ds-danger: #b02a22;
   --ds-danger-soft: #fbe9e7;
 
-  /* Palette */
-  --bg-canvas: #17141d;
-  --bg-glow: rgba(119, 62, 213, 0.22);
+  /* Palette: a light canvas in light mode, so the login matches the chosen theme. */
+  --bg-canvas: #f6f3fa;
+  --bg-glow: rgba(119, 62, 213, 0.12);
   --bg-card: #ffffff;
   --border-card: #ddd5ea;
   --shadow-card-sm: rgba(119, 125, 136, 0.05);
@@ -65,8 +65,8 @@ export const managementStylesheet = `
 
   /* Radii */
   --radius-card: 12px;
-  --radius-panel: 8px;
-  --radius-input: 6px;
+  --radius-panel: 10px;
+  --radius-input: 8px;
   --radius-pill: 9999px;
 }
 
@@ -178,8 +178,10 @@ body {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background-color: var(--ink-primary);
+  /* Same navy as the icon tile, so the icon fills the circle in light and dark. */
+  background-color: #0f172a;
   border: 1px solid var(--line-emblem);
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -187,8 +189,8 @@ body {
 }
 
 .emblem svg {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
@@ -1325,7 +1327,7 @@ body {
 .console .input {
   height: 34px;
   border: 1px solid #cfc4e0;
-  border-radius: 7px;
+  border-radius: var(--radius-input);
   padding: 5px 10px;
   font-size: 13px;
   line-height: 1.45;
@@ -1352,7 +1354,7 @@ body {
   margin-top: 0;
   background-color: var(--v4-soft);
   border: 1px solid var(--v4-line);
-  border-radius: 9px;
+  border-radius: var(--radius-panel);
   padding: 13px 15px;
   box-shadow: none;
 }
@@ -2713,10 +2715,23 @@ body {
   border-right-color: var(--ds-line);
 }
 
-.console-nav-group,
+.console-nav-group {
+  color: var(--ds-ink-muted);
+}
+
 .dash-subhead,
 .v4-how-num {
   color: var(--ds-brand);
+}
+
+/* Hidden test hooks stay hidden even on elements with a display rule. */
+[hidden] {
+  display: none !important;
+}
+
+/* Stock rounded corners on the login panel: no square corner ticks. */
+.tick {
+  display: none;
 }
 
 .console-nav-btn:hover {
@@ -3208,45 +3223,45 @@ body {
   --ds-brand-soft: #2b2142;
   --ds-brand-line: #4f3d74;
   --ds-brand-bright: #c09bff;
-  --ds-ink: #f1edf6;
-  --ds-ink-muted: #b4abc2;
-  --ds-ink-subtle: #8f879c;
-  --ds-ink-inverse: #17141d;
-  --ds-surface-stage: #0f0d13;
-  --ds-surface: #201c29;
-  --ds-surface-rail: #1b1823;
-  --ds-surface-sunken: #17141d;
-  --ds-surface-track: #2c2638;
-  --ds-line: #363043;
-  --ds-line-soft: #2c2737;
-  --ds-line-strong: #4a4258;
+  --ds-ink: #f4f4f5;
+  --ds-ink-muted: #a1a1aa;
+  --ds-ink-subtle: #71717a;
+  --ds-ink-inverse: #0d0d10;
+  --ds-surface-stage: #09090b;
+  --ds-surface: #131316;
+  --ds-surface-rail: #111114;
+  --ds-surface-sunken: #0d0d10;
+  --ds-surface-track: #232328;
+  --ds-line: #27272a;
+  --ds-line-soft: #1f1f23;
+  --ds-line-strong: #3f3f46;
   --ds-success: #6fd59a;
   --ds-success-soft: #13301f;
   --ds-danger: #ff8f85;
   --ds-danger-soft: #3b1815;
-  --bg-canvas: #0f0d13;
-  --bg-glow: rgba(119, 62, 213, 0.22);
-  --bg-card: #1b1823;
-  --border-card: #302a3c;
+  --bg-canvas: #09090b;
+  --bg-glow: rgba(119, 62, 213, 0.08);
+  --bg-card: #111114;
+  --border-card: #2a2a2f;
   --shadow-card-sm: rgba(0, 0, 0, 0.35);
   --shadow-card-lg: rgba(0, 0, 0, 0.55);
 
-  --bg-panel: #1f1b28;
-  --border-panel: #363043;
-  --border-panel-inner: #2a2535;
-  --border-field: #403850;
+  --bg-panel: #161619;
+  --border-panel: #27272a;
+  --border-panel-inner: #222226;
+  --border-field: #2e2e34;
   --shadow-panel: rgba(0, 0, 0, 0.28);
 
-  --ink-primary: #f1edf6;
-  --ink-input: #faf8fd;
-  --ink-status: #e8e3f0;
-  --ink-muted: #b4abc2;
-  --ink-placeholder: #8f879c;
-  --ink-subtle: #a59db2;
+  --ink-primary: #f4f4f5;
+  --ink-input: #fafafa;
+  --ink-status: #e4e4e7;
+  --ink-muted: #a1a1aa;
+  --ink-placeholder: #71717a;
+  --ink-subtle: #a1a1aa;
 
-  --line-emblem: #554c66;
-  --line-tick: #6e667b;
-  --line-rule: #554c66;
+  --line-emblem: #52525b;
+  --line-tick: #71717a;
+  --line-rule: #52525b;
   --focus-ring: #a772f8;
 
   --state-pass-bg: #102a1d;
@@ -3262,30 +3277,30 @@ body {
 :root[data-theme="dark"] .tabs,
 :root[data-theme="dark"] .sso-box,
 :root[data-theme="dark"] .bootstrap-banner {
-  background-color: #1f1b28;
-  border-color: #363043;
-  color: #e8e3f0;
+  background-color: #161619;
+  border-color: #27272a;
+  color: #e4e4e7;
 }
 
 :root[data-theme="dark"] .tab-indicator {
-  background-color: #2b2636;
-  border-color: #433b53;
+  background-color: #28282b;
+  border-color: #3e3e41;
 }
 
 :root[data-theme="dark"] .tab-btn {
-  color: #b4abc2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .tab-btn[aria-selected="true"] {
-  color: #faf8fd;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .input,
 :root[data-theme="dark"] select.input,
 :root[data-theme="dark"] textarea.input {
-  background-color: #15121c;
-  border-color: #403850;
-  color: #faf8fd;
+  background-color: #0f0f12;
+  border-color: #2e2e34;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .input:focus,
@@ -3308,16 +3323,16 @@ body {
 :root[data-theme="dark"] .btn-secondary,
 :root[data-theme="dark"] .inline-switch-btn,
 :root[data-theme="dark"] .pill-btn {
-  background-color: #221e2c;
-  border-color: #3d3549;
-  color: #e8e3f0;
+  background-color: #202023;
+  border-color: #38383b;
+  color: #e4e4e7;
 }
 
 :root[data-theme="dark"] .btn-secondary:hover:not(:disabled),
 :root[data-theme="dark"] .inline-switch-btn:hover:not(:disabled),
 :root[data-theme="dark"] .pill-btn:hover:not(:disabled) {
-  background-color: #2e2839;
-  border-color: #554c66;
+  background-color: #2b2b2e;
+  border-color: #52525b;
   color: #ffffff;
 }
 
@@ -3341,15 +3356,15 @@ body {
 
 :root[data-theme="dark"] .badge-secure,
 :root[data-theme="dark"] .badge-muted {
-  background-color: #26212f;
-  border-color: #3f374c;
-  color: #d9d2e4;
+  background-color: #1c1c21;
+  border-color: #3a3a3d;
+  color: #d4d4d8;
 }
 
 :root[data-theme="dark"] .badge-dashed {
-  background-color: #1d1a26;
-  border-color: #483f58;
-  color: #b4abc2;
+  background-color: #1c1c1f;
+  border-color: #3f3f46;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .badge-pass {
@@ -3377,17 +3392,17 @@ body {
 }
 
 :root[data-theme="dark"] .status-bar {
-  background-color: #15121c;
-  border-top-color: #2c2737;
-  color: #b4abc2;
+  background-color: #0f0f12;
+  border-top-color: #1f1f23;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .console {
-  --v4-ink: #f1edf6;
-  --v4-mut: #b4abc2;
-  --v4-line: #312b3d;
-  --v4-line-soft: #272230;
-  --v4-soft: #1e1b27;
+  --v4-ink: #f4f4f5;
+  --v4-mut: #a1a1aa;
+  --v4-line: #2e2e31;
+  --v4-line-soft: #242427;
+  --v4-soft: #1d1d20;
   --v4-acc: #a772f8;
   --v4-accbg: #2b2142;
   --v4-ok: #4ade80;
@@ -3398,35 +3413,35 @@ body {
   --v4-badbg: #311417;
   --v4-vio: #7dd3fc;
   --v4-viobg: #122836;
-  background-color: #13111a;
+  background-color: #0d0d10;
   color: var(--v4-ink);
 }
 
 :root[data-theme="dark"] .console-main {
-  background-color: #13111a;
+  background-color: #0d0d10;
 }
 
 :root[data-theme="dark"] .console-rail {
-  background-color: #19161f;
+  background-color: #111114;
   border-color: var(--v4-line);
 }
 
 :root[data-theme="dark"] .console-nav-btn {
-  color: #d9d2e4;
+  color: #d4d4d8;
 }
 
 :root[data-theme="dark"] .console-nav-btn svg {
-  color: #a59db2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .console-nav-btn:hover {
-  background-color: #231f2d;
-  color: #faf8fd;
+  background-color: #212124;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .console-nav-btn[aria-current="page"] {
-  background-color: #2e2347;
-  color: #faf8fd;
+  background-color: #27272a;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .console-nav-btn[aria-current="page"] svg {
@@ -3434,7 +3449,7 @@ body {
 }
 
 :root[data-theme="dark"] .console-topbar {
-  background-color: rgba(23, 20, 29, 0.94);
+  background-color: rgba(13, 13, 16, 0.94);
   border-bottom-color: var(--v4-line);
 }
 
@@ -3455,23 +3470,23 @@ body {
 :root[data-theme="dark"] .iam-stmt-card,
 :root[data-theme="dark"] .iam-chip,
 :root[data-theme="dark"] .dash-stage-card {
-  background-color: #1c1925;
+  background-color: #131316;
   border-color: var(--v4-line);
   color: var(--v4-ink);
 }
 
 :root[data-theme="dark"] .dash-pipe {
-  background-color: #17141d;
+  background-color: #0d0d10;
   border-color: var(--v4-line);
 }
 
 :root[data-theme="dark"] .dash-stage-lane {
-  background-color: #1f1c29;
+  background-color: #17171b;
   border-color: var(--v4-line);
 }
 
 :root[data-theme="dark"] .dash-wf-track {
-  background-color: #282332;
+  background-color: #252528;
 }
 
 :root[data-theme="dark"] .dash-wf-fill {
@@ -3490,17 +3505,17 @@ body {
 }
 
 :root[data-theme="dark"] .dash-seg {
-  background-color: #17141d;
+  background-color: #0d0d10;
   border: 1px solid var(--v4-line);
 }
 
 :root[data-theme="dark"] .dash-seg button {
-  color: #b4abc2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .dash-seg button[aria-pressed="true"] {
-  background-color: #292434;
-  color: #faf8fd;
+  background-color: #1f1f23;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .v4-trh,
@@ -3510,7 +3525,7 @@ body {
 :root[data-theme="dark"] .dash-state,
 :root[data-theme="dark"] .dash-notice.is-info,
 :root[data-theme="dark"] .dash-confirm {
-  background-color: #1f1c29;
+  background-color: #17171b;
   border-color: var(--v4-line);
   color: var(--v4-ink);
 }
@@ -3530,7 +3545,7 @@ body {
 }
 
 :root[data-theme="dark"] .dash-table tbody tr:hover {
-  background-color: #211d2b;
+  background-color: #1f1f22;
 }
 
 :root[data-theme="dark"] .dash-table td,
@@ -3545,7 +3560,7 @@ body {
 :root[data-theme="dark"] .dash-kpi-line,
 :root[data-theme="dark"] .dash-kpi-foot,
 :root[data-theme="dark"] .field-hint {
-  color: #b4abc2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .link-btn {
@@ -3555,23 +3570,23 @@ body {
 :root[data-theme="dark"] .iam-json-editor,
 :root[data-theme="dark"] .dash-pre,
 :root[data-theme="dark"] .dash-code {
-  background-color: #110f16;
-  border-color: #363043;
-  color: #e8e3f0;
+  background-color: #0b0b0d;
+  border-color: #27272a;
+  color: #e4e4e7;
 }
 
 :root[data-theme="dark"] .v4-seg {
-  background-color: #17141d;
+  background-color: #0d0d10;
   border-color: var(--v4-line);
 }
 
 :root[data-theme="dark"] .v4-seg-btn {
-  color: #b4abc2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .v4-seg-btn[aria-pressed="true"] {
-  background-color: #292434;
-  color: #faf8fd;
+  background-color: #1f1f23;
+  color: #fafafa;
 }
 
 :root[data-theme="dark"] .v4-seg-btn.is-allow[aria-pressed="true"] {
@@ -3585,9 +3600,9 @@ body {
 }
 
 :root[data-theme="dark"] .v4-action-chip {
-  background-color: #201c29;
-  border-color: #2e3b52;
-  color: #d9d2e4;
+  background-color: #131316;
+  border-color: #2e2e31;
+  color: #d4d4d8;
 }
 
 :root[data-theme="dark"] .v4-action-chip.is-selected {
@@ -3601,11 +3616,11 @@ body {
 }
 
 :root[data-theme="dark"] .iam-subtab {
-  color: #b4abc2;
+  color: #a1a1aa;
 }
 
 :root[data-theme="dark"] .iam-subtab[aria-selected="true"] {
-  color: #faf8fd;
+  color: #fafafa;
   border-bottom-color: #a772f8;
 }
 
@@ -3622,15 +3637,15 @@ body {
 }
 
 :root[data-theme="dark"] .iam-verdict.is-implicit {
-  background-color: #26212f;
-  border-color: #483f58;
-  color: #d9d2e4;
+  background-color: #1c1c21;
+  border-color: #3f3f46;
+  color: #d4d4d8;
 }
 
 :root[data-theme="dark"] .v4-evs li {
-  background-color: #1c1925;
+  background-color: #131316;
   border-color: var(--v4-line);
-  color: #d9d2e4;
+  color: #d4d4d8;
 }
 
 :root[data-theme="dark"] .v4-evs li.is-stop-ok {
@@ -3646,9 +3661,9 @@ body {
 }
 
 :root[data-theme="dark"] .dash-secret {
-  background-color: #110f16;
-  border-color: #334155;
-  color: #faf8fd;
+  background-color: #0b0b0d;
+  border-color: #3f3f46;
+  color: #fafafa;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3662,3 +3677,20 @@ body {
   }
 }
 `;
+
+const DARK_SECTION_MARKER = '/* ---------- High-contrast Dark Theme';
+
+/**
+ * /management.js is deferred, so data-theme is unset on first paint. Until it is set,
+ * apply the dark rules when the system prefers dark, so a dark-theme user never sees a
+ * white login card. An explicit data-theme (light or dark) then takes over.
+ */
+function systemDarkFallback(css: string): string {
+  const start = css.indexOf(DARK_SECTION_MARKER);
+  if (start < 0) throw new Error('built-in stylesheet is missing its dark theme section');
+  const dark = css.slice(start).replaceAll(':root[data-theme="dark"]', ':root:not([data-theme])');
+  return `\n@media (prefers-color-scheme: dark) {\n${dark}}\n`;
+}
+
+/** Built-in /management stylesheet, served as /management.css. */
+export const managementStylesheet = baseStylesheet + systemDarkFallback(baseStylesheet);

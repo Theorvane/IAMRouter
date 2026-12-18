@@ -1505,7 +1505,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const rail = el('nav', 'console-nav');
   rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
   const titleNode = text('h1', 'console-title', tr('nav.overview.label', 'Overview'));
-  const routeNode = text('span', 'route-pill', '/management/overview');
   const subtitleNode = text('p', 'console-subtitle', '');
   const avatarNode = text('span', 'console-avatar', 'U');
   avatarNode.setAttribute('aria-hidden', 'true');
@@ -1514,8 +1513,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const roleFootNode = text('span', 'console-rail-foot', tr('shell.roleMember', 'Member'));
   const methodNode = text('span', 'badge badge-secure', tr('shell.authStandard', 'AUTH: STANDARD'));
   methodNode.setAttribute('id', 'principal-method');
-  const envPillText = text('span', undefined, tr('shell.sessionActive', 'Session active'));
-  const envPillNode = el('span', 'v4-env', el('span', 'v4-dot ok'), envPillText);
+  // Kept for session tests only; not shown (#1182 clean-up: no decorative session chips).
+  methodNode.setAttribute('hidden', '');
   const signOutNode = button(tr('shell.signOut', 'Sign out'), 'btn-secondary btn-compact', () =>
     env.signOut(),
   );
@@ -1576,7 +1575,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'div',
       'console-user-row',
       avatarNode,
-      el('div', 'console-user-meta', principalNode, roleFootNode),
+      el('div', 'console-user-meta', principalNode, roleFootNode, methodNode),
     ),
     signOutNode,
   );
@@ -1590,13 +1589,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       el(
         'header',
         'console-topbar',
-        el(
-          'div',
-          'console-heading',
-          el('div', 'console-title-row', titleNode, routeNode),
-          subtitleNode,
-        ),
-        el('div', 'console-identity', envPillNode, methodNode),
+        el('div', 'console-heading', el('div', 'console-title-row', titleNode), subtitleNode),
       ),
       content,
     ),
@@ -10149,7 +10142,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!meta) return;
     rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
     titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
-    routeNode.textContent = `/management${meta.route}`;
     subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
     roleFootNode.textContent =
       session.permissions?.isAdmin || session.permissions?.iamWrite
@@ -10159,7 +10151,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       session.authMethod === 'sso'
         ? tr('shell.authSso', 'AUTH: SSO')
         : tr('shell.authStandard', 'AUTH: STANDARD');
-    envPillText.textContent = tr('shell.sessionActive', 'Session active');
     signOutNode.textContent = tr('shell.signOut', 'Sign out');
     for (const [id, entry] of navButtons) {
       const itemMeta = views.find((v) => v.id === id);

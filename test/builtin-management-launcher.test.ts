@@ -296,7 +296,7 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(css?.headers.get('content-security-policy'), expectedCsp);
   const cssSource = (await css?.text()) ?? '';
   // Deck design tokens (#1182): dark stage canvas, deck purple accent, square corners.
-  assert.match(cssSource, /--bg-canvas:\s*#17141d;/u);
+  assert.match(cssSource, /--bg-canvas:\s*#f6f3fa;/u);
   assert.match(cssSource, /--ds-brand:\s*#773ed5;/u);
   assert.match(cssSource, /--radius-card:\s*12px;/u);
   assert.match(cssSource, /\.canvas-glows/u);
@@ -359,7 +359,7 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.doesNotMatch(source, /\.style\b|setAttribute\('style'|eval\(|document\.write/u);
   assert.doesNotMatch(htmlSource, /\son[a-z]+=/iu);
   assert.doesNotMatch(htmlSource, /All Systems Operational/u);
-  assert.match(htmlSource, /id="footer-session">Signed out</u);
+  assert.doesNotMatch(htmlSource, /id="status-bar"|id="footer-session"/u);
   assert.match(cssSource, /\.console-shell/u);
   assert.match(cssSource, /\.seg-1, \.swatch-1/u);
   for (const asset of [htmlSource, cssSource, source])

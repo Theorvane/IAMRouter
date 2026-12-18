@@ -43,8 +43,8 @@
   --ds-info-soft: #e8f0f4;
 }
 
-/* Dark theme: the deck's dark stage as the canvas, raised slate-violet cards, and a
-   brighter purple accent so text and controls keep contrast. */
+/* Dark theme: neutral zinc canvas, cards and borders. The deck purple is kept only
+   as a restrained accent (primary actions, active navigation, focus, selection). */
 .dark,
 [data-theme="dark"] {
   --ds-brand: #a772f8;
@@ -53,21 +53,21 @@
   --ds-brand-line: #4f3d74;
   --ds-brand-bright: #c09bff;
 
-  --ds-ink: #f1edf6;
-  --ds-ink-muted: #b4abc2;
-  --ds-ink-subtle: #8f879c;
-  --ds-ink-inverse: #17141d;
+  --ds-ink: #f4f4f5;
+  --ds-ink-muted: #a1a1aa;
+  --ds-ink-subtle: #71717a;
+  --ds-ink-inverse: #0d0d10;
 
-  --ds-surface-stage: #0f0d13;
-  --ds-surface-overlay: #26212f;
-  --ds-surface: #201c29;
-  --ds-surface-rail: #1b1823;
-  --ds-surface-sunken: #17141d;
-  --ds-surface-track: #2c2638;
+  --ds-surface-stage: #09090b;
+  --ds-surface-overlay: #1c1c21;
+  --ds-surface: #131316;
+  --ds-surface-rail: #111114;
+  --ds-surface-sunken: #0d0d10;
+  --ds-surface-track: #232328;
 
-  --ds-line: #363043;
-  --ds-line-soft: #2c2737;
-  --ds-line-strong: #4a4258;
+  --ds-line: #27272a;
+  --ds-line-soft: #1f1f23;
+  --ds-line-strong: #3f3f46;
 
   --ds-success: #6fd59a;
   --ds-success-soft: #13301f;

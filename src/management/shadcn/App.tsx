@@ -23,7 +23,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
   SideNav,
-  Tooltip,
   TooltipProvider,
 } from './ds/index.ts';
 import { canViewShadcnNavItem } from './lib/iam-builder.ts';
@@ -203,7 +202,6 @@ function ManagementShadcnShell({
     items: g.items.filter((item) => isVisible(item.id)),
   })).filter((g) => g.items.length > 0);
   const flatNav = visibleGroups.flatMap((g) => g.items);
-  const currentMeta = flatNav.find((item) => item.id === view) ?? flatNav[0];
 
   const handleUnauthenticated = useCallback(() => {
     setUnauthenticated(true);
@@ -334,36 +332,6 @@ function ManagementShadcnShell({
 
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
-            <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur-xs sm:px-6">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-sm font-medium text-muted-foreground">
-                  {currentMeta ? t(currentMeta.labelKey) : t('nav.overview.label')}
-                </span>
-                {currentMeta ? (
-                  <Tooltip content={t('shell.deepLinkTooltip')}>
-                    <Badge
-                      variant="brand"
-                      className="font-mono text-[11px] font-medium"
-                      tabIndex={0}
-                    >
-                      /management{currentMeta.route}
-                    </Badge>
-                  </Tooltip>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                <Tooltip
-                  side="bottom"
-                  content={isAdmin ? t('shell.adminTooltip') : t('shell.memberTooltip')}
-                >
-                  <Badge variant="outline" className="gap-1.5 px-2.5 py-1" tabIndex={0}>
-                    <span className="size-2 rounded-full bg-success" aria-hidden="true" />
-                    {isAdmin ? t('shell.adminConsole') : t('shell.memberConsole')}
-                  </Badge>
-                </Tooltip>
-              </div>
-            </header>
-
             <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
               {view === 'overview' ? (
                 <OverviewView
