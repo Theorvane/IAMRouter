@@ -2257,7 +2257,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (cd !== undefined && cd > nowMs) return 'cooldown';
       if (str(q.status) === 'out' || (num(q.remaining) ?? 0) <= 0) return 'exhausted';
       // Legacy `warn` fires at 75% used; the Overview's near-limit threshold is 80%.
-      if (quotaUsedPct(q) >= 80) return 'near';
+      const limit = num(q.limit) ?? 0;
+      const usedPct =
+        limit > 0 ? ((num(q.used) ?? 0) / limit) * 100 : 100 - (num(q.remainingPct) ?? 0);
+      if (Number.isFinite(usedPct) && usedPct >= 80) return 'near';
       return 'ok';
     };
     const quotaLabel = (q: Json): string =>

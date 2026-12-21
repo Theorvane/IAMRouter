@@ -789,6 +789,15 @@ test('built-in Overview near-limit filter and alerts ignore 75%-used rows that t
         status: 'warn',
       }),
       quotaRow({
+        accountId: 'acct-799',
+        label: 'Below Threshold Free',
+        used: 799,
+        limit: 1000,
+        remaining: 201,
+        remainingPct: 20.1,
+        status: 'warn',
+      }),
+      quotaRow({
         accountId: 'acct-80',
         label: 'Groq Free Tier',
         used: 800,
@@ -898,6 +907,15 @@ test('shadcn hero keeps the others legend under extreme skew and counts only >=8
         limit: 1000,
         remaining: 250,
         remainingPct: 25,
+        status: 'warn',
+      }),
+      quotaRow({
+        accountId: 'acct-799',
+        label: 'Below Threshold Free',
+        used: 799,
+        limit: 1000,
+        remaining: 201,
+        remainingPct: 20.1,
         status: 'warn',
       }),
       quotaRow({

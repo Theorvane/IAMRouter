@@ -248,6 +248,11 @@ test('near-limit filter and alerts use the 80% threshold, not the server 25%-rem
   };
   const warn75 = fromServer('warn-75', 750, 1000);
   assert.equal(warn75.status, 'warn', 'server marks 75% used (25% remaining) as warn');
+  assert.equal(
+    classifyQuotaRow(fromServer('below-80', 799, 1000), NOW),
+    'ok',
+    'display rounding must not promote 79.9% used into the 80% category',
+  );
   const rows = [
     warn75,
     fromServer('near-80', 800, 1000),

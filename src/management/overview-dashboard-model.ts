@@ -44,7 +44,8 @@ export function classifyQuotaRow(row: OverviewQuotaRowInput, nowMs: number): Ove
   if (row.status === 'out' || row.remaining <= 0) return 'exhausted';
   // The server's legacy `warn` status fires at <=25% remaining (75% used); the Overview
   // advertises a >=80% near-limit threshold, so classify by usage alone (#1196 review).
-  if (quotaUsedPct(row) >= NEAR_LIMIT_USED_PCT) return 'near';
+  const usedPct = row.limit > 0 ? (row.used / row.limit) * 100 : 100 - row.remainingPct;
+  if (Number.isFinite(usedPct) && usedPct >= NEAR_LIMIT_USED_PCT) return 'near';
   return 'ok';
 }
 
