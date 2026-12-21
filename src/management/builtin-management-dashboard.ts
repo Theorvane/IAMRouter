@@ -1960,6 +1960,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     view = next;
     if (env.onNavigate) env.onNavigate(next);
     if (next === 'models' && models.state === 'idle') void loadModels();
+    if (next === 'overview' && publication.state === 'idle') void loadPublication();
     if (
       next === 'overview' &&
       session?.capabilities.providerAccounts &&
@@ -4198,10 +4199,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (result.state === 'idle') return;
       if (result.state === 'ready') {
         const data = obj(result.data);
+        const revision = num(data?.revision);
         publication = {
           state: 'ready',
-          data: { revision: num(data?.revision), generation: num(data?.generation) },
+          data: { revision, generation: num(data?.generation) },
         };
+        if (revision !== undefined) void loadPublishedConfiguration(revision);
+        else publishedConfig = { state: 'error', status: 502 };
         routingNotice = {
           tone: 'pass',
           text: tr('routing.settings.saved', 'Routing settings saved.'),

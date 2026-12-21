@@ -308,12 +308,15 @@ function mount(opts: {
   self: boolean;
   locale?: 'en' | 'ko';
   overview?: unknown;
+  initialView?: 'models';
+  routingWrite?: boolean;
   routingRead?: (body: unknown) => ReturnType<typeof json>;
 }) {
   const root = new FakeNode('div');
   const i18n = createI18n({ navigator: { language: opts.locale === 'ko' ? 'ko-KR' : 'en-US' } });
   const requested: string[] = [];
   const env: DashboardEnv = {
+    ...(opts.initialView ? { initialView: opts.initialView } : {}),
     document: {
       createElement: (tag) => new FakeNode(tag),
       createElementNS: (ns, tag) => new FakeNode(tag, ns),
@@ -401,7 +404,7 @@ function mount(opts: {
           tokenManage: true,
           tokenManageSelf: true,
           routingRead: true,
-          routingWrite: true,
+          routingWrite: opts.routingWrite ?? true,
           auditRead: true,
         },
       };
@@ -413,6 +416,49 @@ const byAttr = (root: FakeNode, name: string, value?: string) =>
   all(root).filter((n) =>
     value === undefined ? n.attributes[name] !== undefined : n.attributes[name] === value,
   );
+
+for (const outcome of ['success', 'publication-error', 'revision-error', 'unavailable'] as const) {
+  test(`Models to Overview settles routing without duplicate reads: ${outcome}`, async () => {
+    let reads = 0;
+    const { root, requested } = mount({
+      self: outcome === 'unavailable',
+      initialView: 'models',
+      routingWrite: false,
+      routingRead: (body) => {
+        reads++;
+        const revision = (body as { revision?: number | null }).revision;
+        if (outcome === 'publication-error' || (outcome === 'revision-error' && revision === 3))
+          return json({}, 503);
+        return json({
+          publication: { revision: 3, generation: 3 },
+          configuration: ROUTING_CONFIGURATION,
+        });
+      },
+    });
+    await flush();
+    assert.equal(reads, 0);
+    const overview = byAttr(root, 'data-view', 'overview')[0];
+    assert.ok(overview);
+    overview.click();
+    overview.click();
+    await flush();
+    const kpi = byAttr(root, 'data-ov2-kpi', 'routing')[0];
+    const routes = byAttr(root, 'data-ov2', 'routes')[0];
+    assert.ok(kpi && routes);
+    assert.doesNotMatch(textOf(kpi), /Loading/u);
+    assert.doesNotMatch(textOf(routes), /Loading routes/u);
+    if (outcome === 'success') {
+      assert.match(textOf(routes), /Published rev 3/u);
+      assert.match(textOf(routes), /auto:coding/u);
+    } else {
+      assert.match(textOf(kpi), /Routing configuration is not readable/u);
+      assert.match(textOf(routes), /Routing configuration is not available for this session/u);
+    }
+    assert.equal(reads, outcome === 'unavailable' ? 0 : outcome === 'publication-error' ? 1 : 2);
+    if (outcome === 'unavailable')
+      assert.equal(requested.includes('/management/v1/routing-configurations/read'), false);
+  });
+}
 
 test('built-in Overview: deduplicated 4-KPI strip, single hero card, and operational pulse (admin)', async () => {
   const { root, requested } = mount({ self: false });
