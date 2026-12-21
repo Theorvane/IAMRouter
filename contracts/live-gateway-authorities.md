@@ -25,6 +25,9 @@ origin, sourceAlias/candidate validation and fresh IAM on both named and source 
 Missing identity, administrative denial, malformed data, future approval time,
 entry/approval expiry, TTL expiry and storage failure withhold. Freshness is rechecked
 after awaited audit and transaction completion.
+Principal references use the shared audit validator: nonempty after whitespace
+inspection, bounded and without Unicode control characters. Valid references retain
+their exact spelling; invalid references never enter authority audit.
 
 ## Live status source and lifecycle
 
@@ -69,10 +72,20 @@ The `evidence` JSON has exactly these fields:
 The authority proves actual account/model/attempt correlation and final total liability;
 the adapter cannot authenticate arbitrary provider telemetry as billing proof.
 Unresolved/estimated usage, unapproved authority, denial, scope drift and expiry close.
+The original billing observation must not predate the durable attempt's start time.
 One repeatable-read transaction compares the durable reservation and selected candidate,
 pins complete first evidence and audits. Unique evidence, attempt and
 `(authority, receiptId)` pins prevent reuse across IDs, processes and restarts.
 Identical retries are idempotent; modified money/scope under an old ID fails.
+An invisible concurrent pin, PostgreSQL serialization failure or sanitized
+`PostgresUnavailable` from the owned pool adapter restarts complete
+repeatable-read validation, up to three attempts. Transient conflicts do not commit
+denial audit; visible conflicting attempt/receipt pins are denied and audited.
+Exhausted transient retries withhold authority and require a later caller retry.
+Unique immutable pins make this bounded resolution retry safe even after uncertain
+commit; it does not retry provider invocation or reservation execution.
+Deterministic tests model MVCC visibility/serialization and sanitized pool failures; native multi-connection
+acceptance remains #1202.
 Existing durable reconciliation retains its own attempt/currency, debit/audit,
 overrun blocking and idempotency checks. Resolution neither releases reservations nor
 writes usage. Either transaction failing preserves unresolved liability. Freshness is
@@ -85,6 +98,16 @@ Snapshot and settlement decisions append content-free allowed/denied events to
 audit failure rolls back new resolution pins. Storage failure may prevent denial audit
 too and still closes. Errors expose only `OwnedRuntimeUnavailable`. No prompts,
 responses or credentials enter authority tables/errors. Health keeps collector semantics.
+Construction failures also expose only `OwnedRuntimeUnavailable`, including invalid
+TTLs, authority lists, health policies and destinations.
+
+Freshness is checked immediately before and after mandatory audit. Expiration detected
+inside the transaction rolls back the allowed event and any new pin, then attempts a
+separate denial audit. If expiration is detected only after commit, the valid-at-decision
+allowed event/pin cannot be rolled back: a separate denied event records failure to
+return authority, preserving committed history. No freshness is promised after return;
+failed denial-audit storage still withholds authority. Source and resolution evidence
+JSONB columns all require object values.
 
 Inference needs SELECT on source tables and current IAM tables; SELECT/INSERT on
 settlement resolutions; INSERT, sequence privilege and `RETURNING event_id` SELECT

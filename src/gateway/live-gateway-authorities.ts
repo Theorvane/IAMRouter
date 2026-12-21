@@ -8,6 +8,8 @@ import {
   type HealthDestination,
   type HealthPolicy,
 } from '../routing/automatic-health.ts';
+import { validAuditPrincipalReference } from '../shared/audit/event-projection.ts';
+import { PostgresUnavailable } from '../storage/postgres-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { SettlementEvidence } from '../usage/durable-reservations.ts';
 import {
@@ -27,12 +29,66 @@ const money = z
   .string()
   .max(256)
   .regex(/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,64})?$/u);
-const principal = z.string().min(1).max(256);
+const principal = z.string().refine(validAuditPrincipalReference);
+const storedTime = z
+  .string()
+  .regex(/^(?:0|[1-9][0-9]*)$/u)
+  .transform(Number)
+  .pipe(integer);
+class RetrySnapshot extends Error {}
+class AuthorityExpired extends Error {}
+function retryable(error: unknown) {
+  return (
+    error instanceof RetrySnapshot ||
+    // The owned pg adapter intentionally strips driver SQLSTATE and diagnostics.
+    // Resolution transactions are idempotent even after an uncertain commit.
+    error instanceof PostgresUnavailable ||
+    (typeof error === 'object' && error !== null && 'code' in error && error.code === '40001')
+  );
+}
+async function retrySnapshot<T>(
+  connection: MigrationConnection,
+  callback: (tx: MigrationTransaction) => Promise<T>,
+) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await connection.transaction(callback);
+    } catch (error) {
+      if (attempt === 2 || !retryable(error)) throw error;
+    }
+  }
+  throw new OwnedRuntimeUnavailable();
+}
+function construct<T>(create: () => T): T {
+  try {
+    return create();
+  } catch {
+    throw new OwnedRuntimeUnavailable();
+  }
+}
 function ttl(value: number) {
   return integer.min(1).max(2147483647).parse(value);
 }
 function fresh(observed: number, expiry: number, time: number, ttlMs: number) {
   return observed <= time && time < expiry && time - observed < ttlMs;
+}
+function snapshotFresh(
+  approval: ReturnType<typeof parseRuntimeApproval>,
+  time: number,
+  ttlMs: number,
+) {
+  return (
+    fresh(approval.approvedAt, approval.validUntil, time, ttlMs) &&
+    approval.entries.every((entry) => entry.validUntil > time)
+  );
+}
+async function auditDenial(
+  connection: MigrationConnection,
+  now: () => number,
+  kind: string,
+  reference: string,
+) {
+  await connection.transaction((tx) => audit(tx, clock(now), kind, reference, false));
 }
 async function one(tx: MigrationTransaction, sql: string, params: readonly unknown[]) {
   const { rows } = await tx.query(sql, params);
@@ -59,7 +115,7 @@ interface SourcePorts {
 }
 
 /** Administrator snapshots are immutable inputs to a read, never grants inferred from publication. */
-export function createPostgresRuntimeApprovalLoader(ports: SourcePorts) {
+function runtimeApprovalLoader(ports: SourcePorts) {
   const { connection, now } = ports,
     ttlMs = ttl(ports.ttlMs);
   return async (principalId: string) => {
@@ -105,21 +161,30 @@ export function createPostgresRuntimeApprovalLoader(ports: SourcePorts) {
         } catch {
           /* Denial and unavailable evidence have the same external authority result. */
         }
-        await audit(tx, clock(now), 'snapshot', principalId, approval !== undefined);
+        const time = clock(now);
+        if (approval && !snapshotFresh(approval, time, ttlMs)) approval = undefined;
+        await audit(tx, time, 'snapshot', principalId, approval !== undefined);
+        if (approval && !snapshotFresh(approval, clock(now), ttlMs)) throw new AuthorityExpired();
         return approval;
       });
-      if (!result || !fresh(result.approvedAt, result.validUntil, clock(now), ttlMs))
-        throw new OwnedRuntimeUnavailable();
-      parseRuntimeApproval(result, clock(now));
+      if (!result) throw new OwnedRuntimeUnavailable();
+      if (!snapshotFresh(result, clock(now), ttlMs)) throw new AuthorityExpired();
       return result;
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthorityExpired) {
+        try {
+          await auditDenial(connection, now, 'snapshot', principalId);
+        } catch {
+          /* Failure still withholds authority. */
+        }
+      }
       throw new OwnedRuntimeUnavailable();
     }
   };
 }
 
 /** No network probing or timestamp substitution: the independently written row is the source. */
-export function createPostgresLiveHealth(ports: {
+function liveHealth(ports: {
   readonly connection: MigrationConnection;
   readonly now: () => number;
   readonly policy: HealthPolicy;
@@ -229,16 +294,14 @@ const binding = z.object({
 });
 
 /** Independent billing authority only; inference usage records are never consulted as evidence. */
-export function createPostgresSettlementResolver(
-  ports: SourcePorts & { readonly authorities: readonly string[] },
-) {
+function settlementResolver(ports: SourcePorts & { readonly authorities: readonly string[] }) {
   const { connection, now } = ports,
     ttlMs = ttl(ports.ttlMs);
   const authorities = new Set(z.array(id).min(1).max(1024).parse(ports.authorities));
   return async (evidenceId: string): Promise<SettlementEvidence | undefined> => {
     try {
       id.parse(evidenceId);
-      const resolved = await connection.transaction(async (tx) => {
+      const resolved = await retrySnapshot(connection, async (tx) => {
         await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
         // Unique durable pins fence concurrent receipt/attempt reuse. Plain snapshot
         // reads need no UPDATE grant on independently managed evidence or reservations.
@@ -258,7 +321,7 @@ export function createPostgresSettlementResolver(
             throw new OwnedRuntimeUnavailable();
           const reservation = await one(
             tx,
-            `SELECT r.binding,a.candidate_id,a.evidence FROM routing_reservations r
+            `SELECT r.binding,a.candidate_id,a.evidence,a.started_at_ms::text FROM routing_reservations r
             JOIN routing_reservation_attempts a USING(request_id) WHERE a.attempt_id=$1`,
             [proof.attemptId],
           );
@@ -268,6 +331,7 @@ export function createPostgresSettlementResolver(
           if (
             selected.length !== 1 ||
             !candidate ||
+            proof.observedAt < storedTime.parse(reservation.started_at_ms) ||
             reservation.candidate_id !== proof.candidateId ||
             !['principalId', 'requestId', 'requestBinding', 'modelAlias', 'routeVersion'].every(
               (key) => Reflect.get(saved, key) === Reflect.get(proof, key),
@@ -295,31 +359,60 @@ export function createPostgresSettlementResolver(
             [evidenceId, proof.attemptId, proof.authority, proof.receiptId, JSON.stringify(proof)],
           );
           if (pin.rows.length !== 1) {
-            const previous = await one(
-              tx,
-              'SELECT evidence FROM live_gateway_settlement_resolutions WHERE evidence_id=$1',
-              [evidenceId],
+            const previous = await tx.query(
+              `SELECT evidence FROM live_gateway_settlement_resolutions
+              WHERE evidence_id=$1 OR attempt_id=$2 OR (authority=$3 AND receipt_id=$4)`,
+              [evidenceId, proof.attemptId, proof.authority, proof.receiptId],
             );
-            if (canonical(previous.evidence) !== canonical(proof))
+            if (previous.rows.length === 0) throw new RetrySnapshot();
+            if (
+              previous.rows.length !== 1 ||
+              canonical(z.record(z.string(), z.unknown()).parse(previous.rows[0]).evidence) !==
+                canonical(proof)
+            )
               throw new OwnedRuntimeUnavailable();
           }
           result = proof;
-        } catch {
+        } catch (error) {
+          if (retryable(error)) throw error;
           /* Preserve unresolved liability; never convert it to a zero debit. */
         }
-        await audit(tx, clock(now), 'settlement', evidenceId, result !== undefined);
+        const time = clock(now);
+        if (result && !fresh(result.observedAt, result.validUntil, time, ttlMs))
+          throw new AuthorityExpired();
+        await audit(tx, time, 'settlement', evidenceId, result !== undefined);
+        if (result && !fresh(result.observedAt, result.validUntil, clock(now), ttlMs))
+          throw new AuthorityExpired();
         return result;
       });
-      if (!resolved || !fresh(resolved.observedAt, resolved.validUntil, clock(now), ttlMs))
-        throw new OwnedRuntimeUnavailable();
+      if (!resolved) throw new OwnedRuntimeUnavailable();
+      if (!fresh(resolved.observedAt, resolved.validUntil, clock(now), ttlMs))
+        throw new AuthorityExpired();
       return {
         attemptId: resolved.attemptId,
         amount: resolved.amount,
         currency: resolved.currency,
         authority: resolved.authority,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthorityExpired) {
+        try {
+          await auditDenial(connection, now, 'settlement', evidenceId);
+        } catch {
+          /* Failure still preserves unresolved liability. */
+        }
+      }
       throw new OwnedRuntimeUnavailable();
     }
   };
+}
+
+export function createPostgresRuntimeApprovalLoader(ports: SourcePorts) {
+  return construct(() => runtimeApprovalLoader(ports));
+}
+export function createPostgresLiveHealth(ports: Parameters<typeof liveHealth>[0]) {
+  return construct(() => liveHealth(ports));
+}
+export function createPostgresSettlementResolver(ports: Parameters<typeof settlementResolver>[0]) {
+  return construct(() => settlementResolver(ports));
 }

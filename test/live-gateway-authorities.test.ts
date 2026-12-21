@@ -6,9 +6,13 @@ import {
   createPostgresRuntimeApprovalLoader,
   createPostgresSettlementResolver,
 } from '../src/gateway/live-gateway-authorities.ts';
-import { ownedHealthDestination } from '../src/gateway/owned-runtime-approval.ts';
+import {
+  OwnedRuntimeUnavailable,
+  ownedHealthDestination,
+} from '../src/gateway/owned-runtime-approval.ts';
 import { createPostgresOwnedModelCatalog } from '../src/gateway/postgres-owned-model-catalog.ts';
 import { createPostgresIdentitySnapshotStore } from '../src/identity/postgres-snapshots.ts';
+import { adaptPostgresPool, PostgresUnavailable } from '../src/storage/postgres-connection.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import {
@@ -112,13 +116,14 @@ async function fixture() {
     fail = false,
     auditFail = false;
   let afterAudit = () => {};
+  let afterCommit = () => {};
   const connection = {
-    transaction: <T>(
+    transaction: async <T>(
       callback: (
         tx: import('../src/storage/postgres-migrations.ts').MigrationTransaction,
       ) => Promise<T>,
-    ) =>
-      db.transaction((tx) =>
+    ) => {
+      const result = await db.transaction((tx) =>
         callback({
           exec: tx.exec,
           query: async (sql, params) => {
@@ -129,7 +134,10 @@ async function fixture() {
             return result;
           },
         }),
-      ),
+      );
+      afterCommit();
+      return result;
+    },
     query: (sql: string, params: readonly unknown[]) =>
       db.transaction((tx) => tx.query(sql, params)),
   };
@@ -190,6 +198,9 @@ async function fixture() {
     },
     afterAudit(value: () => void) {
       afterAudit = value;
+    },
+    afterCommit(value: () => void) {
+      afterCommit = value;
     },
     async status(observedAt = time, state = 'operational', target = destination) {
       await connection.query(
@@ -289,6 +300,264 @@ test('authority expiry while mandatory audit awaits never releases a snapshot', 
   try {
     f.afterAudit(() => f.time(2000));
     await assert.rejects(f.loadRuntimeApproval('person'), /unavailable/);
+    assert.deepEqual(
+      (await f.connection.query('SELECT outcome FROM live_gateway_authority_audit', [])).rows,
+      [{ outcome: 'denied' }],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('resolution storage enforces object-only JSON evidence', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.connection.query(
+      "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='live_gateway_settlement_resolutions'::regclass AND contype='c'",
+      [],
+    );
+    assert.match(JSON.stringify(result.rows), /jsonb_typeof/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('invalid principal references never reach authority audit', async () => {
+  const f = await fixture();
+  try {
+    for (const value of ['   ', 'identity\nline2\tcontrol', '\u0000'])
+      await assert.rejects(f.loadRuntimeApproval(value), OwnedRuntimeUnavailable);
+    assert.deepEqual(
+      (await f.connection.query('SELECT reference FROM live_gateway_authority_audit', [])).rows,
+      [],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('cross-principal, inactive and partial-entry-denial snapshots withhold the entire approval', async () => {
+  const f = await fixture();
+  try {
+    const identity = await createPostgresIdentitySnapshotStore(f.connection).loadSnapshot('person');
+    assert.ok(identity);
+    await f.connection.query('UPDATE live_gateway_runtime_approvals SET identity=$1', [
+      JSON.stringify({ ...identity, principal: { ...identity.principal, id: 'other' } }),
+    ]);
+    await assert.rejects(f.loadRuntimeApproval('person'));
+    await f.connection.query('UPDATE live_gateway_runtime_approvals SET identity=$1', [
+      JSON.stringify(identity),
+    ]);
+    await f.connection.query('UPDATE iam_principals SET active=false', []);
+    await assert.rejects(f.loadRuntimeApproval('person'));
+    await f.connection.query('UPDATE iam_principals SET active=true', []);
+    await f.connection.query('UPDATE iam_policies SET statements=$1', [
+      JSON.stringify([
+        ...allow,
+        { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:other'] },
+      ]),
+    ]);
+    const current = await createPostgresIdentitySnapshotStore(f.connection).loadSnapshot('person');
+    assert.ok(approval.entries[0]);
+    await f.connection.query('UPDATE live_gateway_runtime_approvals SET identity=$1,approval=$2', [
+      JSON.stringify(current),
+      JSON.stringify({
+        ...approval,
+        entries: [
+          ...approval.entries,
+          { ...approval.entries[0], candidateId: 'denied-slot', providerId: 'other' },
+        ],
+      }),
+    ]);
+    await assert.rejects(f.loadRuntimeApproval('person'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('all invalid authority construction inputs expose the contract error type', () => {
+  const connection = {
+    transaction: async () => {
+      throw new Error('must not open');
+    },
+  };
+  for (const ttlMs of [0, -1, NaN, Infinity, 1.5, 2147483648]) {
+    assert.throws(
+      () => createPostgresRuntimeApprovalLoader({ connection, now: () => 1000, ttlMs }),
+      OwnedRuntimeUnavailable,
+    );
+    assert.throws(
+      () =>
+        createPostgresSettlementResolver({
+          connection,
+          now: () => 1000,
+          ttlMs,
+          authorities: ['billing'],
+        }),
+      OwnedRuntimeUnavailable,
+    );
+  }
+  assert.throws(
+    () =>
+      createPostgresSettlementResolver({
+        connection,
+        now: () => 1000,
+        ttlMs: 500,
+        authorities: [],
+      }),
+    OwnedRuntimeUnavailable,
+  );
+  for (const invalid of [
+    { ...policy, freshnessMs: 0 },
+    { ...policy, mode: 'passive' as const },
+  ])
+    assert.throws(
+      () =>
+        createPostgresLiveHealth({
+          connection,
+          now: () => 1000,
+          policy: invalid,
+          destinations: [destination],
+        }),
+      OwnedRuntimeUnavailable,
+    );
+});
+
+for (const conflict of [
+  'invisible-pin',
+  'serialization',
+  'sanitized-serialization',
+  'persistent-unavailable',
+] as const) {
+  test(`identical settlement retries restart the complete snapshot after ${conflict}`, async () => {
+    const proof = {
+      evidenceId: 'evidence',
+      receiptId: 'receipt',
+      authority: 'billing',
+      source: 'provider-billed',
+      final: true,
+      decision: 'approved',
+      observedAt: 1000,
+      validUntil: 1500,
+      attemptId: 'attempt',
+      principalId: 'person',
+      requestId: 'request',
+      requestBinding: 'binding',
+      modelAlias: 'named',
+      routeVersion: 'route-v1',
+      candidateId: 'slot',
+      providerId: 'direct',
+      transportProviderId: 'direct',
+      upstreamModelId: 'model',
+      amount: '0.00',
+      currency: 'USD',
+    };
+    let transactions = 0;
+    const outcomes: unknown[] = [];
+    const connection = adaptPostgresPool({
+      on: () => {},
+      end: async () => {},
+      query: async () => {
+        throw new Error('unexpected pool query');
+      },
+      connect: async () => {
+        const attempt = ++transactions;
+        const pending: unknown[] = [];
+        return {
+          on: () => {},
+          removeListener: () => {},
+          release: () => {},
+          query: async (sql, params = []) => {
+            if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql.startsWith('SET TRANSACTION'))
+              return { rows: [] };
+            if (sql === 'COMMIT') {
+              outcomes.push(...pending);
+              return { rows: [] };
+            }
+            if (sql.includes('FROM live_gateway_settlement_evidence'))
+              return { rows: [{ evidence: proof }] };
+            if (sql.includes('SELECT r.binding'))
+              return {
+                rows: [
+                  {
+                    candidate_id: 'slot',
+                    evidence: null,
+                    started_at_ms: '1000',
+                    binding: {
+                      principalId: 'person',
+                      requestId: 'request',
+                      requestBinding: 'binding',
+                      modelAlias: 'named',
+                      routeVersion: 'route-v1',
+                      candidates: [
+                        {
+                          id: 'slot',
+                          providerId: 'direct',
+                          transportProviderId: 'direct',
+                          upstreamModelId: 'model',
+                          currency: 'USD',
+                        },
+                      ],
+                    },
+                  },
+                ],
+              };
+            if (sql.includes('INSERT INTO live_gateway_settlement_resolutions')) {
+              if (conflict === 'persistent-unavailable') throw new PostgresUnavailable();
+              if (attempt === 1 && conflict === 'sanitized-serialization')
+                throw new PostgresUnavailable();
+              if (attempt === 1 && conflict === 'serialization')
+                throw Object.assign(new Error('PRIVATE concurrency failure'), { code: '40001' });
+              return { rows: [] };
+            }
+            if (sql.includes('FROM live_gateway_settlement_resolutions'))
+              return { rows: attempt === 1 ? [] : [{ evidence: proof }] };
+            if (sql.includes('INSERT INTO live_gateway_authority_audit')) {
+              pending.push(params[3]);
+              return { rows: [{ event_id: 1 }] };
+            }
+            throw new Error('unexpected query');
+          },
+        };
+      },
+    });
+    const resolve = createPostgresSettlementResolver({
+      connection,
+      now: () => 1000,
+      ttlMs: 500,
+      authorities: ['billing'],
+    });
+    if (conflict === 'persistent-unavailable') {
+      await assert.rejects(resolve('evidence'), OwnedRuntimeUnavailable);
+      assert.equal(transactions, 3);
+      assert.deepEqual(outcomes, []);
+      return;
+    }
+    assert.deepEqual(await resolve('evidence'), {
+      attemptId: 'attempt',
+      amount: '0.00',
+      currency: 'USD',
+      authority: 'billing',
+    });
+    assert.equal(transactions, 2);
+    assert.deepEqual(outcomes, ['allowed']);
+  });
+}
+
+test('expiry after commit records a delivery denial without erasing committed decision history', async () => {
+  const f = await fixture();
+  try {
+    f.afterCommit(() => f.time(2000));
+    await assert.rejects(f.loadRuntimeApproval('person'), OwnedRuntimeUnavailable);
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          'SELECT outcome FROM live_gateway_authority_audit ORDER BY event_id',
+          [],
+        )
+      ).rows,
+      [{ outcome: 'allowed' }, { outcome: 'denied' }],
+    );
   } finally {
     await f.close();
   }
@@ -368,6 +637,7 @@ test('health source retains timestamps, rejects stale, missing, future, drift an
     f.fail(false);
     const controller = new AbortController();
     const running = f.health.run(controller.signal);
+    await assert.rejects(f.health.run(controller.signal), OwnedRuntimeUnavailable);
     controller.abort();
     await running;
     assert.equal(f.health.readHealth(destination).reason, 'closed');
@@ -472,6 +742,11 @@ test('independent settlement matches durable scope, rejects estimates/unresolved
       ['authority', 'other'],
       ['validUntil', 1000],
       ['observedAt', 1001],
+      ['observedAt', 999],
+      ['amount', '01'],
+      ['amount', '-0'],
+      ['currency', 'usd'],
+      ['extra', true],
       ['candidateId', 'other'],
       ['providerId', 'other'],
       ['transportProviderId', 'other'],
@@ -496,8 +771,28 @@ test('independent settlement matches durable scope, rejects estimates/unresolved
     f.fail(true);
     await assert.rejects(f.resolveEvidence('evidence'));
     f.fail(false);
+    f.afterAudit(() => f.time(1500));
+    await assert.rejects(f.resolveEvidence('evidence'));
+    assert.deepEqual(
+      (await f.connection.query('SELECT * FROM live_gateway_settlement_resolutions', [])).rows,
+      [],
+    );
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          "SELECT outcome FROM live_gateway_authority_audit WHERE kind='settlement' ORDER BY event_id DESC LIMIT 1",
+          [],
+        )
+      ).rows,
+      [{ outcome: 'denied' }],
+    );
+    f.afterAudit(() => {});
+    f.time(1000);
     await service.reconcile('person', 'request', attemptId, 'evidence');
     await service.reconcile('person', 'request', attemptId, 'evidence');
+    await assert.rejects(
+      f.connection.query("UPDATE live_gateway_settlement_resolutions SET evidence='[]'::jsonb", []),
+    );
     const restarted = createPostgresSettlementResolver({
       connection: f.connection,
       now: f.now,
@@ -517,6 +812,15 @@ test('independent settlement matches durable scope, rejects estimates/unresolved
       JSON.stringify({ ...evidence, evidenceId: 'replay' }),
     ]);
     await assert.rejects(f.resolveEvidence('replay'));
+    assert.equal(
+      (
+        await f.connection.query(
+          "SELECT outcome FROM live_gateway_authority_audit WHERE reference='replay' ORDER BY event_id DESC LIMIT 1",
+          [],
+        )
+      ).rows.length,
+      1,
+    );
     const next = await service.reserve({ ...input, requestId: 'request2' });
     assert.equal(next.status, 'admitted');
     if (next.status !== 'admitted') throw new Error('not admitted');
@@ -531,6 +835,15 @@ test('independent settlement matches durable scope, rejects estimates/unresolved
       }),
     ]);
     await assert.rejects(restarted('receipt-replay'));
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          "SELECT outcome FROM live_gateway_authority_audit WHERE reference='receipt-replay'",
+          [],
+        )
+      ).rows,
+      [{ outcome: 'denied' }],
+    );
     await service.complete(next.handle);
     const result = await f.connection.query(
       "SELECT debit::text FROM routing_reservation_attempts WHERE request_id='request'",

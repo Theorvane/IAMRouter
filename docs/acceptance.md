@@ -16,6 +16,13 @@
 - Failed mandatory audit withholds authority and rolls back pins. Identical settlement
   retries are idempotent; changed evidence and receipt/attempt reuse fail across durable
   unique pins. Expiry during audit also withholds authority.
+- Concurrent identical settlement retries restart complete validation after invisible
+  pin conflicts or serialization failure, with three attempts maximum; visible replay
+  is denied and audited. Pre-attempt billing observations are rejected.
+- In-transaction audit expiry rolls back allowed events/pins and records denial;
+  post-commit expiry records delivery denial without rewriting history. Invalid audit
+  principal references never reach storage; all construction errors expose the same
+  sanitized authority error. Resolution JSONB must be an object.
 - Evidence: `test/live-gateway-authorities.test.ts` and existing automatic-health,
   postgres-owned-gateway and durable-reservations suites. Actual writer provenance,
   native restricted-role acceptance and deployment composition remain #1202. See

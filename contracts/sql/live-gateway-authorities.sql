@@ -23,7 +23,7 @@ CREATE TABLE live_gateway_settlement_resolutions (
   attempt_id text NOT NULL UNIQUE REFERENCES routing_reservation_attempts(attempt_id),
   authority text NOT NULL,
   receipt_id text NOT NULL,
-  evidence jsonb NOT NULL,
+  evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence) = 'object'),
   UNIQUE(authority, receipt_id)
 );
 CREATE TABLE live_gateway_authority_audit (

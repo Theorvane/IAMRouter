@@ -62,3 +62,35 @@
 - Focused related suites: 260 tests, 236 passed, 24 skipped, zero failures.
   Final authority-only rerun: six passed with no skips, including persistent receipt
   replay across resolver instances and a distinct durable attempt.
+
+## PR #1204 independent review follow-up
+
+- Reproduce repeatable-read invisible-conflict and serialization-failure retries with
+  deterministic transaction fakes before fixing; preserve complete snapshot validation
+  on each bounded retry and never audit a transient conflict as a policy denial.
+- Add regressions for expiry audit outcome, invalid audit principal references,
+  pre-attempt settlement timestamps, sanitized construction errors and resolution JSON
+  constraints. Cover remaining identity, partial denial, lifecycle and money cases.
+- Recheck freshness immediately before/after audit; roll back an in-transaction expired
+  approval and record denial separately. Document the unavoidable commit/return boundary.
+- Rerun focused suites, typecheck, lint, planning, compatibility, both builds and full
+  check; push an additive signed-off commit and map findings to evidence on the PR.
+- RED: seven authority regressions failed (MVCC/serialization, audit expiry, principal
+  injection, construction errors, pre-attempt observation and JSONB shape); a further
+  regression reproduced missing denial audit for visible receipt replay.
+- Fix: bounded whole-snapshot retry (three attempts), distinguish visible replay from
+  invisible pins, shared audit-principal validation, attempt-start lower bound,
+  sanitized construction wrappers and object-only resolution JSONB. In-transaction
+  expiry rolls back and separately audits denial; post-commit expiry appends denial
+  without rewriting history. Fifteen focused authority tests pass.
+- Additional RED: the real owned pool adapter strips SQLSTATE, so raw-code-only retry
+  failed on sanitized `PostgresUnavailable`. Resolution now retries that sanitized
+  boundary too; immutable pins make uncertain-commit retries safe. Deterministic tests
+  execute through `adaptPostgresPool` with a fake driver and verify three-attempt
+  outage exhaustion. An intermediate full run was superseded after this correction;
+  final verification starts with the complete updated module and tests.
+- Final GREEN: authority suite 15/15; broader focused run 277 total, 253 passed,
+  24 skipped, zero failures. Fresh full `npm run check`: 12,117 total, 12,081 passed,
+  36 skipped, zero failures (347 seconds). Typecheck, lint, planning, pinned
+  compatibility and both final management builds pass; workspace bundle remains
+  235,942 bytes with the previously recorded SHA-256. No unrelated flake observed.
