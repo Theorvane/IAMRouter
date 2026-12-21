@@ -25,3 +25,5 @@ UI regression tests cover whole-stage reordering, independent named presets, cre
 This is local synthetic acceptance. Real credentials, live routing, deployment, infrastructure grants and gateway activation were not changed.
 
 Validation: the complete test run passed 12,019 tests with 36 skipped and zero failures (12,055 total). Type checking and linting passed; after moving binary screenshots out of the document text-scanning tree, planning/contract checks and pinned OpenRouter schema integrity passed. Browser and workspace builds passed. A final copy-only catalog wording adjustment also passed its 23 targeted dashboard tests. CI and independent review remain separate from local acceptance.
+
+Cancellation-test follow-up: fetch-entry synchronization now races early decision settlement and uses a 30-second test-only deadline, so credential-file I/O contention cannot turn the controlled caller-abort test into an unbounded wait. The six Jev Choice tests and strict type checks pass after this test-only change; production deadlines are unchanged.

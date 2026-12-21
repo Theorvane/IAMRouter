@@ -1206,7 +1206,9 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
     const jevRoute = config.routes[0];
     assert.ok(jevRoute);
     const pendingDecision = abortClient.decide({
-      route: jevRoute,
+      // This case measures caller cancellation after fetch starts, not a short
+      // credential-file I/O deadline under a heavily concurrent CI test run.
+      route: { ...jevRoute, research: { ...jevRoute.research, timeoutMs: 30000 } },
       candidates: [
         { id: 'oa-primary', priority: 1, providerId: 'openai', upstreamModelId: 'gpt-4o' },
         {
@@ -1219,7 +1221,12 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       signal: externalAbort.signal,
       now: () => now,
     });
-    await fetchStarted;
+    await Promise.race([
+      fetchStarted,
+      pendingDecision.then((decision) => {
+        throw new Error(`Jev decision settled before controlled abort: ${decision.outcome}`);
+      }),
+    ]);
     externalAbort.abort();
     const abortedDecision = await pendingDecision;
     assert.equal(seenSignal?.aborted, true);
