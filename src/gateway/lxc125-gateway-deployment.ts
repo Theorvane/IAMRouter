@@ -33,6 +33,7 @@ async function validateInferenceRole(connection: PostgresConnection) {
   const { rows } = await connection.query(
     `SELECT
     current_user = 'iamrouter_lxc125_inference'
+    AND current_setting('search_path') = 'public' AND current_schema() = 'public'
     AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
     AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
     AND NOT has_database_privilege(current_user, current_database(), 'CREATE')

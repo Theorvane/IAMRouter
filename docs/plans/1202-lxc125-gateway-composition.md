@@ -51,11 +51,11 @@
   absent factory. Complete setup then failed on the missing grant script, and the
   overprivileged-role regression failed with `Missing expected rejection`.
 - Service RED: the combined-service test failed on the missing service export.
-- GREEN: ten deployment tests pass, including real authenticated sourceAlias text,
+- GREEN: eleven deployment tests pass, including real authenticated sourceAlias text,
   stream and tool HTTP, shared authenticated management discovery, audit failure,
   IAM drift/Deny, stale health, missing binding, migration/listener pins and cleanup.
-- The related focused run has 36 tests: 35 passed, one existing opt-in installed
-  test skipped, zero failures. The final deployment-only rerun passes 10/10.
+- The related focused run has 37 tests: 36 passed, one existing opt-in installed
+  test skipped, zero failures. The final deployment-only rerun passes 11/11.
 - A fresh PostgreSQL 17.12 Unix-socket-only cluster passes the complete fixture with
   a real nonsuperuser NOINHERIT login, actual grants/denials, encrypted provider auth,
   settlement/reconciliation, immutable replay, tamper denial and rollback preserving
@@ -70,3 +70,6 @@
   caller/reference/port manifest and reviewed ingress/rollback remain Infra gates.
 - The two #1204 P3 observations are documented unchanged; its authority adapter and
   test files are not modified by this issue.
+- Final contract regression RED: a connection with `search_path=pg_catalog,public`
+  passed checks scoped to public and produced `Missing expected rejection`. Pinning
+  the exact declared public search path/current schema makes this case GREEN.

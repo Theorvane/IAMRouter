@@ -108,6 +108,8 @@ history validation without exposing imported bodies. No blanket/default grants.
 The effective role must be `iamrouter_lxc125_inference`, NOINHERIT, nonsuperuser,
 without role/database creation, replication, RLS bypass, object ownership, inherited
 memberships or effective schema/database CREATE. Startup rejects source mutations,
+and requires the exact `search_path=public` and current schema `public`, matching the
+schema whose effective privileges are checked. It rejects
 audit/usage/resolution UPDATE and DELETE/TRUNCATE/TRIGGER privileges across public
 tables. A separate nonprivileged login may SET ROLE to this NOLOGIN capability role;
 pin that selection on every pooled connection. It must have no additional role paths,

@@ -203,6 +203,7 @@ export async function lxc125Fixture() {
       db.restrictedConnection()?.transaction(callback) ??
       db.transaction(async (tx) => {
         await tx.exec('SET LOCAL ROLE iamrouter_lxc125_inference');
+        await tx.exec('SET LOCAL search_path=public');
         return callback({
           exec: (sql) => tx.exec(sql),
           query: (sql, params) => tx.query(sql, [...params]),

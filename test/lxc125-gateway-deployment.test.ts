@@ -294,6 +294,34 @@ test('trusted factory rejects an overprivileged effective inference role before 
   }
 });
 
+test('factory rejects a search path that differs from the schema whose privileges it validates', async () => {
+  const f = await lxc125Fixture();
+  let close: (() => Promise<void>) | undefined;
+  try {
+    const wrongPath = {
+      ...f.restricted,
+      query: (sql: string, params: readonly unknown[]) =>
+        f.restricted.transaction(async (tx) => {
+          await tx.exec('SET LOCAL search_path=pg_catalog,public');
+          return tx.query(sql, params);
+        }),
+    };
+    const ports = createDatabaseOwnedGatewayPorts({
+      config: f.config,
+      openConnection: () => wrongPath,
+      now: f.now,
+    });
+    await assert.rejects(async () => {
+      const connection = await ports.openConnection();
+      close = connection.close;
+    }, /LXC 125 gateway unavailable/);
+    assert.equal(f.closes(), 1);
+  } finally {
+    await close?.();
+    await f.close();
+  }
+});
+
 test('listener and migration pins fail before contact; startup failures close restricted connection', async () => {
   const f = await lxc125Fixture();
   try {
