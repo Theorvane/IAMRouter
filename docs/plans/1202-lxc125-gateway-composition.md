@@ -73,3 +73,29 @@
 - Final contract regression RED: a connection with `search_path=pg_catalog,public`
   passed checks scoped to public and produced `Missing expected rejection`. Pinning
   the exact declared public search path/current schema makes this case GREEN.
+
+## Independent review 6440662912
+
+- Reproduce all five findings before changes: excess column/table UPDATE grants,
+  unused role-session SELECT, lazy installed startup on invalid listener input,
+  pre-import service configuration and bootstrap override validation, and effective
+  TEMP/partitioned-table privileges.
+- Enforce exact writable columns and include partitioned relations in the same ACL
+  checks. Remove unused role-session reads from both capability roles.
+- Reject effective database TEMP without silently revoking PUBLIC privileges on a
+  shared deployment database. Infra must preserve existing workloads through explicit
+  grants or use an isolated database before removing inherited PUBLIC TEMP.
+- Validate direct lazy startup before DB acquisition. Validate explicit service host
+  and port before bootstrap import; validate returned forbidden keys before startup.
+- Rerun focused/native tests, both builds and all repository checks, then push an
+  additive signed-off commit and map every finding to evidence in a PR comment.
+- RED: the initial review suite failed 23 tests/subtests for the expected reasons;
+  a separate role-specific run also reproduced readable session hashes for both
+  inference and approval writer. No production fix preceded these regressions.
+- GREEN: expanded focused suites pass 109 tests (108 passed, one existing opt-in
+  installed skip); the deployment/review subset passes all 36 tests/subtests.
+  A fresh native PostgreSQL complete setup passes with no effective TEMP and denied
+  session-hash reads/temporary-table creation, while text/stream/tools, settlement,
+  shared catalog and durable rollback retain their existing behavior.
+- Typecheck, lint, planning, pinned compatibility and both management builds pass.
+  Final full-check totals and the new head's CI state are recorded in the PR comment.

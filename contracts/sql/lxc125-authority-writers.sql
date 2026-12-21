@@ -9,7 +9,7 @@ GRANT USAGE ON SCHEMA public TO iamrouter_lxc125_approval_writer,
   iamrouter_lxc125_status_writer, iamrouter_lxc125_billing_writer;
 GRANT SELECT ON iam_principals, iam_roles, iam_policies, iam_principal_policies,
   iam_principal_roles, iam_role_policies, iam_groups, iam_group_members,
-  iam_group_policies, iam_inline_policies, iam_role_sessions
+  iam_group_policies, iam_inline_policies
   TO iamrouter_lxc125_approval_writer;
 GRANT SELECT, INSERT, UPDATE ON live_gateway_runtime_approvals
   TO iamrouter_lxc125_approval_writer;

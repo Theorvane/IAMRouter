@@ -10,7 +10,9 @@ import {
 import { readEnvAlias } from './env-alias.ts';
 import {
   type DatabaseOwnedGatewayBootstrapPorts,
+  isDatabaseOwnedBootstrapPorts,
   type OwnedGatewayProcessOptions,
+  parseGatewayServiceConfig,
   runOwnedGatewayProcess,
 } from './gateway-service.ts';
 import {
@@ -36,15 +38,20 @@ async function validateInferenceRole(connection: PostgresConnection) {
     AND current_setting('search_path') = 'public' AND current_schema() = 'public'
     AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
     AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
-    AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
+    AND NOT has_database_privilege(current_user, current_database(), 'CREATE,TEMP')
     AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
     AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND c.relowner=r.oid)
     AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relkind='r'
+      WHERE n.nspname='public' AND c.relkind IN ('r','p')
       AND (has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
-        OR (c.relname NOT IN ('reservation_principals','routing_reservations','routing_reservation_attempts')
-          AND has_any_column_privilege(current_user,c.oid,'UPDATE'))
+        OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND has_column_privilege(current_user,c.oid,a.attnum,'UPDATE')
+          AND NOT ((c.relname='reservation_principals' AND a.attname='blocked')
+            OR (c.relname='routing_reservations' AND a.attname='owner_token')
+            OR (c.relname='routing_reservation_attempts' AND a.attname IN
+              ('attempt_id','started_at_ms','handed_off','allow_fallback','debit','evidence'))))
         OR (c.relname NOT IN ('usage_records','routing_reservations','routing_reservation_attempts',
           'live_gateway_settlement_resolutions','gateway_audit_events','live_gateway_authority_audit')
           AND has_any_column_privilege(current_user,c.oid,'INSERT'))))
@@ -245,9 +252,7 @@ function isDeployment(value: unknown): value is Lxc125DeploymentBootstrapPorts {
       typeof gateway === 'object' &&
       'runtimeModelCatalog' in gateway &&
       'installedMigrationDigest' in gateway &&
-      ['openConnection', 'loadRuntimeApproval', 'readHealth', 'resolveEvidence'].every(
-        (name) => typeof Reflect.get(gateway, name) === 'function',
-      ) &&
+      isDatabaseOwnedBootstrapPorts(gateway) &&
       management &&
       typeof management === 'object' &&
       'openConnection' in management &&
@@ -257,11 +262,17 @@ function isDeployment(value: unknown): value is Lxc125DeploymentBootstrapPorts {
 
 /** Dedicated executable; other gateway and management executables retain their contracts. */
 export async function runLxc125GatewayService(options: Lxc125ServiceOptions) {
-  if (
-    readEnvAlias(options.env, 'ROUTING_MODE') !== 'owned-database' ||
-    readEnvAlias(options.env, 'ENCRYPTED_PROVIDER_STORAGE') !== undefined ||
-    readEnvAlias(options.env, 'WRAPPING_KEY_FILE') !== undefined
-  ) {
+  try {
+    if (
+      readEnvAlias(options.env, 'ROUTING_MODE') !== 'owned-database' ||
+      readEnvAlias(options.env, 'HOST') !== '127.0.0.1' ||
+      readEnvAlias(options.env, 'PORT') === undefined ||
+      readEnvAlias(options.env, 'ENCRYPTED_PROVIDER_STORAGE') !== undefined ||
+      readEnvAlias(options.env, 'WRAPPING_KEY_FILE') !== undefined
+    )
+      throw unavailable();
+    parseGatewayServiceConfig(options.env);
+  } catch {
     options.report('Gateway configuration invalid');
     options.exit(1);
     return;

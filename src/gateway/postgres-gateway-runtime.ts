@@ -76,6 +76,7 @@ export interface PostgresDatabaseOwnedRoutingGatewayRuntimePorts
 export async function startPostgresDatabaseOwnedRoutingGateway(
   ports: PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
 ) {
+  if (!validGatewayRuntimeInput(ports)) throw new InvalidGatewayRuntimeInput();
   let databaseBindings: LiveGatewayDatabaseConfig;
   try {
     databaseBindings = parseLiveGatewayDatabaseConfig(ports.databaseBindings);
@@ -389,6 +390,18 @@ async function closeResources(server: Server | undefined, connection: PostgresCo
   if (failed) throw new GatewayShutdownUnavailable();
 }
 
+function validGatewayRuntimeInput(ports: Pick<GatewayRuntimeInfrastructure, 'host' | 'port'>) {
+  return (
+    typeof ports.host === 'string' &&
+    ports.host.length > 0 &&
+    ports.host.length <= 253 &&
+    !/\s|\0/u.test(ports.host) &&
+    Number.isInteger(ports.port) &&
+    ports.port >= 0 &&
+    ports.port <= 65535
+  );
+}
+
 /** Shared private ownership boundary; public wrappers choose the trusted server composition. */
 async function startOwnedPostgresGateway(
   ports: GatewayRuntimeInfrastructure,
@@ -398,16 +411,7 @@ async function startOwnedPostgresGateway(
   readonly address: Readonly<AddressInfo>;
   readonly close: () => Promise<void>;
 }> {
-  if (
-    typeof ports.host !== 'string' ||
-    ports.host.length === 0 ||
-    ports.host.length > 253 ||
-    /\s/u.test(ports.host) ||
-    ports.host.includes('\0') ||
-    !Number.isInteger(ports.port) ||
-    ports.port < 0 ||
-    ports.port > 65535
-  ) {
+  if (!validGatewayRuntimeInput(ports)) {
     if (prevalidated) {
       try {
         await (await prevalidated()).close();

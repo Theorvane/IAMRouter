@@ -7,7 +7,7 @@ GRANT USAGE ON SCHEMA public TO iamrouter_lxc125_inference;
 GRANT SELECT ON schema_migrations,
   iam_principals, iam_roles, iam_policies, iam_principal_policies,
   iam_principal_roles, iam_role_policies, iam_groups, iam_group_members,
-  iam_group_policies, iam_inline_policies, iam_role_sessions,
+  iam_group_policies, iam_inline_policies,
   proxy_credentials, owned_configuration_revisions, owned_configuration_publication,
   provider_credential_envelopes, management_provider_accounts, management_jev_config,
   live_gateway_runtime_approvals, live_gateway_health_status,
@@ -39,3 +39,6 @@ GRANT USAGE ON SEQUENCE gateway_audit_events_event_id_seq,
 -- schema CREATE, role membership, default privileges, migration or management grants.
 -- Do not mutate PUBLIC grants on a shared database here: validate effective privileges
 -- and isolate the schema/role instead of disrupting FreeLLMAPI or existing management.
+-- Startup also requires no effective database TEMP (including PUBLIC). A per-role
+-- REVOKE cannot override PUBLIC TEMP. Infra must review and preserve other workload
+-- grants before an explicit database-level PUBLIC change, or use an isolated DB.

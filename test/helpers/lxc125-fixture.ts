@@ -196,6 +196,10 @@ export async function lxc125Fixture() {
       'utf8',
     ),
   );
+  // Only this disposable database: production PUBLIC changes need Infra review.
+  await db.exec(
+    `DO $test$ BEGIN EXECUTE format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database()); END $test$`,
+  );
   let closes = 0;
   const restricted: PostgresConnection = {
     query: (sql, params) => restricted.transaction((tx) => tx.query(sql, params)),

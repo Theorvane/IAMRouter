@@ -98,7 +98,8 @@ contracts before startup: `encrypted-provider-storage.sql`,
 Never make the runtime role an owner or grant it DDL/migration privileges.
 
 [Inference grants](sql/lxc125-inference-grants.sql) enumerate exact relations/columns:
-SELECT on current IAM/configuration/credential/authority sources, SELECT/INSERT on
+SELECT on used IAM/configuration/credential/authority sources (excluding unused
+assumed-role session hashes), SELECT/INSERT on
 usage/reservations/resolution pins, narrowly scoped reservation UPDATE columns,
 append-only audit and its explicit identity-sequence USAGE. SELECT on envelope and
 provider-account tables covers direct inference reads; Jev needs SELECT only.
@@ -107,11 +108,16 @@ history validation without exposing imported bodies. No blanket/default grants.
 
 The effective role must be `iamrouter_lxc125_inference`, NOINHERIT, nonsuperuser,
 without role/database creation, replication, RLS bypass, object ownership, inherited
-memberships or effective schema/database CREATE. Startup rejects source mutations,
+memberships or effective schema/database CREATE or database TEMP. Startup rejects source mutations,
 and requires the exact `search_path=public` and current schema `public`, matching the
 schema whose effective privileges are checked. It rejects
-audit/usage/resolution UPDATE and DELETE/TRUNCATE/TRIGGER privileges across public
-tables. A separate nonprivileged login may SET ROLE to this NOLOGIN capability role;
+audit/usage/resolution UPDATE and DELETE/TRUNCATE/TRIGGER privileges across ordinary
+and partitioned public tables. UPDATE is checked per column: only `blocked` on
+`reservation_principals`, `owner_token` on `routing_reservations`, and `attempt_id`,
+`started_at_ms`, `handed_off`, `allow_fallback`, `debit`, `evidence` on
+`routing_reservation_attempts` are permitted. A broader table-level UPDATE grant
+therefore fails too. Neither inference nor the approval writer can read
+`iam_role_sessions`. A separate nonprivileged login may SET ROLE to this NOLOGIN capability role;
 pin that selection on every pooled connection. It must have no additional role paths,
 ownership, schema search-path changes or privileges available through RESET ROLE.
 Verify this with the actual production login as part of Infra acceptance; disposable
@@ -120,9 +126,16 @@ uses a nonsuperuser NOINHERIT login with only the inference membership, pinned r
 and search path on each pooled connection. Neither certifies production authentication
 or arbitrary concurrent authority changes.
 
-Do not revoke PUBLIC privileges broadly on a shared database during rollout. If
-effective grants fail these checks, isolate/repair the target schema with Infra
-approval and verify FreeLLMAPI's required permissions. This PR changes no live role.
+PostgreSQL normally grants database TEMP to PUBLIC. A per-role REVOKE does not deny
+that inherited privilege, and `pg_temp` can shadow public relations despite the
+declared search path. The runtime rejects effective TEMP rather than changing ACLs.
+Neither SQL grant script silently revokes PUBLIC privileges. Before removing PUBLIC
+TEMP on a shared database, Infra must inventory existing workload/login roles,
+explicitly preserve their approved TEMP privileges through direct grants, approve
+the scoped database change and verify FreeLLMAPI/management behavior. If preservation
+cannot be established, stop rollout and obtain an explicit database-placement
+decision. Do not broadly revoke unrelated PUBLIC privileges. Disposable fixtures
+revoke PUBLIC TEMP only inside their own fresh test databases. This PR changes no live role.
 
 ## Concrete service entrypoint
 
@@ -131,7 +144,14 @@ approval and verify FreeLLMAPI's required permissions. This PR changes no live r
 `IAMROUTER_BOOTSTRAP_MODULE`, `IAMROUTER_HOST=127.0.0.1` and explicit
 `IAMROUTER_PORT` matching `config.listener.port`. Set a reviewed bounded
 `IAMROUTER_SHUTDOWN_MS`. Competing encrypted-storage/wrapping-file environment
-settings are rejected. The bootstrap exports:
+settings are rejected.
+The explicit host and port, bootstrap path and custody environment exclusions are
+validated before module import. Returned gateway ports are then checked with the
+same DB-only guard as standalone startup, rejecting `bindingKey`, `resolveSecret`,
+`encryptedProviderStorage`, `loadJevChoice`, `legacy` and `jevFetcher` keys even when
+their values are undefined, before runtime startup. Direct installed-only runtime
+calls also reject structurally invalid host/port before opening a lazy connection.
+The bootstrap exports:
 
 ```ts
 import { createDatabaseOwnedGatewayPorts as compose } from '/opt/iamrouter/current/src/gateway/lxc125-gateway-deployment.ts';

@@ -10,6 +10,12 @@
   approval, IAM drift, stale status and closed authority withhold invocation.
 - The effective inference role cannot approve snapshots, mint status/billing evidence,
   modify credentials/Jev or erase usage, reservations, resolution pins or audit.
+- Exact column UPDATE privileges are enforced on ordinary and partitioned tables;
+  excess table/column UPDATE and effective database TEMP withhold startup. Neither
+  inference nor approval writers can read unused assumed-role session hashes.
+- Invalid direct installed listeners open no DB connection. The combined service
+  requires explicit loopback host/port before bootstrap import and rejects returned
+  legacy/custody override keys before runtime startup.
 - Installed startup validates existing history without applying migrations. Invalid
   binding or management startup failure closes inference, collector and connection.
 - Rollback closes only the new listeners, preserving the independent FreeLLMAPI

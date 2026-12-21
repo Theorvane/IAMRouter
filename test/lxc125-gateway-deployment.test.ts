@@ -96,6 +96,8 @@ test('restricted complete setup serves authenticated sourceAlias text, stream an
       assert.equal((role.rows[0] as { login: string }).login, 'iamrouter_lxc125_login');
     for (const sql of [
       "UPDATE live_gateway_runtime_approvals SET decision='approved'",
+      'SELECT * FROM iam_role_sessions',
+      'CREATE TEMP TABLE forbidden_temp(id integer)',
       'DELETE FROM usage_records',
       'DELETE FROM routing_reservations',
       'DELETE FROM live_gateway_settlement_resolutions',
