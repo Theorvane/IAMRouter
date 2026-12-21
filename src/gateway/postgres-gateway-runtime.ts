@@ -19,6 +19,7 @@ import {
   createPostgresOwnedChatHandler,
   type PostgresOwnedChatHandlerPorts,
 } from './postgres-owned-chat-handler.ts';
+import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import {
   createPostgresSsoCanonicalReviewServer,
   type PostgresSsoCanonicalReviewPorts,
@@ -83,6 +84,8 @@ async function buildOwnedRoutingServer(
       ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
       ...(ports.targetStateStore === undefined ? {} : { targetStateStore: ports.targetStateStore }),
       ...(ports.traceStore === undefined ? {} : { traceStore: ports.traceStore }),
+      ...(ports.legacy === undefined ? {} : { legacy: ports.legacy }),
+      ...(ports.loadJevChoice === undefined ? {} : { loadJevChoice: ports.loadJevChoice }),
     }),
   );
 }
@@ -191,6 +194,8 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       jevEnvironment,
       jevFetcher,
       jevTimeoutMs,
+      legacy,
+      loadJevChoice,
       targetStateStore,
       traceStore,
     } = ports;
@@ -209,6 +214,8 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       ...(jevEnvironment === undefined ? {} : { jevEnvironment }),
       ...(jevFetcher === undefined ? {} : { jevFetcher }),
       ...(jevTimeoutMs === undefined ? {} : { jevTimeoutMs }),
+      ...(legacy === undefined ? {} : { legacy }),
+      ...(loadJevChoice === undefined ? {} : { loadJevChoice }),
       ...(targetStateStore === undefined ? {} : { targetStateStore }),
       ...(traceStore === undefined ? {} : { traceStore }),
     };
@@ -233,6 +240,7 @@ export async function startValidatedPostgresOwnedRoutingGateway(
 export interface PostgresSsoManagementRuntimePorts
   extends Omit<Parameters<typeof createPostgresRfc9068SsoManagementServer>[0], 'client'>,
     GatewayRuntimeInfrastructure {
+  readonly runtimeModelCatalog?: RuntimeModelCatalog;
   /** Explicit trusted PUBLIC bundle; absent means no browser routes. Never a session grant. */
   readonly browserJavascript?: string;
 }

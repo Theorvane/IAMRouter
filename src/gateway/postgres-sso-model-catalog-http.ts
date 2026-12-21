@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import { createPostgresSsoCatalogAuditStore } from '../audit/postgres-sso-catalog.ts';
 import type { SsoAccessTokenConfiguration } from '../identity/rfc9068-sso-access-tokens.ts';
 import type { ModelCatalogSqlClient } from './postgres-model-catalog.ts';
+import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { createPostgresSsoModelCatalog } from './postgres-sso-model-catalog.ts';
 import {
   createSsoModelCatalogHandler,
@@ -10,6 +11,7 @@ import {
 } from './sso-model-catalog-http.ts';
 
 export interface PostgresSsoModelCatalogHttpPorts extends SsoAccessTokenConfiguration {
+  readonly runtimeModelCatalog?: RuntimeModelCatalog;
   readonly client: ModelCatalogSqlClient;
   readonly newRequestId: () => string;
 }
@@ -24,6 +26,7 @@ function compose(ports: PostgresSsoModelCatalogHttpPorts): SsoModelCatalogHttpPo
     audience,
     jwks,
     writeAudit: audit.append,
+    ...(ports.runtimeModelCatalog ? { runtimeModelCatalog: ports.runtimeModelCatalog } : {}),
   });
   return { catalog, newRequestId };
 }

@@ -5,6 +5,7 @@ import { runGatewayService } from '../src/gateway/gateway-service.ts';
 import {
   createPostgresOwnedChatHandler,
   ownedHealthDestination,
+  type PostgresOwnedChatHandlerPorts,
 } from '../src/gateway/postgres-owned-chat-handler.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
@@ -44,6 +45,8 @@ async function setupOwnedJevFixture(
     readonly statements?: readonly unknown[];
     readonly jevHandler?: (url: string, init?: RequestInit) => Promise<Response>;
     readonly jevTimeoutMs?: number;
+    readonly loadJevChoice?: PostgresOwnedChatHandlerPorts['loadJevChoice'];
+    readonly sourceNamedRoute?: boolean;
   } = {},
 ) {
   const db = await openMigrationTestDatabase();
@@ -104,7 +107,8 @@ async function setupOwnedJevFixture(
     routes: [
       {
         id: 'owned-auto',
-        alias: 'auto',
+        alias: options.sourceNamedRoute ? 'my-auto' : 'auto',
+        ...(options.sourceNamedRoute ? { sourceAlias: 'auto' } : {}),
         strategy: 'jev-research',
         candidates,
         research: {
@@ -218,6 +222,7 @@ async function setupOwnedJevFixture(
   const resolvedSecrets: string[] = [];
 
   const handler = createPostgresOwnedChatHandler({
+    ...(options.loadJevChoice ? { loadJevChoice: options.loadJevChoice } : {}),
     connection: client,
     now: () => now,
     newRequestId: () => `req-${++reqCounter}`,
@@ -291,6 +296,92 @@ async function setupOwnedJevFixture(
 
   return { db, postChat, jevRequests, upstreamCalls, resolvedSecrets, auditEvents };
 }
+
+test('live owned inference uses configured Jev Choice and falls back deterministically when its configuration is absent or unavailable', async () => {
+  let state: 'choice' | 'missing' | 'error' = 'choice';
+  let choices = 0;
+  const f = await setupOwnedJevFixture({
+    jevEnvironment: 'research',
+    loadJevChoice: async () => {
+      if (state === 'error') throw new Error('synthetic custody failure');
+      if (state === 'missing') return undefined;
+      return {
+        origin: 'https://configured.synthetic.test',
+        decide: async ({ candidates, requestState }) => {
+          choices++;
+          assert.deepEqual(
+            candidates.map((candidate) => candidate.id),
+            ['direct-fast', 'router-strong'],
+          );
+          assert.doesNotMatch(
+            JSON.stringify({ candidates, requestState }),
+            /credentialRef|token-for|private routing prompt/,
+          );
+          return { outcome: 'selected', choice: 'router-strong', fallbackStrategy: 'priority' };
+        },
+      };
+    },
+  });
+  try {
+    for (const mode of ['choice', 'missing', 'error'] as const) {
+      state = mode;
+      const response = await f.postChat({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'private routing prompt' }],
+      });
+      assert.equal(response.status, 200);
+      assert.equal(
+        f.upstreamCalls.at(-1)?.body.model,
+        mode === 'choice' ? 'anthropic/claude-strong' : 'gpt-fast',
+      );
+    }
+    assert.equal(choices, 1);
+    assert.equal(f.jevRequests.length, 0);
+    assert.ok(!f.resolvedSecrets.includes('secret:jev-sanhouse'));
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('source-bound Jev routes require source IAM before configured Choice or any fallback provider can run', async () => {
+  for (const denied of [false, true]) {
+    let choices = 0;
+    const f = await setupOwnedJevFixture({
+      sourceNamedRoute: true,
+      jevEnvironment: 'research',
+      statements: [
+        { effect: 'Allow', actions: ['llm:*'], resources: ['*'] },
+        ...(denied
+          ? [{ effect: 'Deny', actions: ['llm:InvokeModel'], resources: ['model:auto'] }]
+          : []),
+      ],
+      loadJevChoice: async () => ({
+        origin: 'https://synthetic.choice.test',
+        decide: async ({ candidates }) => {
+          choices++;
+          assert.deepEqual(
+            candidates.map((candidate) => candidate.id),
+            ['direct-fast', 'router-strong'],
+          );
+          return { outcome: 'error', choice: null, fallbackStrategy: 'priority' };
+        },
+      }),
+    });
+    try {
+      const response = await f.postChat({
+        model: 'my-auto',
+        messages: [{ role: 'user', content: 'synthetic task' }],
+      });
+      assert.equal(response.status, denied ? 403 : 200);
+      assert.equal(choices, denied ? 0 : 1);
+      assert.equal(f.upstreamCalls.length, denied ? 0 : 1);
+      if (!denied) assert.equal(f.upstreamCalls[0]?.body.model, 'gpt-fast');
+      assert.equal(f.jevRequests.length, 0);
+    } finally {
+      await f.db.close();
+    }
+  }
+});
 
 test('owned gateway routes via mocked Sanhouse Jev across direct and OpenRouter candidates in research mode', async () => {
   const f = await setupOwnedJevFixture({ jevEnvironment: 'research', sharePrompt: false });

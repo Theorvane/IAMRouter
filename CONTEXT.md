@@ -77,6 +77,12 @@ An admission commitment that holds sufficient quota or budget for the bounded at
 **Model alias**:
 A model name exposed by IAMRouter that resolves to one or more approved routes.
 
+**Named route**:
+An independently configured route whose stable, unique model alias identifies its selection and fallback settings.
+
+**Source alias**:
+An existing approved model alias whose destination scope and access requirements also constrain a named route.
+
 **Human user**:
 An employee who signs in through company SSO to use models or the management interface.
 

@@ -1,5 +1,11 @@
 # OpenRouter external-client compatibility
 
+## Named route settings and discovery (#1195)
+
+New source-bound model IDs require caller model IAM on both the exposed ID and approved source alias, with exact source transport/account/final-provider bindings and health retained across fallback and Jev selection. No new external request field is required; sourceAlias is private administrator configuration only. Source revocation, chains/cycles and ID collisions fail closed. Legacy IDs keep their established behavior unless an explicit settings Save replaces the selected owned configuration.
+
+Stable unique configured route aliases use the existing `model` request field and appear through both `/v1/models` and `/api/v1/models` when the selected runtime can authorize and serve them. Independent aliases select independent chains; model Deny filters discovery and denies inference. The shared catalog retains owned model/transport/final-provider IAM and current approval/health checks; quota admission remains an inference concern. Explicit legacy composition preserves existing managed/delegated request, response, limits, audit and usage behavior and rejects alias collisions. Public model metadata exposes no fallback chains or credentials. Synthetic conformance in [owned gateway tests](../test/postgres-owned-gateway.test.ts) exercises both URL bases and distinct IDs; existing streaming, tool-call and external-client conformance remains required. No complete OpenRouter compatibility or deployment activation is claimed. See [settings contract](../contracts/routing-settings.md).
+
 ## Supervised owned startup (#1156)
 
 The closed Infra347 owned-chat workload reuses the existing owned HTTP handler after validation-only startup. It adds no client fields, routes, model discovery projection or provider transport. Proxy authentication, model/transport/final-provider IAM, limits, mandatory audit and usage/reservation controls remain unchanged. Feature-disabled rollback responds503 and retains durable history/audit. Synthetic supervision verifies denial and failure at actual HTTP boundaries; existing owned/OpenRouter conformance remains required. This integration does not claim complete OpenRouter compatibility or external-client/streaming cases beyond the compatibility matrix. See [contract](../contracts/supervised-owned-chat.md).

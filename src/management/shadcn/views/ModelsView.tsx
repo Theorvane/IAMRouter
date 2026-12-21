@@ -5,6 +5,7 @@ import {
   type CatalogRequest,
   createSsoManagementCatalogClient,
 } from '../../catalog-client.ts';
+import { readRoutingSettings } from '../../owned-configuration-client.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
@@ -26,6 +27,8 @@ import { BoundaryCard } from './BoundaryCard.tsx';
 export interface ModelsViewProps {
   readonly request: CatalogRequest;
   readonly onUnauthenticated: () => void;
+  readonly canEditRouting?: boolean;
+  readonly onEditRoute?: ((alias?: string) => void) | undefined;
 }
 
 type LoadState =
@@ -33,7 +36,12 @@ type LoadState =
   | { readonly kind: 'ready'; readonly models: readonly CatalogModel[] }
   | { readonly kind: 'denied' | 'unavailable' };
 
-export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
+export function ModelsView({
+  request,
+  onUnauthenticated,
+  canEditRouting = false,
+  onEditRoute,
+}: ModelsViewProps) {
   const { t } = useI18n();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -46,6 +54,29 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
   const [outputModality, setOutputModality] = useState('');
   const [parameter, setParameter] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [routeIds, setRouteIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!canEditRouting) {
+      setRouteIds(new Set());
+      return;
+    }
+    const controller = new AbortController();
+    void readRoutingSettings(request, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.state === 'unauthenticated') {
+        onUnauthenticated();
+        return;
+      }
+      setRouteIds(
+        new Set(
+          result.state === 'ready'
+            ? (result.data.configuration?.routes.map((route) => route.alias) ?? [])
+            : [],
+        ),
+      );
+    });
+    return () => controller.abort();
+  }, [request, canEditRouting, onUnauthenticated]);
 
   const loadList = useCallback(() => {
     setSelectedId(null);
@@ -174,6 +205,15 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                 {detail.model.name ?? t('models.noPublishedDisplayName')}
               </CardDescription>
               <CardAction>
+                {canEditRouting && routeIds.has(detail.model.id) ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onEditRoute?.(detail.model.id)}
+                  >
+                    {t('models.editRoute')}
+                  </Button>
+                ) : null}
                 <Badge variant="secondary">{t('models.publishedMetadataOnlyBadge')}</Badge>
               </CardAction>
             </CardHeader>
@@ -187,11 +227,11 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                     [t('models.fieldModelId'), detail.model.id],
                     [t('models.fieldPublishedBy'), detail.model.owned_by],
                     [t('models.fieldCreatedUnix'), String(detail.model.created)],
-                    [t('models.fieldName'), detail.model.name ?? t('common.notPublished')],
+                    [t('models.fieldName'), detail.model.name ?? t('models.metadataMissing')],
                     [
                       t('models.fieldDescription'),
                       detail.model.description === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : detail.model.description === ''
                           ? t('models.emptyDescription')
                           : detail.model.description,
@@ -199,7 +239,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                     [
                       t('models.fieldContextLengthTokens'),
                       detail.model.context_length === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : detail.model.context_length === null
                           ? t('common.unknown')
                           : String(detail.model.context_length),
@@ -208,24 +248,24 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                       t('models.fieldInputModalities'),
                       detail.model.architecture
                         ? detail.model.architecture.input_modalities.join(', ') || t('common.none')
-                        : t('common.notPublished'),
+                        : t('models.metadataMissing'),
                     ],
                     [
                       t('models.fieldOutputModalities'),
                       detail.model.architecture
                         ? detail.model.architecture.output_modalities.join(', ') || t('common.none')
-                        : t('common.notPublished'),
+                        : t('models.metadataMissing'),
                     ],
                     [
                       t('models.fieldSupportedParameters'),
                       detail.model.supported_parameters
                         ? detail.model.supported_parameters.join(', ') || t('common.none')
-                        : t('common.notPublished'),
+                        : t('models.metadataMissing'),
                     ],
                     [
                       t('models.fieldProviderContextTokens'),
                       detail.model.top_provider?.context_length === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : detail.model.top_provider.context_length === null
                           ? t('common.unknown')
                           : String(detail.model.top_provider.context_length),
@@ -233,18 +273,18 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                     [
                       t('models.fieldProviderMaxOutputTokens'),
                       detail.model.top_provider?.max_completion_tokens === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : detail.model.top_provider.max_completion_tokens === null
                           ? t('common.unknown')
                           : String(detail.model.top_provider.max_completion_tokens),
                     ],
                     [
                       t('models.fieldShadcnPromptPrice'),
-                      detail.model.pricing?.prompt ?? t('common.notPublished'),
+                      detail.model.pricing?.prompt ?? t('models.metadataMissing'),
                     ],
                     [
                       t('models.fieldShadcnCompletionPrice'),
-                      detail.model.pricing?.completion ?? t('common.notPublished'),
+                      detail.model.pricing?.completion ?? t('models.metadataMissing'),
                     ],
                   ] as const
                 ).map(([term, val]) => (
@@ -389,11 +429,23 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
           <Search className="size-6 text-muted-foreground" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">{t('models.shadcnNoMatchTitle')}</p>
           <p className="text-xs text-muted-foreground">{t('models.shadcnNoMatchDetail')}</p>
+          {canEditRouting ? (
+            <Button variant="outline" className="mt-2" onClick={() => onEditRoute?.()}>
+              {t('models.openRouteSettings')}
+            </Button>
+          ) : null}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
           {filtered.map((model) => (
             <Card key={model.id} className="gap-3 py-4">
+              {canEditRouting && routeIds.has(model.id) ? (
+                <div className="px-4 sm:px-6">
+                  <Button variant="ghost" size="sm" onClick={() => onEditRoute?.(model.id)}>
+                    {t('models.editRoute')}
+                  </Button>
+                </div>
+              ) : null}
               <CardHeader className="flex flex-col gap-2 px-4 sm:grid sm:px-6">
                 <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                   <Button
@@ -438,7 +490,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                     </dt>
                     <dd className="m-0 font-medium text-foreground tabular-nums">
                       {model.context_length === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : model.context_length === null
                           ? t('common.unknown')
                           : String(model.context_length)}
@@ -450,7 +502,7 @@ export function ModelsView({ request, onUnauthenticated }: ModelsViewProps) {
                     </dt>
                     <dd className="m-0 font-medium text-foreground">
                       {model.architecture === undefined
-                        ? t('common.notPublished')
+                        ? t('models.metadataMissing')
                         : `${model.architecture.input_modalities.join(', ') || t('common.none')} → ${model.architecture.output_modalities.join(', ') || t('common.none')}`}
                     </dd>
                   </div>

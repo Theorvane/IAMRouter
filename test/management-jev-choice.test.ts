@@ -1021,12 +1021,12 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
       const { routingHtml, playgroundHtml } = renderShadcn(locale, jevChoice);
       if (jevChoice) {
         assert.ok(
-          routingHtml.includes(locale === 'en' ? 'Jev Choice · Active' : 'Jev Choice · 활성화됨'),
+          routingHtml.includes(locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨'),
           `expected active Jev badge in shadcn RoutingView (${locale})`,
         );
         assert.ok(
           playgroundHtml.includes(
-            locale === 'en' ? 'Jev Choice · Active' : 'Jev Choice · 활성화됨',
+            locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨',
           ),
           `expected active Jev badge in shadcn PlaygroundView (${locale})`,
         );
@@ -1163,7 +1163,7 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
             environment: 'research' as const,
             sharePrompt: false,
             credentialRef: 'jev:sanhouse-research',
-            timeoutMs: 1000,
+            timeoutMs: 3000,
             onUndecided: 'priority' as const,
           },
         },
@@ -1184,12 +1184,17 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
 
     // Verify abort signal propagation directly on createProtectedJevChoiceClient
     let seenSignal: AbortSignal | undefined;
+    let markFetchStarted: (() => void) | undefined;
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve;
+    });
     const abortClient = createProtectedJevChoiceClient({
       origin: 'https://jev.sanhouse.kr',
       tokenFile,
       credentialRef: 'jev:sanhouse-research',
       fetcher: async (_url, init) => {
         seenSignal = init?.signal ?? undefined;
+        markFetchStarted?.();
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => reject(new Error('client-aborted')), {
             once: true,
@@ -1201,7 +1206,9 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
     const jevRoute = config.routes[0];
     assert.ok(jevRoute);
     const pendingDecision = abortClient.decide({
-      route: jevRoute,
+      // This case measures caller cancellation after fetch starts, not a short
+      // credential-file I/O deadline under a heavily concurrent CI test run.
+      route: { ...jevRoute, research: { ...jevRoute.research, timeoutMs: 30000 } },
       candidates: [
         { id: 'oa-primary', priority: 1, providerId: 'openai', upstreamModelId: 'gpt-4o' },
         {
@@ -1214,7 +1221,12 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       signal: externalAbort.signal,
       now: () => now,
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await Promise.race([
+      fetchStarted,
+      pendingDecision.then((decision) => {
+        throw new Error(`Jev decision settled before controlled abort: ${decision.outcome}`);
+      }),
+    ]);
     externalAbort.abort();
     const abortedDecision = await pendingDecision;
     assert.equal(seenSignal?.aborted, true);
@@ -1224,6 +1236,10 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
     let holdGate: (() => void) | undefined;
     let holdCalls = false;
     let liveFetchCount = 0;
+    let markTwoCallsHeld: (() => void) | undefined;
+    const twoCallsHeld = new Promise<void>((resolve) => {
+      markTwoCallsHeld = resolve;
+    });
     const guardedClient = createProtectedJevChoiceClient({
       origin: 'https://jev.sanhouse.kr',
       tokenFile,
@@ -1231,12 +1247,18 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       fetcher: async (_url, init) => {
         liveFetchCount++;
         if (holdCalls) {
-          await new Promise<void>((resolve) => {
+          await new Promise<void>((resolve, reject) => {
+            const signal = init?.signal;
+            const abort = () => reject(new Error('synthetic held request aborted'));
+            signal?.addEventListener('abort', abort, { once: true });
             const prev = holdGate;
             holdGate = () => {
               prev?.();
+              signal?.removeEventListener('abort', abort);
               resolve();
             };
+            if (signal?.aborted) abort();
+            if (liveFetchCount === 2) markTwoCallsHeld?.();
           });
         }
         const body = JSON.parse(String(init?.body ?? '{}')) as { options?: string[] };
@@ -1364,7 +1386,15 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       holdCalls = true;
       const c1 = postDryRun(admin, { alias: 'auto', liveJev: true });
       const c2 = postDryRun(admin, { alias: 'auto', liveJev: true });
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await Promise.race([
+        twoCallsHeld,
+        c1.then(() => {
+          throw new Error('First request settled before both requests were held');
+        }),
+        c2.then(() => {
+          throw new Error('Second request settled before both requests were held');
+        }),
+      ]);
       const c3 = await postDryRun(admin, { alias: 'auto', liveJev: true });
       assert.equal(c3.status, 200);
       const c3Json = JSON.parse(c3.text) as {
@@ -1400,6 +1430,8 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       assert.equal(rateLimitedFound, true, 'expected per-principal rate limit to trigger');
       assert.ok(liveFetchCount - beforeRateLoop <= 20);
     } finally {
+      holdCalls = false;
+      holdGate?.();
       server.close();
     }
   } finally {

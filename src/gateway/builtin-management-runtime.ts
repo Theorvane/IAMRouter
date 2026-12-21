@@ -38,8 +38,10 @@ import { readProtectedWrappingKeyCustody } from './builtin-management-wrapping-k
 import type { ManagementHealthPort } from './management-readback.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresBuiltinProviderAccountsPort } from './postgres-builtin-provider-accounts.ts';
+import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
+  readonly runtimeModelCatalog?: RuntimeModelCatalog;
   readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   readonly origin: string;
   readonly bootstrapSignup?: BuiltinManagementBootstrapSignupPort;
@@ -215,6 +217,7 @@ export async function startBuiltinManagementRuntime(
     ...(jevConfigPort ? { jevConfig: jevConfigPort } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
     ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
+    ...(ports.runtimeModelCatalog ? { runtimeModelCatalog: ports.runtimeModelCatalog } : {}),
   });
   const server = createBuiltinManagementServer(
     origin,

@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { validOpenRouterSlug } from '../providers/openrouter-chat.ts';
 
+export const OWNED_PROVIDER_ORIGINS = Object.freeze({
+  openai: 'https://api.openai.com',
+  anthropic: 'https://api.anthropic.com',
+  google: 'https://generativelanguage.googleapis.com',
+  openrouter: 'https://openrouter.ai',
+});
+
 const id = z
   .string()
   .min(1)
@@ -76,6 +83,7 @@ const configurationSchema = z.strictObject({
       z.strictObject({
         id,
         alias: id,
+        sourceAlias: id.optional(),
         strategy: z.enum([
           'administrator-priority',
           'priority',
@@ -146,6 +154,14 @@ export function parseOwnedConfiguration(value: unknown): OwnedConfiguration {
   )
     throw new InvalidOwnedConfiguration();
   for (const route of configuration.routes) {
+    if (
+      route.sourceAlias !== undefined &&
+      (route.sourceAlias === route.alias ||
+        configuration.routes.some(
+          (source) => source.alias === route.sourceAlias && source.sourceAlias !== undefined,
+        ))
+    )
+      throw new InvalidOwnedConfiguration();
     const isJevStrategy = route.strategy === 'jev-research' || route.strategy === 'jev';
     if (!isJevStrategy) {
       if (route.research.enabled || route.research.credentialRef !== undefined)
@@ -289,11 +305,15 @@ export function hydrateOwnedConfigurationProviders(
         ) {
           return route;
         }
-        const matchedExisting = existingRoutes?.find(
-          (prev) =>
-            (typeof route.id === 'string' && prev.id === route.id) ||
-            (typeof route.alias === 'string' && prev.alias === route.alias),
-        );
+        const matchedExisting =
+          existingRoutes?.find(
+            (prev) =>
+              (typeof route.id === 'string' && prev.id === route.id) ||
+              (typeof route.alias === 'string' && prev.alias === route.alias),
+          ) ??
+          existingRoutes?.find(
+            (prev) => typeof route.sourceAlias === 'string' && prev.alias === route.sourceAlias,
+          );
         const existingRef =
           typeof matchedExisting?.research?.credentialRef === 'string' &&
           approvedJevRefs.includes(matchedExisting.research.credentialRef)
@@ -333,6 +353,11 @@ export function attestOwnedConfiguration(
       throw new InvalidOwnedConfiguration();
   }
   for (const route of configuration.routes) {
+    if (
+      route.sourceAlias !== undefined &&
+      registry.mappings.some((mapping) => mapping.alias === route.alias)
+    )
+      throw new InvalidOwnedConfiguration();
     if (route.research.enabled || route.research.credentialRef !== undefined) {
       if (
         !registry.jev ||
@@ -345,7 +370,7 @@ export function attestOwnedConfiguration(
       if (
         !registry.mappings.some(
           (mapping) =>
-            mapping.alias === route.alias &&
+            mapping.alias === (route.sourceAlias ?? route.alias) &&
             mapping.transportProviderId === candidate.transportProviderId &&
             mapping.providerId === candidate.providerId &&
             mapping.upstreamModelId === candidate.upstreamModelId &&

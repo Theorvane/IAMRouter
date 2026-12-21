@@ -117,7 +117,7 @@ export type OperationResult =
       readonly nextCursor: string | null;
     };
 
-const routingWriteOperations = new Set<ConfigurationOperation>(['create', 'publish']);
+const routingWriteOperations = new Set<ConfigurationOperation>(['create', 'publish', 'save']);
 
 function historyResult(
   result:
@@ -275,6 +275,7 @@ export function createBuiltinManagementOperations(
   const dryRunRouteSchema = z.strictObject({
     id: z.string().min(1).max(256),
     alias: z.string().min(1).max(256),
+    sourceAlias: z.string().min(1).max(256).optional(),
     strategy: z.enum([
       'administrator-priority',
       'priority',
@@ -627,7 +628,7 @@ export function createBuiltinManagementOperations(
       return historyResult(await history.read(context(actor), requestId, search), 'audit.csv');
     },
     async configuration(
-      operation: 'read' | 'create' | 'publish',
+      operation: 'read' | 'create' | 'publish' | 'save',
       requestId: string,
       authenticate: (tx: MigrationTransaction) => Promise<string>,
       readInput: () => Promise<unknown>,

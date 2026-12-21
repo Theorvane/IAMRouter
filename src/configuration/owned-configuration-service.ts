@@ -20,8 +20,13 @@ import {
   revisionNumber,
   validConfigurationId,
 } from './owned-configuration.ts';
+import { validateNamedRoutingModelIds } from './routing-model-id-collisions.ts';
+import {
+  buildRoutingSettingsDefaults,
+  type RoutingSettingsDefaults,
+} from './routing-settings-defaults.ts';
 
-export type ConfigurationOperation = 'create' | 'read' | 'publish' | 'import';
+export type ConfigurationOperation = 'create' | 'read' | 'publish' | 'import' | 'save';
 interface Publication {
   readonly revision: number | null;
   readonly generation: number;
@@ -44,6 +49,7 @@ export interface ConfigurationResult {
     readonly registry?: ApprovedConfigurationRegistry;
     readonly revisions?: readonly { readonly revision: number; readonly createdAtMs: number }[];
     readonly nextCursor?: string | null;
+    readonly defaults?: RoutingSettingsDefaults;
   };
 }
 interface ExecuteInput {
@@ -56,6 +62,7 @@ interface ExecuteInput {
 const readSchema = z.union([
   z.strictObject({ revision: revisionNumber.nullable() }),
   z.strictObject({ view: z.literal('approved-registry') }),
+  z.strictObject({ view: z.literal('settings') }),
   z.strictObject({
     view: z.literal('revisions'),
     limit: z.number().int().min(1).max(50),
@@ -68,6 +75,10 @@ const publishSchema = z.strictObject({
   expectedGeneration: generationNumber,
 });
 const createSchema = z.strictObject({ configuration: z.unknown() });
+const saveSchema = createSchema.extend({
+  expectedRevision: revisionNumber.nullable(),
+  expectedGeneration: generationNumber,
+});
 const importSchema = z.strictObject({
   configuration: z.unknown(),
   source: z.strictObject({ routeId: z.string(), version: z.string() }),
@@ -251,7 +262,7 @@ export function createOwnedConfigurationExecutor(ports: {
       const input = { ...request };
       if (
         !validConfigurationId(input.requestId) ||
-        !['create', 'read', 'publish', 'import'].includes(input.operation)
+        !['create', 'read', 'publish', 'import', 'save'].includes(input.operation)
       )
         return failure(400, 'invalid_request');
       try {
@@ -272,7 +283,7 @@ export function createOwnedConfigurationExecutor(ports: {
               [
                 now,
                 input.requestId,
-                input.operation,
+                input.operation === 'save' ? 'publish' : input.operation,
                 outcome,
                 principalId,
                 JSON.stringify(policyVersions),
@@ -299,13 +310,19 @@ export function createOwnedConfigurationExecutor(ports: {
           const active = snapshot?.principal.active === true && snapshot.principal.kind === 'human';
           policyVersions = resolved?.policyVersions ?? [];
           const actions =
-            input.operation === 'import'
-              ? ['Write', 'Import']
-              : [
-                  { create: 'Write', read: 'Read', publish: 'Publish', import: 'Import' }[
-                    input.operation
-                  ],
-                ];
+            input.operation === 'save'
+              ? ['Write', 'Publish']
+              : input.operation === 'import'
+                ? ['Write', 'Import']
+                : [
+                    {
+                      create: 'Write',
+                      read: 'Read',
+                      publish: 'Publish',
+                      import: 'Import',
+                      save: 'Publish',
+                    }[input.operation],
+                  ];
           if (
             !active ||
             !resolved ||
@@ -372,6 +389,23 @@ export function createOwnedConfigurationExecutor(ports: {
                 await audit('allowed');
                 return { status: 200, body: { revisions, nextCursor } };
               }
+              if ('view' in parsed.data && parsed.data.view === 'settings') {
+                const current = await publication(tx);
+                const saved =
+                  current.revision === null ? undefined : await revision(tx, current.revision);
+                if (current.revision !== null && !saved)
+                  throw new Error('Configuration store unavailable');
+                await audit('allowed', current.revision, current.generation);
+                return {
+                  status: 200,
+                  body: {
+                    publication: current,
+                    ...(saved ?? {
+                      defaults: buildRoutingSettingsDefaults(await ports.loadRegistry(tx)),
+                    }),
+                  },
+                };
+              }
               if ('view' in parsed.data) {
                 const { jev: _omittedJev, ...publicRegistry } =
                   discoverApprovedConfigurationRegistry(await ports.loadRegistry(tx));
@@ -409,6 +443,7 @@ export function createOwnedConfigurationExecutor(ports: {
                 saved.configuration,
                 await ports.loadRegistry(tx),
               );
+              await validateNamedRoutingModelIds(saved.configuration, tx);
               if (current.generation >= Number.MAX_SAFE_INTEGER - 1)
                 throw new Error('Publication generation exhausted');
               const { rows } = await tx.query(
@@ -424,9 +459,26 @@ export function createOwnedConfigurationExecutor(ports: {
                 body: { revision: target, generation: current.generation + 1 },
               };
             }
-            const parsed = (input.operation === 'import' ? importSchema : createSchema).safeParse(
-              payload,
-            );
+            const saving = input.operation === 'save' ? saveSchema.safeParse(payload) : undefined;
+            if (input.operation === 'save' && !saving?.success)
+              throw new InvalidOwnedConfiguration();
+            const current = saving?.success ? await publication(tx, true) : undefined;
+            if (
+              saving?.success &&
+              current &&
+              (current.revision !== saving.data.expectedRevision ||
+                current.generation !== saving.data.expectedGeneration)
+            ) {
+              await audit('conflict', null, current.generation);
+              return failure(409, 'publication_conflict');
+            }
+            const parsed = (
+              input.operation === 'import'
+                ? importSchema
+                : input.operation === 'save'
+                  ? saveSchema
+                  : createSchema
+            ).safeParse(payload);
             if (!parsed.success) throw new InvalidOwnedConfiguration();
             const rawRegistry = await ports.loadRegistry(tx);
             let existingRoutes:
@@ -436,7 +488,10 @@ export function createOwnedConfigurationExecutor(ports: {
                   readonly research?: { readonly credentialRef?: unknown } | undefined;
                 }[]
               | undefined;
-            if (ports.hydrateProviderCredentialsFromRegistry && input.operation === 'create') {
+            if (
+              ports.hydrateProviderCredentialsFromRegistry &&
+              (input.operation === 'create' || input.operation === 'save')
+            ) {
               const priorRevs = await tx.query(
                 `SELECT configuration FROM owned_configuration_revisions
                  WHERE revision_id = (SELECT revision_id FROM owned_configuration_publication WHERE singleton = true)
@@ -469,7 +524,8 @@ export function createOwnedConfigurationExecutor(ports: {
               }
             }
             const rawConfiguration =
-              ports.hydrateProviderCredentialsFromRegistry && input.operation === 'create'
+              ports.hydrateProviderCredentialsFromRegistry &&
+              (input.operation === 'create' || input.operation === 'save')
                 ? hydrateOwnedConfigurationProviders(
                     parsed.data.configuration,
                     rawRegistry,
@@ -477,6 +533,7 @@ export function createOwnedConfigurationExecutor(ports: {
                   )
                 : parsed.data.configuration;
             const configuration = parseOwnedConfiguration(rawConfiguration);
+            await validateNamedRoutingModelIds(configuration, tx);
             const registryVersion = attestOwnedConfiguration(configuration, rawRegistry);
             const imported =
               input.operation === 'import' ? importSchema.safeParse(payload) : undefined;
@@ -496,6 +553,24 @@ export function createOwnedConfigurationExecutor(ports: {
             );
             if (rows.length !== 1) throw new Error('Configuration store unavailable');
             const target = integer(object(rows[0]).revision_id, 1);
+            if (current) {
+              if (current.generation >= Number.MAX_SAFE_INTEGER - 1)
+                throw new Error('Publication generation exhausted');
+              const updated = await tx.query(
+                'UPDATE owned_configuration_publication SET revision_id=$1, generation=generation+1 WHERE singleton=true AND generation=$2 RETURNING generation',
+                [target, current.generation],
+              );
+              if (
+                updated.rows.length !== 1 ||
+                integer(object(updated.rows[0]).generation) !== current.generation + 1
+              )
+                throw new Error('Publication store unavailable');
+              await audit('allowed', target, current.generation + 1, registryVersion);
+              return {
+                status: 200,
+                body: { revision: target, generation: current.generation + 1 },
+              };
+            }
             await audit('allowed', target, null, registryVersion);
             return { status: 201, body: { revision: target } };
           } catch (error) {
