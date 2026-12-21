@@ -10,7 +10,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import type { ConfigurationDisplay, ConfigurationRead } from '../../owned-configuration-client.ts';
+import {
+  type ConfigurationDisplay,
+  type ConfigurationRead,
+  routingPreviewRoute,
+} from '../../owned-configuration-client.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
@@ -272,41 +276,7 @@ export function PlaygroundView({
         : {}),
       ...(useDraft && initialDraftRoute
         ? {
-            draftRoute: {
-              id: initialDraftRoute.id,
-              alias: initialDraftRoute.alias,
-              strategy: initialDraftRoute.strategy,
-              candidates: initialDraftRoute.candidates.map((c) => ({
-                id: c.id,
-                transportProviderId: c.transportProviderId,
-                providerId: c.providerId,
-                upstreamModelId: c.upstreamModelId,
-                providerSlug: c.providerSlug,
-                priority: c.priority,
-                ...(c.weight === undefined ? {} : { weight: c.weight }),
-                ...(c.description === undefined ? {} : { description: c.description }),
-              })),
-              ...(initialDraftRoute.policy ? { policy: initialDraftRoute.policy } : {}),
-              research: {
-                enabled: Boolean(initialDraftRoute.jevEnabled),
-                sharePrompt: initialDraftRoute.sharePrompt,
-                ...(initialDraftRoute.minProbability === undefined
-                  ? {}
-                  : { minProbability: initialDraftRoute.minProbability }),
-                ...(initialDraftRoute.minMargin === undefined
-                  ? {}
-                  : { minMargin: initialDraftRoute.minMargin }),
-                ...(initialDraftRoute.timeoutMs === undefined
-                  ? {}
-                  : { timeoutMs: initialDraftRoute.timeoutMs }),
-                ...(initialDraftRoute.question === undefined
-                  ? {}
-                  : { question: initialDraftRoute.question }),
-                ...(initialDraftRoute.onUndecided === undefined
-                  ? {}
-                  : { onUndecided: initialDraftRoute.onUndecided }),
-              },
-            },
+            draftRoute: routingPreviewRoute(initialDraftRoute),
           }
         : {}),
     };

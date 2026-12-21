@@ -14,6 +14,7 @@ import {
   createPostgresModelCatalogReader,
   type ModelCatalogSqlClient,
 } from './postgres-model-catalog.ts';
+import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 
 export interface SsoCatalogModel {
   readonly id: string;
@@ -114,6 +115,7 @@ export function createPostgresSsoModelCatalog(
   ports: SsoAccessTokenConfiguration & {
     readonly client: ModelCatalogSqlClient;
     readonly writeAudit: (event: SsoCatalogAuditEvent) => Promise<void>;
+    readonly runtimeModelCatalog?: RuntimeModelCatalog;
   },
 ) {
   const authenticate = createPostgresRfc9068SsoPolicyAuthenticator(ports);
@@ -133,10 +135,16 @@ export function createPostgresSsoModelCatalog(
       const context = await authenticate(accessToken);
       principal = context;
       const publication =
-        operation === 'detail' ? await catalog.findPublishedModel(alias ?? '') : undefined;
+        operation === 'detail'
+          ? ports.runtimeModelCatalog
+            ? await ports.runtimeModelCatalog.findPublishedModel(alias ?? '', context)
+            : await catalog.findPublishedModel(alias ?? '')
+          : undefined;
       const models =
         operation === 'list'
-          ? await catalog.listPublishedModels()
+          ? ports.runtimeModelCatalog
+            ? await ports.runtimeModelCatalog.listPublishedModels(context)
+            : await catalog.listPublishedModels()
           : publication
             ? [publication]
             : [];

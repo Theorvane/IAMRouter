@@ -5,7 +5,10 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { createPostgresGatewayAuditStore } from '../src/audit/postgres-gateway-audit.ts';
-import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
+import {
+  type BuiltinManagementPorts,
+  createBuiltinManagementHandler,
+} from '../src/gateway/builtin-management-http.ts';
 import { createBuiltinManagementServer } from '../src/gateway/builtin-management-server.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { createBuiltinManagementStore } from '../src/identity/postgres-builtin-management.ts';
@@ -324,6 +327,7 @@ async function fixture(
     connection?: boolean;
     clock?: () => number;
     readHealth?: (id: string) => Promise<unknown>;
+    runtimeModelCatalog?: BuiltinManagementPorts['runtimeModelCatalog'];
   } = {},
 ) {
   const db = new PGlite();
@@ -379,6 +383,7 @@ async function fixture(
     });
   const now = 100000;
   const handle = createBuiltinManagementHandler({
+    ...(options.runtimeModelCatalog ? { runtimeModelCatalog: options.runtimeModelCatalog } : {}),
     ...(options.readHealth ? { readHealth: options.readHealth } : {}),
     client: connection,
     origin,
@@ -781,6 +786,130 @@ test('routing read requires header CSRF, routing:ReadConfiguration and strips cr
       'SELECT operation, outcome FROM owned_configuration_audit ORDER BY event_id',
     );
     assert.ok(audit.rows.some((row) => row.operation === 'publish' && row.outcome === 'conflict'));
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('routing settings save uses session CSRF and existing Write and Publish permissions with redacted current settings', async () => {
+  const f = await fixture({ routingWrites: true });
+  try {
+    const session = await f.login();
+    const save = (csrf: string | null = session.csrf) =>
+      f.request('/management/v1/routing-configurations/save', {
+        method: 'POST',
+        cookie: session.cookie,
+        ...(csrf === null ? {} : { csrf }),
+        body: { configuration: configuration(), expectedRevision: null, expectedGeneration: 0 },
+      });
+    assert.equal((await save(null)).status, 403);
+    assert.equal((await save()).status, 403);
+    await f.grant([
+      {
+        effect: 'Allow',
+        actions: ['routing:ReadConfiguration', 'routing:WriteConfiguration'],
+        resources: ['routing-configuration:organization'],
+      },
+    ]);
+    assert.equal((await save()).status, 403);
+    await f.grant([
+      {
+        effect: 'Allow',
+        actions: [
+          'routing:ReadConfiguration',
+          'routing:WriteConfiguration',
+          'routing:PublishConfiguration',
+        ],
+        resources: ['routing-configuration:organization'],
+      },
+    ]);
+    const saved = await save();
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { revision: 1, generation: 1 });
+    const current = await f.request('/management/v1/routing-configurations/read', {
+      method: 'POST',
+      cookie: session.cookie,
+      csrf: session.csrf,
+      body: { view: 'settings' },
+    });
+    assert.equal(current.status, 200);
+    const text = await current.text();
+    assert.match(text, /candidate-1/u);
+    assert.doesNotMatch(text, /credentialRef|secret:synthetic/u);
+    assert.equal((await save()).status, 409);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('Models uses the selected runtime catalog and filters route IDs without exposing private fallback configuration', async () => {
+  let calls = 0;
+  const models = ['configured-fast', 'configured-private'].map((alias) => ({
+    alias,
+    created: 1,
+    enabled: true,
+    routes: [
+      {
+        kind: 'managed' as const,
+        candidates: [
+          {
+            id: 'private-slot',
+            kind: 'managed' as const,
+            providerId: 'openai',
+            upstreamModelId: 'private-upstream',
+          },
+        ],
+      },
+    ],
+  }));
+  const f = await fixture({
+    runtimeModelCatalog: {
+      listPublishedModels: async () => {
+        calls++;
+        return models;
+      },
+      findPublishedModel: async (alias) => models.find((model) => model.alias === alias),
+    },
+  });
+  try {
+    const session = await f.login();
+    const initial = await f.request('/management/v1/models', { cookie: session.cookie });
+    assert.equal(initial.status, 200);
+    assert.ok(calls > 0);
+    await f.grant([
+      { effect: 'Allow', actions: ['llm:InvokeModel'], resources: ['model:configured-fast'] },
+      { effect: 'Allow', actions: ['llm:UseProvider'], resources: ['provider:openai'] },
+    ]);
+    const visible = await f.request('/management/v1/models', { cookie: session.cookie });
+    const data = (await visible.json()) as { data: { id: string }[] };
+    assert.deepEqual(
+      data.data.map((model) => model.id),
+      ['configured-fast'],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(data),
+      /private-slot|private-upstream|fallback|strategy|credential/,
+    );
+    assert.equal(
+      (await f.request('/management/v1/models/configured-private', { cookie: session.cookie }))
+        .status,
+      404,
+    );
+    assert.equal(
+      (await f.request('/management/v1/models/configured-fast', { cookie: session.cookie })).status,
+      200,
+    );
+    assert.equal(
+      (
+        await f.request('/management/v1/routing-configurations/read', {
+          method: 'POST',
+          cookie: session.cookie,
+          csrf: session.csrf,
+          body: { view: 'settings' },
+        })
+      ).status,
+      403,
+    );
   } finally {
     await f.db.close();
   }

@@ -14,21 +14,25 @@ import {
   runBoundedProcess,
   runBoundedProcessResult,
 } from '../scripts/opencode-process.ts';
+import { createOwnedConfigurationHandler } from '../src/configuration/owned-configuration-http.ts';
+import { createOwnedConfigurationService } from '../src/configuration/owned-configuration-service.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import {
   createPostgresOwnedChatHandler,
   ownedHealthDestination,
 } from '../src/gateway/postgres-owned-chat-handler.ts';
+import { createPostgresOwnedModelCatalog } from '../src/gateway/postgres-owned-model-catalog.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
+import type { ChatCompletion } from '../src/providers/direct-chat.ts';
 import { createHealthCollector } from '../src/routing/automatic-health.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
 
-const allow = [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }];
-const complete = {
+const allow = [{ effect: 'Allow' as const, actions: ['llm:*'], resources: ['*'] }];
+const complete: ChatCompletion = {
   id: 'fixture',
   object: 'chat.completion',
   created: 1,
@@ -48,6 +52,9 @@ async function fixture(
     fixedRequestId?: boolean;
     stream?: boolean;
     functions?: boolean;
+    namedRoutes?: boolean;
+    legacy?: boolean;
+    sourceNamedRoutes?: boolean;
   } = {},
 ) {
   const db = await openMigrationTestDatabase();
@@ -115,7 +122,38 @@ async function fixture(
   const configuration = {
     schemaVersion: 1,
     providers,
-    routes: [{ id: 'owned-chat', alias: 'chat', strategy: 'administrator-priority', candidates }],
+    routes: options.sourceNamedRoutes
+      ? [
+          {
+            id: 'fast',
+            alias: 'my-fast',
+            sourceAlias: 'chat',
+            strategy: 'administrator-priority',
+            candidates,
+          },
+          {
+            id: 'deep',
+            alias: 'my-deep',
+            sourceAlias: 'chat',
+            strategy: 'administrator-priority',
+            candidates: candidates.map((c) => ({
+              ...c,
+              id: `clone-${c.id}`,
+              priority: 1 - c.priority,
+            })),
+          },
+        ]
+      : options.namedRoutes
+        ? [
+            { id: 'fast', alias: 'chat-fast', strategy: 'administrator-priority', candidates },
+            {
+              id: 'reliable',
+              alias: 'chat-reliable',
+              strategy: 'administrator-priority',
+              candidates: candidates.map((c) => ({ ...c, priority: 1 - c.priority })),
+            },
+          ]
+        : [{ id: 'owned-chat', alias: 'chat', strategy: 'administrator-priority', candidates }],
   };
   await client.query(
     `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions)
@@ -138,11 +176,16 @@ async function fixture(
     backoffBaseMs: 1000,
     backoffMaxMs: 4000,
   };
-  const destinations = candidates.map((c) =>
-    ownedHealthDestination(
-      'chat',
-      c,
-      providers.find((p) => p.id === c.transportProviderId)?.origin ?? '',
+  const approvalRoutes = options.sourceNamedRoutes
+    ? [{ alias: 'chat', candidates }]
+    : configuration.routes;
+  const destinations = approvalRoutes.flatMap((route) =>
+    route.candidates.map((c) =>
+      ownedHealthDestination(
+        route.alias,
+        c,
+        providers.find((p) => p.id === c.transportProviderId)?.origin ?? '',
+      ),
     ),
   );
   const health = createHealthCollector({ policy, destinations, now: () => now });
@@ -159,44 +202,48 @@ async function fixture(
     registry: {
       version: 'registry-v1',
       providers,
-      mappings: candidates.map((c) => ({
-        alias: 'chat',
-        transportProviderId: c.transportProviderId,
-        providerId: c.providerId,
-        upstreamModelId: c.upstreamModelId,
-        providerSlug: c.providerSlug,
-        verified: true,
-      })),
+      mappings: approvalRoutes.flatMap((route) =>
+        route.candidates.map((c) => ({
+          alias: route.alias,
+          transportProviderId: c.transportProviderId,
+          providerId: c.providerId,
+          upstreamModelId: c.upstreamModelId,
+          providerSlug: c.providerSlug,
+          verified: true,
+        })),
+      ),
     },
     healthPolicy: policy,
     limitPolicyVersion: 'limit-v1',
     executionLeaseMs: 5000,
     providerTimeoutMs: 2000,
-    entries: candidates.map((c, index) => ({
-      candidateId: c.id,
-      alias: 'chat',
-      transportProviderId: c.transportProviderId,
-      providerId: c.providerId,
-      upstreamModelId: c.upstreamModelId,
-      providerSlug: c.providerSlug,
-      origin: providers.find((p) => p.id === c.transportProviderId)?.origin,
-      registryVersion: 'registry-v1',
-      capability: options.functions
-        ? options.stream
-          ? 'function-stream-v1'
-          : 'nonstream-function-v1'
-        : options.stream
-          ? 'text-stream-v1'
-          : 'nonstream-text-v1',
-      maxInputBytes: 4096,
-      maxMessages: 8,
-      defaultOutputTokens: 16,
-      maxOutputTokens: 32,
-      liability: index === 0 ? '2' : '3',
-      currency: 'USD',
-      attestationId: `bound-${index}`,
-      validUntil: 10000,
-    })),
+    entries: approvalRoutes.flatMap((route) =>
+      route.candidates.map((c, index) => ({
+        candidateId: c.id,
+        alias: route.alias,
+        transportProviderId: c.transportProviderId,
+        providerId: c.providerId,
+        upstreamModelId: c.upstreamModelId,
+        providerSlug: c.providerSlug,
+        origin: providers.find((p) => p.id === c.transportProviderId)?.origin,
+        registryVersion: 'registry-v1',
+        capability: options.functions
+          ? options.stream
+            ? 'function-stream-v1'
+            : 'nonstream-function-v1'
+          : options.stream
+            ? 'text-stream-v1'
+            : 'nonstream-text-v1',
+        maxInputBytes: 4096,
+        maxMessages: 8,
+        defaultOutputTokens: 16,
+        maxOutputTokens: 32,
+        liability: index === 0 ? '2' : '3',
+        currency: 'USD',
+        attestationId: `bound-${index}`,
+        validUntil: 10000,
+      })),
+    ),
   };
   const tokens = createProxyTokenService({
     store: createPostgresProxyCredentialStore(client),
@@ -228,6 +275,49 @@ async function fixture(
   let sourceGate: (() => Promise<void>) | undefined;
   const bindingKey = Buffer.alloc(32, options.keyByte ?? 42);
   const handler = createPostgresOwnedChatHandler({
+    ...(options.legacy
+      ? {
+          legacy: {
+            listPublishedModels: async () => [
+              {
+                alias: 'legacy-chat',
+                created: 0,
+                enabled: true,
+                routes: [
+                  {
+                    kind: 'managed' as const,
+                    candidates: [
+                      {
+                        id: 'legacy-slot',
+                        kind: 'managed' as const,
+                        providerId: 'direct',
+                        upstreamModelId: 'legacy-upstream',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            resolveRoute: async (alias: string) =>
+              alias === 'legacy-chat'
+                ? {
+                    kind: 'managed' as const,
+                    version: 'legacy-v1',
+                    candidates: [
+                      {
+                        id: 'legacy-slot',
+                        kind: 'managed' as const,
+                        providerId: 'direct',
+                        upstreamModelId: 'legacy-upstream',
+                      },
+                    ],
+                  }
+                : undefined,
+            checkLimit: async () => true,
+            invokeDirect: async () => complete,
+          },
+        }
+      : {}),
     connection: client,
     now: () => now,
     newRequestId: () => (options.fixedRequestId ? 'request-1' : `request-${++request}`),
@@ -259,6 +349,12 @@ async function fixture(
     });
   return {
     db,
+    catalogPorts: {
+      connection: client,
+      now: () => now,
+      loadRuntimeApproval: async () => approval,
+      readHealth: (destination: { readonly id: string }) => health.evidence(destination.id),
+    },
     server,
     origin: `http://127.0.0.1:${address.port}`,
     configuration,
@@ -322,6 +418,316 @@ const requestBody = () => ({
   model: 'chat',
   messages: [{ role: 'user' as const, content: 'PRIVATE PROMPT' }],
   max_tokens: 8,
+});
+
+test('independent named model IDs discover and execute their own chains with role filtering and collision rejection', async () => {
+  const f = await fixture({ namedRoutes: true });
+  try {
+    for (const base of ['/v1', '/api/v1']) {
+      const discovery = await f.call(`${base}/models`);
+      assert.equal(discovery.status, 200);
+      const body = (await discovery.json()) as { data: { id: string }[] };
+      assert.deepEqual(
+        body.data.map((model) => model.id),
+        ['chat-fast', 'chat-reliable'],
+      );
+      assert.doesNotMatch(JSON.stringify(body), /candidate|secret|priority|fallback|registry/);
+      for (const [alias, upstream] of [
+        ['chat-fast', 'gpt-fixture'],
+        ['chat-reliable', 'openai/gpt-fixture'],
+      ]) {
+        const result = await f.call(`${base}/chat/completions`, { ...requestBody(), model: alias });
+        assert.equal(result.status, 200);
+        assert.equal(f.contacts.at(-1)?.body.model, upstream);
+        const completed = (await result.json()) as { model: string };
+        assert.equal(completed.model, alias);
+      }
+    }
+    await f.client.query('UPDATE iam_policies SET statements=$1::jsonb', [
+      JSON.stringify([
+        ...allow,
+        { effect: 'Deny', actions: ['llm:InvokeModel'], resources: ['model:chat-reliable'] },
+      ]),
+    ]);
+    const filtered = await f.call('/v1/models');
+    const filteredBody = (await filtered.json()) as { data: { id: string }[] };
+    assert.deepEqual(
+      filteredBody.data.map((model) => model.id),
+      ['chat-fast'],
+    );
+    const count = f.contacts.length;
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'chat-reliable' })).status,
+      403,
+    );
+    assert.equal(f.contacts.length, count);
+    const colliding = structuredClone(f.configuration);
+    const first = colliding.routes[0];
+    const second = colliding.routes[1];
+    assert.ok(first && second);
+    second.alias = first.alias;
+    await f.publish(colliding);
+    assert.equal((await f.call('/v1/models')).status, 503);
+    assert.equal(f.contacts.length, count);
+  } finally {
+    await f.close();
+  }
+});
+
+test('shared management route catalog uses the same health, full IAM and runtime approval as inference discovery', async () => {
+  const f = await fixture({ namedRoutes: true });
+  try {
+    const catalog = createPostgresOwnedModelCatalog(f.catalogPorts);
+    const principal = { id: 'person', active: true, statements: allow };
+    assert.deepEqual(
+      (await catalog.listPublishedModels(principal)).map((model) => model.alias),
+      ['chat-fast', 'chat-reliable'],
+    );
+    const denied = {
+      ...principal,
+      statements: [
+        ...allow,
+        { effect: 'Deny' as const, actions: ['llm:InvokeModel'], resources: ['model:chat-fast'] },
+      ],
+    };
+    assert.deepEqual(
+      (await catalog.listPublishedModels(denied)).map((model) => model.alias),
+      ['chat-reliable'],
+    );
+    assert.equal(await catalog.findPublishedModel('chat-fast', denied), undefined);
+    f.setNow(9500);
+    assert.deepEqual(await catalog.listPublishedModels(principal), []);
+    assert.equal(f.contacts.length, 0);
+    f.setNow(11000);
+    await assert.rejects(catalog.listPublishedModels(principal), /Owned runtime unavailable/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('explicit legacy composition keeps existing model IDs alongside independently configured routes without shadowing', async () => {
+  const f = await fixture({ namedRoutes: true, legacy: true });
+  try {
+    const response = await f.call('/v1/models');
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { data: { id: string }[] };
+    assert.deepEqual(body.data.map((model) => model.id).sort(), [
+      'chat-fast',
+      'chat-reliable',
+      'legacy-chat',
+    ]);
+    const legacy = await f.call('/v1/chat/completions', { ...requestBody(), model: 'legacy-chat' });
+    assert.equal(legacy.status, 200);
+    const result = (await legacy.json()) as { model: string };
+    assert.equal(result.model, 'gpt-fixture');
+    assert.equal(f.contacts.length, 0);
+    const owned = await f.call('/v1/chat/completions', { ...requestBody(), model: 'chat-fast' });
+    assert.equal(owned.status, 200);
+    assert.equal(f.contacts.length, 1);
+    const collision = structuredClone(f.configuration);
+    const route = collision.routes[0];
+    assert.ok(route);
+    route.alias = 'legacy-chat';
+    await f.publish(collision);
+    assert.equal((await f.call('/v1/models')).status, 503);
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'legacy-chat' })).status,
+      503,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('source-bound named IDs execute distinct chains with exact source approvals and require both model permissions', async () => {
+  const f = await fixture({ sourceNamedRoutes: true });
+  try {
+    const list = await f.call('/v1/models');
+    assert.equal(list.status, 200);
+    const body = (await list.json()) as { data: { id: string }[] };
+    assert.deepEqual(
+      body.data.map((model) => model.id),
+      ['my-fast', 'my-deep'],
+    );
+    assert.doesNotMatch(JSON.stringify(body), /sourceAlias|clone-|direct-slot|router-slot/);
+    for (const [alias, upstream] of [
+      ['my-fast', 'gpt-fixture'],
+      ['my-deep', 'openai/gpt-fixture'],
+    ]) {
+      const response = await f.call('/v1/chat/completions', { ...requestBody(), model: alias });
+      assert.equal(response.status, 200);
+      assert.equal(f.contacts.at(-1)?.body.model, upstream);
+    }
+    f.setFetcher(async (url, init) => {
+      f.contacts.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return String(url).includes('openrouter')
+        ? Response.json({ error: { message: 'synthetic outage' } }, { status: 503 })
+        : Response.json(complete);
+    });
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-deep' })).status,
+      200,
+    );
+    assert.deepEqual(
+      f.contacts.slice(-2).map((contact) => contact.body.model),
+      ['openai/gpt-fixture', 'gpt-fixture'],
+    );
+    const contacts = f.contacts.length;
+    for (const resources of [['model:my-fast'], ['model:chat']]) {
+      await f.client.query('UPDATE iam_policies SET statements=$1::jsonb', [
+        JSON.stringify([
+          { effect: 'Allow', actions: ['llm:InvokeModel'], resources },
+          { effect: 'Allow', actions: ['llm:UseProvider'], resources: ['provider:*'] },
+        ]),
+      ]);
+      const discovery = await f.call('/v1/models');
+      assert.deepEqual(((await discovery.json()) as { data: unknown[] }).data, []);
+      assert.equal(
+        (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-fast' })).status,
+        403,
+      );
+    }
+    await f.client.query('UPDATE iam_policies SET statements=$1::jsonb', [
+      JSON.stringify([
+        ...allow,
+        { effect: 'Deny', actions: ['llm:InvokeModel'], resources: ['model:chat'] },
+      ]),
+    ]);
+    assert.deepEqual(((await (await f.call('/v1/models')).json()) as { data: unknown[] }).data, []);
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-deep' })).status,
+      403,
+    );
+    assert.equal(f.contacts.length, contacts);
+    await f.client.query('UPDATE iam_policies SET statements=$1::jsonb', [JSON.stringify(allow)]);
+    f.setNow(9500);
+    assert.deepEqual(((await (await f.call('/v1/models')).json()) as { data: unknown[] }).data, []);
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-deep' })).status,
+      403,
+    );
+    assert.equal(f.contacts.length, contacts);
+    f.setNow(1000);
+    f.updateApproval((approval) => {
+      const entries = approval.entries as { alias: string }[];
+      approval.entries = entries.filter((entry) => entry.alias !== 'chat');
+    });
+    assert.equal((await f.call('/v1/models')).status, 503);
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-fast' })).status,
+      503,
+    );
+    assert.equal(f.contacts.length, contacts);
+  } finally {
+    await f.close();
+  }
+});
+
+test('explicit settings HTTP Save creates and edits named routes in the running gateway and shared catalog without restart', async () => {
+  const f = await fixture({ sourceNamedRoutes: true });
+  try {
+    await f.db.exec(`INSERT INTO iam_principals VALUES ('routing-admin','human',true);
+      INSERT INTO iam_policies VALUES ('routing-settings','v1','[{"effect":"Allow","actions":["routing:ReadConfiguration","routing:WriteConfiguration","routing:PublishConfiguration"],"resources":["routing-configuration:organization"]}]');
+      INSERT INTO iam_principal_policies VALUES ('routing-admin','routing-settings');
+      INSERT INTO iam_sso_identity_bindings VALUES ('https://synthetic.sso.test','admin','routing-admin');`);
+    let request = 0;
+    const settings = createOwnedConfigurationHandler({
+      newRequestId: () => `settings-${++request}`,
+      service: createOwnedConfigurationService({
+        connection: f.client,
+        now: () => 1000,
+        loadRegistry: async () =>
+          ((await f.catalogPorts.loadRuntimeApproval()) as { registry: unknown }).registry,
+        verifyAccessToken: async (token) =>
+          token === 'synthetic-admin'
+            ? { issuer: 'https://synthetic.sso.test', subject: 'admin' }
+            : undefined,
+      }),
+    });
+    const config = structuredClone(f.configuration);
+    const first = config.routes[0];
+    assert.ok(first);
+    config.routes.push({
+      ...structuredClone(first),
+      id: 'new-route',
+      alias: 'new-client-model',
+      sourceAlias: 'chat',
+    });
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'new-client-model' }))
+        .status,
+      404,
+    );
+    const save = (generation: number, revision: number) =>
+      settings(
+        new Request('http://management.local/management/v1/routing-configurations/save', {
+          method: 'POST',
+          headers: { authorization: 'Bearer synthetic-admin', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            configuration: config,
+            expectedRevision: revision,
+            expectedGeneration: generation,
+          }),
+        }),
+      );
+    const saved = await save(1, 1);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { revision: 2, generation: 2 });
+    const catalog = createPostgresOwnedModelCatalog(f.catalogPorts);
+    assert.deepEqual(
+      (await catalog.listPublishedModels({ id: 'person', active: true, statements: allow })).map(
+        (model) => model.alias,
+      ),
+      ['my-fast', 'my-deep', 'new-client-model'],
+    );
+    const discovery = await f.call('/v1/models');
+    assert.deepEqual(
+      ((await discovery.json()) as { data: { id: string }[] }).data.map((model) => model.id),
+      ['my-fast', 'my-deep', 'new-client-model'],
+    );
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'new-client-model' }))
+        .status,
+      200,
+    );
+    assert.equal(f.contacts.at(-1)?.body.model, 'gpt-fixture');
+    const added = config.routes.at(-1);
+    assert.ok(added);
+    added.candidates = added.candidates.map((candidate) => ({
+      ...candidate,
+      priority: 1 - candidate.priority,
+    }));
+    assert.equal((await save(2, 2)).status, 200);
+    assert.equal(
+      (await f.call('/api/v1/chat/completions', { ...requestBody(), model: 'new-client-model' }))
+        .status,
+      200,
+    );
+    assert.equal(f.contacts.at(-1)?.body.model, 'openai/gpt-fixture');
+    assert.equal((await save(2, 2)).status, 409);
+  } finally {
+    await f.close();
+  }
+});
+
+test('named route collisions introduced after Save fail closed in owned-only discovery and inference', async () => {
+  const f = await fixture({ sourceNamedRoutes: true });
+  try {
+    await f.db.exec(
+      "INSERT INTO catalog_models(alias, created_at_seconds, enabled) VALUES ('my-fast', 0, false)",
+    );
+    assert.equal((await f.call('/v1/models')).status, 503);
+    assert.equal(
+      (await f.call('/v1/chat/completions', { ...requestBody(), model: 'my-fast' })).status,
+      503,
+    );
+    assert.equal(f.contacts.length, 0);
+  } finally {
+    await f.close();
+  }
 });
 const firstEntry = (value: Record<string, unknown>) => {
   const entry = (value.entries as Record<string, unknown>[])[0];

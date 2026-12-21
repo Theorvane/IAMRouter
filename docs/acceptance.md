@@ -1,5 +1,16 @@
 # Acceptance and Verification Scenarios
 
+## Named routing settings backend (#1195 / THE-215)
+
+- Reading current settings before first selection returns deterministic independent approved default chains, or an explicit empty state, without revisions, publication changes, credentials or inference calls.
+- Save requires both existing Write and Publish permissions before body access. Built-in sessions also enforce CSRF. Valid Save appends and selects once; stale tokens return 409 without orphan revisions. Invalid input and mandatory-audit failure preserve the previous selection.
+- Different approved route aliases appear as distinct stable IDs on both discovery bases and execute different configured chains. Model Deny removes an alias from discovery and denies inference without upstream contact. Duplicate aliases fail closed.
+- New source-bound IDs need no separate registry entry but require actual-caller IAM on both IDs. Exact source account/destination approvals and source health apply to Jev and every fallback stage. Self references, chains, cycles, collisions, missing sources and source revocation fail closed. A synthetic HTTP Save creates and edits an ID that the already running gateway immediately discovers and executes without a restart.
+- The management Models catalog can bind the shared runtime catalog, applies fresh role policy and releases only public model metadata. Model access alone grants no private configuration access.
+- Explicit legacy composition keeps disjoint existing model IDs and their established execution behavior alongside owned aliases. Alias collisions never shadow an existing chain. Existing installations do not infer this composition from saved settings.
+- Configured Jev Choice sees eligible metadata and bounded consent-aware state. Missing or failing configured loaders use priority fallback by default and never call the old endpoint or resolve its credential. Existing research gates remain enforced.
+- Evidence: routing-settings-defaults, routing-settings-client, owned-configuration, builtin-management-dashboard-api, postgres-owned-gateway and owned-jev-gateway tests. The standard UI, en/ko, light/dark and visual end-to-end acceptance remain pending Juice design.
+
 ## Staged independently signed credential admission (#1165)
 
 - Dummy signed request/context succeeds only after durable one-use commit;

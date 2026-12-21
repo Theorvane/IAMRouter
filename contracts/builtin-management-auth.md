@@ -53,6 +53,7 @@ When configured:
 - `POST /management/v1/proxy-tokens/revoke` (JSON <= 4 KiB; opt-in writer)
 - `POST /management/v1/routing-configurations/create` (JSON <= 256 KiB; opt-in writer)
 - `POST /management/v1/routing-configurations/publish` (JSON <= 4 KiB; opt-in writer)
+- `POST /management/v1/routing-configurations/save` (JSON <= 256 KiB; opt-in writer; existing Write and Publish IAM)
 
 Unwired routes return fixed `404` before authentication. New `POST` routes require the session CSRF value in `X-CSRF-Token`; a missing or wrong header is `403` before any domain read. Request bodies reuse the Bearer API schemas unchanged. CSV exports (`format=csv`) also send `Accept: application/json`; the session boundary requires that exact value on every API request, and the success response is `text/csv`. Query strings are accepted only on usage and audit; every other route, including model detail, still rejects any query. Model detail accepts exactly one percent-encoded path segment, rejects `.`/`..`, and returns `404` when IAM hides the model.
 

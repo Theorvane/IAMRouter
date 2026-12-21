@@ -1,3 +1,7 @@
+## Named routing settings backend (#1195 / THE-215)
+
+Administrators can read current routing settings and unsaved approved defaults, then explicitly Save a complete configuration under the existing Write and Publish permissions. Save selects the validated revision atomically without changing deployment mode. Independent route aliases remain stable model IDs for discovery and inference. A shared runtime catalog allows Models to use the selected gateway's IAM and availability checks, and explicit legacy composition preserves disjoint existing models. Configured Jev Choice supports consent-aware bounded request state and default priority fallback on unavailable configuration. The standard settings/editor UI and catalog links remain pending Juice design; no visual or production activation completion is claimed. See [contract](../contracts/routing-settings.md) and [plan](plans/1195-named-routing-settings.md).
+
 ## Offline private launch preflight (#1146)
 
 The separate opt-in custodied management executable (#1162) requires live actual-target lifecycle/DDL custody and exact019 structural validation before readiness and through serving. Missing/mismatched authority denies; restart revalidates and invalidates old process-local sessions. Existing defaults remain unchanged. Actual release, grants, first-human IAM, protected service/credential delivery, private TLS and distinct management recovery remain held. See [contract](../contracts/custodied-management.md) and [plan](plans/1162-custodied-management.md).

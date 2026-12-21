@@ -7,6 +7,7 @@ import type {
   ProviderAddressResolver,
 } from '../providers/public-endpoint-network.ts';
 import type { DryRunRouteInput } from '../routing/dry-run.ts';
+import type { JevRequestState } from '../routing/jev-request-state.ts';
 import { createJevStrategy, type StrategyCandidate } from '../routing/owned-strategy.ts';
 import type { JevDecisionSummary, StageFallbackStrategy } from '../routing/routing-trace.ts';
 import {
@@ -47,6 +48,7 @@ export interface ManagementJevChoicePort {
     readonly route: DryRunRouteInput;
     readonly candidates: readonly StrategyCandidate[];
     readonly promptText?: string;
+    readonly requestState?: JevRequestState;
     readonly signal?: AbortSignal;
     readonly now: () => number;
   }) => Promise<JevDecisionSummary>;
@@ -253,7 +255,14 @@ export function createProtectedJevChoiceClient(
     validateStartup: async () => {
       await validateProtectedJevTokenFile(config.tokenFile);
     },
-    async decide({ route, candidates, promptText, signal, now }): Promise<JevDecisionSummary> {
+    async decide({
+      route,
+      candidates,
+      promptText,
+      requestState,
+      signal,
+      now,
+    }): Promise<JevDecisionSummary> {
       const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
       const minProbability = route.research?.minProbability ?? DEFAULT_SANHOUSE_MIN_PROBABILITY;
       const minMargin = route.research?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
@@ -286,6 +295,7 @@ export function createProtectedJevChoiceClient(
         environment: 'research',
         sharePrompt: route.research?.sharePrompt === true,
         ...(route.research?.sharePrompt === true && promptText !== undefined ? { promptText } : {}),
+        ...(requestState === undefined ? {} : { requestState }),
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,
@@ -370,7 +380,14 @@ export function createConfiguredJevChoiceClient(config: {
   const port: ManagementJevChoicePort = {
     origin: normalized.origin,
     resolveToken: config.resolveToken,
-    async decide({ route, candidates, promptText, signal, now }): Promise<JevDecisionSummary> {
+    async decide({
+      route,
+      candidates,
+      promptText,
+      requestState,
+      signal,
+      now,
+    }): Promise<JevDecisionSummary> {
       const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
       const minProbability = route.research?.minProbability ?? DEFAULT_SANHOUSE_MIN_PROBABILITY;
       const minMargin = route.research?.minMargin ?? DEFAULT_SANHOUSE_MIN_MARGIN;
@@ -406,6 +423,7 @@ export function createConfiguredJevChoiceClient(config: {
         ...(configuredModel !== undefined ? { model: configuredModel } : {}),
         sharePrompt,
         ...(sharePrompt && promptText !== undefined ? { promptText } : {}),
+        ...(requestState === undefined ? {} : { requestState }),
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,

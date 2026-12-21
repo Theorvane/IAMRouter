@@ -4,14 +4,8 @@ import {
   createPostgresGatewayAuditStore,
   type GatewayAuditSqlClient,
 } from '../audit/postgres-gateway-audit.ts';
-import {
-  attestOwnedConfiguration,
-  type OwnedConfiguration,
-  parseOwnedConfiguration,
-  validConfigurationId,
-} from '../configuration/owned-configuration.ts';
+import type { OwnedConfiguration } from '../configuration/owned-configuration.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
-import { evaluate } from '../policy/evaluate.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
 import { createRegisteredDirectFunctionStreamInvoker } from '../providers/direct-function-stream.ts';
@@ -30,7 +24,12 @@ import {
 } from '../routing/invoke-jev-managed-route.ts';
 import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
 import { invokeOwnedRoute, type OwnedCandidate } from '../routing/owned-route.ts';
-import { createJevStrategy } from '../routing/owned-strategy.ts';
+import {
+  createJevStrategy,
+  type RoutingStrategy,
+  type StrategyCandidate,
+  type StrategySelectionResult,
+} from '../routing/owned-strategy.ts';
 import type { RoutingTraceStore } from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
@@ -51,34 +50,55 @@ import { createPostgresUsageLedger } from '../usage/postgres-ledger.ts';
 import { createPostgresUsageReader } from '../usage/postgres-reader.ts';
 import { buildUsageRecord } from '../usage/record-usage.ts';
 import { createAttachmentAuthenticator } from './attachment-authenticator.ts';
+import type { ManagementJevChoicePort } from './builtin-management-jev-custody.ts';
 import {
   type AuthenticatedPrincipal,
+  type ChatHandlerPorts,
   type ChatRequest,
   createChatHandler,
+  type DelegatedChatRoute,
+  type ManagedChatRoute,
   type OwnedChatRoute,
   OwnedRequestUnsupported,
+  type PublishedModel,
 } from './chat-handler.ts';
 import {
   createEncryptedProviderSecretResolver,
   type EncryptedProviderSecretConfig,
 } from './encrypted-provider-secret-resolver.ts';
+import { canonical, clock, healthy, OwnedRuntimeUnavailable } from './owned-runtime-approval.ts';
 import {
-  canonical,
-  clock,
-  digest,
-  healthy,
-  OwnedRuntimeUnavailable,
-  ownedHealthDestination,
-  parseRuntimeApproval,
-  type RuntimeApproval,
-  type RuntimeEntry,
-} from './owned-runtime-approval.ts';
+  createPostgresOwnedModelCatalog,
+  type Destination,
+  type Snapshot,
+} from './postgres-owned-model-catalog.ts';
 import { createPostgresProxyCredentialStore } from './postgres-proxy-credentials.ts';
 import { createProxyTokenService } from './proxy-tokens.ts';
 
 export { ownedHealthDestination } from './owned-runtime-approval.ts';
 
 export interface PostgresOwnedChatHandlerPorts {
+  /** Fresh configured Jev client; absence/errors use the route's deterministic default fallback. */
+  readonly loadJevChoice?: (signal: AbortSignal) => Promise<ManagementJevChoicePort | undefined>;
+  /** Explicit coexistence with existing adapters, never inferred from saved settings. */
+  readonly legacy?: Pick<
+    ChatHandlerPorts<ChatCompletion>,
+    | 'checkLimit'
+    | 'invokeDirect'
+    | 'invokeDirectTextStream'
+    | 'invokeDirectFunctionStream'
+    | 'invokeOpenRouter'
+    | 'invokeOpenRouterTextStream'
+    | 'invokeOpenRouterFunctionStream'
+    | 'resolveVerifiedProviderSlug'
+    | 'fetchJev'
+  > & {
+    readonly listPublishedModels: () => Promise<readonly PublishedModel[]>;
+    readonly resolveRoute: (
+      alias: string,
+      principal?: AuthenticatedPrincipal,
+    ) => Promise<ManagedChatRoute | DelegatedChatRoute | undefined>;
+  };
   readonly connection: MigrationConnection & GatewayAuditSqlClient;
   readonly now: () => number;
   readonly newRequestId: () => string;
@@ -98,56 +118,11 @@ export interface PostgresOwnedChatHandlerPorts {
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
 }
-type Candidate = OwnedConfiguration['routes'][number]['candidates'][number];
-type Provider = OwnedConfiguration['providers'][number];
-interface Destination {
-  readonly candidate: Candidate;
-  readonly provider: Provider;
-  readonly entry: RuntimeEntry;
-  readonly health: HealthDestination;
-}
-interface Snapshot {
-  readonly configuration: OwnedConfiguration;
-  readonly revision: number;
-  readonly generation: number;
-  readonly created: number;
-  readonly approval: RuntimeApproval;
-  readonly fingerprint: string;
-  readonly version: string;
-}
 interface RouteScope {
   readonly snapshot: Snapshot;
   readonly route: OwnedConfiguration['routes'][number];
   readonly principal: AuthenticatedPrincipal;
   readonly destinations: readonly Destination[];
-}
-const origins = {
-  openai: 'https://api.openai.com',
-  anthropic: 'https://api.anthropic.com',
-  google: 'https://generativelanguage.googleapis.com',
-  openrouter: 'https://openrouter.ai',
-};
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new OwnedRuntimeUnavailable();
-  return value as Record<string, unknown>;
-}
-function number(value: unknown): number {
-  const n = typeof value === 'string' && /^(0|[1-9][0-9]*)$/u.test(value) ? Number(value) : value;
-  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0)
-    throw new OwnedRuntimeUnavailable();
-  return n;
-}
-function permitted(principal: AuthenticatedPrincipal, action: string, resource: string): boolean {
-  return (
-    evaluate({
-      principalActive: principal.active,
-      principalId: principal.id,
-      statements: principal.statements,
-      action,
-      resource,
-    }).effect === 'Allow'
-  );
 }
 function boundedRequest(
   request: ChatRequest,
@@ -258,98 +233,13 @@ export function createPostgresOwnedChatHandler(
   const audit = createPostgresGatewayAuditStore(connection, now);
   const reservations = createDurableReservations({ connection, now, resolveEvidence });
   const scopes = new WeakMap<object, RouteScope>();
-  async function snapshot(principal: AuthenticatedPrincipal): Promise<Snapshot | undefined> {
-    try {
-      const { rows } = await connection.query(
-        `SELECT p.revision_id::text,p.generation::text,r.schema_version,r.configuration,r.registry_version,r.created_at_ms::text
-        FROM owned_configuration_publication p LEFT JOIN owned_configuration_revisions r ON r.revision_id=p.revision_id WHERE p.singleton=true`,
-        [],
-      );
-      if (rows.length !== 1) throw new OwnedRuntimeUnavailable();
-      const row = record(rows[0]);
-      if (row.revision_id === null) return undefined;
-      if (row.schema_version !== 1 || !validConfigurationId(row.registry_version))
-        throw new OwnedRuntimeUnavailable();
-      const configuration = parseOwnedConfiguration(row.configuration);
-      const approval = parseRuntimeApproval(await loadRuntimeApproval(principal.id), clock(now));
-      const registryVersion = attestOwnedConfiguration(configuration, approval.registry);
-      const revision = number(row.revision_id),
-        generation = number(row.generation),
-        created = number(row.created_at_ms);
-      if (revision < 1 || generation > Number.MAX_SAFE_INTEGER - 1)
-        throw new OwnedRuntimeUnavailable();
-      for (const route of configuration.routes)
-        for (const candidate of route.candidates) {
-          const provider = configuration.providers.find(
-            (p) => p.id === candidate.transportProviderId,
-          );
-          const entry = approval.entries.find(
-            (e) => e.alias === route.alias && e.candidateId === candidate.id,
-          );
-          if (
-            !provider ||
-            !entry ||
-            provider.origin !== origins[provider.kind] ||
-            entry.origin !== provider.origin ||
-            entry.registryVersion !== registryVersion ||
-            ['transportProviderId', 'providerId', 'upstreamModelId', 'providerSlug'].some(
-              (field) => record(entry)[field] !== record(candidate)[field],
-            )
-          )
-            throw new OwnedRuntimeUnavailable();
-        }
-      const fingerprint = digest({
-        configuration,
-        approval,
-        revision,
-        generation,
-        created,
-        registryVersion,
-        recordedRegistryVersion: row.registry_version,
-      });
-      return {
-        configuration,
-        approval,
-        revision,
-        generation,
-        created,
-        fingerprint,
-        version: `owned/v1/${revision}/${generation}/${fingerprint}`,
-      };
-    } catch {
-      throw new OwnedRuntimeUnavailable();
-    }
-  }
-  async function destinations(
-    snapshot: Snapshot,
-    route: OwnedConfiguration['routes'][number],
-    principal: AuthenticatedPrincipal,
-  ): Promise<Destination[]> {
-    if (!permitted(principal, 'llm:InvokeModel', `model:${route.alias}`)) return [];
-    const result: Destination[] = [];
-    for (const candidate of route.candidates) {
-      if (
-        !permitted(principal, 'llm:UseProvider', `provider:${candidate.providerId}`) ||
-        !permitted(principal, 'llm:UseProvider', `provider:${candidate.transportProviderId}`)
-      )
-        continue;
-      const provider = snapshot.configuration.providers.find(
-        (p) => p.id === candidate.transportProviderId,
-      );
-      const entry = snapshot.approval.entries.find(
-        (e) => e.alias === route.alias && e.candidateId === candidate.id,
-      );
-      if (!provider || !entry) throw new OwnedRuntimeUnavailable();
-      const health = ownedHealthDestination(route.alias, candidate, provider.origin);
-      try {
-        if (!healthy(await readHealth(health), health, snapshot.approval, clock(now))) continue;
-      } catch {
-        continue;
-      }
-      result.push({ candidate, provider, entry, health });
-    }
-    return result;
-  }
+  const { snapshot, destinations, listPublishedModels } = createPostgresOwnedModelCatalog({
+    connection,
+    now,
+    loadRuntimeApproval,
+    readHealth,
+    ...(ports.legacy ? { legacyCatalog: ports.legacy } : {}),
+  });
   async function resolveRoute(
     alias: string,
     input?: AuthenticatedPrincipal,
@@ -707,59 +597,120 @@ export function createPostgresOwnedChatHandler(
       const jevCredentialRef = scope.route.research.credentialRef;
       const isJevRoute = scope.route.strategy === 'jev-research' || scope.route.strategy === 'jev';
       const effectiveJevTimeout = scope.route.research.timeoutMs ?? jevTimeoutMs;
-      const strategy = isJevRoute
-        ? createJevStrategy({
-            enabled: scope.route.research.enabled,
-            environment: jevEnvironment,
-            sharePrompt: scope.route.research.sharePrompt,
-            ...(scope.route.research.question === undefined
-              ? {}
-              : { question: scope.route.research.question }),
-            ...(scope.route.research.onUndecided === undefined
-              ? {}
-              : { fallbackStrategy: scope.route.research.onUndecided }),
+      const selectConfiguredJev = async (
+        metadata: readonly StrategyCandidate[],
+      ): Promise<StrategySelectionResult> => {
+        const fallbackStrategy = scope.route.research.onUndecided ?? 'priority';
+        if (!scope.route.research.enabled || jevEnvironment !== 'research')
+          return { jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy } };
+        if (metadata.length <= 1)
+          return { jevDecision: { outcome: 'single-candidate', choice: null, fallbackStrategy } };
+        const requestState = buildJevRequestState({
+          request,
+          sharePrompt: scope.route.research.sharePrompt && !isToolContinuationRequest(request),
+        });
+        if (requestState.signals.isToolContinuation)
+          return { jevDecision: { outcome: 'tool-continuation', choice: null, fallbackStrategy } };
+        const decisionSignal = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(effectiveJevTimeout ?? 3000),
+        ]);
+        const loadChoice = ports.loadJevChoice;
+        const client = loadChoice
+          ? await waitForStreamOperation(loadChoice(decisionSignal), decisionSignal)
+          : undefined;
+        if (!client)
+          return { jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy } };
+        const {
+          credentialRef: _omitted,
+          environment: _environment,
+          ...research
+        } = scope.route.research;
+        const decision = await waitForStreamOperation(
+          client.decide({
+            route: {
+              id: scope.route.id,
+              alias: scope.route.alias,
+              strategy: scope.route.strategy,
+              candidates: [],
+              research,
+            },
+            candidates: metadata,
+            requestState,
+            signal: decisionSignal,
             now,
-            resolveRequestState: () =>
-              buildJevRequestState({
-                request,
-                sharePrompt:
-                  scope.route.research.sharePrompt && !isToolContinuationRequest(request),
-              }),
-            ...(effectiveJevTimeout === undefined ? {} : { timeoutMs: effectiveJevTimeout }),
-            fetchDecision: (() => {
-              const transport = createSanhouseTransport({
-                credentialRef: jevCredentialRef ?? '',
-                resolveSecret: async (reference) => {
-                  if (!jevCredentialRef || reference !== jevCredentialRef) return undefined;
-                  return resolveSecret(reference);
-                },
-                fetcher: jevFetcher,
-              });
-              return (jevRequest, strategySignal) =>
-                transport(jevRequest, AbortSignal.any([signal, strategySignal]));
-            })(),
-            decode: (response, options) =>
-              decodeSanhouseResearchChoice(response, options, {
-                ...(scope.route.research.minProbability === undefined
-                  ? {}
-                  : { minProbability: scope.route.research.minProbability }),
-                ...(scope.route.research.minMargin === undefined
-                  ? {}
-                  : { minMargin: scope.route.research.minMargin }),
-              }),
-            decodeDecision: (response, options) =>
-              decodeSanhouseResearchDecision(response, options, {
-                ...(scope.route.research.minProbability === undefined
-                  ? {}
-                  : { minProbability: scope.route.research.minProbability }),
-                ...(scope.route.research.minMargin === undefined
-                  ? {}
-                  : { minMargin: scope.route.research.minMargin }),
-                ...(scope.route.research.onUndecided === undefined
-                  ? {}
-                  : { fallbackStrategy: scope.route.research.onUndecided }),
-              }),
-          })
+          }),
+          decisionSignal,
+        );
+        if (decision.outcome === 'selected') {
+          if (!decision.choice || !metadata.some((candidate) => candidate.id === decision.choice))
+            return { jevDecision: { outcome: 'error', choice: null, fallbackStrategy } };
+          return { candidateId: decision.choice, jevDecision: decision };
+        }
+        return { jevDecision: decision };
+      };
+      const strategy: RoutingStrategy | undefined = isJevRoute
+        ? ports.loadJevChoice
+          ? {
+              id: 'jev-research',
+              selectDetailed: selectConfiguredJev,
+              select: async (metadata) => {
+                const selected = await selectConfiguredJev(metadata);
+                return selected.candidateId ? { candidateId: selected.candidateId } : undefined;
+              },
+            }
+          : createJevStrategy({
+              enabled: scope.route.research.enabled,
+              environment: jevEnvironment,
+              sharePrompt: scope.route.research.sharePrompt,
+              ...(scope.route.research.question === undefined
+                ? {}
+                : { question: scope.route.research.question }),
+              ...(scope.route.research.onUndecided === undefined
+                ? {}
+                : { fallbackStrategy: scope.route.research.onUndecided }),
+              now,
+              resolveRequestState: () =>
+                buildJevRequestState({
+                  request,
+                  sharePrompt:
+                    scope.route.research.sharePrompt && !isToolContinuationRequest(request),
+                }),
+              ...(effectiveJevTimeout === undefined ? {} : { timeoutMs: effectiveJevTimeout }),
+              fetchDecision: (() => {
+                const transport = createSanhouseTransport({
+                  credentialRef: jevCredentialRef ?? '',
+                  resolveSecret: async (reference) => {
+                    if (!jevCredentialRef || reference !== jevCredentialRef) return undefined;
+                    return resolveSecret(reference);
+                  },
+                  fetcher: jevFetcher,
+                });
+                return (jevRequest, strategySignal) =>
+                  transport(jevRequest, AbortSignal.any([signal, strategySignal]));
+              })(),
+              decode: (response, options) =>
+                decodeSanhouseResearchChoice(response, options, {
+                  ...(scope.route.research.minProbability === undefined
+                    ? {}
+                    : { minProbability: scope.route.research.minProbability }),
+                  ...(scope.route.research.minMargin === undefined
+                    ? {}
+                    : { minMargin: scope.route.research.minMargin }),
+                }),
+              decodeDecision: (response, options) =>
+                decodeSanhouseResearchDecision(response, options, {
+                  ...(scope.route.research.minProbability === undefined
+                    ? {}
+                    : { minProbability: scope.route.research.minProbability }),
+                  ...(scope.route.research.minMargin === undefined
+                    ? {}
+                    : { minMargin: scope.route.research.minMargin }),
+                  ...(scope.route.research.onUndecided === undefined
+                    ? {}
+                    : { fallbackStrategy: scope.route.research.onUndecided }),
+                }),
+            })
         : undefined;
       const admittedCandidateIds = new Set(candidates.map((c) => c.id));
       const result = await invokeOwnedRoute<ChatCompletion>({
@@ -919,52 +870,29 @@ export function createPostgresOwnedChatHandler(
     );
   };
   return createChatHandler<ChatCompletion>({
+    ...ports.legacy,
     newRequestId,
     now,
     authenticate: createAttachmentAuthenticator({
       verifyCredential: tokens.verifyCredential,
       loadSnapshot: identity.loadSnapshot,
     }),
-    resolveRoute,
+    resolveRoute: async (alias, principal) =>
+      (await resolveRoute(alias, principal)) ?? ports.legacy?.resolveRoute(alias, principal),
     invokeOwned,
     invokeOwnedTextStream: invokeOwnedStream,
     invokeOwnedFunctionStream: invokeOwnedStream,
-    listPublishedModels: async (input) => {
-      if (!input) throw new OwnedRuntimeUnavailable();
-      const principal = structuredClone(input),
-        current = await snapshot(principal);
-      if (!current) return [];
-      const models = [];
-      for (const route of current.configuration.routes) {
-        const allowed = await destinations(current, route, principal);
-        if (allowed.length)
-          models.push({
-            alias: route.alias,
-            created: Math.floor(current.created / 1000),
-            enabled: true,
-            routes: [
-              {
-                kind: 'managed' as const,
-                candidates: allowed.map((d) => ({
-                  id: d.candidate.id,
-                  kind: 'managed' as const,
-                  providerId: d.candidate.providerId,
-                  upstreamModelId: d.candidate.upstreamModelId,
-                })),
-              },
-            ],
-          });
-      }
-      return models;
-    },
+    listPublishedModels,
     writeAudit: audit.append,
     writeUsage: createPostgresUsageLedger(connection),
     listUsage: createPostgresUsageReader(connection),
     listAudit: createPostgresAuditHistoryReader(connection),
-    checkLimit: async () => false,
+    checkLimit: ports.legacy?.checkLimit ?? (async () => false),
     resolveSecret,
-    invokeDirect: async () => {
-      throw new OwnedRuntimeUnavailable();
-    },
+    invokeDirect:
+      ports.legacy?.invokeDirect ??
+      (async () => {
+        throw new OwnedRuntimeUnavailable();
+      }),
   });
 }

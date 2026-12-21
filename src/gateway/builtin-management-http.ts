@@ -42,6 +42,7 @@ import {
 } from './builtin-management-sso-config.ts';
 import { createManagementReadback, type ManagementHealthPort } from './management-readback.ts';
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
+import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
 
 export type { BuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
@@ -84,6 +85,7 @@ type DomainRoute =
   | 'routing-read'
   | 'routing-create'
   | 'routing-publish'
+  | 'routing-save'
   | 'routing-dry-run'
   | 'routing-state'
   | 'routing-state-reset'
@@ -121,6 +123,7 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/routing-configurations/read': 'routing-read',
   '/management/v1/routing-configurations/create': 'routing-create',
   '/management/v1/routing-configurations/publish': 'routing-publish',
+  '/management/v1/routing-configurations/save': 'routing-save',
   '/management/v1/routing/dry-run': 'routing-dry-run',
   '/management/v1/routing/state': 'routing-state',
   '/management/v1/routing/state/reset': 'routing-state-reset',
@@ -203,6 +206,8 @@ interface SsoTransaction {
 }
 
 export interface BuiltinManagementPorts extends BuiltinManagementWritePorts, ManagementHealthPort {
+  /** Bind the selected gateway catalog so settings and Models share actual runtime availability. */
+  readonly runtimeModelCatalog?: RuntimeModelCatalog;
   readonly client: IdentitySnapshotSqlClient;
   /** Transactional port for the same runtime role; enables durable domain reads. */
   readonly connection?: MigrationConnection;
@@ -1255,6 +1260,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           !operations.wired('routing-runtime')) ||
         ((domain === 'routing-read' ||
           domain === 'routing-create' ||
+          domain === 'routing-save' ||
           domain === 'routing-publish') &&
           !operations.wired('configuration', domain.slice('routing-'.length)))
       )
@@ -1601,7 +1607,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         const model =
           alias !== undefined && alias.length <= 256 && catalogAlias.test(alias)
-            ? await catalog.findPublishedModel(alias)
+            ? ports.runtimeModelCatalog
+              ? await ports.runtimeModelCatalog.findPublishedModel(alias, {
+                  id: principalId,
+                  active: true,
+                  statements: policy.statements,
+                })
+              : await catalog.findPublishedModel(alias)
             : undefined;
         const visible =
           model?.enabled === true &&
@@ -2355,10 +2367,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               : await operations.routingStateReset(actor, requestId, body);
         } else {
           result = await operations.configuration(
-            domain === 'routing-read' ? 'read' : domain === 'routing-create' ? 'create' : 'publish',
+            domain === 'routing-read'
+              ? 'read'
+              : domain === 'routing-create'
+                ? 'create'
+                : domain === 'routing-save'
+                  ? 'save'
+                  : 'publish',
             requestId,
             transactionAuthenticator(found.session),
-            () => json(request, domain === 'routing-create' ? 262144 : 4096).catch(() => undefined),
+            () =>
+              json(
+                request,
+                domain === 'routing-create' || domain === 'routing-save' ? 262144 : 4096,
+              ).catch(() => undefined),
           );
         }
         if (result.kind === 'error' && result.status === 401) {
@@ -2460,7 +2482,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           : {}),
       };
       if (operation === 'models') {
-        const models = await catalog.listPublishedModels();
+        const models = ports.runtimeModelCatalog
+          ? await ports.runtimeModelCatalog.listPublishedModels({
+              id: principalId,
+              active: true,
+              statements: policy.statements,
+            })
+          : await catalog.listPublishedModels();
         data = {
           object: 'list',
           data: models
