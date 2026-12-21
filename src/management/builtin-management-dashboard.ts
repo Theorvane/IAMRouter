@@ -175,11 +175,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     description?: string;
   };
   type DraftRoute = {
+    sourceAlias?: string;
     id: string;
     alias: string;
     strategy: DraftRouteStrategy;
     maxAttempts?: number;
     totalTimeoutMs?: number;
+    firstTokenTimeoutMs?: number;
     sharePrompt: boolean;
     jevEnabled?: boolean;
     minProbability?: number;
@@ -225,17 +227,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       labelFallback: 'Models',
       route: '/models',
       subtitleKey: 'nav.models.subtitle',
-      subtitleFallback:
-        'Authorized model catalog with published metadata and ordered fallback chains.',
+      subtitleFallback: 'Authorized models and configured route IDs.',
     },
     {
       id: 'routing',
       labelKey: 'nav.routing.label',
       labelFallback: 'Routing & Fallbacks',
       route: '/routing',
-      subtitleKey: 'nav.routing.subtitleV4',
+      subtitleKey: 'nav.routing.subtitle',
       subtitleFallback:
-        'Configure multi-stage fallback chains, stage strategies, cooldown/circuit status, and immutable revisions.',
+        'Configure named model IDs, Jev or Custom routing, and editable fallback chains.',
     },
     {
       id: 'playground',
@@ -362,12 +363,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let historyCursor: string | null = null;
   let historyCursors: (string | null)[] = [];
   let historyPage: Load<{ data: Json[]; nextCursor: string | null }> = { state: 'idle' };
-  let revisions: Load<Json[]> = { state: 'idle' };
-  let inspected: { revision: number; load: Load<Json> } | undefined;
   let registry: Load<Json> = { state: 'idle' };
   let draftRoutes: DraftRoute[] | undefined;
-  let draftSourceLabel: string | undefined;
-  let showRawJson = false;
   let routingStates: Load<Json[]> = { state: 'idle' };
   let routingStateJev: { configured: boolean; origin?: string; source?: string } | null = null;
   let jevConfigLoad: Load<Json> = { state: 'idle' };
@@ -451,10 +448,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let accountPasswordNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let pendingIssue: { principalId: string; expiresAt: number } | undefined;
   let pendingRevoke: string | undefined;
-  let pendingPublish:
-    | { revision: number; expectedRevision: number | null; expectedGeneration: number }
-    | undefined;
-  let createDraft = '';
   let busy = false;
 
   // ---------- small safe helpers ----------
@@ -861,14 +854,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             : undefined;
       const maxAttempts = num(policy?.maxAttempts);
       const totalTimeoutMs = num(policy?.totalTimeoutMs);
+      const firstTokenTimeoutMs = num(policy?.firstTokenTimeoutMs);
       const timeoutMs = num(research?.timeoutMs);
       const question = str(research?.question);
       return {
         id,
         alias,
+        ...(typeof route.sourceAlias === 'string' ? { sourceAlias: route.sourceAlias } : {}),
         strategy,
         ...(maxAttempts !== undefined ? { maxAttempts } : {}),
         ...(totalTimeoutMs !== undefined ? { totalTimeoutMs } : {}),
+        ...(firstTokenTimeoutMs !== undefined ? { firstTokenTimeoutMs } : {}),
         sharePrompt: research?.sharePrompt === true,
         ...(research?.enabled === true ? { jevEnabled: true } : {}),
         ...(typeof research?.minProbability === 'number'
@@ -1067,7 +1063,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       render();
     }
   }
-  async function loadRoutingStates() {
+  async function _loadRoutingStates() {
     if (session?.capabilities.routingState === false) return;
     const started = epoch;
     routingStates = { state: 'loading' };
@@ -1092,7 +1088,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     }
     render();
   }
-  async function resetRoutingState(targetKey?: string) {
+  async function _resetRoutingState(targetKey?: string) {
     const result = await mutate(
       '/management/v1/routing/state/reset',
       targetKey ? { targetKey } : {},
@@ -1157,6 +1153,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       body.draftRoute = {
         id: dr.id,
         alias: dr.alias,
+        ...(dr.sourceAlias ? { sourceAlias: dr.sourceAlias } : {}),
         strategy: dr.strategy,
         candidates: dr.candidates.map((c) => ({
           id: c.id,
@@ -1168,9 +1165,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ...(c.weight !== undefined ? { weight: c.weight } : {}),
           ...(c.description ? { description: c.description } : {}),
         })),
-        ...(dr.maxAttempts || dr.totalTimeoutMs
+        ...(dr.maxAttempts || dr.totalTimeoutMs || dr.firstTokenTimeoutMs
           ? {
               policy: {
+                ...(dr.firstTokenTimeoutMs !== undefined
+                  ? { firstTokenTimeoutMs: dr.firstTokenTimeoutMs }
+                  : {}),
                 ...(dr.maxAttempts ? { maxAttempts: dr.maxAttempts } : {}),
                 ...(dr.totalTimeoutMs ? { totalTimeoutMs: dr.totalTimeoutMs } : {}),
               },
@@ -1202,6 +1202,28 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       result.state === 'ready'
         ? { state: 'ready', data: obj(obj(result.data)?.configuration) }
         : result;
+    render();
+  }
+  async function loadRoutingSettings() {
+    const started = epoch;
+    publication = { state: 'loading' };
+    const result = await read('/management/v1/routing-configurations/read', { view: 'settings' });
+    if (!current(started) || result.state === 'idle') return;
+    if (result.state !== 'ready') {
+      publication = result;
+      draftRoutes = undefined;
+      publishedConfig = { state: 'idle' };
+      registry = { state: 'idle' };
+      render();
+      return;
+    }
+    const data = obj(result.data);
+    publication = { state: 'ready', data: obj(data?.publication) ?? {} };
+    const selected = obj(data?.configuration);
+    const defaults = obj(data?.defaults);
+    const configuration = selected ?? obj(defaults?.configuration);
+    publishedConfig = { state: 'ready', data: selected };
+    draftRoutes = configuration ? extractDraftRoutes(configuration) : [];
     render();
   }
   async function loadPublication() {
@@ -1250,38 +1272,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!current(started) || result.state === 'idle') return;
     providerAccounts =
       result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
-    render();
-  }
-  async function loadRevisions() {
-    const started = epoch;
-    if (!session?.capabilities.routingConfiguration) {
-      revisions = { state: 'error', status: 404 };
-      return;
-    }
-    revisions = { state: 'loading' };
-    render();
-    const result = await read('/management/v1/routing-configurations/read', {
-      view: 'revisions',
-      limit: 20,
-      cursor: null,
-    });
-    if (!current(started) || result.state === 'idle') return;
-    revisions =
-      result.state === 'ready'
-        ? { state: 'ready', data: list(obj(result.data)?.revisions) }
-        : result;
-    render();
-  }
-  async function inspect(revision: number) {
-    const started = epoch;
-    inspected = { revision, load: { state: 'loading' } };
-    render();
-    const result = await read('/management/v1/routing-configurations/read', { revision });
-    if (!current(started) || result.state === 'idle') return;
-    inspected = {
-      revision,
-      load: result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result,
-    };
     render();
   }
   async function loadRegistry() {
@@ -1952,7 +1942,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       issuedSecret = undefined;
       pendingIssue = undefined;
       pendingRevoke = undefined;
-      pendingPublish = undefined;
       settingsAccountId = undefined;
       settingsDraft = undefined;
       deletingAccountId = undefined;
@@ -1978,11 +1967,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       providerAccounts.state === 'idle'
     )
       void loadProviderAccounts();
+    if (next === 'models' && session?.permissions?.routingRead && session.permissions.routingWrite)
+      void loadRoutingSettings();
     if (next === 'routing') {
-      if (revisions.state === 'idle') void loadRevisions();
+      if (draftRoutes === undefined) void loadRoutingSettings();
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
-      if (session?.capabilities.routingState && routingStates.state === 'idle')
-        void loadRoutingStates();
       if (jevConfigLoad.state === 'idle') void loadJevConfig();
     }
     if (next === 'playground') {
@@ -3408,7 +3397,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const pricing = obj(model.pricing);
     const top = obj(model.top_provider);
     const architecture = obj(model.architecture);
-    const notPub = tr('common.notPublished', 'Not published');
+    const notPub = tr('models.metadataMissing', 'Not provided');
     const value = (input: unknown, unit = '') =>
       input === undefined
         ? text('span', 'dash-muted', notPub)
@@ -3416,79 +3405,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? text('span', 'dash-muted', tr('common.unknownNull', 'Unknown (null)'))
           : mono(`${typeof input === 'number' ? integer(input) : String(input)}${unit}`);
     const route = publishedRouteFor(str(model.id) ?? detail.alias);
-    const candidates = route ? sortedCandidates(route) : [];
-    const fallbackCard = card(
-      tr('models.orderedFallbackChain', 'Ordered fallback chain'),
+    const fallbackCard =
+      session?.permissions?.routingRead &&
+      session.permissions.routingWrite &&
+      session.capabilities.routingWrites &&
       route
-        ? tr('common.tagPublishedRevision', 'PUBLISHED REVISION')
-        : tr('common.tagUnrouted', 'UNROUTED'),
-      route
-        ? table(
-            [
-              tr('models.colOrder', 'Order'),
-              tr('models.colCandidate', 'Candidate'),
-              tr('models.colTransport', 'Transport'),
-              tr('models.colFinalProvider', 'Final provider'),
-              tr('models.colUpstreamModel', 'Upstream model'),
-              tr('models.colPriority', 'Priority'),
-            ],
-            candidates.map((cand, index) => [
-              badge(
-                index === 0
-                  ? tr('models.primaryOrder', '#1 Primary')
-                  : tr('models.fallbackOrder', '#{{index}} Fallback', { index: index + 1 }),
-                index === 0 ? 'pass' : 'secure',
-              ),
-              mono(str(cand.id) ?? ''),
-              mono(str(cand.transportProviderId) ?? ''),
-              mono(str(cand.providerSlug) ?? str(cand.providerId) ?? ''),
-              mono(str(cand.upstreamModelId) ?? ''),
-              mono(String(num(cand.priority) ?? 0)),
-            ]),
+        ? card(
+            tr('models.editRoute', 'Edit route settings'),
+            '',
+            button(tr('models.editRoute', 'Edit route settings'), 'inline-switch-btn', () => {
+              modelDetail = undefined;
+              navigate('routing');
+            }),
           )
-        : emptyState(
-            tr('models.notInPublishedRev', 'Not in published revision'),
-            session?.capabilities.routingConfiguration
-              ? tr(
-                  'models.noPublishedRouteForAlias',
-                  'No published owned route currently targets this model alias.',
-                )
-              : tr(
-                  'models.routingNotEnabled',
-                  'Owned routing configuration is not enabled on this runtime.',
-                ),
-          ),
-      session?.capabilities.routingWrites
-        ? el(
-            'div',
-            'dash-actions',
-            button(
-              tr('models.editRoutingFallbacks', 'Edit routing & fallbacks'),
-              'btn-primary btn-compact',
-              () => {
-                if (publishedConfig.state === 'ready' && publishedConfig.data) {
-                  draftRoutes = extractDraftRoutes(publishedConfig.data);
-                  draftSourceLabel = tr(
-                    'routing.publishedRevisionSource',
-                    'Published revision {{revision}}',
-                    {
-                      revision:
-                        num(
-                          publication.state === 'ready' ? publication.data.revision : undefined,
-                        ) ?? '?',
-                    },
-                  );
-                } else {
-                  draftRoutes = [];
-                  draftSourceLabel = tr('routing.newBlankDraft', 'New blank draft');
-                }
-                modelDetail = undefined;
-                navigate('routing');
-              },
-            ),
-          )
-        : null,
-    );
+        : el('div');
     return [
       card(
         str(model.name) ?? detail.alias,
@@ -3497,13 +3427,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         el(
           'div',
           'dash-notice is-info',
-          badge(tr('models.publishedMetadataBadge', 'Published metadata'), 'muted'),
+          badge(tr('models.publishedMetadataBadge', 'Catalog metadata'), 'muted'),
           text(
             'span',
             'dash-state-text',
             tr(
               'models.publishedMetadataNotice',
-              'Administrator-published information only; not live capability, health or effective routing limits.',
+              'Catalog information only; live capability, health and effective routing limits are not reported here.',
             ),
           ),
         ),
@@ -3697,8 +3627,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         filtered: filtered.length,
         total: all.length,
       });
-      const notPub = tr('common.notPublished', 'Not published');
+      const notPub = tr('models.metadataMissing', 'Not provided');
       rowsHost.replaceChildren(
+        all.length === 0 &&
+          session?.permissions?.routingRead &&
+          session.permissions.routingWrite &&
+          session.capabilities.routingWrites
+          ? button(tr('models.openRouteSettings', 'Configure routes'), 'inline-switch-btn', () =>
+              navigate('routing'),
+            )
+          : el('span'),
         filtered.length === 0
           ? emptyState(
               tr('common.empty', 'Empty'),
@@ -3713,7 +3651,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               [
                 tr('models.colAlias', 'Alias'),
                 tr('models.colName', 'Name'),
-                tr('models.colFallbackChain', 'Fallback chain'),
+                tr('routing.settings.routeSettings', 'Route settings'),
                 tr('models.colContext', 'Context'),
                 tr('models.colModalities', 'Modalities'),
                 tr('models.colBasePriceInOut', 'Base price in / out'),
@@ -3723,17 +3661,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 const alias = str(model.id) ?? '';
                 const pricing = obj(model.pricing);
                 const route = publishedRouteFor(alias);
-                const chain = route ? sortedCandidates(route) : [];
-                const chainSummary =
-                  chain.length > 0
-                    ? `${chain.length} ${chain.length === 1 ? tr('models.candidateSingular', 'candidate') : tr('models.candidatePlural', 'candidates')} · ${chain.map((c) => str(c.providerSlug) ?? str(c.providerId) ?? '?').join(' → ')}`
-                    : publishedConfig.state === 'ready'
-                      ? tr('models.notInPublishedRevShort', 'Not in published rev')
-                      : '—';
                 return [
                   button(alias, 'link-btn mono', () => void openModel(alias)),
                   text('span', undefined, str(model.name) ?? notPub),
-                  mono(chainSummary),
+                  session?.permissions?.routingRead &&
+                  session.permissions.routingWrite &&
+                  session.capabilities.routingWrites &&
+                  route
+                    ? button(
+                        tr('models.editRoute', 'Edit route settings'),
+                        'inline-switch-btn',
+                        () => navigate('routing'),
+                      )
+                    : text('span', undefined, '—'),
                   mono(
                     num(model.context_length) === undefined
                       ? '—'
@@ -3796,300 +3736,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     ];
   }
 
-  function renderConfiguration(data: Json): DashboardNode[] {
-    const configuration = obj(data.configuration);
-    if (!configuration)
-      return [
-        emptyState(
-          tr('common.empty', 'Empty'),
-          tr('routing.noConfigBody', 'This revision has no configuration body.'),
-        ),
-      ];
-    const providers = list(configuration.providers);
-    const routes = list(configuration.routes);
-    const providerGrid = el(
-      'div',
-      'dash-provider-grid',
-      ...providers.map((provider) =>
-        panel(
-          'dash-provider',
-          el(
-            'div',
-            'dash-provider-head',
-            mono(str(provider.id) ?? '?'),
-            badge(
-              provider.kind === 'openrouter'
-                ? 'OpenRouter'
-                : tr('routing.directKind', 'Direct · {{kind}}', {
-                    kind: str(provider.kind) ?? '?',
-                  }),
-              'secure',
-            ),
-          ),
-          text('p', 'dash-muted mono', str(provider.origin) ?? ''),
-          text(
-            'p',
-            'dash-muted',
-            tr(
-              'routing.credRefWithheld',
-              'Credential reference withheld; secrets stay in the secret manager.',
-            ),
-          ),
-        ),
-      ),
-    );
-    const routeCards = routes.map((route) => {
-      const research = obj(route.research);
-      const candidates = sortedCandidates(route);
-      return panel(
-        'dash-route',
-        el(
-          'div',
-          'dash-provider-head',
-          mono(str(route.alias) ?? '?'),
-          badge(
-            tr('routing.strategyBadge', 'Strategy: {{strategy}}', {
-              strategy: str(route.strategy) ?? '?',
-            }),
-            'secure',
-          ),
-          badge(
-            research?.sharePrompt === true
-              ? tr('routing.promptSharingEnabled', 'Prompt sharing: enabled')
-              : tr('routing.promptSharingDisabled', 'Prompt sharing: disabled'),
-            'muted',
-          ),
-        ),
-        table(
-          [
-            tr('models.colOrder', 'Order'),
-            tr('models.colPriority', 'Priority'),
-            tr('models.colCandidate', 'Candidate'),
-            tr('models.colTransport', 'Transport'),
-            tr('models.colFinalProvider', 'Final provider'),
-            tr('models.colUpstreamModel', 'Upstream model'),
-          ],
-          candidates.map((candidate, index) => [
-            badge(
-              index === 0
-                ? tr('models.primaryOrder', '#1 Primary')
-                : tr('models.fallbackOrder', '#{{index}} Fallback', { index: index + 1 }),
-              index === 0 ? 'pass' : 'secure',
-            ),
-            mono(String(num(candidate.priority) ?? '?')),
-            mono(str(candidate.id) ?? ''),
-            mono(str(candidate.transportProviderId) ?? ''),
-            mono(str(candidate.providerSlug) ?? str(candidate.providerId) ?? ''),
-            mono(str(candidate.upstreamModelId) ?? ''),
-          ]),
-        ),
-      );
-    });
-    return [
-      text('h3', 'dash-subhead', tr('routing.registeredDestinations', 'Registered destinations')),
-      providers.length
-        ? providerGrid
-        : emptyState(
-            tr('common.empty', 'Empty'),
-            tr('routing.noProvidersInRevision', 'No providers in this revision.'),
-          ),
-      text('h3', 'dash-subhead', tr('routing.orderedRouteCandidates', 'Ordered route candidates')),
-      ...routeCards,
-    ];
-  }
-
   function renderRouting(): DashboardNode[] {
     const caps = session?.capabilities;
-    const liveReadTag = tr('common.tagLiveRead', 'LIVE READ');
-    const notAvailTag = tr('common.tagNotAvailable', 'NOT AVAILABLE');
+    if (publication.state === 'error')
+      return [errorState(publication.status, tr('routing.settings.title', 'Routing & Fallbacks'))];
     if (!caps?.routingConfiguration)
-      return [
-        card(
-          tr('routing.ownedRoutingConfig', 'Owned routing configuration'),
-          notAvailTag,
-          errorState(404, tr('subject.ownedRoutingCap', 'Owned routing configuration')),
-        ),
-      ];
-    const pub = publication.state === 'ready' ? publication.data : undefined;
-    const published = num(pub?.revision);
-    const generation = num(pub?.generation);
-    const banner = card(
-      tr('routing.publication', 'Publication'),
-      liveReadTag,
-      publication.state === 'error'
-        ? errorState(publication.status, tr('subject.ownedRouting', 'owned routing configuration'))
-        : el(
-            'div',
-            'dash-strip',
-            badge(
-              published === undefined
-                ? tr('common.unpublished', 'Unpublished')
-                : tr('routing.publishedRevision', 'Published revision {{revision}}', {
-                    revision: published,
-                  }),
-              published === undefined ? 'muted' : 'pass',
-            ),
-            badge(
-              tr('overview.routing.generation', 'Generation {{generation}}', {
-                generation: generation ?? '?',
-              }),
-              'secure',
-            ),
-            badge(tr('overview.runtimeReadinessUnknown', 'Runtime readiness: unknown'), 'dashed'),
-          ),
-      text(
-        'p',
-        'dash-muted',
-        tr(
-          'routing.publicationPointerNote',
-          'Publishing records a revision pointer only. It does not activate owned routing in the inference gateway.',
-        ),
-      ),
-      el(
-        'div',
-        'dash-actions',
-        button(tr('routing.refreshPublication', 'Refresh publication'), 'inline-switch-btn', () => {
-          void loadPublication();
-          void loadRevisions();
-        }),
-        caps.routingWrites &&
-          published !== undefined &&
-          publishedConfig.state === 'ready' &&
-          publishedConfig.data
-          ? button(
-              tr('routing.editPublishedRevision', 'Edit published revision'),
-              'btn-primary btn-compact',
-              () => {
-                if (publishedConfig.state === 'ready' && publishedConfig.data) {
-                  draftRoutes = extractDraftRoutes(publishedConfig.data);
-                  draftSourceLabel = tr(
-                    'routing.copiedFromPublished',
-                    'Copied from published revision {{revision}}',
-                    { revision: published },
-                  );
-                  if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
-                  routingNotice = undefined;
-                  render();
-                }
-              },
-            )
-          : null,
-      ),
-    );
-    const lookup = input('', tr('routing.revisionNumberPlaceholder', 'Revision number'), 'number');
-    lookup.setAttribute('min', '1');
-    const lookupForm = el(
-      'form',
-      'dash-inline-form',
-      field(tr('routing.savedRevisionLookup', 'Saved revision lookup'), lookup),
-      text('button', 'inline-switch-btn', tr('common.inspect', 'Inspect')),
-    );
-    lookupForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const value = Number(lookup.value);
-      if (Number.isSafeInteger(value) && value >= 1) void inspect(value);
-    });
-    const history = card(
-      tr('routing.revisionHistory', 'Revision history'),
-      liveReadTag,
-      revisions.state === 'ready'
-        ? revisions.data.length === 0
-          ? emptyState(
-              tr('common.empty', 'Empty'),
-              tr('routing.noSavedRevisions', 'No saved revisions yet.'),
-            )
-          : el(
-              'div',
-              'dash-strip',
-              ...revisions.data.map((row) => {
-                const revision = num(row.revision) ?? 0;
-                return button(
-                  revision === published
-                    ? tr('routing.revPillPublished', 'rev {{revision}} · published', { revision })
-                    : tr('routing.revPill', 'rev {{revision}}', { revision }),
-                  inspected?.revision === revision ? 'pill-btn is-active' : 'pill-btn',
-                  () => void inspect(revision),
-                );
-              }),
-            )
-        : revisions.state === 'error'
-          ? errorState(revisions.status, tr('subject.revisionHistory', 'revision history'))
-          : loadingState(),
-      lookupForm,
-    );
-    const inspectedConfig =
-      inspected && inspected.load.state === 'ready'
-        ? obj(inspected.load.data.configuration)
-        : undefined;
-    const inspection = inspected
-      ? card(
-          tr('routing.revisionLabel', 'Revision {{revision}}', { revision: inspected.revision }),
-          liveReadTag,
-          caps.routingWrites
-            ? el(
-                'div',
-                'dash-actions',
-                inspectedConfig
-                  ? button(
-                      tr('routing.copyToDraftEditor', 'Copy to draft editor'),
-                      'inline-switch-btn',
-                      () => {
-                        if (!inspectedConfig || !inspected) return;
-                        draftRoutes = extractDraftRoutes(inspectedConfig);
-                        draftSourceLabel = tr(
-                          'routing.copiedFromRevision',
-                          'Copied from revision {{revision}}',
-                          { revision: inspected.revision },
-                        );
-                        if (caps.approvedRegistry && registry.state === 'idle') void loadRegistry();
-                        routingNotice = undefined;
-                        render();
-                      },
-                    )
-                  : null,
-                inspected.revision !== published
-                  ? button(
-                      tr('routing.publishRev', 'Publish rev {{revision}}', {
-                        revision: inspected.revision,
-                      }),
-                      'btn-primary btn-compact',
-                      () => {
-                        if (!inspected) return;
-                        pendingPublish = {
-                          revision: inspected.revision,
-                          expectedRevision: published ?? null,
-                          expectedGeneration: generation ?? 0,
-                        };
-                        render();
-                      },
-                    )
-                  : badge(tr('routing.currentlyPublished', 'Currently published'), 'pass'),
-              )
-            : null,
-          ...(inspected.load.state === 'ready'
-            ? renderConfiguration(inspected.load.data)
-            : inspected.load.state === 'error'
-              ? [
-                  errorState(
-                    inspected.load.status,
-                    tr('subject.revisionNum', 'revision {{revision}}', {
-                      revision: inspected.revision,
-                    }),
-                  ),
-                ]
-              : [loadingState()]),
-        )
-      : card(
-          tr('routing.inspectRevisionTitle', 'Inspect a revision'),
-          undefined,
-          emptyState(
-            tr('common.select', 'Select'),
-            tr(
-              'routing.inspectRevisionEmpty',
-              'Choose a revision to view its destinations and ordered fallbacks.',
-            ),
-          ),
-        );
+      return [errorState(404, tr('routing.settings.title', 'Routing & Fallbacks'))];
     const jevData = jevConfigLoad.state === 'ready' ? jevConfigLoad.data : undefined;
     const jevSource =
       str(jevData?.source) ??
@@ -4351,137 +4003,39 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       jevSourceLabel.toUpperCase(),
       jevPanelBody,
     );
-    const registryCard = caps.approvedRegistry
-      ? card(
-          tr('routing.approvedRegistry', 'Approved registry'),
-          liveReadTag,
-          registry.state === 'ready'
-            ? el(
-                'div',
-                undefined,
-                definitions([
-                  [tr('routing.fieldVersion', 'Version'), mono(str(registry.data.version) ?? '?')],
-                  [
-                    tr('routing.fieldProviders', 'Providers'),
-                    mono(String(list(registry.data.providers).length)),
-                  ],
-                  [
-                    tr('routing.fieldVerifiedMappings', 'Verified mappings'),
-                    mono(String(list(registry.data.mappings).length)),
-                  ],
-                ]),
-              )
-            : registry.state === 'error'
-              ? errorState(registry.status, tr('subject.approvedRegistry', 'the approved registry'))
-              : registry.state === 'loading'
-                ? loadingState()
-                : button(
-                    tr('routing.loadApprovedRegistry', 'Load approved registry'),
-                    'inline-switch-btn',
-                    () => void loadRegistry(),
-                  ),
-        )
-      : card(
-          tr('routing.approvedRegistry', 'Approved registry'),
-          notAvailTag,
-          errorState(404, tr('subject.approvedRegistryCap', 'The approved registry')),
-        );
-    const writes = caps.routingWrites
-      ? renderRoutingWrites(published ?? null, generation ?? 0)
-      : card(
-          tr('routing.createAndPublish', 'Create & publish'),
-          tr('common.tagReadOnlyRuntime', 'READ-ONLY RUNTIME'),
-          emptyState(
-            tr('common.notConfigured', 'Not configured'),
-            tr(
-              'routing.writesNotConfigured',
-              'Routing writes need a separate writer role and a trusted registry loader. No write controls are shown.',
-            ),
-          ),
-        );
-    const stateRows = routingStates.state === 'ready' ? routingStates.data : [];
-    const stateCard = caps.routingState
-      ? card(
-          tr('routing.cooldownTitle', 'Cooldown & circuit breaker status'),
-          tr('routing.cooldownTag', 'LIVE STATE'),
-          stateRows.length === 0
-            ? text(
-                'p',
-                'dash-muted',
-                tr(
-                  'routing.cooldownEmpty',
-                  'All routing targets are healthy (closed). Targets appear here once cooldowns, circuits, or latency samples are recorded.',
-                ),
-              )
-            : table(
-                [
-                  tr('routing.colTarget', 'Target'),
-                  tr('routing.colCircuit', 'Circuit'),
-                  tr('routing.colReason', 'Reason'),
-                  tr('routing.colLatencyEma', 'Latency EMA'),
-                  tr('providers.colActions', 'Actions'),
-                ],
-                stateRows.map((st) => {
-                  const key = str(st.targetKey) ?? '?';
-                  const circuit = str(st.circuit) ?? 'closed';
-                  const reason = str(st.reason) ?? '—';
-                  const ema = num(st.latencyEmaMs);
-                  const samples = num(st.samples) ?? 0;
-                  return [
-                    mono(key),
-                    badge(
-                      circuit === 'closed'
-                        ? tr('routing.circuitHealthy', 'Healthy')
-                        : circuit === 'half-open'
-                          ? tr('routing.circuitProbing', 'Probing')
-                          : reason === 'rate-limit'
-                            ? tr('routing.circuitCooldown', 'Cooldown')
-                            : tr('routing.circuitOpen', 'Circuit open'),
-                      circuit === 'closed' ? 'pass' : 'dashed',
-                    ),
-                    text('span', 'dash-muted', reason),
-                    mono(ema !== undefined ? `${ema}ms (${samples})` : '—'),
-                    caps.routingWrites && circuit !== 'closed'
-                      ? button(
-                          tr('routing.resetBtn', 'Reset'),
-                          'inline-switch-btn',
-                          () => void resetRoutingState(key),
-                        )
-                      : text('span', 'dash-muted', '—'),
-                  ];
-                }),
-              ),
-          el(
-            'div',
-            'dash-actions',
-            button(
-              tr('routing.refreshStatus', 'Refresh status'),
-              'inline-switch-btn',
-              () => void loadRoutingStates(),
-            ),
-            caps.routingWrites && stateRows.length > 0
-              ? button(
-                  tr('routing.resetAllStatesBtn', 'Reset all states'),
-                  'inline-switch-btn',
-                  () => void resetRoutingState(),
-                )
-              : null,
-          ),
-        )
-      : null;
+
+    const pub = publication.state === 'ready' ? publication.data : undefined;
     return [
-      banner,
-      ...(stateCard ? [stateCard] : []),
-      writes,
-      el('div', 'dash-grid-2', history, jev),
-      inspection,
-      registryCard,
-    ];
+      publication.state === 'loading' ? loadingState() : null,
+      caps.routingWrites && session?.permissions?.routingWrite
+        ? renderRoutingWrites(num(pub?.revision) ?? null, num(pub?.generation) ?? 0)
+        : emptyState(
+            tr('routing.settings.title', 'Routing & Fallbacks'),
+            tr('routing.settings.readOnly', 'Routing settings are read-only.'),
+          ),
+      jev,
+    ].filter((node): node is DashboardNode => node !== null);
   }
 
   function renderRoutingWrites(published: number | null, generation: number): DashboardNode {
-    const regProviders = registry.state === 'ready' ? list(registry.data.providers) : [];
-    const regMappings = registry.state === 'ready' ? list(registry.data.mappings) : [];
+    const origins: Record<string, string> = {
+      openai: 'https://api.openai.com',
+      anthropic: 'https://api.anthropic.com',
+      google: 'https://generativelanguage.googleapis.com',
+      openrouter: 'https://openrouter.ai',
+    };
+    const regProviders =
+      registry.state === 'ready'
+        ? list(registry.data.providers).filter(
+            (provider) => str(provider.origin) === origins[str(provider.kind) ?? ''],
+          )
+        : [];
+    const regMappings =
+      registry.state === 'ready'
+        ? list(registry.data.mappings).filter((mapping) =>
+            regProviders.some((provider) => str(provider.id) === str(mapping.transportProviderId)),
+          )
+        : [];
     const fallbackProviders =
       regProviders.length > 0
         ? regProviders
@@ -4499,25 +4053,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (!draftRoutes) return;
       draftRoutes = draftRoutes.map((route) => {
         if (route.id !== routeId) return route;
-        const ordered = sortDraftCandidates(route.candidates);
-        const idx = ordered.findIndex((c) => c.id === candidateId);
-        const nextIdx = idx + delta;
-        if (idx < 0 || nextIdx < 0 || nextIdx >= ordered.length) return route;
-        const swapped = [...ordered];
-        const currentItem = swapped[idx];
-        const targetItem = swapped[nextIdx];
-        if (!currentItem || !targetItem) return route;
-        swapped[idx] = targetItem;
-        swapped[nextIdx] = currentItem;
+        const stage = route.candidates.find((candidate) => candidate.id === candidateId)?.priority;
+        const stages = [...new Set(route.candidates.map((candidate) => candidate.priority))].sort(
+          (a, b) => a - b,
+        );
+        const index = stage === undefined ? -1 : stages.indexOf(stage);
+        const other = stages[index + delta];
+        if (index < 0 || other === undefined) return route;
         return {
           ...route,
-          candidates: swapped.map((c, order) => ({ ...c, priority: order * 10 })),
+          candidates: route.candidates.map((candidate) => ({
+            ...candidate,
+            priority:
+              candidate.priority === stage
+                ? other
+                : candidate.priority === other
+                  ? (stage as number)
+                  : candidate.priority,
+          })),
         };
       });
       render();
     }
 
     async function saveVisualDraft() {
+      if (busy) return;
       if (!draftRoutes || draftRoutes.length === 0) {
         routingNotice = {
           tone: 'error',
@@ -4581,10 +4141,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         providers,
         routes: draftRoutes.map((route) => {
           const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
-          const hasPolicy = route.maxAttempts !== undefined || route.totalTimeoutMs !== undefined;
+          const hasPolicy =
+            route.maxAttempts !== undefined ||
+            route.totalTimeoutMs !== undefined ||
+            route.firstTokenTimeoutMs !== undefined;
           return {
             id: route.id,
             alias: route.alias,
+            ...(route.sourceAlias ? { sourceAlias: route.sourceAlias } : {}),
             strategy: route.strategy ?? 'administrator-priority',
             candidates: sortDraftCandidates(route.candidates).map((c) => ({
               id: c.id,
@@ -4599,6 +4163,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ...(hasPolicy
               ? {
                   policy: {
+                    ...(route.firstTokenTimeoutMs !== undefined
+                      ? { firstTokenTimeoutMs: route.firstTokenTimeoutMs }
+                      : {}),
                     ...(route.maxAttempts !== undefined ? { maxAttempts: route.maxAttempts } : {}),
                     ...(route.totalTimeoutMs !== undefined
                       ? { totalTimeoutMs: route.totalTimeoutMs }
@@ -4623,24 +4190,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           };
         }),
       };
-      const result = await mutate('/management/v1/routing-configurations/create', {
+      const result = await mutate('/management/v1/routing-configurations/save', {
         configuration,
+        expectedRevision: published,
+        expectedGeneration: generation,
       });
       if (result.state === 'idle') return;
       if (result.state === 'ready') {
-        const createdRev = num(obj(result.data)?.revision);
-        draftRoutes = undefined;
-        draftSourceLabel = undefined;
+        const data = obj(result.data);
+        publication = {
+          state: 'ready',
+          data: { revision: num(data?.revision), generation: num(data?.generation) },
+        };
         routingNotice = {
           tone: 'pass',
-          text: tr(
-            'routing.savedRevisionNotice',
-            'Saved revision {{revision}}. Review and publish to activate pointer.',
-            { revision: createdRev ?? '?' },
-          ),
+          text: tr('routing.settings.saved', 'Routing settings saved.'),
         };
-        void loadRevisions();
-        if (createdRev !== undefined) void inspect(createdRev);
       } else {
         routingNotice = {
           tone: 'error',
@@ -4650,63 +4215,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       render();
     }
 
-    const toolbar = el(
-      'div',
-      'dash-actions',
-      published !== null && publishedConfig.state === 'ready' && publishedConfig.data
-        ? button(
-            tr('routing.loadPublishedIntoDraft', 'Load published into draft'),
-            'inline-switch-btn',
-            () => {
-              if (publishedConfig.state === 'ready' && publishedConfig.data) {
-                draftRoutes = extractDraftRoutes(publishedConfig.data);
-                draftSourceLabel = tr(
-                  'routing.copiedFromPublished',
-                  'Copied from published revision {{revision}}',
-                  { revision: published },
-                );
-                if (session?.capabilities.approvedRegistry && registry.state === 'idle')
-                  void loadRegistry();
-                routingNotice = undefined;
-                render();
-              }
-            },
-          )
-        : null,
-      button(tr('routing.startBlankDraft', 'Start blank draft'), 'inline-switch-btn', () => {
-        draftRoutes = [];
-        draftSourceLabel = tr('routing.newBlankDraft', 'New blank draft');
-        if (session?.capabilities.approvedRegistry && registry.state === 'idle')
-          void loadRegistry();
-        routingNotice = undefined;
-        render();
-      }),
-      draftRoutes !== undefined
-        ? button(tr('routing.discardDraft', 'Discard draft'), 'inline-switch-btn', () => {
-            draftRoutes = undefined;
-            draftSourceLabel = undefined;
-            render();
-          })
-        : null,
-      button(
-        showRawJson
-          ? tr('routing.hideRawJson', 'Hide raw JSON')
-          : tr('routing.rawJsonEditor', 'Raw JSON editor'),
-        'inline-switch-btn',
-        () => {
-          showRawJson = !showRawJson;
-          render();
-        },
-      ),
-    );
-
     const editorBlocks: Child[] = [];
     if (draftRoutes !== undefined) {
-      const existingAliases = new Set(draftRoutes.map((r) => r.alias));
       const availableAliases = [
         ...new Set(regMappings.map((m) => str(m.alias) ?? '').filter(Boolean)),
       ]
-        .filter((alias) => !existingAliases.has(alias))
+        .filter(Boolean)
         .sort();
       const aliasSelect = el('select', 'input');
       aliasSelect.setAttribute('data-field', 'draft-alias-select');
@@ -4723,9 +4237,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'dash-inline-form',
               field(tr('routing.addApprovedAlias', 'Add approved model alias'), aliasSelect),
               button(tr('routing.addRoute', 'Add route'), 'inline-switch-btn', () => {
-                const alias = aliasSelect.value;
-                if (!alias || !draftRoutes) return;
-                const mappings = regMappings.filter((m) => str(m.alias) === alias);
+                const sourceAlias = aliasSelect.value;
+                if (!sourceAlias || !draftRoutes) return;
+                const mappings = regMappings.filter((m) => str(m.alias) === sourceAlias);
+                const base = `route/${sourceAlias}`;
+                let alias = base;
+                for (
+                  let n = 2;
+                  draftRoutes.some((r) => r.alias === alias) ||
+                  regMappings.some((m) => str(m.alias) === alias);
+                  n++
+                )
+                  alias = `${base}-${n}`;
                 if (mappings.length === 0) return;
                 let routeId = `route-${alias.replace(/[^A-Za-z0-9._-]/gu, '-')}`;
                 for (let n = 1; draftRoutes.some((r) => r.id === routeId); n++)
@@ -4735,6 +4258,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   {
                     id: routeId,
                     alias,
+                    sourceAlias,
+                    maxAttempts: Math.min(4, mappings.length),
+                    totalTimeoutMs: 45000,
                     strategy: 'administrator-priority',
                     sharePrompt: false,
                     candidates: mappings.map((m, idx) => ({
@@ -4782,7 +4308,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
         const unusedMappings = regMappings.filter(
           (m) =>
-            str(m.alias) === route.alias &&
+            str(m.alias) === (route.sourceAlias ?? route.alias) &&
             !usedKeys.has(
               JSON.stringify([
                 str(m.transportProviderId) ?? '',
@@ -4808,17 +4334,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ['administrator-priority', tr('routing.strategyPriority', 'Priority')],
             ['weighted', tr('routing.strategyWeighted', 'Weighted')],
             ['latency', tr('routing.strategyLatency', 'Latency')],
-            ['jev-research', tr('routing.strategyJevChoice', 'Jev Choice')],
           ] as const
         ).map(([stratId, label]) => {
           const isSelected =
             route.strategy === stratId ||
-            (stratId === 'administrator-priority' && route.strategy === 'priority') ||
-            (stratId === 'jev-research' && route.strategy === 'jev');
+            (stratId === 'administrator-priority' && route.strategy === 'priority');
           const b = button(label, 'dash-seg-btn', () => {
             if (!draftRoutes) return;
             draftRoutes = draftRoutes.map((r) =>
-              r.id === route.id ? { ...r, strategy: stratId } : r,
+              r.id === route.id ? { ...r, strategy: stratId, jevEnabled: false } : r,
             );
             render();
           });
@@ -4910,14 +4434,112 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           render();
         });
 
+        const modelIdInput = input(route.alias, 'route/model');
+        modelIdInput.setAttribute('data-field', 'route-model-id');
+        modelIdInput.addEventListener('change', () => {
+          if (!draftRoutes) return;
+          const sourceAlias = route.sourceAlias ?? route.alias;
+          draftRoutes = draftRoutes.map((r) =>
+            r.id === route.id ? { ...r, alias: modelIdInput.value, sourceAlias } : r,
+          );
+          render();
+        });
+        const jevFields: Child[] = [];
+        if (route.strategy === 'jev' || route.strategy === 'jev-research') {
+          const questionInput = input(route.question ?? '', '');
+          questionInput.addEventListener('change', () => {
+            if (draftRoutes)
+              draftRoutes = draftRoutes.map((r) =>
+                r.id === route.id ? { ...r, question: questionInput.value } : r,
+              );
+          });
+          jevFields.push(
+            field(tr('routing.settings.question', 'Selection criteria'), questionInput),
+          );
+          for (const [key, label, initial, min, max, step] of [
+            [
+              'minProbability',
+              'routing.settings.probability',
+              route.minProbability ?? 0.7,
+              0,
+              1,
+              0.05,
+            ],
+            ['minMargin', 'routing.settings.margin', route.minMargin ?? 0.2, 0, 1, 0.05],
+            ['timeoutMs', 'routing.settings.jevTimeout', route.timeoutMs ?? 3000, 1, 3000, 1],
+          ] as const) {
+            const control = input(String(initial), '', 'number');
+            control.setAttribute('min', String(min));
+            control.setAttribute('max', String(max));
+            control.setAttribute('step', String(step));
+            control.addEventListener('change', () => {
+              const value = Number(control.value);
+              if (draftRoutes && Number.isFinite(value) && value >= min && value <= max)
+                draftRoutes = draftRoutes.map((r) =>
+                  r.id === route.id ? { ...r, [key]: value } : r,
+                );
+            });
+            jevFields.push(field(tr(label, label), control));
+          }
+          const fallback = el('select', 'input');
+          for (const strategy of ['priority', 'weighted', 'latency']) {
+            const option = text(
+              'option',
+              undefined,
+              tr(
+                strategy === 'priority'
+                  ? 'routing.strategyPriority'
+                  : strategy === 'weighted'
+                    ? 'routing.strategyWeighted'
+                    : 'routing.strategyLatency',
+                strategy,
+              ),
+            );
+            option.setAttribute('value', strategy);
+            fallback.append(option);
+          }
+          fallback.value = route.onUndecided ?? 'priority';
+          fallback.addEventListener('change', () => {
+            if (draftRoutes)
+              draftRoutes = draftRoutes.map((r) =>
+                r.id === route.id
+                  ? { ...r, onUndecided: fallback.value as 'priority' | 'weighted' | 'latency' }
+                  : r,
+              );
+          });
+          jevFields.push(
+            field(
+              tr('routing.settings.jevFallback', 'When Jev is unavailable or undecided'),
+              fallback,
+            ),
+          );
+        }
         return panel(
           'dash-route',
+          ...jevFields,
+          field(tr('routing.settings.modelId', 'Model ID'), modelIdInput),
           el(
             'div',
             'dash-provider-head',
             mono(route.alias),
             badge(tr('routing.routeIdBadge', 'Route ID: {{id}}', { id: route.id }), 'secure'),
-            el('div', 'dash-seg', ...strategyButtons),
+            button('Jev', 'inline-switch-btn', () => {
+              if (!draftRoutes) return;
+              draftRoutes = draftRoutes.map((r) =>
+                r.id === route.id ? { ...r, strategy: 'jev', jevEnabled: true } : r,
+              );
+              render();
+            }),
+            button(tr('common.custom', 'Custom'), 'inline-switch-btn', () => {
+              if (!draftRoutes) return;
+              draftRoutes = draftRoutes.map((r) =>
+                r.id === route.id ? { ...r, strategy: 'priority', jevEnabled: false } : r,
+              );
+              render();
+            }),
+            route.strategy !== 'jev' && route.strategy !== 'jev-research'
+              ? el('div', 'dash-seg', ...strategyButtons)
+              : null,
             button(tr('routing.dryRunDraft', 'Dry-run draft'), 'inline-switch-btn', () => {
               playgroundAlias = route.alias;
               playgroundUseDraft = true;
@@ -4949,6 +4571,33 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'dash-inline-form',
             field(tr('routing.maxAttempts', 'Max attempts'), maxAttemptsInput),
             field(tr('routing.totalDeadlineMs', 'Total deadline (ms)'), budgetInput),
+          ),
+          button(
+            tr('routing.settings.resetPreset', 'Reset fallback preset'),
+            'inline-switch-btn',
+            () => {
+              if (!draftRoutes) return;
+              const mappings = regMappings.filter(
+                (mapping) => str(mapping.alias) === (route.sourceAlias ?? route.alias),
+              );
+              if (!mappings.length) return;
+              draftRoutes = draftRoutes.map((item) =>
+                item.id === route.id
+                  ? {
+                      ...item,
+                      candidates: mappings.map((mapping, index) => ({
+                        id: 'target-' + (index + 1),
+                        transportProviderId: str(mapping.transportProviderId) ?? '',
+                        providerId: str(mapping.providerId) ?? '',
+                        upstreamModelId: str(mapping.upstreamModelId) ?? '',
+                        providerSlug: str(mapping.providerSlug) ?? null,
+                        priority: index,
+                      })),
+                    }
+                  : item,
+              );
+              render();
+            },
           ),
           stagePipeline,
           table(
@@ -5094,15 +4743,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'dash-provider-head',
             text('h3', 'dash-subhead', tr('routing.editorTitle', 'Route & fallback editor')),
-            draftSourceLabel ? badge(draftSourceLabel, 'muted') : null,
-            badge(tr('routing.serverBindsCredRef', 'Server binds credentialRef'), 'secure'),
           ),
           text(
             'p',
             'dash-muted',
             tr(
-              'routing.editorHint',
-              'Lower priority wins (#1 Primary first). Saving creates a complete immutable revision; credential references are bound server-side from the approved registry.',
+              'routing.settings.fallbackHint',
+              'Earlier stages run first. Choose approved targets and save to apply the selected configuration.',
             ),
           ),
           addRouteBar,
@@ -5110,15 +4757,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ? routeEditors
             : [
                 emptyState(
-                  tr('routing.emptyDraftTitle', 'Empty draft'),
-                  tr('routing.emptyDraftDetail', 'Add at least one approved model alias above.'),
+                  tr('routing.settings.emptyTitle', 'No eligible routes'),
+                  tr(
+                    'routing.settings.emptyBody',
+                    'Configure an approved provider and model before adding a route.',
+                  ),
                 ),
               ]),
           el(
             'div',
             'dash-actions',
             button(
-              tr('routing.saveNewRevision', 'Save new revision'),
+              tr('routing.settings.save', 'Save'),
               'btn-primary btn-compact',
               () => void saveVisualDraft(),
             ),
@@ -5127,174 +4777,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       );
     }
 
-    const area = el('textarea', 'input dash-textarea');
-    area.value = createDraft;
-    area.setAttribute('rows', '8');
-    area.setAttribute('spellcheck', 'false');
-    area.addEventListener('input', () => {
-      createDraft = area.value;
-    });
-    const createForm = el(
-      'form',
-      'dash-form',
-      field(
-        tr('routing.configJsonLabel', 'Configuration JSON (schemaVersion 1)'),
-        area,
+    return card(
+      tr('routing.settings.title', 'Routing & Fallbacks'),
+      '',
+      notice(routingNotice),
+      text(
+        'p',
+        'dash-muted',
         tr(
-          'routing.configJsonHint',
-          'Validated against the approved registry on the server. Cleared after a successful save.',
+          'routing.settings.subtitle',
+          'Configure named routes and their fallback chains. Changes apply only when you save.',
         ),
       ),
-      text(
-        'button',
-        'btn-primary btn-compact',
-        tr('routing.saveJsonRevision', 'Save JSON revision'),
-      ),
-    );
-    createForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      let configuration: unknown;
-      try {
-        configuration = JSON.parse(createDraft);
-      } catch {
-        routingNotice = {
-          tone: 'error',
-          text: tr('routing.errInvalidJson', 'Configuration is not valid JSON.'),
-        };
-        render();
-        return;
-      }
-      const result = await mutate('/management/v1/routing-configurations/create', {
-        configuration,
-      });
-      if (result.state === 'idle') return;
-      if (result.state === 'ready') {
-        createDraft = '';
-        const rev = num(obj(result.data)?.revision);
-        routingNotice = {
-          tone: 'pass',
-          text: tr('routing.savedJsonNotice', 'Saved revision {{revision}}. Not published.', {
-            revision: rev ?? '?',
-          }),
-        };
-        void loadRevisions();
-        if (rev !== undefined) void inspect(rev);
-      } else
-        routingNotice = {
-          tone: 'error',
-          text: statusMessage(result.status, tr('subject.routingWrites', 'routing writes')).detail,
-        };
-      render();
-    });
-
-    const target = input('', tr('routing.publishPlaceholder', 'Revision to publish'), 'number');
-    target.setAttribute('min', '1');
-    const publishForm = el(
-      'form',
-      'dash-inline-form',
-      field(
-        tr('routing.publishRevisionLabel', 'Publish revision'),
-        target,
-        tr('routing.publishCurrentHint', 'Current: {{current}} · generation {{generation}}', {
-          current:
-            published === null
-              ? tr('common.unpublished', 'unpublished')
-              : tr('routing.revPill', 'rev {{revision}}', { revision: published }),
-          generation,
-        }),
-      ),
-      text('button', 'inline-switch-btn', tr('routing.reviewPublication', 'Review publication')),
-    );
-    publishForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const revision = Number(target.value);
-      if (!Number.isSafeInteger(revision) || revision < 1) {
-        routingNotice = {
-          tone: 'error',
-          text: tr('routing.errPositiveRevision', 'Enter a positive revision number.'),
-        };
-        render();
-        return;
-      }
-      pendingPublish = { revision, expectedRevision: published, expectedGeneration: generation };
-      render();
-    });
-    const confirm = pendingPublish
-      ? panel(
-          `dash-confirm${pendingPublish.expectedRevision !== null && pendingPublish.revision < pendingPublish.expectedRevision ? ' is-danger' : ''}`,
-          text(
-            'p',
-            'dash-confirm-text',
-            pendingPublish.expectedRevision !== null &&
-              pendingPublish.revision < pendingPublish.expectedRevision
-              ? tr(
-                  'routing.rollbackWarning',
-                  'Rollback warning: publication moves from revision {{from}} back to older revision {{to}}.',
-                  { from: pendingPublish.expectedRevision, to: pendingPublish.revision },
-                )
-              : tr(
-                  'routing.publishConfirmText',
-                  'Publish revision {{revision}} (expected current {{expected}}, generation {{generation}}).',
-                  {
-                    revision: pendingPublish.revision,
-                    expected:
-                      pendingPublish.expectedRevision ?? tr('common.unpublished', 'unpublished'),
-                    generation: pendingPublish.expectedGeneration,
-                  },
-                ),
-          ),
-          el(
-            'div',
-            'dash-actions',
-            button(
-              tr('routing.confirmPublication', 'Confirm publication'),
-              'btn-primary btn-compact',
-              async () => {
-                const body = pendingPublish;
-                if (!body || busy) return;
-                const result = await mutate('/management/v1/routing-configurations/publish', body);
-                pendingPublish = undefined;
-                if (result.state === 'idle') return;
-                routingNotice =
-                  result.state === 'ready'
-                    ? {
-                        tone: 'pass',
-                        text: tr(
-                          'routing.publishedSuccess',
-                          'Published revision {{revision}} at generation {{generation}}. Not activated.',
-                          {
-                            revision: num(obj(result.data)?.revision) ?? '?',
-                            generation: num(obj(result.data)?.generation) ?? '?',
-                          },
-                        ),
-                      }
-                    : {
-                        tone: 'error',
-                        text: statusMessage(
-                          result.status,
-                          tr('subject.routingPublication', 'routing publication'),
-                        ).detail,
-                      };
-                void loadPublication();
-                render();
-              },
-            ),
-            button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', () => {
-              pendingPublish = undefined;
-              render();
-            }),
-          ),
-        )
-      : null;
-    return card(
-      tr('routing.editorTitle', 'Route & fallback editor'),
-      tr('common.tagOptInWrite', 'OPT-IN WRITE'),
-      notice(routingNotice),
-      toolbar,
       ...editorBlocks,
-      showRawJson ? createForm : null,
-      publishForm,
-      confirm,
     );
   }
 
@@ -12813,12 +12308,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     historyCursor = null;
     historyCursors = [];
     historyPage = { state: 'idle' };
-    revisions = { state: 'idle' };
-    inspected = undefined;
     registry = { state: 'idle' };
     draftRoutes = undefined;
-    draftSourceLabel = undefined;
-    showRawJson = false;
     routingStates = { state: 'idle' };
     routingStateJev = null;
     jevConfigLoad = { state: 'idle' };
@@ -12861,8 +12352,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     accountPasswordNotice = undefined;
     pendingIssue = undefined;
     pendingRevoke = undefined;
-    pendingPublish = undefined;
-    createDraft = '';
     busy = false;
     principalNode.textContent = '';
     content.replaceChildren();
@@ -12902,17 +12391,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       void loadModels();
       void loadOverviewUsage();
       if (next.capabilities.overview) void loadOverviewSummary();
-      void loadPublication();
+      if (view !== 'routing' && view !== 'models') void loadPublication();
       if (
         view === 'overview' &&
         next.capabilities.providerAccounts &&
         next.permissions?.isAdmin === true
       )
         void loadProviderAccounts();
+      if (view === 'models' && next.permissions?.routingRead && next.permissions?.routingWrite)
+        void loadRoutingSettings();
       if (view === 'routing') {
-        void loadRevisions();
+        void loadRoutingSettings();
         if (next.capabilities.approvedRegistry) void loadRegistry();
-        if (next.capabilities.routingState) void loadRoutingStates();
         void loadJevConfig(true);
       } else if (view === 'playground') {
         if (next.capabilities.routingTraces) void loadRoutingTraces();
@@ -12944,7 +12434,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       deletingAccountId = undefined;
       providerModal = 'closed';
       providerModalNotice = undefined;
-      createDraft = '';
       render();
     },
   };

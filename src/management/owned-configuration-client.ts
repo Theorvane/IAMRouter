@@ -35,6 +35,7 @@ export interface ConfigurationDisplay {
   readonly routes: readonly {
     readonly id: string;
     readonly alias: string;
+    readonly sourceAlias?: string;
     readonly strategy: ConfigurationRouteStrategy;
     readonly candidates: readonly Destination[];
     readonly policy?: ConfigurationRoutePolicy;
@@ -111,7 +112,7 @@ function providerDisplay(value: unknown) {
   return { id: id(item.id), kind: String(item.kind), origin };
 }
 /** Project only display fields; never retain a credential reference in UI state. */
-function display(value: unknown): ConfigurationDisplay {
+function display(value: unknown, referencesRedacted = false): ConfigurationDisplay {
   const row = object(value);
   if (row.schemaVersion !== 1) throw new Error();
   const providers = list(row.providers).map(providerDisplay);
@@ -149,7 +150,12 @@ function display(value: unknown): ConfigurationDisplay {
         /[\s\p{Cc}]/u.test(research.credentialRef))
     )
       throw new Error();
-    if (isJevStrategy && research.enabled && research.credentialRef === undefined)
+    if (
+      !referencesRedacted &&
+      isJevStrategy &&
+      research.enabled &&
+      research.credentialRef === undefined
+    )
       throw new Error();
     for (const key of ['minProbability', 'minMargin'] as const) {
       const threshold = research[key];
@@ -226,6 +232,7 @@ function display(value: unknown): ConfigurationDisplay {
     return {
       id: id(route.id),
       alias: id(route.alias),
+      ...(route.sourceAlias === undefined ? {} : { sourceAlias: id(route.sourceAlias) }),
       strategy,
       candidates,
       ...(policy === undefined ? {} : { policy }),
@@ -270,7 +277,7 @@ function read(value: unknown, revision: number | null): ConfigurationRead {
 }
 async function execute<T>(
   request: CatalogRequest,
-  operation: 'read' | 'publish' | 'create',
+  operation: 'read' | 'publish' | 'create' | 'save',
   input: unknown,
   decode: (value: unknown) => T,
   signal: AbortSignal,
@@ -362,6 +369,180 @@ export function readOwnedConfiguration(
   signal: AbortSignal,
 ) {
   return execute(request, 'read', { revision }, (value) => read(value, revision), signal);
+}
+
+export interface RoutingSettingsRead {
+  readonly publication: ConfigurationPublication;
+  readonly configuration?: ConfigurationDisplay;
+  readonly defaults?:
+    | { readonly state: 'empty' }
+    | { readonly state: 'ready'; readonly configuration: ConfigurationDisplay };
+}
+
+export interface RoutingSettingsChoices {
+  readonly providers: ConfigurationDisplay['providers'];
+  readonly mappings: readonly {
+    readonly alias: string;
+    readonly transportProviderId: string;
+    readonly providerId: string;
+    readonly upstreamModelId: string;
+    readonly providerSlug: string | null;
+    readonly verified: true;
+  }[];
+}
+/** Approved editor options without retaining server credential references. */
+export function readRoutingSettingsChoices(request: CatalogRequest, signal: AbortSignal) {
+  return execute(
+    request,
+    'read',
+    { view: 'approved-registry' },
+    (value): RoutingSettingsChoices => {
+      const row = object(object(value).registry);
+      if (
+        !Array.isArray(row.providers) ||
+        row.providers.length > 128 ||
+        !Array.isArray(row.mappings) ||
+        row.mappings.length > 16384
+      )
+        throw new Error();
+      const providers = row.providers.map(providerDisplay);
+      unique(providers.map((provider) => provider.id));
+      const mappings = row.mappings.map((value) => {
+        const mapping = object(value);
+        if (mapping.verified !== true) throw new Error();
+        const result = {
+          alias: id(mapping.alias),
+          transportProviderId: id(mapping.transportProviderId),
+          providerId: id(mapping.providerId),
+          upstreamModelId: id(mapping.upstreamModelId),
+          providerSlug: mapping.providerSlug === null ? null : id(mapping.providerSlug),
+          verified: true as const,
+        };
+        const provider = providers.find((provider) => provider.id === result.transportProviderId);
+        if (
+          !provider ||
+          (provider.kind !== 'openrouter' &&
+            (result.providerId !== provider.id || result.providerSlug !== null))
+        )
+          throw new Error();
+        return result;
+      });
+      const origins: Record<string, string> = {
+        openai: 'https://api.openai.com',
+        anthropic: 'https://api.anthropic.com',
+        google: 'https://generativelanguage.googleapis.com',
+        openrouter: 'https://openrouter.ai',
+      };
+      const eligible = providers.filter((provider) => provider.origin === origins[provider.kind]);
+      return {
+        providers: eligible,
+        mappings: mappings.filter((mapping) =>
+          eligible.some((provider) => provider.id === mapping.transportProviderId),
+        ),
+      };
+    },
+    signal,
+  );
+}
+
+/** Current settings and unsaved defaults; no revision history or credential references. */
+export function readRoutingSettings(request: CatalogRequest, signal: AbortSignal) {
+  return execute(
+    request,
+    'read',
+    { view: 'settings' },
+    (value): RoutingSettingsRead => {
+      const row = object(value);
+      const current = publication(row.publication);
+      if (current.revision !== null) {
+        if (row.defaults !== undefined) throw new Error();
+        return { publication: current, configuration: display(row.configuration, true) };
+      }
+      if (row.configuration !== undefined) throw new Error();
+      const defaults = object(row.defaults);
+      if (defaults.state === 'empty') {
+        keys(defaults, ['state']);
+        return { publication: current, defaults: { state: 'empty' } };
+      }
+      if (defaults.state !== 'ready') throw new Error();
+      keys(defaults, ['state', 'configuration']);
+      return {
+        publication: current,
+        defaults: { state: 'ready', configuration: display(defaults.configuration, true) },
+      };
+    },
+    signal,
+  );
+}
+
+/** Shared credential-free draft projection for preview and settings Save. */
+export function routingPreviewRoute(route: ConfigurationDisplay['routes'][number]) {
+  const isJev = route.strategy === 'jev' || route.strategy === 'jev-research';
+  return {
+    id: route.id,
+    alias: route.alias,
+    ...(route.sourceAlias === undefined ? {} : { sourceAlias: route.sourceAlias }),
+    strategy: route.strategy,
+    candidates: route.candidates.map((candidate) => ({
+      id: candidate.id,
+      transportProviderId: candidate.transportProviderId,
+      providerId: candidate.providerId,
+      upstreamModelId: candidate.upstreamModelId,
+      providerSlug: candidate.providerSlug,
+      priority: candidate.priority,
+      ...(candidate.weight === undefined ? {} : { weight: candidate.weight }),
+      ...(candidate.description === undefined ? {} : { description: candidate.description }),
+    })),
+    ...(route.policy === undefined ? {} : { policy: { ...route.policy } }),
+    research: {
+      enabled: isJev && route.jevEnabled === true,
+      sharePrompt: route.sharePrompt,
+      ...(route.minProbability === undefined ? {} : { minProbability: route.minProbability }),
+      ...(route.minMargin === undefined ? {} : { minMargin: route.minMargin }),
+      ...(route.timeoutMs === undefined ? {} : { timeoutMs: route.timeoutMs }),
+      ...(route.question === undefined ? {} : { question: route.question }),
+      ...(route.onUndecided === undefined ? {} : { onUndecided: route.onUndecided }),
+    },
+  };
+}
+
+/** One explicit atomic Save. The server hydrates approved secret references and revalidates IAM. */
+export function saveRoutingSettings(
+  request: CatalogRequest,
+  configuration: ConfigurationDisplay,
+  expected: ConfigurationPublication,
+  signal: AbortSignal,
+) {
+  const savedConfiguration = {
+    schemaVersion: 1,
+    providers: configuration.providers.map((provider) => ({
+      id: provider.id,
+      kind: provider.kind,
+      origin: provider.origin,
+    })),
+    routes: configuration.routes.map((route) => {
+      const draft = routingPreviewRoute(route);
+      return { ...draft, research: { ...draft.research, environment: 'research' } };
+    }),
+  };
+  return execute(
+    request,
+    'save',
+    {
+      configuration: savedConfiguration,
+      expectedRevision: expected.revision,
+      expectedGeneration: expected.generation,
+    },
+    (value) => {
+      const row = object(value);
+      keys(row, ['revision', 'generation']);
+      const current = publication(row);
+      if (current.revision === null || current.generation !== expected.generation + 1)
+        throw new Error();
+      return current;
+    },
+    signal,
+  );
 }
 export interface ConfigurationRevisionPage {
   readonly revisions: readonly { readonly revision: number; readonly createdAtMs: number }[];

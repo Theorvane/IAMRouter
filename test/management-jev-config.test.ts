@@ -1079,7 +1079,7 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
     assert.ok(key in ko, `missing ko key: ${key}`);
   }
 
-  // 2. Strict CSP & zero literal external URLs in served /management.js
+  // 2. Strict CSP; only exact supported eligibility origins may appear in served code.
   const jsRes = managementBrowserResponse(
     new Request(`${origin}/management.js`, {
       headers: {
@@ -1093,7 +1093,15 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
   );
   assert.equal(jsRes?.status, 200);
   const jsSource = await jsRes.text();
-  assert.doesNotMatch(jsSource, /https?:\/\/(?!www\.w3\.org\/2000\/svg)/u);
+  const allowedEligibilityOrigins = new Set([
+    'http://www.w3.org/2000/svg',
+    'https://api.openai.com',
+    'https://api.anthropic.com',
+    'https://generativelanguage.googleapis.com',
+    'https://openrouter.ai',
+  ]);
+  for (const match of jsSource.matchAll(/https?:\/\/[^'"\s]+/gu))
+    assert.ok(allowedEligibilityOrigins.has(match[0]), match[0]);
   assert.doesNotMatch(jsSource, /\.style\b|setAttribute\('style'|eval\(|document\.write/u);
   assert.ok(Buffer.byteLength(jsSource) < 1024 * 1024);
 
@@ -1264,7 +1272,7 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
 
   // 4. shadcn RoutingView, PlaygroundView, and App wiring + neutral theme & zero hex colors
   const routingTsx = await readFile(
-    resolve(process.cwd(), 'src/management/shadcn/views/RoutingView.tsx'),
+    resolve(process.cwd(), 'src/management/shadcn/views/JevSettingsPanel.tsx'),
     'utf8',
   );
   const playgroundTsx = await readFile(

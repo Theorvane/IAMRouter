@@ -32,6 +32,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/routing-configurations/read', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/routing-configurations/create', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/routing-configurations/publish', { method: 'POST', maxBytes: 4096 }],
+  ['/management/v1/routing-configurations/save', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/routing/dry-run', { method: 'POST', maxBytes: 65536, deadlineMs: 35000 }],
   ['/management/v1/routing/state', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/routing/state/reset', { method: 'POST', maxBytes: 4096 }],

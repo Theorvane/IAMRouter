@@ -29,7 +29,7 @@ const flush = async () => {
   for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
-test('built-in dashboard renders v4 multi-stage editor, strategy selector, cooldown status reset, and Dry-Run Playground', async () => {
+test('built-in settings loads selected routes without revisions and explicitly saves before Dry-Run Playground', async () => {
   const root = new FakeNode('div');
   const calls: { path: string; body: unknown }[] = [];
   let resetCalled = false;
@@ -163,12 +163,12 @@ test('built-in dashboard renders v4 multi-stage editor, strategy selector, coold
           headers: { get: () => null },
         };
       }
-      if (path === '/management/v1/routing-configurations/create') {
+      if (path === '/management/v1/routing-configurations/save') {
         savedConfig = (init?.body as { configuration?: Record<string, unknown> })?.configuration;
         return {
           status: 201,
           ok: true,
-          json: async () => ({ revision: 2 }),
+          json: async () => ({ revision: 2, generation: 2 }),
           text: async () => '',
           headers: { get: () => null },
         };
@@ -352,6 +352,18 @@ test('built-in dashboard renders v4 multi-stage editor, strategy selector, coold
   const session: DashboardSession = {
     principalId: 'human:owner',
     authMethod: 'standard',
+    permissions: {
+      isAdmin: true,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: false,
+    },
     capabilities: {
       usage: true,
       audit: true,
@@ -369,24 +381,27 @@ test('built-in dashboard renders v4 multi-stage editor, strategy selector, coold
   dashboard.open(session);
   await flush();
 
-  // 1. Cooldown status rendered and admin reset works
-  assert.match(textOf(root), /Cooldown & circuit breaker status/);
-  assert.match(textOf(root), /cand-oa/);
-  assert.match(textOf(root), /Cooldown/);
-  byText(root, 'button', 'Reset').click();
-  await flush();
-  assert.equal(resetCalled, true);
-
-  // 2. Load published into draft, switch strategy to Weighted, save revision
-  byText(root, 'button', 'Load published into draft').click();
-  await flush();
+  assert.doesNotMatch(
+    textOf(root),
+    /Publication|Saved revisions|Generation|Review publication|Load published/,
+  );
+  assert.equal(
+    calls.some((call) => call.path.endsWith('/save')),
+    false,
+    'Opening settings preserves live configuration',
+  );
+  assert.ok(calls.some((call) => (call.body as { view?: string })?.view === 'settings'));
+  assert.equal(
+    calls.some((call) => (call.body as { view?: string })?.view === 'revisions'),
+    false,
+  );
   assert.match(textOf(root), /Stage 1 \(prio 1\)/);
   assert.match(textOf(root), /Stage 2 \(prio 2\)/);
   const weightedBtn = all(root).find((n) => n.attributes['data-strategy'] === 'weighted');
   assert.ok(weightedBtn, 'Weighted strategy button must exist');
   weightedBtn.click();
   await flush();
-  byText(root, 'button', 'Save new revision').click();
+  byText(root, 'button', 'Save').click();
   await flush();
   assert.ok(savedConfig);
   const savedRoutes = savedConfig?.routes as { strategy: string }[];
@@ -410,11 +425,13 @@ test('built-in dashboard renders v4 multi-stage editor, strategy selector, coold
 
 test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and Test / Dry-Run Playground with zero FreeLLMAPI import UI', async () => {
   const assets = await buildManagementShadcnAssets(process.cwd());
-  assert.match(assets.javascript, /Routes & Fallback Chains/);
+  assert.ok(assets.javascript.includes('routing.settings.title'));
+  assert.ok(assets.javascript.includes('/management/v1/routing-configurations/'));
+  assert.ok(assets.javascript.includes('expectedGeneration'));
   assert.match(assets.javascript, /Test \/ Dry-Run Playground/);
   assert.match(assets.javascript, /Cooldown & Circuit Breaker Status/);
   assert.match(assets.javascript, /\/management\/v1\/routing\/dry-run/);
-  assert.match(assets.javascript, /\/management\/v1\/routing\/state\/reset/);
+  assert.ok(assets.javascript.includes('routing.settings.jevFallback'));
   assert.match(assets.javascript, /\/management\/v1\/routing\/traces/);
   assert.doesNotMatch(assets.javascript, /freellmapi/i);
   assert.doesNotMatch(assets.javascript, /sessionStorage|process\.env|['"]node:/);
@@ -569,8 +586,8 @@ test('built-in v4 Routing & Playground views localize into Korean and switch liv
   await flush();
 
   const koRouting = textOf(root);
-  assert.match(koRouting, /쿨다운 및 서킷 브레이커 상태/);
-  assert.match(koRouting, /쿨다운/);
+  assert.match(koRouting, /라우팅 및 폴백/);
+  assert.doesNotMatch(koRouting, /리비전 조회|게시 검토/);
   assert.match(koRouting, /플레이그라운드/);
 
   // Navigate to Playground in Korean

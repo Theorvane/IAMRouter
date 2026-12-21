@@ -56,6 +56,7 @@ export interface DryRunCandidateInput {
 export interface DryRunRouteInput {
   readonly id: string;
   readonly alias: string;
+  readonly sourceAlias?: string | undefined;
   readonly strategy: RoutingStrategyName;
   readonly candidates: readonly DryRunCandidateInput[];
   readonly policy?:
@@ -335,14 +336,16 @@ export function resolveDryRunJevPool(input: {
   const fallbackStrategy: StageFallbackStrategy = route.research?.onUndecided ?? 'priority';
   const random = input.seed !== undefined ? seededRng(input.seed) : seededRng(1);
 
-  const routeAllowed =
-    evaluate({
-      principalActive,
-      principalId,
-      statements,
-      action: 'llm:InvokeModel',
-      resource: `model:${route.alias}`,
-    }).effect === 'Allow';
+  const routeAllowed = [route.alias, ...(route.sourceAlias ? [route.sourceAlias] : [])].every(
+    (alias) =>
+      evaluate({
+        principalActive,
+        principalId,
+        statements,
+        action: 'llm:InvokeModel',
+        resource: `model:${alias}`,
+      }).effect === 'Allow',
+  );
 
   const authorizedIds = new Set<string>();
   if (routeAllowed) {
@@ -416,14 +419,16 @@ export function executeRoutingDryRun(input: ExecuteRoutingDryRunInput): RoutingD
   const totalTimeoutMs = route.policy?.totalTimeoutMs ?? 45_000;
   const random = input.seed !== undefined ? seededRng(input.seed) : seededRng(1);
 
-  const routeAllowed =
-    evaluate({
-      principalActive,
-      principalId,
-      statements,
-      action: 'llm:InvokeModel',
-      resource: `model:${route.alias}`,
-    }).effect === 'Allow';
+  const routeAllowed = [route.alias, ...(route.sourceAlias ? [route.sourceAlias] : [])].every(
+    (alias) =>
+      evaluate({
+        principalActive,
+        principalId,
+        statements,
+        action: 'llm:InvokeModel',
+        resource: `model:${alias}`,
+      }).effect === 'Allow',
+  );
 
   const authorizedIds = new Set<string>();
   if (routeAllowed) {

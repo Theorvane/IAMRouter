@@ -11,7 +11,10 @@ import { createSsoAccessTokenFixture } from './sso-access-token-fixture.ts';
 
 const jwt = await createSsoAccessTokenFixture();
 const token = await jwt.token();
-async function fixture(auditHook?: (event: SsoCatalogAuditEvent) => Promise<void>) {
+async function fixture(
+  auditHook?: (event: SsoCatalogAuditEvent) => Promise<void>,
+  runtimeModelCatalog?: Parameters<typeof createPostgresSsoModelCatalog>[0]['runtimeModelCatalog'],
+) {
   const db = new PGlite();
   await applyPgliteTestMigrations(db);
   await db.exec(`
@@ -43,6 +46,7 @@ async function fixture(auditHook?: (event: SsoCatalogAuditEvent) => Promise<void
   const sql: string[] = [];
   let auditFailure = false;
   const service = createPostgresSsoModelCatalog({
+    ...(runtimeModelCatalog ? { runtimeModelCatalog } : {}),
     ...jwt.config,
     client: {
       query: (query, params) => {
@@ -71,6 +75,60 @@ const model = (id: string, created: number) => ({
   object: 'model',
   created,
   owned_by: 'iamrouter',
+});
+
+test('SSO catalog binds the selected runtime catalog under the actual SSO caller without private route details', async () => {
+  let calls = 0;
+  const configured = {
+    alias: 'named-client',
+    enabled: true,
+    created: 12,
+    routes: [
+      {
+        kind: 'managed' as const,
+        candidates: [
+          {
+            id: 'private-slot',
+            kind: 'managed' as const,
+            providerId: 'openai',
+            upstreamModelId: 'private-model',
+          },
+        ],
+      },
+    ],
+  };
+  const f = await fixture(undefined, {
+    listPublishedModels: async (principal) => {
+      calls++;
+      assert.equal(principal?.id, 'human');
+      return [configured];
+    },
+    findPublishedModel: async (alias, principal) => {
+      assert.equal(principal.id, 'human');
+      return alias === configured.alias ? configured : undefined;
+    },
+  });
+  try {
+    const result = await f.service.list(token, 'runtime-list');
+    assert.deepEqual(result, { state: 'ready', data: [model('named-client', 12)] });
+    assert.equal(calls, 1);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /private-slot|private-model|strategy|fallback|sourceAlias/,
+    );
+    assert.deepEqual(await f.service.detail(token, 'runtime-detail', 'named-client'), {
+      state: 'ready',
+      data: model('named-client', 12),
+    });
+    await f.db.query('UPDATE iam_policies SET statements=$1::jsonb', [
+      JSON.stringify([
+        { effect: 'Deny', actions: ['llm:InvokeModel'], resources: ['model:named-client'] },
+      ]),
+    ]);
+    assert.deepEqual(await f.service.list(token, 'runtime-denied'), { state: 'ready', data: [] });
+  } finally {
+    await f.db.close();
+  }
 });
 
 test('signed SSO + persisted role IAM/catalog yields safe managed/delegated list and exact detail', async () => {

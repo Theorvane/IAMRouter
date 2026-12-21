@@ -264,7 +264,17 @@ test('the dashboard source serializes to plain JavaScript without unsafe DOM sin
   const source = mountManagementDashboard.toString();
   assert.doesNotThrow(() => new Function(`return (${source});`));
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|\.style\b|eval\(/);
-  assert.doesNotMatch(source, /https?:\/\/(?!www\.w3\.org\/2000\/svg)/);
+  // Exact supported origins are local eligibility comparisons, never browser transports.
+  const allowed = new Set([
+    'http://www.w3.org/2000/svg',
+    'https://api.openai.com',
+    'https://api.anthropic.com',
+    'https://generativelanguage.googleapis.com',
+    'https://openrouter.ai',
+  ]);
+  for (const match of source.matchAll(/https?:\/\/[^'"\s]+/gu))
+    assert.ok(allowed.has(match[0]), match[0]);
+  assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|WebSocket/);
 });
 
 const issuedReply = { status: 201, body: { credentialId: 'cred-late', token: 'ogp_late_secret' } };

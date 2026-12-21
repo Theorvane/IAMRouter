@@ -10,7 +10,7 @@ import {
 } from './owned-configuration-service.ts';
 
 type Service = ReturnType<typeof createOwnedConfigurationService>;
-const operations = new Set(['create', 'read', 'publish', 'import']);
+const operations = new Set(['create', 'read', 'publish', 'import', 'save']);
 function response(status: number, body: unknown, requestId?: string): Response {
   const headers: Record<string, string> = { 'cache-control': 'no-store' };
   if (requestId !== undefined) headers['x-request-id'] = requestId;
@@ -99,7 +99,7 @@ export function createOwnedConfigurationHandler(ports: {
   return async (request: Request): Promise<Response> => {
     try {
       const match =
-        /^\/management\/v1\/routing-configurations\/(create|read|publish|import)$/u.exec(
+        /^\/management\/v1\/routing-configurations\/(create|read|publish|import|save)$/u.exec(
           new URL(request.url).pathname,
         );
       const operation = match?.[1];

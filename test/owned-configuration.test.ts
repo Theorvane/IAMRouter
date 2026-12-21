@@ -260,7 +260,7 @@ async function fixture() {
   });
   let request = 0;
   const call = (
-    operation: 'create' | 'read' | 'publish' | 'import',
+    operation: 'create' | 'read' | 'publish' | 'import' | 'save',
     payload: unknown,
     token = 'admin',
   ) =>
@@ -288,6 +288,209 @@ async function fixture() {
     },
   };
 }
+
+test('settings save atomically selects a validated revision and rejects stale edits without orphan revisions', async () => {
+  const f = await fixture();
+  try {
+    const save = (expectedRevision: number | null, expectedGeneration: number) =>
+      f.call('save', { configuration: configuration(), expectedRevision, expectedGeneration });
+    assert.deepEqual(await save(null, 0), {
+      status: 200,
+      body: { revision: 1, generation: 1 },
+    });
+    assert.deepEqual(await save(null, 0), {
+      status: 409,
+      body: { error: 'publication_conflict' },
+    });
+    assert.equal((await f.db.query('SELECT * FROM owned_configuration_revisions')).rows.length, 1);
+    assert.deepEqual(await save(1, 1), {
+      status: 200,
+      body: { revision: 2, generation: 2 },
+    });
+    const current = await f.call('read', { view: 'settings' });
+    assert.equal(current.status, 200);
+    assert.equal(current.body.publication?.revision, 2);
+    assert.equal(current.body.configuration?.routes[0]?.alias, 'chat');
+    assert.deepEqual(
+      (await f.db.query('SELECT revision_id, generation FROM owned_configuration_publication'))
+        .rows,
+      [{ revision_id: 2, generation: 2 }],
+    );
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('settings save requires both existing permissions before reading input and rolls back failed audit', async () => {
+  const f = await fixture();
+  try {
+    for (const action of ['routing:WriteConfiguration', 'routing:PublishConfiguration']) {
+      await f.db.query('UPDATE iam_policies SET statements=$1::jsonb', [
+        JSON.stringify([...allow, { effect: 'Deny', actions: [action], resources: ['*'] }]),
+      ]);
+      let read = false;
+      const result = await f.service.execute({
+        operation: 'save',
+        accessToken: 'admin',
+        requestId: 'denied-save',
+        readInput: async () => {
+          read = true;
+          return {};
+        },
+      });
+      assert.equal(result.status, 403);
+      assert.equal(read, false);
+    }
+    await f.db.query('UPDATE iam_policies SET statements=$1::jsonb', [JSON.stringify(allow)]);
+    await f.db.exec(
+      'ALTER TABLE owned_configuration_audit ADD CONSTRAINT fail_save_audit CHECK (false) NOT VALID',
+    );
+    assert.equal(
+      (
+        await f.call('save', {
+          configuration: configuration(),
+          expectedRevision: null,
+          expectedGeneration: 0,
+        })
+      ).status,
+      503,
+    );
+    assert.equal((await f.db.query('SELECT * FROM owned_configuration_revisions')).rows.length, 0);
+    assert.deepEqual(
+      (await f.db.query('SELECT revision_id, generation FROM owned_configuration_publication'))
+        .rows,
+      [{ revision_id: null, generation: 0 }],
+    );
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('settings save HTTP boundary validates, authenticates, and exposes the saved current settings without another publish', async () => {
+  const f = await fixture();
+  const handler = createOwnedConfigurationHandler({
+    service: f.service,
+    newRequestId: () => 'settings-http',
+  });
+  const request = (operation: string, body: unknown, token = 'admin') =>
+    handler(
+      new Request(`http://management.local/management/v1/routing-configurations/${operation}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    );
+  try {
+    const payload = {
+      configuration: configuration(),
+      expectedRevision: null,
+      expectedGeneration: 0,
+    };
+    assert.equal((await request('save', payload, 'invalid')).status, 401);
+    assert.equal((await request('save', payload, 'unattached')).status, 403);
+    assert.equal(
+      (await request('save', { ...payload, configuration: { unsafe: true } })).status,
+      400,
+    );
+    assert.equal((await request('save', payload)).status, 200);
+    const result = await request('read', { view: 'settings' });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    const body = (await result.json()) as {
+      configuration: { routes: { alias: string }[] };
+      publication: { generation: number };
+    };
+    assert.equal(body.configuration.routes[0]?.alias, 'chat');
+    assert.equal(body.publication.generation, 1);
+    assert.equal((await request('save', payload)).status, 409);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('settings read suggests configured defaults only before the first explicit save and never changes publication', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.call('read', { view: 'settings' });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.defaults?.state, 'ready');
+    assert.equal(
+      result.body.defaults?.state === 'ready' &&
+        result.body.defaults.configuration.routes[0]?.alias,
+      'route/chat',
+    );
+    assert.deepEqual(
+      (await f.db.query('SELECT revision_id, generation FROM owned_configuration_publication'))
+        .rows,
+      [{ revision_id: null, generation: 0 }],
+    );
+    assert.equal((await f.db.query('SELECT * FROM owned_configuration_revisions')).rows.length, 0);
+    f.setRegistry({ version: 'empty-v1', providers: [], mappings: [] });
+    const empty = await f.call('read', { view: 'settings' });
+    assert.deepEqual(empty.body.defaults, { state: 'empty' });
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('named settings save validates the source and rejects existing catalog model IDs before selecting a revision', async () => {
+  const f = await fixture();
+  try {
+    const config = configuration();
+    const source = config.routes[0];
+    assert.ok(source);
+    const named = { ...source, id: 'named-work', alias: 'my-work', sourceAlias: 'chat' };
+    const save = (route: typeof named, revision: number | null = null, generation = 0) =>
+      f.call('save', {
+        configuration: { ...config, routes: [route] },
+        expectedRevision: revision,
+        expectedGeneration: generation,
+      });
+    await f.db.exec("INSERT INTO catalog_models VALUES ('reserved-model', 0, false, NULL)");
+    assert.equal((await save({ ...named, alias: 'reserved-model' })).status, 400);
+    assert.equal((await save({ ...named, sourceAlias: 'missing-source' })).status, 400);
+    assert.equal((await f.db.query('SELECT * FROM owned_configuration_revisions')).rows.length, 0);
+    const saved = await save(named);
+    assert.equal(saved.status, 200);
+    const current = await f.call('read', { view: 'settings' });
+    assert.equal(current.body.configuration?.routes[0]?.sourceAlias, 'chat');
+    f.setRegistry({ ...f.registry(), mappings: [] });
+    assert.equal((await save(named, 1, 1)).status, 400);
+    assert.deepEqual(
+      (await f.db.query('SELECT revision_id, generation FROM owned_configuration_publication'))
+        .rows,
+      [{ revision_id: 1, generation: 1 }],
+    );
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('internal publication rechecks named ID collisions introduced after revision creation', async () => {
+  const f = await fixture();
+  try {
+    const config = configuration();
+    assert.ok(config.routes[0]);
+    const named = { ...config.routes[0], id: 'work', alias: 'my-work', sourceAlias: 'chat' };
+    assert.equal(
+      (await f.call('create', { configuration: { ...config, routes: [named] } })).status,
+      201,
+    );
+    await f.db.exec("INSERT INTO catalog_models VALUES ('my-work', 0, false, NULL)");
+    assert.equal(
+      (await f.call('publish', { revision: 1, expectedRevision: null, expectedGeneration: 0 }))
+        .status,
+      400,
+    );
+    assert.deepEqual(
+      (await f.db.query('SELECT revision_id, generation FROM owned_configuration_publication'))
+        .rows,
+      [{ revision_id: null, generation: 0 }],
+    );
+  } finally {
+    await f.db.close();
+  }
+});
 
 test('approved registry discovery returns only current approved choices in deterministic order before first registration', async () => {
   const f = await fixture();

@@ -122,6 +122,7 @@ function ManagementShadcnShell({
   const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
   const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
+  const [routingAlias, setRoutingAlias] = useState<string>();
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
@@ -234,6 +235,7 @@ function ManagementShadcnShell({
     setUnauthenticated(true);
     csrfRef.current = '';
     setPlaygroundDraft(null);
+    setRoutingAlias(undefined);
     setCanWriteRouting(false);
     setCanWriteIam(false);
     setIsAdmin(false);
@@ -377,9 +379,18 @@ function ManagementShadcnShell({
                   routingVisible={isVisible('routing')}
                 />
               ) : view === 'models' ? (
-                <ModelsView request={request} onUnauthenticated={handleUnauthenticated} />
+                <ModelsView
+                  request={sessionRequest}
+                  canEditRouting={canWriteRouting && routingRead}
+                  onEditRoute={(alias) => {
+                    setRoutingAlias(alias);
+                    setView('routing');
+                  }}
+                  onUnauthenticated={handleUnauthenticated}
+                />
               ) : view === 'routing' ? (
                 <RoutingView
+                  selectedAlias={routingAlias}
                   request={sessionRequest}
                   canWrite={canWriteRouting}
                   canWriteJev={routingWrite}
