@@ -20,7 +20,7 @@
 - Keep revisions/audit internal; Save creates and selects a revision in one transaction. Save does not provision deployment approvals or silently change gateway mode.
 - Owner-approved source binding: new model IDs declare an existing approved `sourceAlias`; require actual-caller IAM on both model IDs and preserve exact source account/destination approvals and health for every attempt. Reject self references, chains, cycles and ID collisions. See [ADR 0015](../adr/0015-source-bound-named-routes.md).
 - Approved project evidence: docs/freellmapi-migration.md preserves ordered fallback metadata but explicitly excludes source automatic aliases/profile routing. Defaults therefore derive from current IAMRouter approvals, rather than asserting source parity.
-- Visual design depends on Juice credits; screen work remains pending until the required design is available.
+- The owner explicitly authorized using the existing IAMRouter design system for this settings UI. Reuse its components, tokens, spacing, localization and light/dark themes; Juice is reserved for landing pages or explicit requests.
 - Update PRD, architecture, acceptance and OpenRouter compatibility contracts as implementation settles. Do not claim complete compatibility or activation without runtime prerequisites.
 
 ## TDD plan
@@ -33,7 +33,7 @@
 ## Delivery
 
 1. Record issue/plan and red evidence; implement backend and runtime with tests.
-2. Integrate approved Juice design and structured controls across supported surfaces.
+2. Use the owner-approved existing IAMRouter design system and structured controls across supported surfaces.
 3. Validate compatibility, old configurations and failure paths; open PR linking this plan and THE-215.
 4. Own CI/review until ready to merge; report deployment/activation prerequisites. Do not deploy or change live routing.
 
@@ -43,6 +43,7 @@ Risks: gateway activation requires explicit deployment configuration and fresh r
 
 - Red evidence: Save was rejected as an unsupported operation (400/404); current reads had no defaults; sourceAlias configurations were rejected and source-only/new-ID-only preview permissions were incorrectly sufficient; configured Jev was ignored; the SSO catalog omitted configured IDs; late model-ID collisions were incorrectly selectable or executable.
 - Green evidence: targeted public-boundary regressions now cover atomic Save, stale CAS, CSRF, audit rollback, source binding and dual-ID IAM, missing/revoked approvals, source health, Jev and fallback, source chains/cycles and ID collisions. Synthetic HTTP Save creates and edits a new model ID in the running gateway, which immediately discovers and executes it without restart. Legacy configurations and explicit legacy composition remain covered.
-- Final `npm run check`: 12,050 tests; 12,014 passed, 36 skipped, zero failed. Type checking, linting, planning-document checks and pinned OpenRouter schema integrity passed.
+- Final full test run: 12,055 tests; 12,019 passed, 36 skipped, zero failed. Type checking and linting passed. The document checker exposed binary PNGs in its text-scanned docs tree; screenshots were moved to test/fixtures/routing-settings-1195, then planning/contract and pinned OpenRouter schema checks passed. A subsequent catalog wording-only adjustment passed 23 targeted dashboard tests.
 - `npm run management:build -- src/management/workspace-entry.ts --output <new-path>` and `npm run management:workspace:build -- --output <new-path>` passed. `buildManagementShadcnAssets` also passed (955,089 JavaScript bytes and 68,234 stylesheet bytes).
-- Remaining: required Juice generation has insufficient credits and no HTML. Standard screen replacement, structured controls, Models editor links, en/ko and light/dark visual browser acceptance remain unfinished. The PR must remain draft and the issue open; no deployment or activation is claimed.
+- UI delivery: both management surfaces now use structured Jev/Custom named-route settings and explicit atomic Save, with revision workflows internal. Approved presets, whole-stage ordering, targets, strategy, thresholds, timeouts and source binding remain editable. Models exposes authorized editor links and never reads private settings for viewers. See [browser verification](../verification/1195/README.md).
+- UI red/green: missing helpers, unsupported-origin choices and a dropped legacy first-token timeout were reproduced and corrected. The served /management.js workflow now verifies atomic Save through the real handler and reload. Local validation and visual checks are complete; current-head CI, independent approval and deployment prerequisites remain separate gates.

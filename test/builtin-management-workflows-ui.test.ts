@@ -78,6 +78,18 @@ function harness(
   const session: DashboardSession = {
     principalId: 'human:owner',
     authMethod: 'standard',
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: false,
+    },
     capabilities: {
       usage: true,
       audit: true,
@@ -260,6 +272,14 @@ function createStatefulRoutes() {
       },
       '/management/v1/routing-configurations/read': (body: unknown) => {
         const req = body as { revision?: number | null; view?: string };
+        if (req.view === 'settings')
+          return {
+            status: 200,
+            body: {
+              publication: { revision: publishedRevision, generation },
+              configuration: savedRevisions.get(publishedRevision),
+            },
+          };
         if (req.view === 'revisions') {
           return {
             status: 200,
@@ -290,6 +310,20 @@ function createStatefulRoutes() {
             provenance: null,
           },
         };
+      },
+      '/management/v1/routing-configurations/save': (body: unknown) => {
+        const req = body as {
+          configuration: unknown;
+          expectedRevision: number;
+          expectedGeneration: number;
+        };
+        if (req.expectedRevision !== publishedRevision || req.expectedGeneration !== generation)
+          return { status: 409 };
+        const rev = nextRev++;
+        savedRevisions.set(rev, req.configuration);
+        publishedRevision = rev;
+        generation++;
+        return { status: 200, body: { revision: rev, generation } };
       },
       '/management/v1/routing-configurations/create': (body: unknown) => {
         const req = body as { configuration: unknown };
@@ -348,7 +382,7 @@ function createStatefulRoutes() {
   };
 }
 
-test('models list shows published fallback chain context and jumps directly to ordered fallback editor', async () => {
+test('models catalog links authorized editors to route settings without exposing private fallback chains', async () => {
   const stateful = createStatefulRoutes();
   const h = harness(stateful.routes);
   h.dashboard.open(h.session);
@@ -360,19 +394,17 @@ test('models list shows published fallback chain context and jumps directly to o
   nav(h.root, 'models').fire('click');
   await flush();
   const listText = content(h.root);
-  assert.match(listText, /2 candidates/);
-  assert.match(listText, /openai-primary/);
+  assert.match(listText, /Edit route settings/);
+  assert.doesNotMatch(listText, /openai-primary|2 candidates/);
 
   // Open model detail and inspect its ordered fallback chain
   byText(h.root, 'button', 'chat/primary').fire('click');
   await flush();
   const detailText = content(h.root);
-  assert.match(detailText, /Ordered fallback chain/);
-  assert.match(detailText, /#1 Primary/);
-  assert.match(detailText, /#2 Fallback/);
+  assert.doesNotMatch(detailText, /Ordered fallback chain|cand-openai|cand-anthropic/);
 
   // Jump straight to editor with published draft loaded
-  byText(h.root, 'button', 'Edit routing & fallbacks').fire('click');
+  byText(h.root, 'button', 'Edit route settings').fire('click');
   await flush();
   assert.equal(h.navigated.at(-1), 'routing');
   assert.match(content(h.root), /Route & fallback editor/);
@@ -380,17 +412,13 @@ test('models list shows published fallback chain context and jumps directly to o
   assert.match(content(h.root), /cand-anthropic/);
 });
 
-test('visual routing editor reorders fallback candidates, saves without credentialRef, and publishes across reload', async () => {
+test('visual settings reorders fallback stages and atomically saves without credentialRef across reload', async () => {
   const stateful = createStatefulRoutes();
   const h = harness(stateful.routes);
   h.dashboard.open(h.session);
   await flush();
 
   nav(h.root, 'routing').fire('click');
-  await flush();
-
-  // Start draft from published revision
-  byText(h.root, 'button', 'Edit published revision').fire('click');
   await flush();
 
   // Move second candidate (cand-anthropic) UP to become #1 Primary
@@ -402,10 +430,10 @@ test('visual routing editor reorders fallback candidates, saves without credenti
   moveUpBtn.fire('click');
 
   // Save new revision
-  byText(h.root, 'button', 'Save new revision').fire('click');
+  byText(h.root, 'button', 'Save').fire('click');
   await flush();
 
-  const createCall = h.calls.find((c) => c.path === '/management/v1/routing-configurations/create');
+  const createCall = h.calls.find((c) => c.path === '/management/v1/routing-configurations/save');
   assert.ok(createCall, 'create call must be sent');
   const sentJson = JSON.stringify(createCall.body);
   assert.doesNotMatch(sentJson, /credentialRef/);
@@ -422,16 +450,23 @@ test('visual routing editor reorders fallback candidates, saves without credenti
     ['cand-anthropic', 'cand-openai'],
   );
 
-  // Publish revision 3 via 2-step confirmation
-  byText(h.root, 'button', 'Publish rev 3').fire('click');
-  byText(h.root, 'button', 'Confirm publication').fire('click');
-  await flush();
-
-  // Simulate reload: close and reopen session -> published rev 3 persists!
+  assert.equal(
+    h.calls.some((call) => call.path.endsWith('/publish') || call.path.endsWith('/create')),
+    false,
+  );
   h.dashboard.close();
   h.dashboard.open(h.session);
   await flush();
-  assert.match(content(h.root), /Published rev 3/);
+  nav(h.root, 'routing').fire('click');
+  await flush();
+  const saved = stateful.savedRevisions.get(3) as {
+    routes: { candidates: { id: string; priority: number }[] }[];
+  };
+  assert.equal(
+    [...saved.routes[0]!.candidates].sort((a, b) => a.priority - b.priority)[0]?.id,
+    'cand-anthropic',
+  );
+  assert.match(content(h.root), /cand-anthropic/);
 });
 
 test('providers view supports write-only encrypted account create, rotate, toggle, and clears secrets', async () => {
@@ -615,8 +650,6 @@ test('routing editor blocks removing the last candidate, adds approved route, an
 
   nav(h.root, 'routing').fire('click');
   await flush();
-  byText(h.root, 'button', 'Start blank draft').fire('click');
-  await flush();
 
   // Add approved alias code/fast (1 candidate)
   const aliasSelect = all(h.root).find((n) => n.attributes['data-field'] === 'draft-alias-select');
@@ -627,7 +660,10 @@ test('routing editor blocks removing the last candidate, adds approved route, an
 
   // Attempting to remove the sole candidate is blocked cleanly
   const removeBtn = all(h.root).find(
-    (n) => n.tag === 'button' && (n.attributes['data-action'] ?? '').startsWith('remove:'),
+    (n) =>
+      n.tag === 'button' &&
+      (n.attributes['data-action'] ?? '').startsWith('remove:') &&
+      (n.attributes['data-action'] ?? '').endsWith(':candidate-1'),
   );
   assert.ok(removeBtn);
   removeBtn.fire('click');

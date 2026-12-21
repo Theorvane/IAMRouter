@@ -379,6 +379,72 @@ export interface RoutingSettingsRead {
     | { readonly state: 'ready'; readonly configuration: ConfigurationDisplay };
 }
 
+export interface RoutingSettingsChoices {
+  readonly providers: ConfigurationDisplay['providers'];
+  readonly mappings: readonly {
+    readonly alias: string;
+    readonly transportProviderId: string;
+    readonly providerId: string;
+    readonly upstreamModelId: string;
+    readonly providerSlug: string | null;
+    readonly verified: true;
+  }[];
+}
+/** Approved editor options without retaining server credential references. */
+export function readRoutingSettingsChoices(request: CatalogRequest, signal: AbortSignal) {
+  return execute(
+    request,
+    'read',
+    { view: 'approved-registry' },
+    (value): RoutingSettingsChoices => {
+      const row = object(object(value).registry);
+      if (
+        !Array.isArray(row.providers) ||
+        row.providers.length > 128 ||
+        !Array.isArray(row.mappings) ||
+        row.mappings.length > 16384
+      )
+        throw new Error();
+      const providers = row.providers.map(providerDisplay);
+      unique(providers.map((provider) => provider.id));
+      const mappings = row.mappings.map((value) => {
+        const mapping = object(value);
+        if (mapping.verified !== true) throw new Error();
+        const result = {
+          alias: id(mapping.alias),
+          transportProviderId: id(mapping.transportProviderId),
+          providerId: id(mapping.providerId),
+          upstreamModelId: id(mapping.upstreamModelId),
+          providerSlug: mapping.providerSlug === null ? null : id(mapping.providerSlug),
+          verified: true as const,
+        };
+        const provider = providers.find((provider) => provider.id === result.transportProviderId);
+        if (
+          !provider ||
+          (provider.kind !== 'openrouter' &&
+            (result.providerId !== provider.id || result.providerSlug !== null))
+        )
+          throw new Error();
+        return result;
+      });
+      const origins: Record<string, string> = {
+        openai: 'https://api.openai.com',
+        anthropic: 'https://api.anthropic.com',
+        google: 'https://generativelanguage.googleapis.com',
+        openrouter: 'https://openrouter.ai',
+      };
+      const eligible = providers.filter((provider) => provider.origin === origins[provider.kind]);
+      return {
+        providers: eligible,
+        mappings: mappings.filter((mapping) =>
+          eligible.some((provider) => provider.id === mapping.transportProviderId),
+        ),
+      };
+    },
+    signal,
+  );
+}
+
 /** Current settings and unsaved defaults; no revision history or credential references. */
 export function readRoutingSettings(request: CatalogRequest, signal: AbortSignal) {
   return execute(

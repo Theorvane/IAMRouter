@@ -1021,12 +1021,12 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
       const { routingHtml, playgroundHtml } = renderShadcn(locale, jevChoice);
       if (jevChoice) {
         assert.ok(
-          routingHtml.includes(locale === 'en' ? 'Jev Choice · Active' : 'Jev Choice · 활성화됨'),
+          routingHtml.includes(locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨'),
           `expected active Jev badge in shadcn RoutingView (${locale})`,
         );
         assert.ok(
           playgroundHtml.includes(
-            locale === 'en' ? 'Jev Choice · Active' : 'Jev Choice · 활성화됨',
+            locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨',
           ),
           `expected active Jev badge in shadcn PlaygroundView (${locale})`,
         );
@@ -1184,12 +1184,17 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
 
     // Verify abort signal propagation directly on createProtectedJevChoiceClient
     let seenSignal: AbortSignal | undefined;
+    let markFetchStarted: (() => void) | undefined;
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve;
+    });
     const abortClient = createProtectedJevChoiceClient({
       origin: 'https://jev.sanhouse.kr',
       tokenFile,
       credentialRef: 'jev:sanhouse-research',
       fetcher: async (_url, init) => {
         seenSignal = init?.signal ?? undefined;
+        markFetchStarted?.();
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => reject(new Error('client-aborted')), {
             once: true,
@@ -1214,7 +1219,7 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
       signal: externalAbort.signal,
       now: () => now,
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await fetchStarted;
     externalAbort.abort();
     const abortedDecision = await pendingDecision;
     assert.equal(seenSignal?.aborted, true);

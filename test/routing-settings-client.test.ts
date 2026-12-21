@@ -143,3 +143,51 @@ test('preview serialization preserves source authorization instead of treating a
   assert.equal(preview.attemptsPlanned.length, 0);
   assert.equal('environment' in route.research, false);
 });
+
+test('editor choices retain only eligible approved destinations and never retain credential references', async () => {
+  const { readRoutingSettingsChoices } = await import(
+    '../src/management/owned-configuration-client.ts'
+  );
+  const result = await readRoutingSettingsChoices(
+    async () =>
+      Response.json({
+        registry: {
+          providers: [
+            {
+              id: 'openai',
+              kind: 'openai',
+              origin: 'https://api.openai.com',
+              credentialRef: 'protected-reference',
+            },
+            { id: 'other', kind: 'openai', origin: 'https://unsupported.example' },
+          ],
+          mappings: [
+            {
+              alias: 'source',
+              transportProviderId: 'openai',
+              providerId: 'openai',
+              upstreamModelId: 'one',
+              providerSlug: null,
+              verified: true,
+            },
+            {
+              alias: 'unsupported',
+              transportProviderId: 'other',
+              providerId: 'other',
+              upstreamModelId: 'two',
+              providerSlug: null,
+              verified: true,
+            },
+          ],
+        },
+      }),
+    new AbortController().signal,
+  );
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.deepEqual(
+    result.data.mappings.map((mapping) => mapping.alias),
+    ['source'],
+  );
+  assert.doesNotMatch(JSON.stringify(result), /credentialRef|protected-reference|unsupported/);
+});

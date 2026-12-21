@@ -789,7 +789,7 @@ test('socket bridge admits provider-accounts routes with strict bounds and runti
   assert.equal(opened, 0);
 });
 
-test('served /management.js executes end-to-end routing fallback save/publish and write-only provider key workflows against the real handler', async () => {
+test('served /management.js executes end-to-end routing fallback settings Save and write-only provider key workflows against the real handler', async () => {
   const clock = 700_000;
   const synthetic = createSyntheticEncryptedProviderPort(() => clock);
   const f = await workflowFixture({ routingWrites: true, providerAccounts: synthetic.port });
@@ -892,20 +892,8 @@ test('served /management.js executes end-to-end routing fallback save/publish an
     // Session 1: Build ordered fallback chain in Routing & Fallbacks, save, publish, and register a provider key.
     const first = mountServedSession();
     (await first.find((n) => n.attributes['data-view'] === 'routing')).fire('click');
-    (await first.find((n) => n.tag === 'button' && n.textContent === 'Start blank draft')).fire(
-      'click',
-    );
-    (await first.find((n) => n.tag === 'button' && n.textContent === 'Add route')).fire('click');
-    (await first.find((n) => n.tag === 'button' && n.textContent === 'Save new revision')).fire(
-      'click',
-    );
-    (await first.find((n) => n.tag === 'button' && n.textContent === 'Publish rev 1')).fire(
-      'click',
-    );
-    (await first.find((n) => n.tag === 'button' && n.textContent === 'Confirm publication')).fire(
-      'click',
-    );
-    await first.find((n) => (n.textContent ?? '').includes('Published revision 1'));
+    (await first.find((n) => n.tag === 'button' && n.textContent === 'Save')).fire('click');
+    await first.find((n) => (n.textContent ?? '').includes('Routing settings saved.'));
 
     // Register provider account with write-only encrypted credential via + Add Provider catalog modal
     (await first.find((n) => n.attributes['data-view'] === 'providers')).fire('click');
@@ -929,7 +917,8 @@ test('served /management.js executes end-to-end routing fallback save/publish an
     await reloaded.find((n) => (n.textContent ?? '').includes('E2E OpenAI'));
     assert.doesNotMatch(reloaded.text(), new RegExp(secret, 'u'));
     (await reloaded.find((n) => n.attributes['data-view'] === 'routing')).fire('click');
-    await reloaded.find((n) => (n.textContent ?? '').includes('Published revision 1'));
+    await reloaded.find((n) => n.attributes['data-field'] === 'route-model-id');
+    assert.doesNotMatch(reloaded.text(), /Review publication|Saved revisions/);
   } finally {
     await f.db.close();
   }
