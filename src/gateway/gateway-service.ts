@@ -4,8 +4,10 @@ import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readEnvAlias } from './env-alias.ts';
 import {
+  type PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
   type PostgresDualRouteGatewayRuntimePorts,
   type PostgresOwnedRoutingGatewayRuntimePorts,
+  startPostgresDatabaseOwnedRoutingGateway,
   startPostgresDualRouteGateway,
   startPostgresOwnedRoutingGateway,
 } from './postgres-gateway-runtime.ts';
@@ -17,6 +19,11 @@ export type GatewayBootstrapPorts = Omit<
 
 export type OwnedRoutingGatewayBootstrapPorts = Omit<
   PostgresOwnedRoutingGatewayRuntimePorts,
+  'host' | 'port' | 'now' | 'newRequestId'
+>;
+
+export type DatabaseOwnedGatewayBootstrapPorts = Omit<
+  PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
   'host' | 'port' | 'now' | 'newRequestId'
 >;
 
@@ -93,6 +100,29 @@ function isOwnedRoutingBootstrapPorts(value: unknown): value is OwnedRoutingGate
   );
 }
 
+function isDatabaseOwnedBootstrapPorts(
+  value: unknown,
+): value is DatabaseOwnedGatewayBootstrapPorts {
+  return (
+    isObject(value) &&
+    ['openConnection', 'loadRuntimeApproval', 'readHealth', 'resolveEvidence'].every(
+      (key) => typeof value[key] === 'function',
+    ) &&
+    isObject(value.databaseBindings) &&
+    [
+      'bindingKey',
+      'resolveSecret',
+      'encryptedProviderStorage',
+      'loadJevChoice',
+      'legacy',
+      'jevFetcher',
+    ].every((key) => !(key in value)) &&
+    (value.jevEnvironment === undefined ||
+      value.jevEnvironment === 'research' ||
+      value.jevEnvironment === 'production')
+  );
+}
+
 interface ServiceOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly signals: Pick<EventEmitter, 'on' | 'removeListener'>;
@@ -100,6 +130,11 @@ interface ServiceOptions {
   readonly exit: (code: number) => void;
   readonly loadModule?: (url: string) => Promise<unknown>;
   readonly start?: (ports: PostgresDualRouteGatewayRuntimePorts) => Promise<{
+    readonly close: () => Promise<void>;
+  }>;
+  readonly startDatabaseOwned?: (
+    ports: PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
+  ) => Promise<{
     readonly close: () => Promise<void>;
   }>;
 }
@@ -129,7 +164,7 @@ export async function runGatewayService(options: ServiceOptions): Promise<void> 
   const encryptedProviderEnabled = readEnvAlias(options.env, 'ENCRYPTED_PROVIDER_STORAGE');
   const wrappingKeyFile = readEnvAlias(options.env, 'WRAPPING_KEY_FILE');
   if (
-    (mode !== undefined && mode !== 'legacy' && mode !== 'owned') ||
+    (mode !== undefined && mode !== 'legacy' && mode !== 'owned' && mode !== 'owned-database') ||
     (jevEnv !== undefined && jevEnv !== 'research' && jevEnv !== 'production') ||
     (encryptedProviderEnabled !== undefined &&
       encryptedProviderEnabled !== 'true' &&
@@ -140,6 +175,33 @@ export async function runGatewayService(options: ServiceOptions): Promise<void> 
     options.report('Gateway configuration invalid');
     options.exit(1);
     return;
+  }
+  if (mode === 'owned-database') {
+    // This mode has one explicit encrypted DB config. Reject competing env custody settings.
+    if (encryptedProviderEnabled !== undefined || wrappingKeyFile !== undefined) {
+      options.report('Gateway configuration invalid');
+      options.exit(1);
+      return;
+    }
+    return runOwnedGatewayProcess({
+      ...options,
+      factoryName: 'createDatabaseOwnedGatewayPorts',
+      validatePorts: isDatabaseOwnedBootstrapPorts,
+      start: async (ports) => {
+        if (
+          jevEnv !== undefined &&
+          ports.jevEnvironment !== undefined &&
+          ports.jevEnvironment !== jevEnv
+        )
+          throw new Error('Invalid bootstrap');
+        return (options.startDatabaseOwned ?? startPostgresDatabaseOwnedRoutingGateway)({
+          ...ports,
+          ...(ports.jevEnvironment === undefined && jevEnv !== undefined
+            ? { jevEnvironment: jevEnv }
+            : {}),
+        });
+      },
+    });
   }
   if (mode === 'owned') {
     return runOwnedGatewayProcess({

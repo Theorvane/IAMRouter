@@ -1,5 +1,17 @@
 # Architecture Draft
 
+## Database-owned gateway composition (#1200)
+
+The explicit process mode composes existing encrypted storage and owned runtime
+without a separate key broker. A DB credential allowlist excludes the reservation
+binding and Jev references. The Jev loader rechecks its captured configuration in a
+read-only repeatable-read token-decryption snapshot, withholding credentials after
+endpoint drift without adding UPDATE privileges for credential reads.
+Approval, health and settlement sources remain mandatory injected authorities.
+The helper exposes the same catalog for a future combined management bootstrap;
+standalone inference startup owns only its listener and migrated connection. See
+[contract](../contracts/live-gateway-database-bindings.md).
+
 ## Shared named routing settings (#1195)
 
 The configuration executor adds an atomic settings Save over immutable revision storage and publication CAS. It preserves the existing Write and Publish IAM checks and records selection under the existing publish audit operation; no migration or gateway-mode inference is added. Current settings reads derive unsaved private/default-priority chains from the validated registry only before first selection. The owned catalog's existing approval, IAM and health logic is shared between inference and an explicitly bound management catalog. Optional legacy adapters preserve existing execution paths while duplicate aliases fail closed. The optional fresh Jev Choice loader reuses configured Choice clients with bounded consent-aware state and never falls back to the old endpoint on a wired loader failure. Runtime composition, custody, approval and reservation prerequisites remain explicit. See [contract](../contracts/routing-settings.md). Both management surfaces use a settings Save workflow with revisions kept internal. Authorized catalog-to-editor links reuse the same selected model IDs; read-only Models does not read private configuration.

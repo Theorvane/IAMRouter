@@ -1,3 +1,13 @@
+## Database-owned gateway composition (#1200 / THE-215)
+
+An explicit `owned-database` process mode binds an encrypted PostgreSQL reservation
+key, allowlisted provider credentials and the latest site-managed Jev configuration
+to the existing owned gateway. It never writes saved credentials or starts management.
+Live approval, health, settlement and ingress prerequisites remain explicit; this
+first slice alone is not ready for LXC 125 cutover. See the
+[contract and rollout audit](../contracts/live-gateway-database-bindings.md) and
+[plan](plans/1200-live-gateway-database-bindings.md).
+
 ## Named routing settings (#1195 / THE-215)
 
 Administrators can read current routing settings and unsaved approved defaults, then explicitly Save a complete configuration under the existing Write and Publish permissions. Save selects the validated revision atomically without changing deployment mode. Independent route aliases remain stable model IDs for discovery and inference. A shared runtime catalog allows Models to use the selected gateway's IAM and availability checks, and explicit legacy composition preserves disjoint existing models. Configured Jev Choice supports consent-aware bounded request state and default priority fallback on unavailable configuration. The standard settings screen exposes Jev/Custom selection, editable named model IDs, approved targets, stage ordering, fallback presets and one explicit Save. Models remains a public authorized catalog with editor links for authorized administrators; read-only viewers do not fetch private route settings. English/Korean and light/dark browser checks use synthetic fixtures, without claiming production activation. See [contract](../contracts/routing-settings.md) and [plan](plans/1195-named-routing-settings.md).
