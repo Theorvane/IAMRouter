@@ -103,6 +103,22 @@ export function createPostgresBuiltinJevConfigStore(ports: {
 }): ManagementJevConfigStorePort {
   const durable = createDurableAuditConnection(ports.connection, ['management_jev_config_audit']);
   const resolveWrappingKey = createProtectedWrappingKeyResolver(ports.wrappingKeyFile);
+  async function withEncryptedStore<T>(
+    tx: MigrationTransaction,
+    operation: (store: ReturnType<typeof createEncryptedProviderStore>) => Promise<T>,
+  ): Promise<T> {
+    const acquiredKeys: Uint8Array[] = [];
+    const encrypted = createEncryptedProviderStore(tx, async (keyId) => {
+      const bytes = await resolveWrappingKey(keyId);
+      if (bytes instanceof Uint8Array) acquiredKeys.push(bytes);
+      return bytes;
+    });
+    try {
+      return await operation(encrypted);
+    } finally {
+      for (const bytes of acquiredKeys) bytes.fill(0);
+    }
+  }
   const currentTime = () => {
     const value = ports.now();
     if (!Number.isSafeInteger(value) || value < 0) {
@@ -190,8 +206,9 @@ export function createPostgresBuiltinJevConfigStore(ports: {
 
         if (tokenTrimmed !== undefined) {
           const custody = await readProtectedWrappingKeyCustody(ports.wrappingKeyFile);
-          const encrypted = createEncryptedProviderStore(tx, resolveWrappingKey);
-          await encrypted.put(JEV_ROUTING_CREDENTIAL_REF, custody.activeKeyId, tokenTrimmed);
+          await withEncryptedStore(tx, (encrypted) =>
+            encrypted.put(JEV_ROUTING_CREDENTIAL_REF, custody.activeKeyId, tokenTrimmed),
+          );
           tokenConfigured = true;
           tokenKeyVersion = custody.activeKeyId;
           tokenUpdatedAtMs = nowMs;
@@ -276,9 +293,11 @@ export function createPostgresBuiltinJevConfigStore(ports: {
         );
         if (rows.length !== 1) return undefined;
         const row = asRow(rows[0]);
-        if (!row.token_configured || typeof row.credential_ref !== 'string') return undefined;
-        const encrypted = createEncryptedProviderStore(tx, resolveWrappingKey);
-        return await encrypted.read(row.credential_ref);
+        if (!row.token_configured || row.credential_ref !== JEV_ROUTING_CREDENTIAL_REF)
+          return undefined;
+        return await withEncryptedStore(tx, (encrypted) =>
+          encrypted.read(JEV_ROUTING_CREDENTIAL_REF),
+        );
       });
     },
   };

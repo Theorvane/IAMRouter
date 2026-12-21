@@ -119,7 +119,12 @@ function isDatabaseOwnedBootstrapPorts(
     ].every((key) => !(key in value)) &&
     (value.jevEnvironment === undefined ||
       value.jevEnvironment === 'research' ||
-      value.jevEnvironment === 'production')
+      value.jevEnvironment === 'production') &&
+    (value.jevTimeoutMs === undefined ||
+      (typeof value.jevTimeoutMs === 'number' &&
+        Number.isSafeInteger(value.jevTimeoutMs) &&
+        value.jevTimeoutMs >= 1 &&
+        value.jevTimeoutMs <= 3000))
   );
 }
 

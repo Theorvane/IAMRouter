@@ -49,3 +49,18 @@
 - This slice alone is not a declaration that LXC 125 is ready for cutover.
 - Exact remaining scopes are tracked in #1201 (authority adapters) and #1202
   (actual LXC 125 composition/coexistence).
+
+## PR #1203 P3 review corrections
+
+- Pin Jev token reads to `JEV_ROUTING_CREDENTIAL_REF` before envelope access;
+  reproduce a tampered reference pointing at the reservation binding envelope.
+- Reject invalid database-owned `jevTimeoutMs` before opening a connection.
+- Erase resolver-owned wrapping buffers after Jev reads and writes, including
+  failures, while preserving the generic encrypted store's caller-owned key contract.
+- Clarify environment alias precedence and #1202 SELECT grants. Document the
+  deferred CHECK constraint rollout without changing existing optional SQL installs.
+- Record failing regression results, passing focused suites and repository checks
+  in the PR follow-up. No new domain decisions or compatibility fields are introduced.
+- Review regression evidence: all three added tests failed on `fbdbcb75` (unexpected
+  envelope access, one DB open instead of zero, and a nonzero wrapping buffer), then
+  passed after the fix. Buffer cleanup additionally covers failed reads and writes.

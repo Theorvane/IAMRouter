@@ -37,7 +37,10 @@ Legacy/owned modes keep their existing contracts.
 Other variables: `IAMROUTER_HOST` (default `127.0.0.1`), `IAMROUTER_PORT` (default
 `8080`), `IAMROUTER_SHUTDOWN_MS` (default `30000`) and optional
 `IAMROUTER_JEV_ENVIRONMENT=research` for explicitly enabled Jev research routes.
-Production remains the Jev default gate. Existing aliases retain conflict detection.
+Production remains the Jev default gate. `readEnvAlias` (`src/gateway/env-alias.ts`)
+silently prefers `IAMROUTER_*` over `OPENGRANTER_*` when both are present. This is
+separate from route-alias collision checks and the mismatch check between the Jev
+environment setting and `ports.jevEnvironment`.
 No Jev token environment variable is read by this binding.
 
 Optional SQL contracts `contracts/sql/encrypted-provider-storage.sql` and
@@ -56,7 +59,10 @@ Jev fallback while preserving IAM, health, reservations and audit.
 
 Before token decryption, the client starts a `REPEATABLE READ, READ ONLY` transaction
 and checks the complete captured record in the same snapshot as decryption. It needs
-only SELECT on the Jev configuration and encrypted envelope tables. Changed settings
+only SELECT on the Jev configuration and encrypted envelope tables. Token resolution
+rejects any credential reference other than `jev-routing:default` before envelope
+access. Resolver-owned wrapping buffers are erased after reads and writes, including
+failures. Changed settings
 invalidate the old client; the next request reads current settings. A new endpoint's
 token cannot be sent to a previously captured endpoint. Existing validated public
 HTTPS transport preserves DNS/destination restrictions. The owner enters the real
@@ -90,6 +96,9 @@ startup does not start or modify management. Direct helper callers must erase
 2. **#1202: THE-215 LXC 125 composition and coexistence**: bind those adapters and this
    composition into the deployment factory, inject the shared catalog into management,
    document restricted SQL privileges, and add service/ingress/rollback inputs.
+   Include SELECT grants for direct `connection.query` inference reads of
+   `provider_credential_envelopes` and `management_provider_accounts` when present;
+   the SELECT-only Jev transaction test alone does not verify those paths.
    Verify authenticated sourceAlias nonstream/stream/tool requests and denials in a
    disposable complete setup before Infra changes live ingress.
 
@@ -104,5 +113,4 @@ paths. Do not deploy on #1200 alone.
 Back up DB/config/ingress and record the running service revision before cutover.
 Rollback restores previous ingress/service and stops the new listener while retaining
 ciphertext and all reservation/usage/audit history. Never delete unsettled reservations,
-reset the saved Jev credential or roll back accounting schema. This worker does not
-approve, merge or deploy.
+reset the saved Jev credential or roll back accounting schema.

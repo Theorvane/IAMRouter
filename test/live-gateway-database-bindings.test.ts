@@ -502,3 +502,105 @@ test('DB-owned native HTTP serves sourceAlias with IAM, TTL, encrypted upstream 
     await f.close();
   }
 });
+
+test('Jev token resolution never reads a tampered credential reference', async () => {
+  const f = await fixture();
+  try {
+    await f.save();
+    await f.db.query('UPDATE management_jev_config SET credential_ref = $1', ['binding:live-v1']);
+    const connection: PostgresConnection = {
+      ...f.connection,
+      transaction: (callback) =>
+        f.connection.transaction((tx) =>
+          callback({
+            ...tx,
+            query: async (sql, params = []) => {
+              assert.ok(
+                !sql.includes('provider_credential_envelopes'),
+                'must reject before envelope access',
+              );
+              return tx.query(sql, params);
+            },
+          }),
+        ),
+    };
+    const store = createPostgresBuiltinJevConfigStore({
+      connection,
+      wrappingKeyFile: f.config.wrappingKeyFile,
+      now: () => 1000,
+    });
+    assert.equal(await store.resolveToken(), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('database-owned invalid Jev timeout rejects before opening PostgreSQL', async () => {
+  let opens = 0;
+  const exits: number[] = [];
+  await runGatewayService({
+    env: {
+      IAMROUTER_ROUTING_MODE: 'owned-database',
+      IAMROUTER_BOOTSTRAP_MODULE: '/synthetic/bootstrap.ts',
+    },
+    signals: new EventEmitter(),
+    report: () => {},
+    exit: (code) => {
+      exits.push(code);
+    },
+    loadModule: async () => ({
+      createDatabaseOwnedGatewayPorts: () => ({
+        openConnection: () => {
+          opens++;
+          throw new Error('must not open');
+        },
+        loadRuntimeApproval: async () => undefined,
+        readHealth: async () => undefined,
+        resolveEvidence: async () => undefined,
+        databaseBindings: {
+          wrappingKeyFile: '/synthetic/keys.json',
+          bindingKey: { id: 'live-v1', credentialRef: 'binding:live-v1' },
+          providerCredentialRefs: ['provider:openai'],
+        },
+        jevTimeoutMs: 999999,
+      }),
+    }),
+  });
+  assert.equal(opens, 0);
+  assert.deepEqual(exits, [1]);
+});
+
+test('Jev wrapping buffers are erased after successful and failed reads and writes', async (t) => {
+  const f = await fixture();
+  const acquired: Buffer[] = [];
+  const originalFrom = Buffer.from;
+  try {
+    t.mock.method(Buffer, 'from', (...args: unknown[]) => {
+      const result = Reflect.apply(originalFrom, Buffer, args) as Buffer;
+      if (args[0] === key && args[1] === 'hex') acquired.push(result);
+      return result;
+    });
+    await f.save();
+    assert.ok(acquired.length > 0);
+    assert.ok(acquired.every((bytes) => bytes.every((byte) => byte === 0)));
+    acquired.length = 0;
+    assert.equal(await f.store.resolveToken(), 'synthetic-jev-token');
+    assert.ok(acquired.length > 0);
+    assert.ok(acquired.every((bytes) => bytes.every((byte) => byte === 0)));
+    acquired.length = 0;
+    await f.db.exec(
+      "UPDATE provider_credential_envelopes SET envelope = jsonb_set(envelope, '{wrappedKey,tag}', to_jsonb(repeat('0', 32))) WHERE credential_ref = 'jev-routing:default'",
+    );
+    await assert.rejects(f.store.resolveToken(), /Provider credential unavailable/);
+    assert.ok(acquired.length > 0);
+    assert.ok(acquired.every((bytes) => bytes.every((byte) => byte === 0)));
+    acquired.length = 0;
+    await f.db.exec('DROP TABLE provider_credential_envelopes');
+    await assert.rejects(f.save(), /Provider credential unavailable/);
+    assert.ok(acquired.length > 0);
+    assert.ok(acquired.every((bytes) => bytes.every((byte) => byte === 0)));
+  } finally {
+    t.mock.restoreAll();
+    await f.close();
+  }
+});
