@@ -60,6 +60,7 @@ export async function createPostgresLiveGatewayBindings(
       ): Promise<{ readonly rows: readonly unknown[] }>;
     };
     readonly config: LiveGatewayDatabaseConfig;
+    readonly runtimeModelCatalog?: ReturnType<typeof createPostgresOwnedModelCatalog>;
   },
 ) {
   let bindingBytes: Buffer | undefined;
@@ -122,12 +123,14 @@ export async function createPostgresLiveGatewayBindings(
         throw unavailable();
       }
     };
-    const runtimeModelCatalog = createPostgresOwnedModelCatalog({
-      connection,
-      now,
-      loadRuntimeApproval,
-      readHealth,
-    });
+    const runtimeModelCatalog =
+      ports.runtimeModelCatalog ??
+      createPostgresOwnedModelCatalog({
+        connection,
+        now,
+        loadRuntimeApproval,
+        readHealth,
+      });
     return {
       bindingKey: { id: config.bindingKey.id, key: bindingBytes },
       resolveSecret: async (ref: string) => (allowed.has(ref) ? resolveEncrypted(ref) : undefined),

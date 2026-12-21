@@ -1,5 +1,10 @@
 # Live gateway authority adapters (#1201 / THE-215)
 
+#1202 supplies the [trusted deployment composition](lxc125-gateway-deployment.md),
+explicit inference/source-writer grants, shared management catalog and disposable
+native-login verification. Production source provenance and actual LXC 125 deployment
+remain Infra acceptance gates; the original remaining-composition section is historical.
+
 `src/gateway/live-gateway-authorities.ts` supplies the three required function ports
 of [database-owned startup](live-gateway-database-bindings.md). These opt-in PostgreSQL
 adapters introduce no HTTP surface, credentials, deployment or default authority.

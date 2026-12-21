@@ -1,3 +1,14 @@
+## LXC 125 gateway composition (#1202 / THE-215)
+
+An explicit trusted deployment factory composes the live PostgreSQL authorities and
+DB-only runtime, shares its exact catalog with management, validates installed schema
+history with a restricted inference role, and owns a separate pinned loopback listener.
+FreeLLMAPI remains independent. The owner enters Jev credentials in the site UI;
+startup never seeds them. Infra owns separately authorized deployment and rollback.
+See [deployment contract](../contracts/lxc125-gateway-deployment.md) and
+[plan](plans/1202-lxc125-gateway-composition.md). Production inventory, source provenance,
+native authentication and actual service/ingress approval remain deployment gates.
+
 ## Live gateway authority adapters (#1201 / THE-215)
 
 Opt-in PostgreSQL adapters provide approved per-principal snapshots, exact-destination

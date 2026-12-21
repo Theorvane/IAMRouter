@@ -64,3 +64,12 @@ See [service contract](../../contracts/gateway-service.md) and [plan](../plans/5
 An optional non-root image and explicit networking/mount/stop instructions are in the [container guide](container.md); packaging does not settle these remaining deployment requirements.
 
 For opt-in Linux supervision of this same executable, see the [systemd guide](systemd.md). It supplies no production bootstrap or operational acceptance.
+## LXC 125 combined deployment (#1202)
+
+The explicit `scripts/start-lxc125-gateway.ts` entrypoint composes the trusted
+`createDatabaseOwnedGatewayPorts` factory with built-in management and shares the
+exact runtime catalog. It requires installed schema, restricted inference grants,
+distinct pinned loopback ports and `IAMROUTER_ROUTING_MODE=owned-database`.
+See the [complete service, ingress and rollback contract](../../contracts/lxc125-gateway-deployment.md).
+Infra Engineer owns later separately authorized deployment; FreeLLMAPI remains an
+independent service, and saved Jev credentials are entered only by the owner in UI.

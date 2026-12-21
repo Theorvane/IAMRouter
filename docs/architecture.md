@@ -1,5 +1,18 @@
 # Architecture Draft
 
+## LXC 125 composition (#1202)
+
+The trusted factory owns the #1201 authority adapters, cancellable status collector
+and one restricted inference connection. Installed-only startup pins the migration
+bundle and validates existing history without DDL. The exact runtime catalog is shared
+by inference and built-in management, whose separate writer ports stay unchanged.
+The dedicated combined executable pins distinct loopback inference/management ports,
+starts management after inference and closes inference on management failure.
+FreeLLMAPI has an independent service lifetime. No runtime source writes, environment
+credential seeding or separate custody broker are added. Production manifest/role,
+source provenance and ingress/rollback acceptance belong to Infra's later deployment.
+See [contract](../contracts/lxc125-gateway-deployment.md).
+
 ## Live gateway authorities (#1201)
 
 Optional PostgreSQL authority tables have independent administrator/status/billing
