@@ -89,3 +89,7 @@ The audit grants are specifically `INSERT(request_id,operation,outcome,principal
 Apply migration 018 explicitly using the existing migration workflow before enabling the new launcher. Rollback stops the launcher, invalidates its sessions and returns to the previously selected executable; preserve credential and audit tables. Never downgrade by silently accepting credentials through another mode. Tests use only synthetic identities and isolated stores; private HTTPS deployment/browser acceptance remains a later gate.
 
 Rollback here means selecting an existing executable from the same build with a complete migration manifest. A 018-only older artifact is incompatible with the upgraded migration history and requires a separately reviewed database recovery/compatibility plan. Do not delete migration history, credentials or audit to make an old binary start.
+
+## Routing read ordering (#1198)
+
+The built-in dashboard treats publication and revision reads as one ordered refresh. A newer publication/settings read or successful Save supersedes older publication, settings, and revision responses, including errors. Save follow-up reads obey the same ordering. Session epoch changes still discard responses from the previous session. Current read failures retain unavailable and Refresh recovery behavior; no API, IAM, audit, or inference contract changes. See [plan](../docs/plans/1198-routing-read-sequence-guard.md).

@@ -202,3 +202,134 @@ for (const revisionReadFails of [false, true]) {
     dashboard.close();
   });
 }
+
+for (const staleOutcome of ['ready', 'error'] as const) {
+  for (const race of [
+    'revision-save',
+    'publication-save',
+    'publication-refresh',
+    'settings-refresh',
+    'save-refresh',
+    'revision-session',
+  ] as const) {
+    test(`routing ignores superseded ${race} ${staleOutcome} reads (#1198)`, async () => {
+      const root = new FakeNode('div');
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let held = false;
+      let latestRevision = 4;
+      let holdEnabled = race !== 'save-refresh' && race !== 'settings-refresh';
+      const reply = (data: unknown, status = 200) => ({
+        status,
+        ok: status === 200,
+        json: async () => data,
+        text: async () => '',
+        headers: { get: () => null },
+      });
+      const config = (revision: number) => ({
+        ...configuration,
+        routes: configuration.routes.map((route) => ({
+          ...route,
+          alias: `route/current-${revision}`,
+        })),
+      });
+      const dashboard = mountManagementDashboard({
+        document: {
+          createElement: (tag) => new FakeNode(tag),
+          createElementNS: (ns, tag) => new FakeNode(tag, ns),
+        },
+        root,
+        initialView: race === 'save-refresh' ? 'routing' : 'overview',
+        request: async (path, init) => {
+          const body = (init?.body ?? {}) as Record<string, unknown>;
+          if (path.endsWith('/save')) {
+            latestRevision = 5;
+            return reply({ revision: 5, generation: 5 });
+          }
+          if (!path.endsWith('/routing-configurations/read')) return reply({});
+          const revision = typeof body.revision === 'number' ? body.revision : latestRevision;
+          const shouldHold =
+            holdEnabled &&
+            !held &&
+            ((race.startsWith('publication') && body.revision === null) ||
+              (race.startsWith('revision') && body.revision === 4) ||
+              (race === 'settings-refresh' && body.view === 'settings') ||
+              (race === 'save-refresh' && body.revision === 5));
+          if (shouldHold) {
+            held = true;
+            await gate;
+            if (staleOutcome === 'error') return reply({}, 503);
+          }
+          return reply({
+            publication: { revision, generation: revision },
+            configuration: config(revision),
+          });
+        },
+        now: () => 0,
+        unauthorized: () => {},
+        signOut: () => {},
+        download: () => {},
+        copy: async () => {},
+      });
+      const click = (label: string) => {
+        const node = all(root).find((n) => n.tag === 'button' && n.textContent === label);
+        assert.ok(node, label);
+        node.click();
+      };
+      const navigate = (view: string) => {
+        const node = all(root).find((n) => n.attributes['data-view'] === view);
+        assert.ok(node, view);
+        node.click();
+      };
+      dashboard.open(session);
+      await flush();
+      if (race.endsWith('save') || race === 'save-refresh') {
+        if (race !== 'save-refresh') {
+          navigate('routing');
+          await flush();
+        }
+        holdEnabled = true;
+        click('Save');
+        await flush();
+        navigate('overview');
+        await flush();
+      }
+      if (race === 'settings-refresh') {
+        holdEnabled = true;
+        navigate('routing');
+        await flush();
+        navigate('overview');
+      }
+      assert.equal(held, true, 'the older read must be pending');
+      if (race.endsWith('refresh')) {
+        latestRevision = race === 'save-refresh' ? 6 : 5;
+        click('Refresh');
+        await flush();
+      }
+      if (race === 'revision-session') {
+        latestRevision = 5;
+        dashboard.close();
+        dashboard.open(session);
+        await flush();
+      }
+      const routesText = () => {
+        const routes = all(root).find((n) => n.attributes['data-ov2'] === 'routes');
+        assert.ok(routes);
+        return all(routes)
+          .map((n) => n.textContent ?? '')
+          .join(' ');
+      };
+      const expectedRevision = race === 'save-refresh' ? 6 : 5;
+      assert.match(routesText(), new RegExp(`Published rev ${expectedRevision}`, 'u'));
+      assert.match(routesText(), new RegExp(`route/current-${expectedRevision}`, 'u'));
+      release();
+      await flush();
+      assert.match(routesText(), new RegExp(`Published rev ${expectedRevision}`, 'u'));
+      assert.match(routesText(), new RegExp(`route/current-${expectedRevision}`, 'u'));
+      assert.doesNotMatch(routesText(), /route\/current-4|Loading routes|not available/u);
+      dashboard.close();
+    });
+  }
+}

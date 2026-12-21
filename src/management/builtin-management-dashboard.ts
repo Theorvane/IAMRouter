@@ -354,6 +354,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   };
   let iamSimResult: Load<Json> = { state: 'idle' };
   let iamNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
+  let routingReadSequence = 0;
   let publication: Load<Json> = { state: 'idle' };
   let publishedConfig: Load<Json | undefined> = { state: 'idle' };
   let modelDetail: { alias: string; load: Load<Json> } | undefined;
@@ -1193,11 +1194,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
     render();
   }
-  async function loadPublishedConfiguration(revision: number) {
+  async function loadPublishedConfiguration(revision: number, sequence = ++routingReadSequence) {
     const started = epoch;
     publishedConfig = { state: 'loading' };
     const result = await read('/management/v1/routing-configurations/read', { revision });
-    if (!current(started) || result.state === 'idle') return;
+    if (!current(started) || sequence !== routingReadSequence || result.state === 'idle') return;
     publishedConfig =
       result.state === 'ready'
         ? { state: 'ready', data: obj(obj(result.data)?.configuration) }
@@ -1206,9 +1207,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   async function loadRoutingSettings() {
     const started = epoch;
+    const sequence = ++routingReadSequence;
     publication = { state: 'loading' };
     const result = await read('/management/v1/routing-configurations/read', { view: 'settings' });
-    if (!current(started) || result.state === 'idle') return;
+    if (!current(started) || sequence !== routingReadSequence || result.state === 'idle') return;
     if (result.state !== 'ready') {
       publication = result;
       draftRoutes = undefined;
@@ -1228,6 +1230,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   async function loadPublication() {
     const started = epoch;
+    const sequence = ++routingReadSequence;
     if (!session?.capabilities.routingConfiguration) {
       publication = { state: 'error', status: 404 };
       publishedConfig = { state: 'error', status: 404 };
@@ -1235,14 +1238,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     }
     publication = { state: 'loading' };
     const result = await read('/management/v1/routing-configurations/read', { revision: null });
-    if (!current(started) || result.state === 'idle') return;
+    if (!current(started) || sequence !== routingReadSequence || result.state === 'idle') return;
     publication =
       result.state === 'ready'
         ? { state: 'ready', data: obj(obj(result.data)?.publication) ?? {} }
         : result;
     if (publication.state === 'ready') {
       const rev = num(publication.data.revision);
-      if (rev !== undefined) void loadPublishedConfiguration(rev);
+      if (rev !== undefined) void loadPublishedConfiguration(rev, sequence);
       else publishedConfig = { state: 'ready', data: undefined };
     }
     render();
@@ -4200,11 +4203,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (result.state === 'ready') {
         const data = obj(result.data);
         const revision = num(data?.revision);
+        const sequence = ++routingReadSequence;
         publication = {
           state: 'ready',
           data: { revision, generation: num(data?.generation) },
         };
-        if (revision !== undefined) void loadPublishedConfiguration(revision);
+        if (revision !== undefined) void loadPublishedConfiguration(revision, sequence);
         else publishedConfig = { state: 'error', status: 502 };
         routingNotice = {
           tone: 'pass',
