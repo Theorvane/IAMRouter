@@ -59,6 +59,25 @@ export interface OverviewProviderUsagePayload {
   };
 }
 
+export interface OverviewWindow24hView {
+  readonly requests: number;
+  readonly attempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly successRatePct: number | null;
+  readonly avgLatencyMs: number | null;
+  readonly fallbackAttempts: number;
+  readonly truncated: boolean;
+}
+
+export interface OverviewRecentActivityView {
+  readonly requestId: string;
+  readonly occurredAt: number;
+  readonly modelAlias: string;
+  readonly outcome: 'succeeded' | 'failed' | 'unknown';
+  readonly latencyMs: number | null;
+}
+
 export interface OverviewSummaryViewPayload {
   readonly scope: 'admin' | 'self';
   readonly principalId: string;
@@ -74,6 +93,7 @@ export interface OverviewSummaryViewPayload {
     readonly totalTokens: number;
     readonly promptTokens: number;
     readonly completionTokens: number;
+    readonly window24h?: OverviewWindow24hView;
   };
   readonly quota: {
     readonly mode: 'configured' | 'unlimited';
@@ -93,6 +113,7 @@ export interface OverviewSummaryViewPayload {
   };
   readonly providerUsage?: OverviewProviderUsagePayload;
   readonly providerQuotas?: readonly OverviewProviderQuotaRow[];
+  readonly recentActivity?: readonly OverviewRecentActivityView[];
   readonly topModels: readonly {
     readonly modelAlias: string;
     readonly requests: number;

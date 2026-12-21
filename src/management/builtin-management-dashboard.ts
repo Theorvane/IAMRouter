@@ -219,8 +219,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       labelFallback: 'Overview',
       route: '/overview',
       subtitleKey: 'nav.overview.subtitle',
-      subtitleFallback:
-        'Observed usage, recorded outcomes, authorized models and capability boundaries.',
+      subtitleFallback: 'Single usage and free-quota view with routing and alerts at a glance.',
     },
     {
       id: 'models',
@@ -401,8 +400,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let playgroundFailures: Record<string, string> = {};
   let playgroundResult: Load<Json> = { state: 'idle' };
   let overviewUsageMode: 'all' | 'free' = 'all';
-  let overviewQuotaFilter: 'all' | 'free' = 'all';
-  let overviewQuotaSort: 'low' | 'high' = 'low';
+  let overviewQuotaFilter: 'all' | 'near' | 'exhausted' = 'all';
   let providerCatalog: Load<Json[]> = { state: 'idle' };
   let providerModal: 'closed' | 'catalog' | 'catalog-connect' | 'custom' = 'closed';
   let providerCatalogFilter: 'all' | 'free_tier' | 'account_plan' | 'standard' = 'all';
@@ -1962,6 +1960,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     view = next;
     if (env.onNavigate) env.onNavigate(next);
     if (next === 'models' && models.state === 'idle') void loadModels();
+    if (next === 'overview' && publication.state === 'idle') void loadPublication();
+    if (
+      next === 'overview' &&
+      session?.capabilities.providerAccounts &&
+      session.permissions?.isAdmin === true &&
+      providerAccounts.state === 'idle'
+    )
+      void loadProviderAccounts();
     if (next === 'models' && session?.permissions?.routingRead && session.permissions.routingWrite)
       void loadRoutingSettings();
     if (next === 'routing') {
@@ -2154,131 +2160,31 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
 
   function renderOverview(): DashboardNode[] {
-    const caps = session?.capabilities;
-    const usageRows = overviewUsage.state === 'ready' ? overviewUsage.data : [];
-    const tokens = usageRows.reduce((sum, row) => {
-      const usage = obj(row.usage);
-      const value = num(usage?.totalTokens);
-      return value !== undefined && (usage?.status === 'reported' || usage?.status === 'partial')
-        ? sum + value
-        : sum;
-    }, 0);
-    const kpi = (label: string, tag: string, value: string, ...lines: Child[]) =>
-      el(
-        'article',
-        'dash-kpi',
-        el(
-          'div',
-          'dash-kpi-head',
-          text('span', 'dash-kpi-label', label),
-          text('span', 'dash-card-tag', tag),
-        ),
-        text('p', 'dash-kpi-value mono', value),
-        ...lines,
-      );
-    const overviewOutcomes = summarizeOutcomes(usageRows);
-    const liveReadTag = tr('common.tagLiveRead', 'LIVE READ');
-    const usageSubj = tr('subject.usageHistory', 'usage history');
-    const catalogSubj = tr('subject.catalog', 'the catalog');
-    const usageKpi =
-      overviewUsage.state === 'ready'
-        ? kpi(
-            tr('overview.observedUsage', 'Observed usage'),
-            liveReadTag,
-            tr('overview.tokensCount', '{{count}} tokens', { count: integer(tokens) }),
-            text(
-              'p',
-              'dash-kpi-line',
-              tr('overview.reqOkFail', '{{requests}} req · {{succeeded}} ok · {{failed}} fail', {
-                requests: integer(overviewOutcomes.requests),
-                succeeded: overviewOutcomes.succeeded,
-                failed: overviewOutcomes.failed,
-              }),
-            ),
-            text(
-              'p',
-              'dash-kpi-line',
-              tr('overview.estLine', 'Est. {{value}}', {
-                value: moneyTotals(usageRows, 'estimatedCost'),
-              }),
-            ),
-            text(
-              'p',
-              'dash-kpi-line',
-              tr('overview.billedLine', 'Billed {{value}}', {
-                value: moneyTotals(usageRows, 'upstreamBilledCost'),
-              }),
-            ),
-            text(
-              'p',
-              'dash-kpi-foot',
-              tr(
-                'overview.currentPageFoot',
-                'Current page only — not an invoice or all-pages total',
-              ),
-            ),
-          )
-        : kpi(
-            tr('overview.observedUsage', 'Observed usage'),
-            liveReadTag,
-            overviewUsage.state === 'error'
-              ? statusMessage(overviewUsage.status, usageSubj).label
-              : tr('common.loading', 'Loading'),
-            overviewUsage.state === 'error'
-              ? text('p', 'dash-kpi-line', statusMessage(overviewUsage.status, usageSubj).detail)
-              : null,
-          );
-    const quota = kpi(
-      tr('overview.orgQuota', 'Organization quota'),
-      tr('common.tagNotAvailable', 'NOT AVAILABLE'),
-      tr('common.notAvailable', 'Not available'),
-      el('div', 'dash-track-empty'),
-      text(
-        'p',
-        'dash-kpi-line',
-        tr('overview.noQuotaApi', 'No quota, plan or spend-limit API exists. Remaining: unknown.'),
-      ),
-    );
-    const modelCount =
-      models.state === 'ready'
-        ? kpi(
-            tr('overview.authorizedModels', 'Authorized models'),
-            liveReadTag,
-            integer(models.data.length),
-            text(
-              'p',
-              'dash-kpi-line',
-              tr('overview.iamFiltered', 'IAM-filtered for this principal.'),
-            ),
-          )
-        : kpi(
-            tr('overview.authorizedModels', 'Authorized models'),
-            liveReadTag,
-            models.state === 'error'
-              ? statusMessage(models.status, catalogSubj).label
-              : tr('common.loading', 'Loading'),
-          );
-    const sessionKpi = kpi(
-      tr('overview.signedInSession', 'Signed-in session'),
-      liveReadTag,
-      session?.authMethod === 'sso'
-        ? tr('shell.authSso', 'AUTH: SSO')
-        : tr('shell.authStandard', 'AUTH: STANDARD'),
-      text('p', 'dash-kpi-line mono', session?.principalId ?? ''),
-      text(
-        'p',
-        'dash-kpi-line',
-        session?.authMethod === 'sso'
-          ? tr('overview.ssoLifetime', 'Fixed lifetime ≤ 300 s, no sliding refresh.')
-          : tr('overview.standardLifetime', '15 min idle · 8 h absolute.'),
-      ),
-    );
-    const compactCount = (n: number): string => {
-      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/u, '')}M`;
-      if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
-      return integer(n);
+    // #1194: deduplicated Overview — 4-KPI strip, one usage/free-quota hero card, pulse cards.
+    // Helpers mirror src/management/overview-dashboard-model.ts (this function cannot import).
+    const nowMs = env.now();
+    const ovData = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
+    const ovKpis = obj(ovData?.kpis);
+    const ovScope = str(ovData?.scope);
+    const isSelfScope =
+      ovScope === 'self' ||
+      (session?.permissions !== undefined &&
+        !session.permissions.isAdmin &&
+        !session.permissions.usageReadAll);
+    const isAdminSession = session?.permissions?.isAdmin === true && !isSelfScope;
+    const compact = (n: number): string => {
+      if (!Number.isFinite(n)) return '0';
+      const abs = Math.abs(n);
+      if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/u, '')}M`;
+      if (abs >= 10_000) return `${Math.round(n / 1_000)}K`;
+      return integer(Math.round(n));
     };
-    const formatDurationShort = (ms: number): string => {
+    const pill = (
+      label: string,
+      tone: 'ok' | 'warn' | 'danger' | 'accent' | 'muted',
+      dot = false,
+    ) => el('span', `ov2-pill is-${tone}`, dot ? el('span', 'ov2-dot') : null, label);
+    const durationShort = (ms: number): string => {
       const sec = Math.max(1, Math.ceil(ms / 1000));
       if (sec < 60) return `${sec}s`;
       const totalMin = Math.ceil(sec / 60);
@@ -2288,1246 +2194,1187 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (hours < 24) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
       return `${Math.ceil(hours / 24)}d`;
     };
-    const formatResetNote = (
+    const resetNote = (
       resetAtMs: number | undefined,
       cooldownUntilMs: number | undefined,
-      resetPolicy: string | undefined,
+      policy: string | undefined,
     ): string => {
-      const nowMs = env.now();
-      const formatResetPart = () => {
-        if (resetPolicy === 'midnight_utc' || resetPolicy === 'midnight_pt') {
-          if (cooldownUntilMs && cooldownUntilMs > nowMs) {
-            return tr('overview.remainingQuota.midnightReset', 'Resets at midnight');
-          }
-        }
-        if (resetAtMs === undefined)
-          return tr('overview.remainingQuota.midnightReset', 'Resets at midnight');
-        const diff = Math.max(1000, resetAtMs - nowMs);
-        const sec = Math.ceil(diff / 1000);
-        if (sec < 60)
-          return tr('overview.remainingQuota.resetInSec', 'Resets in {{sec}}s', { sec });
+      const inCooldown = cooldownUntilMs !== undefined && cooldownUntilMs > nowMs;
+      let reset: string;
+      if (
+        resetAtMs === undefined ||
+        (inCooldown && (policy === 'midnight_utc' || policy === 'midnight_pt'))
+      ) {
+        reset = tr('overview.remainingQuota.midnightReset', 'Resets at midnight');
+      } else {
+        const sec = Math.ceil(Math.max(1000, resetAtMs - nowMs) / 1000);
         const totalMin = Math.ceil(sec / 60);
-        if (totalMin < 60)
-          return tr('overview.remainingQuota.resetInMin', 'Resets in {{min}}m', { min: totalMin });
         const hours = Math.floor(totalMin / 60);
-        const mins = totalMin % 60;
-        if (hours < 48) {
-          return tr('overview.remainingQuota.resetInHourMin', 'Resets in {{hours}}h {{min}}m', {
-            hours,
-            min: mins,
-          });
-        }
-        return tr('overview.remainingQuota.resetInDays', 'Resets in {{days}}d', {
-          days: Math.ceil(hours / 24),
-        });
-      };
-      const resetText = formatResetPart();
-      if (cooldownUntilMs !== undefined && cooldownUntilMs > nowMs) {
+        reset =
+          sec < 60
+            ? tr('overview.remainingQuota.resetInSec', 'Resets in {{sec}}s', { sec })
+            : totalMin < 60
+              ? tr('overview.remainingQuota.resetInMin', 'Resets in {{min}}m', { min: totalMin })
+              : hours < 48
+                ? tr('overview.remainingQuota.resetInHourMin', 'Resets in {{hours}}h {{min}}m', {
+                    hours,
+                    min: totalMin % 60,
+                  })
+                : tr('overview.remainingQuota.resetInDays', 'Resets in {{days}}d', {
+                    days: Math.ceil(hours / 24),
+                  });
+      }
+      if (inCooldown && cooldownUntilMs !== undefined) {
         return tr(
           'overview.remainingQuota.cooldownWithReset',
           'Cooldown ends in {{cooldown}} · {{reset}}',
           {
-            cooldown: formatDurationShort(cooldownUntilMs - nowMs),
-            reset: resetText,
+            cooldown: durationShort(cooldownUntilMs - nowMs),
+            reset,
           },
         );
       }
-      return resetText;
+      return reset;
     };
+    const quotaUsedPct = (q: Json): number => {
+      const limit = num(q.limit) ?? 0;
+      const used = num(q.used) ?? 0;
+      const raw = limit > 0 ? (used / limit) * 100 : 100 - (num(q.remainingPct) ?? 0);
+      return Math.min(100, Math.max(0, Math.round(raw)));
+    };
+    const quotaState = (q: Json): 'ok' | 'near' | 'exhausted' | 'cooldown' => {
+      const cd = num(q.cooldownUntilMs);
+      if (cd !== undefined && cd > nowMs) return 'cooldown';
+      if (str(q.status) === 'out' || (num(q.remaining) ?? 0) <= 0) return 'exhausted';
+      // Legacy `warn` fires at 75% used; the Overview's near-limit threshold is 80%.
+      const limit = num(q.limit) ?? 0;
+      const usedPct =
+        limit > 0 ? ((num(q.used) ?? 0) / limit) * 100 : 100 - (num(q.remainingPct) ?? 0);
+      if (Number.isFinite(usedPct) && usedPct >= 80) return 'near';
+      return 'ok';
+    };
+    const quotaLabel = (q: Json): string =>
+      str(q.label) ?? str(q.displayName) ?? str(q.accountId) ?? '?';
 
-    const freeTierKinds = new Set([
-      'google',
-      'openrouter',
-      'groq',
-      'cerebras',
-      'nvidia',
-      'mistral',
-      'cohere',
-      'cloudflare',
-      'huggingface',
-      'ollama',
-      'zhipu',
-      'puter',
-      'pollinations',
-      'kilo',
-      'ovh',
-      'aihorde',
-      'llm7',
-      'routeway',
-      'requesty',
-      'navy',
-      'xkiro',
-      'sealion',
-      'iteracompute',
-      'onomeo',
-      'siliconflow',
-      'longcat',
-      'modelscope',
-      'unorouter',
-      'orcarouter',
-      'cheapllm',
-      'llmkiwi',
-      'powertokens',
-      'bazaarlink',
-      'aion',
-      'typhoon',
-      'zro',
-      'electronhub',
-      'opencode',
-      'codex',
-    ]);
+    // ---------- data ----------
+    const providerUsage = obj(ovData?.providerUsage);
+    const freePool = obj(providerUsage?.freePool);
+    const quotaRows = isSelfScope ? [] : list(ovData?.providerQuotas);
+    const activity = list(ovData?.recentActivity);
+    type Seg = {
+      key: string;
+      label: string;
+      value: number;
+      slot: string;
+      free: boolean;
+      folded: number;
+    };
+    let excludedUsageRows = 0;
+    const usageProviders: Seg[] = (() => {
+      const fromSummary = list(providerUsage?.providers).map((p) => ({
+        key: str(p.providerId) ?? '?',
+        label: str(p.displayName) ?? str(p.providerId) ?? '?',
+        value: num(p.tokens) ?? 0,
+        slot: '',
+        free: p.isFreeTier === true,
+        folded: 0,
+      }));
+      if (fromSummary.length > 0 || ovData !== undefined) return fromSummary;
+      const buckets = new Map<string, number>();
+      for (const row of overviewUsage.state === 'ready' ? overviewUsage.data : []) {
+        const usage = obj(row.usage);
+        const value = num(usage?.totalTokens);
+        if (value === undefined || (usage?.status !== 'reported' && usage?.status !== 'partial')) {
+          excludedUsageRows += 1;
+          continue;
+        }
+        const key = str(row.actualInferenceProviderId) ?? 'unattributed';
+        buckets.set(key, (buckets.get(key) ?? 0) + value);
+      }
+      return [...buckets.entries()].map(([key, value]) => ({
+        key,
+        label: key,
+        value,
+        slot: '',
+        free: false,
+        folded: 0,
+      }));
+    })();
+    const foldTop = (items: Seg[]): Seg[] => {
+      const sorted = items
+        .filter((s) => s.value > 0)
+        .sort((a, b) => b.value - a.value || (a.key < b.key ? -1 : 1));
+      const top = sorted.slice(0, 4).map((s, i) => ({ ...s, slot: String(i + 1) }));
+      const rest = sorted.slice(4);
+      if (rest.length === 0) return top;
+      return [
+        ...top,
+        {
+          key: '__others__',
+          label: tr('overview.v2.hero.othersLabel', 'Others ({{count}})', { count: rest.length }),
+          value: rest.reduce((sum, s) => sum + s.value, 0),
+          slot: 'other',
+          free: rest.every((s) => s.free),
+          folded: rest.length,
+        },
+      ];
+    };
+    const allSegs = foldTop(usageProviders);
+    const totalTokens = usageProviders.reduce((sum, s) => sum + Math.max(0, s.value), 0);
+    const totalRequests =
+      num(providerUsage?.totalRequests) ??
+      (overviewUsage.state === 'ready' ? overviewUsage.data.length : 0);
+    const poolCap = num(freePool?.totalCapacity) ?? 0;
+    const poolUsed = Math.max(0, Math.min(num(freePool?.totalUsed) ?? 0, poolCap));
+    const poolUnit = str(freePool?.unit) ?? 'RPD';
+    const poolUsedPct = poolCap > 0 ? Math.round((poolUsed / poolCap) * 1000) / 10 : 0;
+    const poolRemainingPct = Math.round((100 - poolUsedPct) * 10) / 10;
+    const freeSegs = foldTop(
+      list(freePool?.providers).map((p) => ({
+        key: str(p.providerId) ?? '?',
+        label: str(p.displayName) ?? str(p.providerId) ?? '?',
+        value: num(p.used) ?? 0,
+        slot: '',
+        free: true,
+        folded: 0,
+      })),
+    );
+    const routesLoaded = publication.state === 'ready' && publishedConfig.state === 'ready';
+    // Either stage of the two-step read (publication, then the published revision) can fail.
+    const routingFailed = publication.state === 'error' || publishedConfig.state === 'error';
+    const routeList =
+      routesLoaded && publishedConfig.state === 'ready' ? list(publishedConfig.data?.routes) : [];
+    const isJevRoute = (r: Json) =>
+      str(r.strategy) === 'jev' ||
+      str(r.strategy) === 'jev-research' ||
+      obj(r.research)?.enabled === true;
+    const jevRouteCount = routeList.filter(isJevRoute).length;
+    const jevState = routingStateJev ?? session?.jevChoice ?? null;
+    const jevConfigured = jevState?.configured === true;
+    const jevHost = (() => {
+      const origin = jevState?.origin;
+      if (!origin) return undefined;
+      try {
+        return new URL(origin).host;
+      } catch {
+        return origin;
+      }
+    })();
 
-    const ovDataForBar = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
-    const ovProviderUsage = obj(ovDataForBar?.providerUsage);
-    const ovFreePool = obj(ovProviderUsage?.freePool);
-
-    const buildUsageBarBody = (): DashboardNode => {
-      if (overviewUsageMode === 'free') {
-        const poolCap = num(ovFreePool?.totalCapacity) ?? 0;
-        const poolUsed = num(ovFreePool?.totalUsed) ?? 0;
-        const poolPct = num(ovFreePool?.usedPct) ?? 0;
-        const poolUnit = str(ovFreePool?.unit) ?? 'RPD';
-        const poolProviders = list(ovFreePool?.providers);
-        const figure = el('div', 'dash-bar-frame');
-        const header = el(
-          'div',
-          'dash-bar-meta mono',
+    // ---------- Row 1: KPI strip ----------
+    const kpi = (
+      id: string,
+      label: string,
+      value: string,
+      badgeNode: DashboardNode | null,
+      ...meta: Child[]
+    ) => {
+      const node = el(
+        'article',
+        'ov2-kpi',
+        text('span', 'ov2-kpi-label', label),
+        el('div', 'ov2-kpi-row', text('span', 'ov2-kpi-val mono', value), badgeNode),
+        ...meta,
+      );
+      node.setAttribute('data-ov2-kpi', id);
+      return node;
+    };
+    const loadingLabel = tr('overview.v2.kpi.loading', 'Loading…');
+    const summaryLoading =
+      overviewSummary.state === 'loading' ||
+      (overviewSummary.state === 'idle' && session?.capabilities.overview === true);
+    const providersKpi = (() => {
+      const label = tr('overview.v2.kpi.providers', 'Active providers');
+      if (isAdminSession && !session?.capabilities.providerAccounts) {
+        return kpi(
+          'providers',
+          label,
+          '—',
+          null,
           text(
-            'span',
-            undefined,
-            tr('overview.usageBar.summaryFreeLabel', 'Used vs. free capacity'),
+            'p',
+            'ov2-kpi-meta',
+            tr('overview.v2.kpi.providersUnavailable', 'Provider accounts are not available.'),
           ),
+        );
+      }
+      if (!isAdminSession) {
+        return kpi(
+          'providers',
+          label,
+          '—',
+          pill(tr('overview.v2.kpi.providersRestricted', 'Admin only'), 'muted'),
           text(
-            'strong',
-            undefined,
+            'p',
+            'ov2-kpi-meta',
             tr(
-              'overview.usageBar.summaryFreeValue',
-              '{{used}} / {{capacity}} {{unit}} ({{pct}}%)',
+              'overview.v2.kpi.providersRestrictedMeta',
+              'Provider accounts are visible to administrators only.',
+            ),
+          ),
+        );
+      }
+      if (providerAccounts.state === 'error') {
+        return kpi(
+          'providers',
+          label,
+          '—',
+          null,
+          text(
+            'p',
+            'ov2-kpi-meta',
+            tr('overview.v2.kpi.providersUnavailable', 'Provider accounts are not available.'),
+          ),
+        );
+      }
+      if (providerAccounts.state !== 'ready') return kpi('providers', label, loadingLabel, null);
+      const accounts = providerAccounts.data;
+      const enabled = accounts.filter((a) => a.enabled === true);
+      const limited = enabled.filter((a) => {
+        const limit = num(a.quotaLimit);
+        return str(a.billingTier) !== 'payg' && limit !== undefined && limit > 0;
+      }).length;
+      return kpi(
+        'providers',
+        label,
+        `${integer(enabled.length)} / ${integer(accounts.length)}`,
+        enabled.length === 0
+          ? pill(tr('overview.v2.kpi.providersNone', 'None enabled'), 'muted')
+          : enabled.length < accounts.length
+            ? pill(tr('overview.v2.kpi.providersPartial', 'Some disabled'), 'warn', true)
+            : pill(tr('overview.v2.kpi.providersHealthy', 'Healthy'), 'ok', true),
+        text(
+          'p',
+          'ov2-kpi-meta',
+          tr('overview.v2.kpi.providersMeta', 'Free quota {{limited}} · Unlimited {{unlimited}}', {
+            limited: integer(limited),
+            unlimited: integer(enabled.length - limited),
+          }),
+        ),
+      );
+    })();
+    const requestQuotaLines = (): DashboardNode[] => {
+      const q = obj(ovData?.quota);
+      if (!q || str(q.mode) !== 'configured') return [];
+      const lines: DashboardNode[] = [];
+      const limit = num(q.requestsLimit);
+      if (limit !== undefined) {
+        lines.push(
+          text(
+            'p',
+            'ov2-kpi-meta',
+            tr(
+              'overview.v2.kpi.requestQuota',
+              'Request quota {{used}} / {{limit}} · {{remaining}} left',
               {
-                used: integer(poolUsed),
-                capacity: integer(poolCap),
-                unit: poolUnit,
-                pct: poolPct,
+                used: integer(num(q.requestsUsed) ?? 0),
+                limit: integer(limit),
+                remaining: integer(
+                  num(q.requestsRemaining) ?? Math.max(0, limit - (num(q.requestsUsed) ?? 0)),
+                ),
               },
             ),
           ),
         );
-        const track = el('div', 'ov-stacked-track');
-        const chart = svg('svg', {
-          viewBox: '0 0 1000 14',
-          preserveAspectRatio: 'none',
-          class: 'dash-bar',
-          role: 'img',
-          'aria-label': tr(
-            'overview.usageBar.freeBarAria',
-            'Free-tier usage {{used}} of {{capacity}} {{unit}} ({{pct}}%)',
-            { used: integer(poolUsed), capacity: integer(poolCap), unit: poolUnit, pct: poolPct },
+      }
+      for (const b of list(q.budgetByCurrency)) {
+        lines.push(
+          text(
+            'p',
+            'ov2-kpi-meta',
+            tr('overview.v2.kpi.budgetLine', 'Budget {{used}} / {{limit}} {{currency}}', {
+              used: str(b.used) ?? '0',
+              limit: str(b.limit) ?? '0',
+              currency: str(b.currency) ?? '',
+            }),
           ),
-        });
-        if (poolCap > 0 && poolProviders.length > 0) {
-          let x = 0;
-          const active = poolProviders.filter((p) => (num(p.used) ?? 0) > 0);
-          active.forEach((p, idx) => {
-            const pUsed = num(p.used) ?? 0;
-            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
-            const rawWidth = Math.round((pUsed / poolCap) * 1000);
-            const width = Math.max(2, Math.min(rawWidth, 1000 - x));
-            if (width <= 0) return;
-            const rect = svg('rect', {
-              x: String(x),
-              y: '0',
-              width: String(width),
-              height: '14',
-              rx: '2',
-              class: `seg seg-${slot}`,
-            });
-            const tip = svg('title', {});
-            tip.textContent = tr(
-              'overview.usageBar.freeTooltip',
-              '{{provider}}: {{used}} {{unit}} ({{pct}}% of free pool)',
-              {
-                provider: str(p.displayName) ?? str(p.providerId) ?? '?',
-                used: integer(pUsed),
-                unit: poolUnit,
-                pct: Math.round((pUsed / poolCap) * 100),
-              },
-            );
-            rect.append(tip);
-            chart.append(rect);
-            x += width + (idx < active.length - 1 ? 2 : 0);
-          });
-        }
-        track.append(chart);
-        figure.append(header, track);
-        if (poolCap === 0 || poolProviders.length === 0) {
-          figure.append(
-            text(
-              'p',
-              'dash-muted',
-              tr(
-                'overview.usageBar.freeEmpty',
-                'No quota-limited free-tier provider accounts configured yet.',
-              ),
-            ),
-          );
-        } else {
-          const legend = el('ul', 'ov-legend-grid');
-          for (let i = 0; i < poolProviders.length; i++) {
-            const p = poolProviders[i];
-            if (!p) continue;
-            const pUsed = num(p.used) ?? 0;
-            const pct = poolCap > 0 ? Math.round((pUsed / poolCap) * 100) : 0;
-            const slot = num(p.colorSlot) ?? (i % 8) + 1;
-            const name = str(p.displayName) ?? str(p.providerId) ?? '?';
-            legend.append(
-              el(
-                'li',
-                'ov-leg-item',
-                el(
-                  'div',
-                  'ov-leg-left',
-                  el('span', `swatch swatch-${slot}`),
-                  text('span', 'ov-leg-name', name),
-                ),
-                el(
-                  'div',
-                  'ov-leg-val',
-                  text('strong', undefined, `${compactCount(pUsed)} ${poolUnit}`),
-                  ` ${pct}%`,
-                ),
-              ),
-            );
-          }
-          figure.append(legend);
-          const otherUnitCount = num(ovFreePool?.otherUnitCount) ?? 0;
-          if (otherUnitCount > 0) {
-            figure.append(
+        );
+      }
+      return lines;
+    };
+    const requestsKpi = (() => {
+      const label = tr('overview.v2.kpi.requests24h', '24h requests');
+      const w = obj(ovKpis?.window24h);
+      if (!w) {
+        return overviewSummary.state === 'error'
+          ? kpi(
+              'requests24h',
+              label,
+              '—',
+              null,
               text(
                 'p',
-                'dash-muted',
-                tr(
-                  'overview.usageBar.otherUnitsNote',
-                  '{{count}} additional free-tier account(s) with other quota units (TPD/RPM/neurons) are listed in Remaining Quota below.',
-                  { count: otherUnitCount },
-                ),
+                'ov2-kpi-meta',
+                statusMessage(overviewSummary.status, tr('subject.usageHistory', 'usage history'))
+                  .label,
               ),
+            )
+          : kpi(
+              'requests24h',
+              label,
+              summaryLoading ? loadingLabel : '—',
+              null,
+              ...requestQuotaLines(),
             );
-          }
-        }
-        return panel('dash-bar-panel', figure);
       }
-
-      // All usage mode: render finalized v6 stacked bar + Free / Pay-as-you-go tier pills whenever overview summary provides breakdown
-      const legendItems = ovProviderUsage ? list(ovProviderUsage.providers) : [];
-      if (legendItems.length > 0) {
-        const totTok = num(ovProviderUsage?.totalTokens) ?? 0;
-        const totReq = num(ovProviderUsage?.totalRequests) ?? 0;
-        if (totTok > 0) {
-          const figure = el('div', 'dash-bar-frame');
-          const header = el(
-            'div',
-            'dash-bar-meta mono',
-            text(
-              'span',
-              undefined,
-              tr('overview.usageBar.summaryAllLabel', 'Total recorded usage'),
+      const requests = num(w.requests) ?? 0;
+      const rate = num(w.successRatePct);
+      const avg = num(w.avgLatencyMs);
+      const fallbacks = num(w.fallbackAttempts) ?? 0;
+      return kpi(
+        'requests24h',
+        label,
+        integer(requests),
+        rate === undefined
+          ? null
+          : pill(
+              tr('overview.v2.kpi.successPill', '{{pct}}% ok', { pct: rate }),
+              rate >= 95 ? 'ok' : rate >= 80 ? 'warn' : 'danger',
             ),
-            text(
-              'strong',
-              undefined,
-              tr('overview.usageBar.summaryAllValue', '{{tokens}} tokens · {{requests}} reqs', {
-                tokens: compactCount(totTok),
-                requests: integer(totReq),
-              }),
-            ),
-          );
-          const track = el('div', 'ov-stacked-track');
-          const chart = svg('svg', {
-            viewBox: '0 0 1000 14',
-            preserveAspectRatio: 'none',
-            class: 'dash-bar',
-            role: 'img',
-            'aria-label': tr(
-              'overview.providerBar.aria',
-              'Observed tokens by inference provider, {{tokens}} total',
-              { tokens: integer(totTok) },
-            ),
-          });
-          let x = 0;
-          const gap = legendItems.length > 1 ? 2 : 0;
-          const avail = 1000 - gap * (legendItems.length - 1);
-          legendItems.forEach((p, idx) => {
-            const pTok = num(p.tokens) ?? 0;
-            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
-            const width =
-              idx === legendItems.length - 1
-                ? Math.max(0, 1000 - x)
-                : Math.max(1, Math.round((pTok / totTok) * avail));
-            const rect = svg('rect', {
-              x: String(x),
-              y: '0',
-              width: String(width),
-              height: '14',
-              rx: '2',
-              class: `seg seg-${slot}`,
-            });
-            chart.append(rect);
-            x += width + gap;
-          });
-          track.append(chart);
-          const legend = el('ul', 'ov-legend-grid');
-          legendItems.forEach((p, idx) => {
-            const pTok = num(p.tokens) ?? 0;
-            const pct = Math.round((pTok / totTok) * 100);
-            const slot = num(p.colorSlot) ?? (idx % 8) + 1;
-            const isFree =
-              p.isFreeTier === true || freeTierKinds.has((str(p.providerId) ?? '').toLowerCase());
-            const tierLabel = isFree
-              ? tr('overview.usageBar.badgeFree', 'Free')
-              : tr('overview.usageBar.badgePayg', 'Pay-as-you-go');
-            legend.append(
-              el(
-                'li',
-                'ov-leg-item',
-                el(
-                  'div',
-                  'ov-leg-left',
-                  el('span', `swatch swatch-${slot}`),
-                  text('span', 'ov-leg-name', str(p.displayName) ?? str(p.providerId) ?? '?'),
-                  text('span', isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill', tierLabel),
-                ),
-                el('div', 'ov-leg-val', text('strong', undefined, compactCount(pTok)), ` ${pct}%`),
-              ),
-            );
-          });
-          figure.append(header, track, legend);
-          return panel('dash-bar-panel', figure);
-        }
-      }
-      return providerBar(usageRows);
-    };
-
-    const umodeAllBtn = button(tr('overview.usageBar.modeAll', 'All usage'), '', () => {
-      overviewUsageMode = 'all';
-      render();
-    });
-    umodeAllBtn.setAttribute('data-overview-umode', 'all');
-    umodeAllBtn.setAttribute('aria-pressed', overviewUsageMode === 'all' ? 'true' : 'false');
-    const umodeFreeBtn = button(tr('overview.usageBar.modeFree', 'Free only'), '', () => {
-      overviewUsageMode = 'free';
-      render();
-    });
-    umodeFreeBtn.setAttribute('data-overview-umode', 'free');
-    umodeFreeBtn.setAttribute('aria-pressed', overviewUsageMode === 'free' ? 'true' : 'false');
-    const umodeSeg = el('div', 'dash-seg', umodeAllBtn, umodeFreeBtn);
-    umodeSeg.setAttribute('role', 'group');
-    umodeSeg.setAttribute('aria-label', tr('overview.usageBar.modeAria', 'Usage view filter'));
-
-    const barCard = card(
-      tr('overview.usageBar.title', 'Token Usage by Provider'),
-      liveReadTag,
-      el(
-        'div',
-        'ov-card-head',
         text(
           'p',
-          'ov-card-sub',
-          overviewUsageMode === 'all'
-            ? tr('overview.usageBar.subAll', 'Share of actual usage recorded across all providers')
-            : tr(
-                'overview.usageBar.subFree',
-                'Used volume against total available free-tier capacity',
-              ),
-        ),
-        umodeSeg,
-      ),
-      overviewUsage.state === 'ready' || ovProviderUsage !== undefined
-        ? buildUsageBarBody()
-        : overviewUsage.state === 'error'
-          ? errorState(overviewUsage.status, usageSubj)
-          : loadingState(),
-      text(
-        'p',
-        'dash-kpi-foot',
-        tr(
-          'overview.providerBar.latestFoot',
-          'Latest 100 records for this principal. Current page only — not an invoice or all-pages total.',
-        ),
-      ),
-    );
-
-    const ovProviderQuotas = list(ovDataForBar?.providerQuotas);
-    const remainingQuotaCard =
-      ovDataForBar !== undefined
-        ? (() => {
-            const freeAccountOnlyCount = ovProviderQuotas.filter(
-              (q) => str(q.kind) === 'free' || str(q.kind) === 'account',
-            ).length;
-            const visibleQuotas = ovProviderQuotas
-              .filter(
-                (q) =>
-                  overviewQuotaFilter === 'all' ||
-                  str(q.kind) === 'free' ||
-                  str(q.kind) === 'account',
-              )
-              .sort((a, b) => {
-                const pa = num(a.remainingPct) ?? 0;
-                const pb = num(b.remainingPct) ?? 0;
-                return overviewQuotaSort === 'low' ? pa - pb : pb - pa;
-              });
-
-            const fAllBtn = button(
-              tr('overview.remainingQuota.filterAll', 'All limited ({{count}})', {
-                count: ovProviderQuotas.length,
-              }),
-              '',
-              () => {
-                overviewQuotaFilter = 'all';
-                render();
-              },
-            );
-            fAllBtn.setAttribute('data-quota-filter', 'all');
-            fAllBtn.setAttribute('aria-pressed', overviewQuotaFilter === 'all' ? 'true' : 'false');
-            const fFreeBtn = button(
-              tr('overview.remainingQuota.filterFree', 'Free & Account only ({{count}})', {
-                count: freeAccountOnlyCount,
-              }),
-              '',
-              () => {
-                overviewQuotaFilter = 'free';
-                render();
-              },
-            );
-            fFreeBtn.setAttribute('data-quota-filter', 'free');
-            fFreeBtn.setAttribute(
-              'aria-pressed',
-              overviewQuotaFilter === 'free' ? 'true' : 'false',
-            );
-            const filterSeg = el('div', 'dash-seg', fAllBtn, fFreeBtn);
-            filterSeg.setAttribute('role', 'group');
-            filterSeg.setAttribute(
-              'aria-label',
-              tr('overview.remainingQuota.filterAria', 'Quota filter'),
-            );
-
-            const sLowBtn = button(
-              tr('overview.remainingQuota.sortLow', 'Lowest remaining'),
-              '',
-              () => {
-                overviewQuotaSort = 'low';
-                render();
-              },
-            );
-            sLowBtn.setAttribute('data-quota-sort', 'low');
-            sLowBtn.setAttribute('aria-pressed', overviewQuotaSort === 'low' ? 'true' : 'false');
-            const sHighBtn = button(
-              tr('overview.remainingQuota.sortHigh', 'Most remaining'),
-              '',
-              () => {
-                overviewQuotaSort = 'high';
-                render();
-              },
-            );
-            sHighBtn.setAttribute('data-quota-sort', 'high');
-            sHighBtn.setAttribute('aria-pressed', overviewQuotaSort === 'high' ? 'true' : 'false');
-            const sortSeg = el('div', 'dash-seg', sLowBtn, sHighBtn);
-            sortSeg.setAttribute('role', 'group');
-            sortSeg.setAttribute(
-              'aria-label',
-              tr('overview.remainingQuota.sortAria', 'Quota sort'),
-            );
-
-            const listNode =
-              visibleQuotas.length === 0
-                ? emptyState(
-                    tr('common.empty', 'Empty'),
-                    ovProviderQuotas.length === 0
-                      ? tr(
-                          'overview.remainingQuota.empty',
-                          'No quota-limited provider accounts configured. Unlimited pay-as-you-go APIs are excluded.',
-                        )
-                      : tr(
-                          'overview.remainingQuota.emptyFiltered',
-                          'No free or account-plan providers match this filter.',
-                        ),
-                  )
-                : el(
-                    'div',
-                    'quota-bar-list',
-                    ...visibleQuotas.map((q) => {
-                      const st = str(q.status) ?? 'ok';
-                      const cdUntil = num(q.cooldownUntilMs);
-                      const inCooldown = cdUntil !== undefined && cdUntil > env.now();
-                      const stCls = st === 'out' ? 'is-out' : st === 'warn' ? 'is-warn' : 'is-ok';
-                      const stText =
-                        st === 'out'
-                          ? inCooldown
-                            ? tr('overview.remainingQuota.statusOut', 'Cooldown')
-                            : tr('overview.remainingQuota.statusExhausted', 'Exhausted')
-                          : st === 'warn'
-                            ? tr('overview.remainingQuota.statusWarn', 'Low')
-                            : tr('overview.remainingQuota.statusOk', 'Available');
-                      const pct = Math.min(100, Math.max(0, num(q.remainingPct) ?? 0));
-                      const remain = num(q.remaining) ?? 0;
-                      const limit = num(q.limit) ?? 0;
-                      const unit = str(q.unit) ?? 'RPD';
-                      const label = str(q.label) ?? str(q.displayName) ?? str(q.accountId) ?? '?';
-                      const acctId = str(q.accountId) ?? '';
-                      const resetText = formatResetNote(
-                        num(q.resetAtMs),
-                        num(q.cooldownUntilMs),
-                        str(q.resetPolicy),
-                      );
-
-                      const barSvg = svg('svg', {
-                        viewBox: '0 0 1000 8',
-                        preserveAspectRatio: 'none',
-                        class: 'quota-track-svg',
-                        role: 'img',
-                        'aria-label': tr(
-                          'overview.remainingQuota.barAria',
-                          '{{label}}: {{remaining}} of {{limit}} {{unit}} remaining ({{pct}}%)',
-                          {
-                            label,
-                            remaining: compactCount(remain),
-                            limit: compactCount(limit),
-                            unit,
-                            pct,
-                          },
-                        ),
-                      });
-                      if (pct > 0) {
-                        barSvg.append(
-                          svg('rect', {
-                            x: '0',
-                            y: '0',
-                            width: String(Math.round(pct * 10)),
-                            height: '8',
-                            rx: '4',
-                            class: `quota-fill ${stCls}`,
-                          }),
-                        );
-                      }
-
-                      const row = el(
-                        'div',
-                        'quota-bar-row',
-                        el(
-                          'div',
-                          'quota-row-label',
-                          el(
-                            'div',
-                            'quota-row-title',
-                            text('span', undefined, label),
-                            text('span', `quota-status ${stCls}`, stText),
-                          ),
-                          text('div', 'quota-row-meta', acctId),
-                        ),
-                        el(
-                          'div',
-                          'quota-track-wrap',
-                          el('div', 'quota-track', barSvg),
-                          text('div', 'quota-reset-note', resetText),
-                        ),
-                        el(
-                          'div',
-                          `quota-num ${stCls}`,
-                          `${compactCount(remain)} / ${compactCount(limit)} ${unit}`,
-                          text(
-                            'small',
-                            'quota-num-sub',
-                            tr('overview.remainingQuota.pctRemaining', '{{pct}}% remaining', {
-                              pct,
-                            }),
-                          ),
-                        ),
-                      );
-                      row.setAttribute('data-quota-account', acctId);
-                      return row;
-                    }),
-                  );
-
-            return card(
-              tr('overview.remainingQuota.title', 'Remaining Quota (Quota-Limited Providers)'),
-              tr('common.tagLiveRead', 'LIVE READ'),
-              el(
-                'div',
-                'ov-card-head',
-                text(
-                  'p',
-                  'ov-card-sub',
-                  tr(
-                    'overview.remainingQuota.subtitle',
-                    'Remaining limit and reset schedule per free-tier or capped account',
-                  ),
+          'ov2-kpi-meta',
+          requests === 0
+            ? tr('overview.v2.kpi.requestsNone', 'No requests in the last 24 hours')
+            : avg === undefined
+              ? tr('overview.v2.kpi.requestsMetaNoLatency', '{{fallbacks}} fallback attempts', {
+                  fallbacks: integer(fallbacks),
+                })
+              : tr(
+                  'overview.v2.kpi.requestsMeta',
+                  'Avg {{ms}} ms · {{fallbacks}} fallback attempts',
+                  {
+                    ms: integer(avg),
+                    fallbacks: integer(fallbacks),
+                  },
                 ),
-                el('div', 'ov-controls', filterSeg, sortSeg),
-              ),
-              listNode,
-            );
-          })()
-        : null;
-    const recent =
-      overviewUsage.state === 'ready'
-        ? usageRows.length === 0
-          ? emptyState(
-              tr('common.empty', 'Empty'),
-              tr('overview.recentUsage.empty', 'No usage records for this principal yet.'),
-            )
-          : table(
-              [
-                tr('overview.recentUsage.colOccurred', 'Occurred (UTC)'),
-                tr('overview.recentUsage.colModelProvider', 'Model / provider'),
-                tr('overview.recentUsage.colTokens', 'Tokens'),
-                tr('overview.recentUsage.colEstBilled', 'Est. / billed'),
-                tr('overview.recentUsage.colOutcome', 'Outcome'),
-              ],
-              usageRows.slice(0, 6).map((row) => {
-                const usage = obj(row.usage);
-                const tokenValue = num(usage?.totalTokens);
-                return [
-                  mono(utc(row.occurredAt).slice(5, 16)),
-                  text(
-                    'span',
-                    undefined,
-                    `${str(row.modelAlias) ?? '?'} / ${str(row.actualInferenceProviderId) ?? 'unattributed'}`,
-                  ),
-                  mono(
-                    tokenValue === undefined
-                      ? `${str(usage?.status) ?? 'missing'}`
-                      : integer(tokenValue),
-                  ),
-                  mono(
-                    `${moneyTotals([row], 'estimatedCost')} / ${moneyTotals([row], 'upstreamBilledCost')}`,
-                  ),
-                  badge(
-                    str(row.outcome) ?? 'unknown',
-                    row.outcome === 'succeeded'
-                      ? 'pass'
-                      : row.outcome === 'failed'
-                        ? 'error'
-                        : 'muted',
-                  ),
-                ];
+        ),
+        ...requestQuotaLines(),
+        w.truncated === true
+          ? text(
+              'p',
+              'ov2-kpi-meta',
+              tr('overview.v2.kpi.requestsPartial', 'Partial: latest {{limit}} records only', {
+                limit: integer(2000),
               }),
             )
-        : overviewUsage.state === 'error'
-          ? errorState(overviewUsage.status, usageSubj)
-          : loadingState();
-    const routingStrip =
-      publication.state === 'ready'
-        ? (() => {
-            const revision = num(publication.data.revision);
-            const generation = num(publication.data.generation);
-            return el(
-              'div',
-              'dash-strip',
-              badge(
-                revision === undefined
-                  ? tr('common.unpublished', 'Unpublished')
-                  : tr('overview.routing.publishedRev', 'Published rev {{revision}}', { revision }),
-                revision === undefined ? 'muted' : 'secure',
+          : null,
+      );
+    })();
+    const freeKpi = (() => {
+      const label = tr('overview.v2.kpi.freeQuota', 'Free quota remaining');
+      if (!ovData) return kpi('freeQuota', label, summaryLoading ? loadingLabel : '—', null);
+      if (!(poolCap > 0)) {
+        return kpi(
+          'freeQuota',
+          label,
+          '—',
+          null,
+          text(
+            'p',
+            'ov2-kpi-meta',
+            tr('overview.v2.kpi.freeNone', 'No free-quota accounts configured'),
+          ),
+        );
+      }
+      return kpi(
+        'freeQuota',
+        label,
+        `${poolRemainingPct}%`,
+        pill(
+          tr('overview.v2.kpi.freeRemainingPill', '{{amount}} {{unit}} left', {
+            amount: compact(poolCap - poolUsed),
+            unit: poolUnit,
+          }),
+          poolRemainingPct <= 0 ? 'danger' : poolRemainingPct < 20 ? 'warn' : 'accent',
+        ),
+        text(
+          'p',
+          'ov2-kpi-meta',
+          tr('overview.v2.kpi.freeMeta', '{{used}} of {{capacity}} {{unit}} used', {
+            used: compact(poolUsed),
+            capacity: compact(poolCap),
+            unit: poolUnit,
+          }),
+        ),
+      );
+    })();
+    const routingKpi = (() => {
+      const label = tr('overview.v2.kpi.routing', 'Routing · Jev Choice');
+      if (routingFailed) {
+        return kpi(
+          'routing',
+          label,
+          '—',
+          null,
+          text(
+            'p',
+            'ov2-kpi-meta',
+            tr('overview.v2.kpi.routingUnavailable', 'Routing configuration is not readable'),
+          ),
+        );
+      }
+      if (!routesLoaded) return kpi('routing', label, loadingLabel, null);
+      const state =
+        routeList.length === 0 ? 'off' : jevConfigured && jevRouteCount > 0 ? 'live' : 'configured';
+      return kpi(
+        'routing',
+        label,
+        state === 'live'
+          ? tr('overview.v2.kpi.routingLive', 'Live')
+          : state === 'configured'
+            ? tr('overview.v2.kpi.routingConfigured', 'Configured')
+            : tr('overview.v2.kpi.routingOff', 'Off'),
+        jevConfigured
+          ? pill(tr('overview.v2.kpi.routingJevConnected', 'Jev connected'), 'ok', true)
+          : pill(tr('overview.v2.kpi.routingJevOff', 'Jev off'), 'muted'),
+        text(
+          'p',
+          'ov2-kpi-meta',
+          jevConfigured && jevHost
+            ? tr('overview.v2.kpi.routingMetaJev', '{{count}} active routes · {{origin}}', {
+                count: routeList.length,
+                origin: jevHost,
+              })
+            : tr('overview.v2.kpi.routingMeta', '{{count}} active routes', {
+                count: routeList.length,
+              }),
+        ),
+      );
+    })();
+    const kpiStrip = el('div', 'ov2-kpis', providersKpi, requestsKpi, freeKpi, routingKpi);
+    kpiStrip.setAttribute('data-ov2', 'kpis');
+    kpiStrip.setAttribute('aria-label', tr('overview.v2.kpiAria', 'Overview summary'));
+
+    // ---------- Row 2: hero card ----------
+    const segmentBar = (segs: Seg[], scale: number, fill: boolean, aria: string) => {
+      const chart = svg('svg', {
+        viewBox: '0 0 1000 14',
+        preserveAspectRatio: 'none',
+        class: 'ov2-bar',
+        role: 'img',
+        'aria-label': aria,
+      });
+      // Mirrors layoutSegments in overview-dashboard-model.ts: cumulative allocation keeps
+      // the bar inside the viewBox; zero-width segments are skipped but stay in the legend.
+      let x = 0;
+      let cumulative = 0;
+      const positive = segs.filter((s) => s.value > 0);
+      positive.forEach((s, i) => {
+        cumulative += s.value;
+        const target =
+          i === positive.length - 1 && fill
+            ? 1000
+            : Math.min(1000, Math.round((cumulative / scale) * 1000));
+        const left = 1000 - x;
+        const width = Math.min(left, Math.max(target - x, left > 0 ? 1 : 0));
+        if (width <= 0) return;
+        const rect = svg('rect', {
+          x: String(x),
+          y: '0',
+          width: String(width),
+          height: '14',
+          class: `ov2-seg ov2-seg-${s.slot}`,
+        });
+        const tip = svg('title', {});
+        tip.textContent = tr('overview.v2.hero.segTooltip', '{{label}}: {{value}} ({{pct}}%)', {
+          label: s.label,
+          value: compact(s.value),
+          pct: Math.round((s.value / scale) * 1000) / 10,
+        });
+        rect.append(tip);
+        chart.append(rect);
+        x += width;
+      });
+      return el('div', 'ov2-track', chart);
+    };
+    const legend = (segs: Seg[], scale: number, withTier: boolean, extra?: DashboardNode) =>
+      el(
+        'ul',
+        'ov2-legend',
+        ...segs.map((s) =>
+          el(
+            'li',
+            'ov2-legend-item',
+            el('span', `ov2-swatch ov2-seg-${s.slot}`),
+            text('span', 'ov2-legend-label', s.label),
+            withTier && s.folded === 0
+              ? text(
+                  'span',
+                  s.free ? 'ov2-tier is-free' : 'ov2-tier',
+                  s.free
+                    ? tr('overview.v2.hero.badgeFree', 'Free')
+                    : tr('overview.v2.hero.badgePaid', 'Paid'),
+                )
+              : null,
+            text('strong', 'ov2-legend-val mono', compact(s.value)),
+            text(
+              'span',
+              'ov2-legend-pct mono',
+              `${scale > 0 ? Math.round((s.value / scale) * 1000) / 10 : 0}%`,
+            ),
+          ),
+        ),
+        extra ?? null,
+      );
+    const modeBtn = (mode: 'all' | 'free', label: string) => {
+      const b = button(
+        label,
+        overviewUsageMode === mode ? 'ov2-seg-btn is-active' : 'ov2-seg-btn',
+        () => {
+          overviewUsageMode = mode;
+          render();
+        },
+      );
+      b.setAttribute('data-ov2-umode', mode);
+      b.setAttribute('aria-pressed', overviewUsageMode === mode ? 'true' : 'false');
+      return b;
+    };
+    const modeGroup = el(
+      'div',
+      'ov2-segmented',
+      modeBtn('all', tr('overview.v2.hero.modeAll', 'All usage')),
+      modeBtn('free', tr('overview.v2.hero.modeFree', 'Free only')),
+    );
+    modeGroup.setAttribute('role', 'group');
+    modeGroup.setAttribute('aria-label', tr('overview.v2.hero.modeAria', 'Switch usage view'));
+    const heroHead = el(
+      'div',
+      'ov2-section-head',
+      el(
+        'div',
+        'ov2-section-titles',
+        el(
+          'div',
+          'ov2-title-row',
+          text('h2', 'ov2-section-title', tr('overview.v2.hero.title', 'Token usage & free quota')),
+          isSelfScope
+            ? pill(tr('overview.v2.hero.scopePersonal', 'Personal usage only'), 'accent')
+            : null,
+        ),
+        text(
+          'p',
+          'ov2-section-sub',
+          overviewUsageMode === 'all'
+            ? tr(
+                'overview.v2.hero.subAll',
+                'Cumulative usage across providers and remaining quota per quota-limited provider in one place.',
+              )
+            : tr(
+                'overview.v2.hero.subFree',
+                'Used free-tier capacity against the total available free capacity.',
               ),
-              badge(
-                tr('overview.routing.generation', 'Generation {{generation}}', {
-                  generation: generation ?? '?',
-                }),
-                'secure',
-              ),
-              badge(
-                tr('overview.routing.activationNotWired', 'Runtime activation: not wired'),
-                'dashed',
-              ),
-            );
-          })()
-        : publication.state === 'error'
-          ? errorState(
-              publication.status,
-              tr('subject.ownedRouting', 'owned routing configuration'),
-            )
-          : loadingState();
-    const modelPreview =
-      models.state === 'ready'
-        ? models.data.length === 0
-          ? emptyState(
-              tr('common.empty', 'Empty'),
+        ),
+      ),
+      modeGroup,
+    );
+    const summaryRow = (big: string, caption: string, right: string) =>
+      el(
+        'div',
+        'ov2-usage-summary',
+        el(
+          'div',
+          'ov2-usage-big',
+          text('strong', 'mono', big),
+          text('span', 'ov2-usage-caption', caption),
+        ),
+        text('span', 'ov2-usage-right', right),
+      );
+    const heroBody: DashboardNode = (() => {
+      if (!ovData && overviewUsage.state !== 'ready') {
+        if (overviewSummary.state === 'error' && overviewUsage.state === 'error') {
+          return text(
+            'p',
+            'ov2-empty',
+            tr('overview.v2.hero.unavailable', 'The usage summary is unavailable.'),
+          );
+        }
+        if (summaryLoading || overviewUsage.state === 'loading' || overviewUsage.state === 'idle') {
+          return text('p', 'ov2-empty', tr('overview.v2.hero.loading', 'Loading usage…'));
+        }
+      }
+      if (overviewUsageMode === 'free') {
+        if (!(poolCap > 0)) {
+          return el(
+            'div',
+            'ov2-usage',
+            el('div', 'ov2-track is-empty'),
+            text(
+              'p',
+              'ov2-empty',
               tr(
-                'overview.modelsSnapshot.empty',
-                'No models are currently permitted for this principal.',
+                'overview.v2.hero.freeEmpty',
+                'No quota-limited free-tier accounts are configured yet.',
               ),
+            ),
+          );
+        }
+        const otherUnits = num(freePool?.otherUnitCount) ?? 0;
+        return el(
+          'div',
+          'ov2-usage',
+          summaryRow(
+            tr('overview.v2.hero.freeValue', '{{used}} / {{capacity}} {{unit}}', {
+              used: integer(poolUsed),
+              capacity: integer(poolCap),
+              unit: poolUnit,
+            }),
+            tr(
+              'overview.v2.hero.freeCaption',
+              '{{usedPct}}% of free capacity used ({{remainingPct}}% left)',
+              { usedPct: poolUsedPct, remainingPct: poolRemainingPct },
+            ),
+            tr('overview.v2.hero.freeRight', '{{remaining}} {{unit}} of free capacity left', {
+              remaining: compact(poolCap - poolUsed),
+              unit: poolUnit,
+            }),
+          ),
+          segmentBar(
+            freeSegs,
+            poolCap,
+            false,
+            tr(
+              'overview.v2.hero.barAriaFree',
+              'Free capacity used: {{used}} of {{capacity}} {{unit}}',
+              { used: integer(poolUsed), capacity: integer(poolCap), unit: poolUnit },
+            ),
+          ),
+          legend(
+            freeSegs,
+            poolCap,
+            false,
+            el(
+              'li',
+              'ov2-legend-item',
+              el('span', 'ov2-swatch ov2-swatch-remaining'),
+              text(
+                'span',
+                'ov2-legend-label',
+                tr('overview.v2.hero.freeRemainingLegend', 'Remaining {{remaining}} ({{pct}}%)', {
+                  remaining: compact(poolCap - poolUsed),
+                  pct: poolRemainingPct,
+                }),
+              ),
+            ),
+          ),
+          otherUnits > 0
+            ? text(
+                'p',
+                'ov2-note',
+                tr(
+                  'overview.v2.hero.otherUnitsNote',
+                  '{{count}} more free accounts use other quota units and are listed below.',
+                  { count: otherUnits },
+                ),
+              )
+            : null,
+        );
+      }
+      if (totalTokens <= 0 || allSegs.length === 0) {
+        return el(
+          'div',
+          'ov2-usage',
+          el('div', 'ov2-track is-empty'),
+          text(
+            'p',
+            'ov2-empty',
+            tr(
+              'overview.v2.hero.allEmpty',
+              'No reported token usage yet. Missing usage is never counted as zero.',
+            ),
+          ),
+        );
+      }
+      const others = allSegs.find((s) => s.folded > 0);
+      return el(
+        'div',
+        'ov2-usage',
+        summaryRow(
+          tr('overview.v2.hero.allValue', '{{tokens}} tokens', { tokens: compact(totalTokens) }),
+          tr('overview.v2.hero.allCaption', 'across {{requests}} recorded requests', {
+            requests: integer(totalRequests),
+          }),
+          others
+            ? tr('overview.v2.hero.allRight', 'Top {{top}} providers + {{others}} others', {
+                top: allSegs.length - 1,
+                others: others.folded,
+              })
+            : tr('overview.v2.hero.allRightCount', '{{count}} providers', {
+                count: allSegs.length,
+              }),
+        ),
+        segmentBar(
+          allSegs,
+          totalTokens,
+          true,
+          tr('overview.v2.hero.barAriaAll', 'Token usage by provider, {{tokens}} total', {
+            tokens: integer(totalTokens),
+          }),
+        ),
+        legend(allSegs, totalTokens, true),
+        excludedUsageRows > 0
+          ? text(
+              'p',
+              'ov2-note',
+              tr(
+                'overview.providerBar.excluded',
+                '{{count}} records without reported usage are excluded; missing usage is never counted as zero.',
+                { count: excludedUsageRows },
+              ),
+            )
+          : null,
+      );
+    })();
+    const divider = el('div', 'ov2-hero-divider');
+    divider.setAttribute('data-ov2', 'hero-divider');
+    divider.setAttribute('role', 'separator');
+    const quotaSection: DashboardNode = (() => {
+      if (isSelfScope) {
+        return text(
+          'p',
+          'ov2-note',
+          tr(
+            'overview.v2.quota.adminOnly',
+            'Per-provider quota rows are visible to administrators only.',
+          ),
+        );
+      }
+      if (!ovData) {
+        return text(
+          'p',
+          'ov2-empty',
+          summaryLoading
+            ? loadingLabel
+            : tr(
+                'overview.v2.quota.unavailable',
+                'Quota summary is not available for this session.',
+              ),
+        );
+      }
+      const counts = { all: quotaRows.length, near: 0, exhausted: 0 };
+      for (const q of quotaRows) {
+        const s = quotaState(q);
+        if (s === 'near') counts.near += 1;
+        else if (s === 'exhausted' || s === 'cooldown') counts.exhausted += 1;
+      }
+      const filterBtn = (id: 'all' | 'near' | 'exhausted', label: string) => {
+        const b = button(
+          label,
+          overviewQuotaFilter === id ? 'ov2-fpill is-active' : 'ov2-fpill',
+          () => {
+            overviewQuotaFilter = id;
+            render();
+          },
+        );
+        b.setAttribute('data-ov2-qfilter', id);
+        b.setAttribute('aria-pressed', overviewQuotaFilter === id ? 'true' : 'false');
+        return b;
+      };
+      const pills = el(
+        'div',
+        'ov2-fpills',
+        filterBtn(
+          'all',
+          tr('overview.v2.quota.filterAll', 'All ({{count}})', { count: counts.all }),
+        ),
+        filterBtn(
+          'near',
+          tr('overview.v2.quota.filterNear', 'Near limit ≥80% ({{count}})', { count: counts.near }),
+        ),
+        filterBtn(
+          'exhausted',
+          tr('overview.v2.quota.filterExhausted', 'Exhausted · cooldown ({{count}})', {
+            count: counts.exhausted,
+          }),
+        ),
+      );
+      pills.setAttribute('role', 'group');
+      pills.setAttribute(
+        'aria-label',
+        tr('overview.v2.quota.filterAria', 'Filter quota-limited providers'),
+      );
+      const visible = quotaRows
+        .filter((q) => {
+          if (overviewQuotaFilter === 'all') return true;
+          const s = quotaState(q);
+          return overviewQuotaFilter === 'near'
+            ? s === 'near'
+            : s === 'exhausted' || s === 'cooldown';
+        })
+        .sort((a, b) => {
+          const pa = num(a.remainingPct) ?? 0;
+          const pb = num(b.remainingPct) ?? 0;
+          const la = quotaLabel(a);
+          const lb = quotaLabel(b);
+          return pa - pb || (la < lb ? -1 : la > lb ? 1 : 0);
+        });
+      const listNode =
+        visible.length === 0
+          ? text(
+              'p',
+              'ov2-empty',
+              quotaRows.length === 0
+                ? tr(
+                    'overview.v2.quota.empty',
+                    'No quota-limited provider accounts. Unlimited pay-as-you-go accounts are excluded.',
+                  )
+                : tr('overview.v2.quota.emptyFiltered', 'No providers match this filter.'),
             )
           : el(
-              'ul',
-              'dash-mini-list',
-              ...models.data
-                .slice(0, 5)
-                .map((model) =>
-                  el(
-                    'li',
-                    'dash-mini-row',
-                    mono(str(model.id) ?? ''),
-                    text(
-                      'span',
-                      'dash-muted',
-                      `${num(model.context_length) ? `${integer(num(model.context_length) ?? 0)} ctx` : tr('overview.modelsSnapshot.ctxNotPublished', 'ctx not published')} · ${strings(obj(model.architecture)?.input_modalities).join('+') || tr('overview.modelsSnapshot.modalitiesNotPublished', 'modalities not published')}`,
-                    ),
-                  ),
-                ),
-            )
-        : models.state === 'error'
-          ? errorState(models.status, catalogSubj)
-          : loadingState();
-    const boundaryEntries: readonly [string, boolean][] = [
-      [
-        caps?.overview
-          ? tr('overview.boundaries.overviewEnabled', 'Quota & usage overview: enabled')
-          : tr('overview.boundaries.quotaNotAvailable', 'Quota / plan API: not available'),
-        Boolean(caps?.overview),
-      ],
-      [
-        caps?.overview
-          ? tr('overview.boundaries.tokenInventoryEnabled', 'Proxy-token inventory: enabled')
-          : tr(
-              'overview.boundaries.tokenInventoryNotAvailable',
-              'Proxy-token inventory: not available',
-            ),
-        Boolean(caps?.overview),
-      ],
-      [
-        caps?.iam
-          ? tr('overview.boundaries.iamEnabled', 'IAM management: enabled')
-          : tr('overview.boundaries.iamNotConfigured', 'IAM management: not configured'),
-        Boolean(caps?.iam),
-      ],
-      [tr('overview.boundaries.liveHealthUnknown', 'Live provider health: unknown'), false],
-      [
-        tr('overview.boundaries.routingActivationNotWired', 'Owned routing activation: not wired'),
-        false,
-      ],
-      [
-        caps?.tokenWrites
-          ? tr('overview.boundaries.tokenWritesEnabled', 'Token writes: enabled')
-          : tr('overview.boundaries.tokenWritesNotConfigured', 'Token writes: not configured'),
-        Boolean(caps?.tokenWrites),
-      ],
-      [
-        caps?.routingWrites
-          ? tr('overview.boundaries.routingWritesEnabled', 'Routing writes: enabled')
-          : tr('overview.boundaries.routingWritesNotConfigured', 'Routing writes: not configured'),
-        Boolean(caps?.routingWrites),
-      ],
-      [
-        caps?.providerAccounts
-          ? tr('overview.boundaries.providerCustodyEnabled', 'Provider key custody: enabled')
-          : tr(
-              'overview.boundaries.providerCustodyNotConfigured',
-              'Provider key custody: not configured',
-            ),
-        Boolean(caps?.providerAccounts),
-      ],
-    ];
-    const boundaries = el(
-      'div',
-      'dash-strip',
-      ...boundaryEntries.map(([label, enabled]) => badge(label, enabled ? 'secure' : 'dashed')),
-    );
-    const ovData = overviewSummary.state === 'ready' ? overviewSummary.data : undefined;
-    const ovKpis = obj(ovData?.kpis);
-    const ovQuota = obj(ovData?.quota);
-    const ovScope = str(ovData?.scope);
-    const isSelfScope =
-      ovScope === 'self' ||
-      (session?.permissions !== undefined &&
-        !session.permissions.isAdmin &&
-        !session.permissions.usageReadAll);
-
-    const progressMeter = (pct: number | null, label: string) => {
-      if (pct === null) {
-        return el('div', 'dash-track-empty');
-      }
-      const p = el(
-        'progress',
-        pct >= 90
-          ? 'dash-progress is-danger'
-          : pct >= 70
-            ? 'dash-progress is-warn'
-            : 'dash-progress',
-      );
-      p.setAttribute('max', '100');
-      p.setAttribute('value', String(Math.min(100, Math.max(0, pct))));
-      p.setAttribute('aria-label', label);
-      return p;
-    };
-
-    const quotaSection =
-      ovQuota !== undefined
-        ? (() => {
-            const mode = str(ovQuota.mode) ?? 'unlimited';
-            const reqLimit = num(ovQuota.requestsLimit);
-            const reqUsed = num(ovQuota.requestsUsed) ?? 0;
-            const reqRemaining = num(ovQuota.requestsRemaining);
-            const reqPct = num(ovQuota.requestsUtilizationPct) ?? null;
-            const tokUsed = num(ovQuota.tokensUsed) ?? 0;
-            const budgets = list(ovQuota.budgetByCurrency);
-            const configuredPrincipals = num(ovQuota.configuredPrincipals) ?? 0;
-            const tiles: DashboardNode[] = [
-              el(
-                'div',
-                'dash-quota-tile',
-                el(
-                  'div',
-                  'dash-quota-head',
-                  text(
-                    'span',
-                    undefined,
-                    isSelfScope
-                      ? tr('overview.quota.personalRequestQuota', 'Personal request quota')
-                      : tr('overview.quota.totalRequestLimit', 'Total request limit & usage'),
-                  ),
-                  badge(
-                    mode === 'configured' && reqLimit !== undefined
-                      ? tr('overview.quota.pctUsed', '{{pct}}% used', { pct: reqPct ?? 0 })
-                      : tr('overview.quota.unlimitedNotConfigured', 'Unlimited / Not configured'),
-                    mode === 'configured' && reqLimit !== undefined
-                      ? (reqPct ?? 0) >= 90
-                        ? 'error'
-                        : 'secure'
-                      : 'muted',
-                  ),
-                ),
-                text(
-                  'p',
-                  'dash-kpi-value mono',
-                  reqLimit !== undefined
-                    ? tr('overview.quota.reqOfLimit', '{{used}} / {{limit}} req', {
-                        used: integer(reqUsed),
-                        limit: integer(reqLimit),
-                      })
-                    : tr('overview.quota.reqNoLimit', '{{used}} req (no limit set)', {
-                        used: integer(reqUsed),
-                      }),
-                ),
-                progressMeter(
-                  reqPct,
-                  tr('overview.quota.utilizationAria', 'Request quota utilization'),
-                ),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  reqRemaining !== undefined
-                    ? isSelfScope
-                      ? tr(
-                          'overview.quota.remainingPersonal',
-                          'Remaining: {{remaining}} requests',
-                          {
-                            remaining: integer(reqRemaining),
-                          },
-                        )
-                      : tr(
-                          'overview.quota.remainingGlobal',
-                          'Remaining: {{remaining}} requests across {{principals}} configured principals',
-                          {
-                            remaining: integer(reqRemaining),
-                            principals: integer(configuredPrincipals),
-                          },
-                        )
-                    : tr(
-                        'overview.quota.noLimitConfigured',
-                        'Measured usage only; no request limit is configured.',
-                      ),
-                ),
-              ),
-              el(
-                'div',
-                'dash-quota-tile',
-                el(
-                  'div',
-                  'dash-quota-head',
-                  text(
-                    'span',
-                    undefined,
-                    isSelfScope
-                      ? tr('overview.quota.personalTokenUsage', 'Personal token usage')
-                      : tr('overview.quota.totalTokenUsage', 'Total token usage'),
-                  ),
-                  badge(tr('overview.quota.measuredUnlimited', 'Measured · Unlimited'), 'muted'),
-                ),
-                text(
-                  'p',
-                  'dash-kpi-value mono',
-                  tr('overview.tokensCount', '{{count}} tokens', { count: integer(tokUsed) }),
-                ),
-                el('div', 'dash-track-empty'),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  tr(
-                    'overview.quota.promptCompletionNoCap',
-                    'Prompt {{prompt}} · Completion {{completion}} (no token cap configured)',
+              'div',
+              'ov2-qlist',
+              ...visible.map((q) => {
+                const state = quotaState(q);
+                const usedPct = quotaUsedPct(q);
+                const remainingPct = Math.min(
+                  100,
+                  Math.max(0, Math.round(num(q.remainingPct) ?? 0)),
+                );
+                const unit = str(q.unit) ?? 'RPD';
+                const used = num(q.used) ?? 0;
+                const limit = num(q.limit) ?? 0;
+                const label = quotaLabel(q);
+                const fillCls = state === 'ok' ? 'is-ok' : state === 'near' ? 'is-near' : 'is-out';
+                const bar = svg('svg', {
+                  viewBox: '0 0 1000 8',
+                  preserveAspectRatio: 'none',
+                  class: 'ov2-qbar',
+                  role: 'img',
+                  'aria-label': tr(
+                    'overview.v2.quota.barAria',
+                    '{{label}}: {{used}} of {{limit}} {{unit}} used',
                     {
-                      prompt: integer(num(ovKpis?.promptTokens) ?? 0),
-                      completion: integer(num(ovKpis?.completionTokens) ?? 0),
+                      label,
+                      used: compact(used),
+                      limit: compact(limit),
+                      unit,
                     },
                   ),
-                ),
-              ),
-            ];
-            for (const b of budgets) {
-              const curr = str(b.currency) ?? 'USD';
-              const lim = str(b.limit) ?? '0';
-              const used = str(b.used) ?? '0';
-              const rem = str(b.remaining) ?? '0';
-              const pct = num(b.utilizationPct) ?? 0;
-              tiles.push(
-                el(
+                });
+                if (usedPct > 0) {
+                  bar.append(
+                    svg('rect', {
+                      x: '0',
+                      y: '0',
+                      width: String(usedPct * 10),
+                      height: '8',
+                      rx: '4',
+                      class: `ov2-qfill ${fillCls}`,
+                    }),
+                  );
+                }
+                const row = el(
                   'div',
-                  'dash-quota-tile',
+                  'ov2-qrow',
                   el(
                     'div',
-                    'dash-quota-head',
+                    'ov2-qname-col',
+                    text('span', 'ov2-qname', label),
+                    text(
+                      'span',
+                      'ov2-qreset',
+                      resetNote(num(q.resetAtMs), num(q.cooldownUntilMs), str(q.resetPolicy)),
+                    ),
+                  ),
+                  el('div', 'ov2-qtrack', bar),
+                  el(
+                    'div',
+                    'ov2-qnums mono',
                     text(
                       'span',
                       undefined,
-                      isSelfScope
-                        ? tr('overview.quota.budgetPersonal', 'Personal budget ({{currency}})', {
-                            currency: curr,
-                          })
-                        : tr('overview.quota.budgetGlobal', 'Total budget ({{currency}})', {
-                            currency: curr,
-                          }),
+                      tr('overview.v2.quota.usedOfCap', '{{used}} / {{limit}} {{unit}}', {
+                        used: compact(used),
+                        limit: compact(limit),
+                        unit,
+                      }),
                     ),
-                    badge(
-                      tr('overview.quota.pctUsed', '{{pct}}% used', { pct }),
-                      pct >= 90 ? 'error' : 'secure',
-                    ),
-                  ),
-                  text('p', 'dash-kpi-value mono', `${used} / ${lim} ${curr}`),
-                  progressMeter(
-                    pct,
-                    tr(
-                      'overview.quota.budgetUtilizationAria',
-                      'Budget utilization ({{currency}})',
-                      {
-                        currency: curr,
-                      },
+                    text(
+                      'span',
+                      'ov2-qnums-sub',
+                      tr('overview.v2.quota.remainingPct', '{{pct}}% left', { pct: remainingPct }),
                     ),
                   ),
-                  text(
-                    'p',
-                    'dash-kpi-line',
-                    tr('overview.quota.budgetRemaining', 'Remaining: {{remaining}} {{currency}}', {
-                      remaining: rem,
-                      currency: curr,
-                    }),
+                  el(
+                    'div',
+                    'ov2-qstatus',
+                    state === 'cooldown'
+                      ? pill(tr('overview.v2.quota.pillCooldown', 'Cooldown'), 'danger')
+                      : state === 'exhausted'
+                        ? pill(tr('overview.v2.quota.pillExhausted', 'Exhausted'), 'danger')
+                        : state === 'near'
+                          ? pill(
+                              tr('overview.v2.quota.pillNear', 'Warning · {{pct}}% left', {
+                                pct: remainingPct,
+                              }),
+                              'warn',
+                            )
+                          : pill(
+                              tr('overview.v2.quota.pillOk', '{{pct}}% left', {
+                                pct: remainingPct,
+                              }),
+                              'ok',
+                            ),
                   ),
-                ),
-              );
-            }
-            return card(
-              isSelfScope
-                ? tr('overview.quota.titlePersonal', 'Total Available Limit & Usage (Personal)')
-                : tr(
-                    'overview.quota.titleGlobal',
-                    'Total Available Limit & Usage (Global Aggregate)',
-                  ),
-              mode === 'configured'
-                ? tr('common.tagConfiguredQuota', 'CONFIGURED QUOTA')
-                : tr('common.tagUnlimited', 'UNLIMITED'),
-              el('div', 'dash-quota-grid', ...tiles),
+                );
+                row.setAttribute('data-quota-account', str(q.accountId) ?? '');
+                row.setAttribute('data-ov2-qstate', state);
+                return row;
+              }),
             );
-          })()
-        : null;
+      return el(
+        'div',
+        'ov2-quota',
+        el(
+          'div',
+          'ov2-quota-toolbar',
+          text(
+            'h3',
+            'ov2-quota-title',
+            tr('overview.v2.quota.title', 'Quota-limited providers ({{count}})', {
+              count: quotaRows.length,
+            }),
+          ),
+          pills,
+        ),
+        listNode,
+      );
+    })();
+    const hero = el('section', 'ov2-card ov2-hero', heroHead, heroBody, divider, quotaSection);
+    hero.setAttribute('data-ov2', 'hero');
 
-    const richKpis =
-      ovKpis !== undefined
-        ? (() => {
-            const totalReq = num(ovKpis.totalRequests) ?? 0;
-            const okReq = num(ovKpis.succeededRequests) ?? 0;
-            const failReq = num(ovKpis.failedRequests) ?? 0;
-            const succPct = num(ovKpis.successRatePct);
-            const errPct = num(ovKpis.errorRatePct);
-            const avgLat = num(ovKpis.avgLatencyMs);
-            const p95Lat = num(ovKpis.p95LatencyMs);
-            const totTok = num(ovKpis.totalTokens) ?? 0;
-            const inTok = num(ovKpis.promptTokens) ?? 0;
-            const outTok = num(ovKpis.completionTokens) ?? 0;
-            const scopeTag = isSelfScope
-              ? tr('common.tagPersonal', 'PERSONAL')
-              : tr('common.tagGlobal', 'GLOBAL');
-            return el(
-              'div',
-              'dash-kpis',
-              kpi(
-                isSelfScope
-                  ? tr('overview.kpi.myTotalRequests', 'My total requests')
-                  : tr('overview.kpi.totalRequests', 'Total requests'),
-                scopeTag,
-                integer(totalReq),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  tr(
-                    'overview.kpi.succeededFailed',
-                    '{{succeeded}} succeeded · {{failed}} failed',
-                    {
-                      succeeded: integer(okReq),
-                      failed: integer(failReq),
-                    },
-                  ),
-                ),
-              ),
-              kpi(
-                isSelfScope
-                  ? tr('overview.kpi.mySuccessError', 'My success / error rate')
-                  : tr('overview.kpi.successError', 'Success / error rate'),
-                scopeTag,
-                succPct === undefined
-                  ? tr('overview.kpi.noRequests', 'No requests')
-                  : tr('overview.kpi.pctOk', '{{pct}}% ok', { pct: succPct }),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  errPct === undefined
-                    ? tr('overview.kpi.waitingAttempts', 'Waiting for recorded attempts')
-                    : tr('overview.kpi.errorRate', 'Error rate: {{pct}}%', { pct: errPct }),
-                ),
-              ),
-              kpi(
-                isSelfScope
-                  ? tr('overview.kpi.myLatency', 'My latency (avg / P95)')
-                  : tr('overview.kpi.latency', 'Latency (avg / P95)'),
-                scopeTag,
-                avgLat === undefined
-                  ? tr('overview.kpi.noData', 'No data')
-                  : tr('overview.kpi.msAvg', '{{ms}} ms avg', { ms: integer(avgLat) }),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  p95Lat === undefined ? 'P95: —' : `P95: ${integer(p95Lat)} ms`,
-                ),
-              ),
-              kpi(
-                isSelfScope
-                  ? tr('overview.kpi.myTotalTokens', 'My total tokens')
-                  : tr('overview.kpi.totalTokens', 'Total tokens'),
-                scopeTag,
-                tr('overview.tokShort', '{{count}} tok', { count: integer(totTok) }),
-                text(
-                  'p',
-                  'dash-kpi-line',
-                  tr('overview.kpi.inputOutput', 'Input {{input}} · Output {{output}}', {
-                    input: integer(inTok),
-                    output: integer(outTok),
+    // ---------- Row 3: operational pulse ----------
+    const strategyLabel = (s: string): string =>
+      s === 'jev' || s === 'jev-research'
+        ? tr('overview.v2.strategy.jev', 'Jev Choice')
+        : s === 'priority'
+          ? tr('overview.v2.strategy.priority', 'Priority')
+          : s === 'weighted'
+            ? tr('overview.v2.strategy.weighted', 'Weighted')
+            : s === 'latency'
+              ? tr('overview.v2.strategy.latency', 'Latency')
+              : s === 'administrator-priority'
+                ? tr('overview.v2.strategy.adminPriority', 'Admin priority')
+                : s;
+    const mini = (main: string, sub: string, pillNode: DashboardNode) =>
+      el(
+        'li',
+        'ov2-mini',
+        el(
+          'div',
+          'ov2-mini-text',
+          text('span', 'ov2-mini-main', main),
+          text('span', 'ov2-mini-sub mono', sub),
+        ),
+        pillNode,
+      );
+    const pulseCard = (
+      id: string,
+      title: string,
+      sub: string,
+      link: DashboardNode | null,
+      body: DashboardNode,
+    ) => {
+      const node = el(
+        'section',
+        'ov2-card',
+        el(
+          'div',
+          'ov2-section-head',
+          el(
+            'div',
+            'ov2-section-titles',
+            text('h2', 'ov2-section-title', title),
+            text('p', 'ov2-section-sub', sub),
+          ),
+          link,
+        ),
+        body,
+      );
+      node.setAttribute('data-ov2', id);
+      return node;
+    };
+    const publicationRevision =
+      publication.state === 'ready' ? num(publication.data.revision) : undefined;
+    const publicationNote = text(
+      'p',
+      'ov2-note',
+      `${
+        publicationRevision === undefined
+          ? tr('common.unpublished', 'Unpublished')
+          : tr('overview.routing.publishedRev', 'Published rev {{revision}}', {
+              revision: publicationRevision,
+            })
+      } · ${tr('overview.publicationNotActivation', 'Publication ≠ activation')}`,
+    );
+    const routesBody: DashboardNode = (() => {
+      if (routingFailed)
+        return text(
+          'p',
+          'ov2-empty',
+          tr(
+            'overview.v2.routes.unavailable',
+            'Routing configuration is not available for this session.',
+          ),
+        );
+      if (!routesLoaded)
+        return text('p', 'ov2-empty', tr('overview.v2.routes.loading', 'Loading routes…'));
+      if (routeList.length === 0)
+        return el(
+          'div',
+          'ov2-mini-wrap',
+          text(
+            'p',
+            'ov2-empty',
+            tr('overview.v2.routes.empty', 'No published routing configuration yet.'),
+          ),
+          publicationNote,
+        );
+      const rows = routeList.slice(0, 3).map((r) => {
+        const strategy = str(r.strategy) ?? 'administrator-priority';
+        const chain = sortedCandidates(r).map(
+          (c) => str(c.providerId) ?? str(c.transportProviderId) ?? str(c.upstreamModelId) ?? '?',
+        );
+        return mini(
+          `${str(r.alias) ?? '?'} · ${strategyLabel(strategy)}`,
+          chain.length > 0
+            ? chain.join(' → ')
+            : tr('overview.v2.routes.noCandidates', 'No candidates'),
+          isJevRoute(r)
+            ? jevConfigured
+              ? pill(tr('overview.v2.routes.pillJev', 'Jev active'), 'accent')
+              : pill(tr('overview.v2.routes.pillJevPending', 'Jev not connected'), 'warn')
+            : pill(tr('overview.v2.routes.pillPublished', 'Published'), 'ok'),
+        );
+      });
+      return el(
+        'div',
+        'ov2-mini-wrap',
+        el('ul', 'ov2-mini-list', ...rows),
+        publicationNote,
+        routeList.length > 3
+          ? text(
+              'p',
+              'ov2-note',
+              tr('overview.v2.routes.more', '+{{count}} more routes', {
+                count: routeList.length - 3,
+              }),
+            )
+          : null,
+      );
+    })();
+    const eventsBody: DashboardNode = (() => {
+      const rank: Record<string, number> = { cooldown: 0, exhausted: 1, near: 2 };
+      const quotaEvents = quotaRows
+        .map((q) => ({ q, s: quotaState(q) }))
+        .filter((e) => e.s !== 'ok')
+        .sort(
+          (a, b) =>
+            (rank[a.s] ?? 3) - (rank[b.s] ?? 3) ||
+            (num(a.q.remainingPct) ?? 0) - (num(b.q.remainingPct) ?? 0),
+        )
+        .map(({ q, s }) => {
+          const label = quotaLabel(q);
+          const sub = resetNote(num(q.resetAtMs), num(q.cooldownUntilMs), str(q.resetPolicy));
+          return s === 'cooldown'
+            ? mini(
+                tr('overview.v2.events.quotaCooldown', '{{label}} is in cooldown', { label }),
+                sub,
+                pill(tr('overview.v2.events.pillCooldown', 'Cooldown'), 'danger'),
+              )
+            : s === 'exhausted'
+              ? mini(
+                  tr('overview.v2.events.quotaExhausted', '{{label}} quota exhausted', { label }),
+                  sub,
+                  pill(tr('overview.v2.events.pillExhausted', 'Exhausted'), 'danger'),
+                )
+              : mini(
+                  tr('overview.v2.events.quotaNear', '{{label}} reached {{pct}}% of its limit', {
+                    label,
+                    pct: quotaUsedPct(q),
                   }),
-                ),
-              ),
-            );
-          })()
-        : null;
-
-    const topModelsCard =
-      ovData !== undefined
-        ? (() => {
-            const top = list(ovData.topModels);
-            const act = list(ovData.recentActivity);
-            const scopeTag = isSelfScope
-              ? tr('common.tagPersonal', 'PERSONAL')
-              : tr('common.tagGlobal', 'GLOBAL');
-            return el(
-              'div',
-              'dash-grid-2',
-              card(
-                isSelfScope
-                  ? tr('overview.topModels.titlePersonal', 'My top models & routes')
-                  : tr('overview.topModels.titleGlobal', 'Top models & routes'),
-                scopeTag,
-                top.length === 0
-                  ? emptyState(
-                      tr('overview.topModels.emptyTitle', 'No model usage yet'),
-                      tr(
-                        'overview.topModels.emptyDetail',
-                        'Requests will populate top model breakdown here.',
-                      ),
-                    )
-                  : table(
-                      [
-                        tr('overview.topModels.colModel', 'Model / Route'),
-                        tr('overview.topModels.colRequests', 'Requests'),
-                        tr('overview.topModels.colOkFail', 'Ok / Fail'),
-                        tr('overview.topModels.colTokens', 'Tokens'),
-                        tr('overview.topModels.colAvgLatency', 'Avg latency'),
-                      ],
-                      top.map((m) => [
-                        mono(str(m.modelAlias) ?? '?'),
-                        mono(integer(num(m.requests) ?? 0)),
-                        mono(`${integer(num(m.succeeded) ?? 0)} / ${integer(num(m.failed) ?? 0)}`),
-                        mono(integer(num(m.totalTokens) ?? 0)),
-                        mono(
-                          num(m.avgLatencyMs) !== undefined
-                            ? `${integer(num(m.avgLatencyMs) ?? 0)} ms`
-                            : '—',
-                        ),
-                      ]),
-                    ),
-              ),
-              card(
-                isSelfScope
-                  ? tr('overview.activity.titlePersonal', 'My recent request activity')
-                  : tr('overview.activity.titleGlobal', 'Recent request activity'),
-                scopeTag,
-                act.length === 0
-                  ? emptyState(
-                      tr('overview.activity.emptyTitle', 'No activity yet'),
-                      tr('overview.activity.emptyDetail', 'No requests recorded yet.'),
-                    )
-                  : table(
-                      isSelfScope
-                        ? [
-                            tr('overview.activity.colTime', 'Time (UTC)'),
-                            tr('overview.activity.colModel', 'Model'),
-                            tr('overview.activity.colLatency', 'Latency'),
-                            tr('overview.activity.colTokens', 'Tokens'),
-                            tr('overview.activity.colOutcome', 'Outcome'),
-                          ]
-                        : [
-                            tr('overview.activity.colTime', 'Time (UTC)'),
-                            tr('overview.activity.colPrincipal', 'Principal'),
-                            tr('overview.activity.colModel', 'Model'),
-                            tr('overview.activity.colLatency', 'Latency'),
-                            tr('overview.activity.colOutcome', 'Outcome'),
-                          ],
-                      act.map((a) =>
-                        isSelfScope
-                          ? [
-                              mono(utc(a.occurredAt).slice(5, 16)),
-                              mono(str(a.modelAlias) ?? '?'),
-                              mono(
-                                num(a.latencyMs) !== undefined
-                                  ? `${integer(num(a.latencyMs) ?? 0)} ms`
-                                  : '—',
-                              ),
-                              mono(
-                                num(a.totalTokens) !== undefined
-                                  ? integer(num(a.totalTokens) ?? 0)
-                                  : 'missing',
-                              ),
-                              badge(
-                                str(a.outcome) ?? 'unknown',
-                                a.outcome === 'succeeded'
-                                  ? 'pass'
-                                  : a.outcome === 'failed'
-                                    ? 'error'
-                                    : 'muted',
-                              ),
-                            ]
-                          : [
-                              mono(utc(a.occurredAt).slice(5, 16)),
-                              mono(str(a.principalId) ?? '?'),
-                              mono(str(a.modelAlias) ?? '?'),
-                              mono(
-                                num(a.latencyMs) !== undefined
-                                  ? `${integer(num(a.latencyMs) ?? 0)} ms`
-                                  : '—',
-                              ),
-                              badge(
-                                str(a.outcome) ?? 'unknown',
-                                a.outcome === 'succeeded'
-                                  ? 'pass'
-                                  : a.outcome === 'failed'
-                                    ? 'error'
-                                    : 'muted',
-                              ),
-                            ],
-                      ),
-                    ),
-              ),
-            );
-          })()
-        : null;
-
-    const overviewCards: DashboardNode[] = [
-      el(
-        'div',
-        'dash-badges',
-        badge(tr('overview.runtimeReadinessUnknown', 'Runtime readiness: unknown'), 'muted'),
-        badge(tr('overview.publicationNotActivation', 'Publication ≠ activation'), 'dashed'),
-        ...(ovScope
-          ? [
-              badge(
-                isSelfScope
-                  ? tr('overview.viewPersonal', 'View: Regular User (Personal)')
-                  : tr('overview.viewGlobal', 'View: Administrator (Global)'),
-                'secure',
-              ),
-            ]
-          : []),
+                  sub,
+                  pill(tr('overview.v2.events.pillWarn', 'Warning'), 'warn'),
+                );
+        });
+      const ago = (at: number): string => {
+        const sec = Math.max(0, Math.floor((nowMs - at) / 1000));
+        if (sec < 60) return tr('overview.v2.events.agoS', '{{n}}s ago', { n: sec });
+        const min = Math.floor(sec / 60);
+        if (min < 60) return tr('overview.v2.events.agoM', '{{n}}m ago', { n: min });
+        const hours = Math.floor(min / 60);
+        if (hours < 48) return tr('overview.v2.events.agoH', '{{n}}h ago', { n: hours });
+        return tr('overview.v2.events.agoD', '{{n}}d ago', { n: Math.floor(hours / 24) });
+      };
+      const failed = activity
+        .filter((a) => str(a.outcome) === 'failed')
+        .sort((a, b) => (num(b.occurredAt) ?? 0) - (num(a.occurredAt) ?? 0))
+        .map((a) => {
+          const latency = num(a.latencyMs);
+          return mini(
+            tr('overview.v2.events.requestFailed', '{{model}} request failed', {
+              model: str(a.modelAlias) ?? '?',
+            }),
+            latency === undefined
+              ? ago(num(a.occurredAt) ?? nowMs)
+              : `${ago(num(a.occurredAt) ?? nowMs)} · ${integer(latency)} ms`,
+            pill(tr('overview.v2.events.pillFailed', 'Failed'), 'danger'),
+          );
+        });
+      const items = [...quotaEvents, ...failed].slice(0, 4);
+      if (items.length === 0) {
+        if (!ovData && summaryLoading) return text('p', 'ov2-empty', loadingLabel);
+        return text(
+          'p',
+          'ov2-empty',
+          tr('overview.v2.events.empty', 'No alerts. Quota and request activity look normal.'),
+        );
+      }
+      return el('ul', 'ov2-mini-list', ...items);
+    })();
+    const pulse = el(
+      'div',
+      'ov2-pulse',
+      pulseCard(
+        'routes',
+        tr('overview.v2.routes.title', 'Active routes & fallback status'),
+        tr('overview.v2.routes.sub', 'Published priority, weighted, latency and Jev Choice routes'),
+        isViewAllowed('routing') && session?.capabilities.routingConfiguration
+          ? button(tr('overview.v2.routes.open', 'Manage routing →'), 'ov2-link', () =>
+              navigate('routing'),
+            )
+          : null,
+        routesBody,
       ),
-    ];
-    if (quotaSection) overviewCards.push(quotaSection);
-    if (richKpis) overviewCards.push(richKpis);
-    else overviewCards.push(el('div', 'dash-kpis', usageKpi, quota, modelCount, sessionKpi));
-    if (topModelsCard) overviewCards.push(topModelsCard);
-    overviewCards.push(barCard);
-    if (remainingQuotaCard) overviewCards.push(remainingQuotaCard);
-    overviewCards.push(
-      el(
-        'div',
-        'dash-grid-2',
-        card(
-          tr('overview.recentUsage.title', 'Recent usage'),
-          liveReadTag,
-          recent,
-          el(
-            'div',
-            'dash-actions',
-            button(
-              tr('overview.recentUsage.openAnalytics', 'Open Analytics & Logs'),
-              'inline-switch-btn',
-              () => navigate('history'),
-            ),
-          ),
-        ),
-        card(
-          isSelfScope
-            ? tr('overview.authorizedModels', 'Authorized models')
-            : tr('overview.modelsSnapshot.title', 'Models & routing snapshot'),
-          liveReadTag,
-          modelPreview,
-          ...(isSelfScope ? [] : [routingStrip]),
-          el(
-            'div',
-            'dash-actions',
-            button(tr('nav.models.label', 'Models'), 'inline-switch-btn', () => navigate('models')),
-            ...(isViewAllowed('routing')
-              ? [
-                  button(tr('nav.routing.label', 'Routing & Fallbacks'), 'inline-switch-btn', () =>
-                    navigate('routing'),
-                  ),
-                ]
-              : []),
-            ...(isViewAllowed('providers')
-              ? [
-                  button(tr('nav.providers.label', 'Providers & Keys'), 'inline-switch-btn', () =>
-                    navigate('providers'),
-                  ),
-                ]
-              : []),
-            ...(isViewAllowed('iam')
-              ? [button(tr('nav.iam.label', 'IAM'), 'inline-switch-btn', () => navigate('iam'))]
-              : []),
-            button(tr('nav.tokens.label', 'Proxy Tokens'), 'inline-switch-btn', () =>
-              navigate('tokens'),
-            ),
-          ),
-        ),
-      ),
-      card(
-        tr('overview.boundaries.title', 'Capability boundaries'),
-        tr('common.tagHonestBoundary', 'HONEST BOUNDARY'),
-        boundaries,
+      pulseCard(
+        'events',
+        tr('overview.v2.events.title', 'Recent events & alerts'),
+        tr('overview.v2.events.sub', 'Quota alerts and failed requests'),
+        button(tr('overview.v2.events.open', 'Open logs →'), 'ov2-link', () => navigate('history')),
+        eventsBody,
       ),
     );
-    return overviewCards;
+
+    const toolbar = el(
+      'div',
+      'ov2-toolbar',
+      el(
+        'div',
+        'ov2-toolbar-actions',
+        button(tr('overview.v2.refresh', 'Refresh'), 'ov2-btn', () => {
+          void loadOverviewUsage();
+          if (session?.capabilities.overview) void loadOverviewSummary();
+          void loadPublication();
+          if (isAdminSession && session?.capabilities.providerAccounts) void loadProviderAccounts();
+        }),
+        isAdminSession && isViewAllowed('providers')
+          ? button(tr('overview.v2.addProvider', '+ Add provider'), 'ov2-btn is-primary', () =>
+              navigate('providers'),
+            )
+          : null,
+      ),
+    );
+    return [el('div', 'ov2', toolbar, kpiStrip, hero, pulse)];
   }
 
   function renderModelDetail(detail: { alias: string; load: Load<Json> }): DashboardNode[] {
@@ -4352,10 +4199,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (result.state === 'idle') return;
       if (result.state === 'ready') {
         const data = obj(result.data);
+        const revision = num(data?.revision);
         publication = {
           state: 'ready',
-          data: { revision: num(data?.revision), generation: num(data?.generation) },
+          data: { revision, generation: num(data?.generation) },
         };
+        if (revision !== undefined) void loadPublishedConfiguration(revision);
+        else publishedConfig = { state: 'error', status: 502 };
         routingNotice = {
           tone: 'pass',
           text: tr('routing.settings.saved', 'Routing settings saved.'),
@@ -12546,6 +12396,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       void loadOverviewUsage();
       if (next.capabilities.overview) void loadOverviewSummary();
       if (view !== 'routing' && view !== 'models') void loadPublication();
+      if (
+        view === 'overview' &&
+        next.capabilities.providerAccounts &&
+        next.permissions?.isAdmin === true
+      )
+        void loadProviderAccounts();
       if (view === 'models' && next.permissions?.routingRead && next.permissions?.routingWrite)
         void loadRoutingSettings();
       if (view === 'routing') {

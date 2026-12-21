@@ -372,6 +372,11 @@ function ManagementShadcnShell({
                   request={request}
                   onNavigate={setView}
                   onUnauthenticated={handleUnauthenticated}
+                  isAdmin={isAdmin}
+                  providerAccountsEnabled={providerAccountsEnabled}
+                  jevChoiceEnabled={jevChoiceEnabled}
+                  jevChoiceOrigin={jevChoiceOrigin}
+                  routingVisible={isVisible('routing')}
                 />
               ) : view === 'models' ? (
                 <ModelsView

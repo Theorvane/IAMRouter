@@ -57,72 +57,148 @@ const configuration = {
 const flush = async () => {
   for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-test('built-in settings preserves legacy timeouts and source binding while Save uses the current concurrency token', async () => {
-  const root = new FakeNode('div');
-  const calls: { path: string; body: Record<string, unknown> }[] = [];
-  const dashboard = mountManagementDashboard({
-    document: {
-      createElement: (tag) => new FakeNode(tag),
-      createElementNS: (ns, tag) => new FakeNode(tag, ns),
-    },
-    root,
-    initialView: 'routing',
-    request: async (path, init) => {
-      const body = (init?.body ?? {}) as Record<string, unknown>;
-      calls.push({ path, body });
-      const data = path.endsWith('/read')
-        ? body.view === 'settings'
-          ? { publication: { revision: 4, generation: 3 }, configuration }
-          : {
-              registry: {
-                providers: configuration.providers,
-                mappings: [
-                  { alias: 'approved', ...configuration.routes[0]?.candidates[0], verified: true },
-                ],
+for (const revisionReadFails of [false, true]) {
+  test(`built-in Save preserves legacy fields and refreshes Overview routes (read fails: ${revisionReadFails})`, async () => {
+    const root = new FakeNode('div');
+    let failRead = revisionReadFails;
+    let releaseRead: (() => void) | undefined;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const calls: { path: string; body: Record<string, unknown> }[] = [];
+    const dashboard = mountManagementDashboard({
+      document: {
+        createElement: (tag) => new FakeNode(tag),
+        createElementNS: (ns, tag) => new FakeNode(tag, ns),
+      },
+      root,
+      initialView: 'routing',
+      request: async (path, init) => {
+        const body = (init?.body ?? {}) as Record<string, unknown>;
+        calls.push({ path, body });
+        if (path.endsWith('/read') && body.revision === 5) {
+          await readGate;
+          return {
+            status: failRead ? 503 : 200,
+            ok: !failRead,
+            json: async () => ({
+              configuration: {
+                ...configuration,
+                routes: configuration.routes.map((route) => ({ ...route, alias: 'route/saved' })),
               },
-            }
-        : path.endsWith('/save')
-          ? { revision: 5, generation: 4 }
-          : {};
-      return {
-        status: 200,
-        ok: true,
-        json: async () => data,
-        text: async () => '',
-        headers: { get: () => null },
-      };
-    },
-    now: () => 0,
-    unauthorized: () => {},
-    signOut: () => {},
-    download: () => {},
-    copy: async () => {},
+            }),
+            text: async () => '',
+            headers: { get: () => null },
+          };
+        }
+        const data = path.endsWith('/read')
+          ? body.revision === null
+            ? { publication: { revision: 5, generation: 4 } }
+            : body.view === 'settings'
+              ? { publication: { revision: 4, generation: 3 }, configuration }
+              : {
+                  registry: {
+                    providers: configuration.providers,
+                    mappings: [
+                      {
+                        alias: 'approved',
+                        ...configuration.routes[0]?.candidates[0],
+                        verified: true,
+                      },
+                    ],
+                  },
+                }
+          : path.endsWith('/save')
+            ? { revision: 5, generation: 4 }
+            : {};
+        return {
+          status: 200,
+          ok: true,
+          json: async () => data,
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      },
+      now: () => 0,
+      unauthorized: () => {},
+      signOut: () => {},
+      download: () => {},
+      copy: async () => {},
+    });
+    dashboard.open(session);
+    await flush();
+    assert.equal(
+      calls.some((call) => call.path.endsWith('/save')),
+      false,
+    );
+    const modelId = all(root).find((node) => node.attributes['data-field'] === 'route-model-id');
+    assert.ok(modelId);
+    modelId.value = 'route/saved';
+    modelId.fire('change');
+    const save = all(root).find((node) => node.tag === 'button' && node.textContent === 'Save');
+    assert.ok(save);
+    save.click();
+    await flush();
+    const call = calls.find((call) => call.path.endsWith('/save'));
+    assert.ok(call);
+    assert.equal(call.body.expectedRevision, 4);
+    assert.equal(call.body.expectedGeneration, 3);
+    const saved = call.body.configuration as typeof configuration;
+    assert.equal(saved.routes[0]?.alias, 'route/saved');
+    assert.equal(saved.routes[0]?.sourceAlias, 'approved');
+    assert.equal(saved.routes[0]?.policy.firstTokenTimeoutMs, 2345);
+    assert.equal(
+      calls.some(
+        (call) =>
+          call.path.endsWith('/publish') ||
+          call.path.endsWith('/create') ||
+          call.body.view === 'revisions',
+      ),
+      false,
+    );
+    const overview = all(root).find((node) => node.attributes['data-view'] === 'overview');
+    assert.ok(overview);
+    overview.click();
+    await flush();
+    const pendingRoutes = all(root).find((node) => node.attributes['data-ov2'] === 'routes');
+    assert.ok(pendingRoutes);
+    const pendingText = all(pendingRoutes)
+      .map((node) => node.textContent ?? '')
+      .join(' ');
+    assert.match(pendingText, /Loading routes/u);
+    assert.doesNotMatch(pendingText, /route\/work/u);
+    assert.ok(releaseRead);
+    releaseRead();
+    await flush();
+    const routes = all(root).find((node) => node.attributes['data-ov2'] === 'routes');
+    assert.ok(routes);
+    const text = all(routes)
+      .map((node) => node.textContent ?? '')
+      .join(' ');
+    if (!revisionReadFails) assert.match(text, /Published rev 5/u);
+    assert.doesNotMatch(text, /route\/work|Loading routes/u);
+    assert.match(
+      text,
+      revisionReadFails ? /Routing configuration is not available/u : /route\/saved/u,
+    );
+    assert.equal(calls.filter((call) => call.body.revision === 5).length, 1);
+    if (revisionReadFails) {
+      failRead = false;
+      const refresh = all(root).find(
+        (node) => node.tag === 'button' && node.textContent === 'Refresh',
+      );
+      assert.ok(refresh);
+      refresh.click();
+      await flush();
+      const recovered = all(root).find((node) => node.attributes['data-ov2'] === 'routes');
+      assert.ok(recovered);
+      const recoveredText = all(recovered)
+        .map((node) => node.textContent ?? '')
+        .join(' ');
+      assert.match(recoveredText, /Published rev 5/u);
+      assert.match(recoveredText, /route\/saved/u);
+      assert.doesNotMatch(recoveredText, /not available|Loading routes/u);
+    }
+    dashboard.close();
   });
-  dashboard.open(session);
-  await flush();
-  assert.equal(
-    calls.some((call) => call.path.endsWith('/save')),
-    false,
-  );
-  const save = all(root).find((node) => node.tag === 'button' && node.textContent === 'Save');
-  assert.ok(save);
-  save.click();
-  await flush();
-  const call = calls.find((call) => call.path.endsWith('/save'));
-  assert.ok(call);
-  assert.equal(call.body.expectedRevision, 4);
-  assert.equal(call.body.expectedGeneration, 3);
-  const saved = call.body.configuration as typeof configuration;
-  assert.equal(saved.routes[0]?.sourceAlias, 'approved');
-  assert.equal(saved.routes[0]?.policy.firstTokenTimeoutMs, 2345);
-  assert.equal(
-    calls.some(
-      (call) =>
-        call.path.endsWith('/publish') ||
-        call.path.endsWith('/create') ||
-        call.body.view === 'revisions',
-    ),
-    false,
-  );
-  dashboard.close();
-});
+}
