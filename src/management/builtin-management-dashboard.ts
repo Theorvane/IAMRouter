@@ -4620,7 +4620,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               0.05,
             ],
             ['minMargin', 'routing.settings.margin', route.minMargin ?? 0.2, 0, 1, 0.05],
-            ['timeoutMs', 'routing.settings.jevTimeout', route.timeoutMs ?? 3000, 1, 30000, 1],
+            ['timeoutMs', 'routing.settings.jevTimeout', route.timeoutMs ?? 3000, 1, 3000, 1],
           ] as const) {
             const control = input(String(initial), '', 'number');
             control.setAttribute('min', String(min));

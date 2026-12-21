@@ -487,7 +487,7 @@ export function RoutingView(props: RoutingViewProps) {
                           route.timeoutMs ?? 3000,
                           (value) => update({ ...route, timeoutMs: value }),
                           1,
-                          30000,
+                          3000,
                         )}
                         <div className="space-y-2">
                           <Label htmlFor="jev-fallback">{t('routing.settings.jevFallback')}</Label>
