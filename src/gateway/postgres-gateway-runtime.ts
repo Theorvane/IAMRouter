@@ -10,6 +10,11 @@ import {
 import type { BundledPostgresServerPorts } from './bundled-postgres-server.ts';
 import { createClientErrorResponse } from './client-errors.ts';
 import { validateEncryptedProviderCustodyStartup } from './encrypted-provider-secret-resolver.ts';
+import {
+  createPostgresLiveGatewayBindings,
+  type LiveGatewayDatabaseConfig,
+  parseLiveGatewayDatabaseConfig,
+} from './live-gateway-database-bindings.ts';
 import { createNodePostgresDirectChatServer } from './node-postgres-chat-server.ts';
 import { createNodePostgresDualRouteChatServer } from './node-postgres-dual-chat-server.ts';
 import { createNodeRequestServer } from './node-request-server.ts';
@@ -50,6 +55,67 @@ export interface PostgresDualRouteGatewayRuntimePorts
 export interface PostgresOwnedRoutingGatewayRuntimePorts
   extends Omit<PostgresOwnedChatHandlerPorts, 'connection'>,
     GatewayRuntimeInfrastructure {}
+
+export interface PostgresDatabaseOwnedRoutingGatewayRuntimePorts
+  extends Omit<
+    PostgresOwnedRoutingGatewayRuntimePorts,
+    | 'bindingKey'
+    | 'resolveSecret'
+    | 'encryptedProviderStorage'
+    | 'loadJevChoice'
+    | 'legacy'
+    | 'jevFetcher'
+  > {
+  readonly databaseBindings: LiveGatewayDatabaseConfig;
+}
+
+/** Explicit DB-only owned listener. Required authority sources are still supplied by trusted code. */
+export async function startPostgresDatabaseOwnedRoutingGateway(
+  ports: PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
+) {
+  let databaseBindings: LiveGatewayDatabaseConfig;
+  try {
+    databaseBindings = parseLiveGatewayDatabaseConfig(ports.databaseBindings);
+  } catch {
+    throw new GatewayStartupUnavailable();
+  }
+  return startOwnedPostgresGateway(ports, async (connection) => {
+    const bindings = await createPostgresLiveGatewayBindings({
+      connection,
+      config: databaseBindings,
+      now: ports.now,
+      loadRuntimeApproval: ports.loadRuntimeApproval,
+      readHealth: ports.readHealth,
+    });
+    try {
+      return await buildOwnedRoutingServer(
+        {
+          host: ports.host,
+          port: ports.port,
+          now: ports.now,
+          newRequestId: ports.newRequestId,
+          loadRuntimeApproval: ports.loadRuntimeApproval,
+          readHealth: ports.readHealth,
+          resolveEvidence: ports.resolveEvidence,
+          bindingKey: bindings.bindingKey,
+          resolveSecret: bindings.resolveSecret,
+          loadJevChoice: bindings.loadJevChoice,
+          ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
+          ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
+          ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
+          ...(ports.targetStateStore === undefined
+            ? {}
+            : { targetStateStore: ports.targetStateStore }),
+          ...(ports.traceStore === undefined ? {} : { traceStore: ports.traceStore }),
+        },
+        connection,
+      );
+    } finally {
+      // The handler captured its own process-lifetime copy; discard bootstrap bytes.
+      bindings.bindingKey.key.fill(0);
+    }
+  });
+}
 
 /** Explicit owned routing; never inferred from publication or bootstrap contents. */
 export async function startPostgresOwnedRoutingGateway(

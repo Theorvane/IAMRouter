@@ -1,5 +1,21 @@
 # Acceptance and Verification Scenarios
 
+## Database-owned gateway composition (#1200)
+
+- Explicit process mode selects the DB composition; alternate secret/Jev/legacy ports
+  and conflicting custody environment configuration are rejected. Invalid structural
+  config, including invalid Jev timeouts, never opens the DB. Missing/tampered binding data prevents listening and
+  closes the owned connection.
+- Only approved provider references resolve; disabled accounts and binding/Jev refs
+  withhold. Startup does not write encrypted records or saved site Jev configuration.
+- Fresh DB Jev reads observe endpoint changes, disabled/tokenless state and deletion.
+  Old clients cannot decrypt a new endpoint's token; errors and cancellation withhold.
+  Tampered Jev credential references never access other envelopes. Jev reads and
+  writes erase resolver-owned wrapping buffers on success and failure.
+- Existing sourceAlias IAM, exact destination health TTL, mandatory audit and durable
+  reservations continue to apply. No operational authority or deployment readiness
+  follows from synthetic tests. See [contract](../contracts/live-gateway-database-bindings.md).
+
 ## Named routing settings (#1195 / THE-215)
 
 - Reading current settings before first selection returns deterministic independent approved default chains, or an explicit empty state, without revisions, publication changes, credentials or inference calls.

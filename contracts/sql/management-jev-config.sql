@@ -36,3 +36,9 @@ CREATE TABLE IF NOT EXISTS management_jev_config_audit (
 REVOKE ALL ON management_jev_config FROM PUBLIC;
 REVOKE ALL ON management_jev_config_audit FROM PUBLIC;
 REVOKE ALL ON SEQUENCE management_jev_config_audit_event_id_seq FROM PUBLIC;
+
+-- #1202 rollout: add CHECK (credential_ref = 'jev-routing:default') only after
+-- inspecting and repairing existing rows through an approved operator procedure.
+-- CREATE TABLE IF NOT EXISTS does not constrain existing installations; plan an
+-- explicit validated ALTER TABLE migration rather than silently changing this DDL.
+-- Runtime token reads already reject every other reference before envelope access.

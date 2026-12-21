@@ -1,5 +1,14 @@
 # OpenRouter external-client compatibility
 
+## Database-owned runtime composition (#1200)
+
+The explicit DB composition reuses existing owned OpenRouter request/response/stream
+and tool adapters, sourceAlias IAM, health checks, reservations, usage and audit.
+It introduces no client fields or provider-routing overrides. Provider credential
+references are allowlisted; unknown refs never fall back to another secret source.
+This wiring does not expand the supported protocol subset or claim complete external
+client compatibility. Existing conformance cases remain the acceptance boundary.
+
 ## Named route settings and discovery (#1195)
 
 New source-bound model IDs require caller model IAM on both the exposed ID and approved source alias, with exact source transport/account/final-provider bindings and health retained across fallback and Jev selection. No new external request field is required; sourceAlias is private administrator configuration only. Source revocation, chains/cycles and ID collisions fail closed. Legacy IDs keep their established behavior unless an explicit settings Save replaces the selected owned configuration.
