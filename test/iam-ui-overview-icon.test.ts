@@ -318,12 +318,11 @@ test('Admin dashboard shows /iam (Users, Groups, Roles, Policies, Simulator) and
   await flush();
 
   const ovText = content(root);
-  assert.match(ovText, /Total Available Limit & Usage \(Global Aggregate\)/);
-  assert.match(ovText, /42 \/ 2,000 req/);
-  assert.match(ovText, /Remaining: 1,958 requests/);
-  assert.match(ovText, /95\.2% ok/);
-  assert.match(ovText, /1,180 ms/);
-  assert.match(ovText, /auto:coding/);
+  // #1194: one usage hero; configured request quota lives in the 24h requests KPI
+  assert.match(ovText, /Token usage & free quota/);
+  assert.match(ovText, /Request quota 42 \/ 2,000 · 1,958 left/);
+  assert.match(ovText, /Quota-limited providers \(0\)/);
+  assert.doesNotMatch(ovText, /Total Available Limit & Usage/);
   assert.equal(ovText.includes('FreeLLMAPI'), false);
 
   // Navigate to /iam and verify IAM tabs & Policy Simulator
@@ -484,17 +483,12 @@ test('Regular User dashboard hides /iam and shows rich personal Overview statist
   assert.equal(routingNav?.attributes.hidden, 'hidden');
 
   const text = content(root);
-  assert.match(text, /Total Available Limit & Usage \(Personal\)/);
-  assert.match(text, /12 \/ 200 req/);
-  assert.match(text, /Remaining: 188 requests/);
-  assert.match(text, /My total requests/);
-  assert.match(text, /91\.7% ok/);
-  assert.match(text, /390 ms avg/);
-  assert.match(text, /P95: 740 ms/);
-  assert.match(text, /Input 12,000 · Output 6,400/);
-  assert.match(text, /My top models & routes/);
-  assert.match(text, /gpt-mini/);
-  assert.match(text, /My recent request activity/);
+  // #1194: self-scoped Overview keeps personal quota and hides org provider data
+  assert.match(text, /Personal usage only/);
+  assert.match(text, /Request quota 12 \/ 200 · 188 left/);
+  assert.match(text, /Per-provider quota rows are visible to administrators only\./);
+  assert.match(text, /Admin only/);
+  assert.doesNotMatch(text, /Manage routing/);
 });
 
 test('IAM mutation rolls back atomically when durable audit cannot commit (synchronous_commit=off)', async () => {
@@ -729,9 +723,8 @@ test('P3 UI regressions: JSON editor preserves textarea instance on input, reset
 
   // Capability-aware boundary labels show live enabled state instead of stale "not available" text
   const ovText = content(root);
-  assert.match(ovText, /Quota & usage overview: enabled/);
-  assert.match(ovText, /Proxy-token inventory: enabled/);
-  assert.match(ovText, /IAM management: enabled/);
+  assert.match(ovText, /Token usage & free quota/);
+  assert.match(ovText, /\+ Add provider/);
 
   // Navigate to IAM -> Policies -> JSON Editor
   const iamNav = all(root).find((n) => n.attributes['data-view'] === 'iam');

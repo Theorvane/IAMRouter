@@ -130,13 +130,13 @@ test('dashboard renders six sections, the principal, and honest capability bound
   assert.equal(principal?.textContent, 'human:ops');
   assert.ok(all(h.root).some((node) => node.attributes.id === 'signout-btn'));
   const visible = content(h.root);
-  assert.match(visible, /Organization quota/);
-  assert.match(visible, /No quota, plan or spend-limit API exists/);
-  assert.match(visible, /Proxy-token inventory: not available/);
-  assert.match(visible, /Routing writes: not configured/);
-  assert.match(visible, /Published rev 2/);
-  assert.match(visible, /Runtime activation: not wired/);
-  assert.match(visible, /0\.16 USD/);
+  // #1194: Overview shows the KPI strip, one usage hero and the pulse cards; publication
+  // is never presented as runtime activation.
+  assert.match(visible, /24h requests/);
+  assert.match(visible, /Token usage & free quota/);
+  assert.match(visible, /Quota summary is not available for this session\./);
+  assert.match(visible, /Published rev 2 · Publication ≠ activation/);
+  assert.doesNotMatch(visible, /Loading…/);
 });
 
 test('overview provider bar uses SVG geometry with classes and excludes missing usage', async () => {
@@ -147,16 +147,16 @@ test('overview provider bar uses SVG geometry with classes and excludes missing 
   assert.equal(rects.length, 2);
   for (const rect of rects) {
     assert.equal(rect.namespace, 'http://www.w3.org/2000/svg');
-    assert.match(rect.attributes.class ?? '', /^seg seg-\d$/);
+    assert.match(rect.attributes.class ?? '', /^ov2-seg ov2-seg-\d$/);
     assert.equal(rect.attributes.style, undefined);
   }
   assert.deepEqual(
     rects.map((rect) => rect.attributes.class),
-    ['seg seg-1', 'seg seg-2'],
+    ['ov2-seg ov2-seg-1', 'ov2-seg ov2-seg-2'],
   );
-  assert.equal(Number(rects[0]?.attributes.width) + Number(rects[1]?.attributes.width) + 2, 1000);
+  assert.equal(Number(rects[0]?.attributes.width) + Number(rects[1]?.attributes.width), 1000);
   const visible = content(h.root);
-  assert.match(visible, /400 observed tokens/);
+  assert.match(visible, /400 tokens/);
   assert.match(visible, /1 records without reported usage are excluded/);
 });
 
@@ -165,8 +165,10 @@ test('a denied card stays isolated and a 401 hands control back to the login she
   h.dashboard.open(h.session);
   await flush();
   const visible = content(h.root);
-  assert.match(visible, /Denied/);
-  assert.match(visible, /400 observed tokens/);
+  assert.match(visible, /400 tokens/);
+  nav(h.root, 'models').fire('click');
+  await flush();
+  assert.match(content(h.root), /Denied/);
   assert.deepEqual(h.events, []);
 
   const expired = harness({ ...baseRoutes, '/management/v1/usage': { status: 401 } });

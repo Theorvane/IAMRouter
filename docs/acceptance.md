@@ -48,6 +48,15 @@ Synthetic cases require the exact dotted API model, fixed HTTPS origin, explicit
 
 See [plan](plans/1135-unified-management-dashboard.md) and [contract](../contracts/builtin-management-auth.md).
 
+## Deduplicated Overview with one usage hero (#1194)
+
+- Both the built-in console and the shadcn workspace render Overview as: a 4-KPI strip (active providers, 24h requests, free quota remaining, routing and Jev Choice) with numbers and pills only; one token-usage and free-quota hero card with an `All usage` / `Free only` toggle and an integrated quota-limited provider list filtered by `All` / `Near limit ≥80%` / `Exhausted · cooldown`; and two pulse cards (active routes and fallback chains; recent quota alerts and failed requests). Token usage is rendered once.
+- `GET /management/v1/overview` adds `kpis.window24h` from the same IAM-scoped, 2,000-record bounded read. Self scope counts only `principal_id = actor.id`. `truncated` reports when the bound ends inside the window.
+- Self-scoped members never trigger a provider-account read, never see per-provider quota rows or other principals' identifiers, and keep their configured request quota and budget in the 24h KPI. The routes card always states `Publication ≠ activation`.
+- Fake-DOM and SSR tests prove zero inline `style` attributes, no inline scripts, class-only SVG bars, neutral light/dark tokens, and full `en`/`ko` key parity for `overview.v2.*`.
+
+See [plan](plans/1194-overview-single-usage-hero.md).
+
 ## Private built-in management authentication (#1128 / THE-170)
 
 - On disposable native PostgreSQL, prove runtime startup and cross-connection committed audit with only audit INSERT on appended columns, SELECT(event_id), sequence/schema USAGE and required credential/identity reads. Prove SQLSTATE 42501 for credential INSERT/UPDATE/DELETE/TRUNCATE, audit UPDATE/DELETE/TRUNCATE and audit payload/table-wide SELECT. Removing SELECT(event_id) must fail the append without a committed row. The startup probe must not require audit payload SELECT.

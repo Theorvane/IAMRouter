@@ -416,7 +416,7 @@ test('built-in dashboard keeps header/sidebar clean and switches locale and them
   overviewNav.fire('click');
   await flush();
   assert.match(content(root), /개요/);
-  assert.match(content(root), /기능 경계/);
+  assert.match(content(root), /토큰 사용량 및 무료 할당량/);
 });
 
 test('served /management login screen switches language without losing typed form state and ships dark theme CSS', async () => {

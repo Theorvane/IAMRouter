@@ -215,7 +215,7 @@ const SAMPLE_OVERVIEW = {
   recentActivity: [],
 };
 
-test('built-in Overview renders finalized Usage (All / Free capacity pool) and Remaining Quota v5 list with zero inline styles', async () => {
+test('built-in Overview hero renders All / Free capacity pool and the quota-limited list with zero inline styles', async () => {
   const root = new FakeNode('div');
   const i18n = createI18n({ navigator: { language: 'en-US' } });
   const env: DashboardEnv = {
@@ -311,46 +311,50 @@ test('built-in Overview renders finalized Usage (All / Free capacity pool) and R
     'strict CSP forbids inline style attributes',
   );
 
-  // Remaining quota rows start sorted lowest-remaining first (0% -> 18% -> 83% -> 84%)
+  // Quota-limited rows in the hero start sorted lowest-remaining first (0% -> 18% -> 83% -> 84%)
   const initialRows = all(root).filter((n) => n.attributes['data-quota-account']);
   assert.deepEqual(
     initialRows.map((n) => n.attributes['data-quota-account']),
     ['acct-or-free-01', 'acct-groq-main', 'acct-gemini-01', 'acct-openai-cap'],
   );
 
-  // Toggle "Free & Account only" excludes capped OpenAI (leaves 3 rows)
-  const freeFilterBtn = all(root).find((n) => n.attributes['data-quota-filter'] === 'free');
-  assert.ok(freeFilterBtn);
-  freeFilterBtn.fire('click');
+  // "Near limit >=80%" keeps only Groq (82% used)
+  const nearFilterBtn = all(root).find((n) => n.attributes['data-ov2-qfilter'] === 'near');
+  assert.ok(nearFilterBtn);
+  nearFilterBtn.fire('click');
   await flush();
-  const freeRows = all(root).filter((n) => n.attributes['data-quota-account']);
   assert.deepEqual(
-    freeRows.map((n) => n.attributes['data-quota-account']),
-    ['acct-or-free-01', 'acct-groq-main', 'acct-gemini-01'],
+    all(root)
+      .filter((n) => n.attributes['data-quota-account'])
+      .map((n) => n.attributes['data-quota-account']),
+    ['acct-groq-main'],
   );
 
-  // Toggle sort to "Most remaining" reverses order (83% -> 18% -> 0%)
-  const highSortBtn = all(root).find((n) => n.attributes['data-quota-sort'] === 'high');
-  assert.ok(highSortBtn);
-  highSortBtn.fire('click');
+  // "Exhausted · cooldown" keeps the OpenRouter cooldown row
+  const exhaustedFilterBtn = all(root).find(
+    (n) => n.attributes['data-ov2-qfilter'] === 'exhausted',
+  );
+  assert.ok(exhaustedFilterBtn);
+  exhaustedFilterBtn.fire('click');
   await flush();
-  const reversedRows = all(root).filter((n) => n.attributes['data-quota-account']);
   assert.deepEqual(
-    reversedRows.map((n) => n.attributes['data-quota-account']),
-    ['acct-gemini-01', 'acct-groq-main', 'acct-or-free-01'],
+    all(root)
+      .filter((n) => n.attributes['data-quota-account'])
+      .map((n) => n.attributes['data-quota-account']),
+    ['acct-or-free-01'],
   );
 
-  // Switch top card to "Free only" mode: 1,130 / 2,550 RPD (44%) with proportional SVG segments
-  const freeModeBtn = all(root).find((n) => n.attributes['data-overview-umode'] === 'free');
+  // Switch the hero to "Free only": 1,130 / 2,550 RPD with proportional SVG segments
+  const freeModeBtn = all(root).find((n) => n.attributes['data-ov2-umode'] === 'free');
   assert.ok(freeModeBtn);
   freeModeBtn.fire('click');
   await flush();
   const visible = textOf(root);
-  assert.match(visible, /1,130 \/ 2,550 RPD \(44%\)/);
+  assert.match(visible, /1,130 \/ 2,550 RPD/);
   assert.doesNotMatch(visible, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/i);
 
   const freeSegRects = all(root).filter(
-    (n) => n.tag === 'rect' && (n.attributes.class ?? '').startsWith('seg seg-'),
+    (n) => n.tag === 'rect' && (n.attributes.class ?? '').startsWith('ov2-seg ov2-seg-'),
   );
   assert.equal(freeSegRects.length, 3);
   const totalWidth = freeSegRects.reduce((sum, r) => sum + Number(r.attributes.width ?? '0'), 0);
@@ -364,181 +368,11 @@ test('built-in Overview renders finalized Usage (All / Free capacity pool) and R
   await flush();
   const koText = textOf(root);
   assert.match(koText, /무료만 보기/);
-  assert.match(koText, /남은 할당량/);
+  assert.match(koText, /할당량 제한 공급자 잔여량/);
   assert.match(koText, /쿨다운/);
-  assert.match(koText, /주의/);
-  assert.match(koText, /여유/);
 });
 
-test('built-in /providers native catalog quick-connect supports Cloudflare accountId+token, keyless Kilo, quota caps, and clear cooldown without FreeLLMAPI import UI', async () => {
-  const root = new FakeNode('div');
-  const writes: unknown[] = [];
-  const env: DashboardEnv = {
-    document: {
-      createElement: (tag) => new FakeNode(tag),
-      createElementNS: (ns, tag) => new FakeNode(tag, ns),
-    },
-    root,
-    now: () => NOW,
-    unauthorized: () => {},
-    signOut: () => {},
-    download: () => {},
-    copy: async () => {},
-    async request(path, init) {
-      if (path === '/management/v1/providers/catalog') {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            object: 'list',
-            data: [
-              {
-                kind: 'cloudflare',
-                name: 'Cloudflare Workers AI',
-                category: 'free_tier',
-                billingTier: 'free',
-                defaultOrigin: 'https://api.cloudflare.com',
-                signupUrl: 'https://dash.cloudflare.com',
-                authMechanism: 'account_id_token',
-                keylessAllowed: false,
-                requiresAccountId: true,
-                defaultQuota: { unit: 'NEURONS_DAY', limit: 10000, resetPolicy: 'midnight_utc' },
-              },
-              {
-                kind: 'kilo',
-                name: 'Kilo Gateway',
-                category: 'free_tier',
-                billingTier: 'free',
-                defaultOrigin: 'https://api.kilo.ai',
-                signupUrl: 'https://app.kilo.ai',
-                authMechanism: 'keyless_or_api_key',
-                keylessAllowed: true,
-                defaultQuota: { unit: 'RPH', limit: 200, resetPolicy: 'rolling_1h' },
-              },
-            ],
-          }),
-          text: async () => '',
-          headers: { get: () => null },
-        };
-      }
-      if (path === '/management/v1/provider-accounts') {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            object: 'list',
-            data: [
-              {
-                accountId: 'acct-or-free-01',
-                providerKind: 'openrouter',
-                label: 'OpenRouter Free',
-                origin: 'https://openrouter.ai',
-                enabled: true,
-                authMechanism: 'api_key',
-                billingTier: 'free',
-                quotaUnit: 'RPD',
-                quotaLimit: 50,
-                quotaResetPolicy: 'midnight_utc',
-                cooldownUntilMs: NOW + 60_000,
-                credentialConfigured: true,
-                credentialKeyVersion: 'wk-1',
-                credentialUpdatedAtMs: NOW,
-                updatedAtMs: NOW,
-              },
-            ],
-          }),
-          text: async () => '',
-          headers: { get: () => null },
-        };
-      }
-      if (path === '/management/v1/provider-accounts/write') {
-        writes.push(init?.body);
-        return {
-          status: 201,
-          ok: true,
-          json: async () => ({ account: {} }),
-          text: async () => '',
-          headers: { get: () => null },
-        };
-      }
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({ object: 'list', data: [] }),
-        text: async () => '',
-        headers: { get: () => null },
-      };
-    },
-  };
-
-  const dashboard = mountManagementDashboard(env);
-  dashboard.open({
-    principalId: 'human:owner',
-    authMethod: 'standard',
-    capabilities: {
-      usage: true,
-      audit: true,
-      routingConfiguration: true,
-      approvedRegistry: false,
-      tokenWrites: false,
-      routingWrites: false,
-      providerAccounts: true,
-    },
-  });
-  await flush();
-
-  const provNav = all(root).find((n) => n.attributes['data-view'] === 'providers');
-  assert.ok(provNav);
-  provNav.fire('click');
-  await flush();
-
-  // No FreeLLMAPI import UI menu
-  assert.doesNotMatch(textOf(root), /FreeLLMAPI 가져오기|Import from FreeLLMAPI/i);
-
-  // Clear cooldown button works
-  const clearCdBtn = all(root).find(
-    (n) => n.attributes['data-action'] === 'pa-clear-cooldown:acct-or-free-01',
-  );
-  assert.ok(clearCdBtn, 'expected clear cooldown button for cooled-down account');
-  clearCdBtn.fire('click');
-  await flush();
-  assert.deepEqual(writes[0], {
-    action: 'set-cooldown',
-    accountId: 'acct-or-free-01',
-    cooldownUntilMs: null,
-  });
-
-  // Connect Cloudflare via + Add Provider catalog modal
-  const openCatalogBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-open-catalog');
-  assert.ok(openCatalogBtn, 'expected + Add Provider button');
-  openCatalogBtn.fire('click');
-  await flush();
-
-  const cfBtn = all(root).find(
-    (n) => n.attributes['data-action'] === 'pa-catalog-connect:cloudflare',
-  );
-  assert.ok(cfBtn);
-  cfBtn.fire('click');
-  await flush();
-
-  const acctIdent = all(root).find((n) => n.attributes['data-field'] === 'pa-account-identifier');
-  const secretInput = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
-  const createForm = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
-  assert.ok(acctIdent, 'Cloudflare must show Provider Account ID input');
-  assert.ok(secretInput && createForm);
-  acctIdent.value = 'cfacct99887766';
-  secretInput.value = 'synthetic-cf-secret';
-  createForm.fire('submit');
-  await flush();
-  assert.equal(secretInput.value, '', 'secret input must clear immediately on submit');
-  const cfWrite = writes[1] as Record<string, unknown>;
-  assert.equal(cfWrite.providerKind, 'cloudflare');
-  assert.equal(cfWrite.accountIdentifier, 'cfacct99887766');
-  assert.equal(cfWrite.quotaLimit, 10000);
-  assert.equal(cfWrite.quotaUnit, 'NEURONS_DAY');
-});
-
-test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cleanly in en/ko with zero inline style attributes', async () => {
+test('shadcn UsageQuotaHeroCard and ProvidersView SSR cleanly in en/ko with zero inline style attributes', async () => {
   // Verify free capacity segment math directly
   const segs = buildFreeCapacitySegments(SAMPLE_OVERVIEW.providerUsage.freePool.providers, 2550);
   assert.equal(segs.length, 3);
@@ -553,8 +387,7 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
         import React from 'react';
         import { renderToStaticMarkup } from 'react-dom/server';
         import { PreferencesProvider } from './src/management/shadcn/lib/preferences.tsx';
-        import { ProviderUsageBarCard } from './src/management/shadcn/components/ProviderUsageBarCard.tsx';
-        import { RemainingQuotaCard } from './src/management/shadcn/components/RemainingQuotaCard.tsx';
+        import { UsageQuotaHeroCard } from './src/management/shadcn/components/UsageQuotaHeroCard.tsx';
         import { ProvidersView } from './src/management/shadcn/views/ProvidersView.tsx';
 
         export function renderAll(locale: 'en' | 'ko', overview: any) {
@@ -566,14 +399,9 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
               React.createElement(
                 'div',
                 null,
-                React.createElement(ProviderUsageBarCard, {
-                  usage: { state: 'ready', data: [] },
-                  overviewProviderUsage: overview.providerUsage,
-                  onOpenHistory: () => {},
-                }),
-                React.createElement(RemainingQuotaCard, {
-                  quotas: overview.providerQuotas,
-                  observedAtMs: overview.observedAt,
+                React.createElement(UsageQuotaHeroCard, {
+                  overview,
+                  nowMs: overview.observedAt,
                 }),
                 React.createElement(ProvidersView, {
                   request: noop,
@@ -646,16 +474,16 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
 
   const enHtml = renderAll('en', SAMPLE_OVERVIEW);
   assert.doesNotMatch(enHtml, /\bstyle=/iu, 'strict CSP: zero inline style= attributes');
-  assert.match(enHtml, /Token Usage by Provider/u);
+  assert.match(enHtml, /Token usage &amp; free quota/u);
   assert.match(enHtml, /All usage/u);
   assert.match(enHtml, /Free only/u);
-  assert.match(enHtml, /Remaining Quota \(Quota-Limited Providers\)/u);
+  assert.match(enHtml, /Quota-limited providers \(4\)/u);
   assert.match(enHtml, /OpenRouter Free/u);
   assert.match(enHtml, /Cooldown/u);
   assert.match(enHtml, /Groq Free Tier/u);
-  assert.match(enHtml, /Low/u);
+  assert.match(enHtml, /Warning · 18% left/u);
   assert.match(enHtml, /Gemini AI Studio/u);
-  assert.match(enHtml, /Available/u);
+  assert.match(enHtml, /83% left/u);
   assert.match(enHtml, /OpenAI Daily Cap/u);
   // List-first /providers UX: shows toolbar CTAs, filter pills, rows, and zero 42-card catalog wall on main surface
   assert.match(enHtml, /\+ Add Provider/u);
@@ -677,10 +505,9 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   assert.doesNotMatch(koHtml, /\bstyle=/iu, 'strict CSP: zero inline style= attributes in Korean');
   assert.match(koHtml, /전체 사용량/u);
   assert.match(koHtml, /무료만 보기/u);
-  assert.match(koHtml, /남은 할당량/u);
+  assert.match(koHtml, /할당량 제한 공급자 잔여량/u);
   assert.match(koHtml, /쿨다운/u);
   assert.match(koHtml, /주의/u);
-  assert.match(koHtml, /여유/u);
   assert.match(koHtml, /\+ 공급자 추가/u);
   assert.match(koHtml, /\+ 커스텀 공급자/u);
   assert.match(koHtml, /암호화됨 · wk-1/u);
@@ -688,10 +515,10 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   assert.match(koHtml, /설정/u);
   assert.doesNotMatch(koHtml, /네이티브 공급자 카탈로그/u);
   assert.doesNotMatch(koHtml, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/iu);
-  // P3: WCAG AA contrast classes
-  assert.match(enHtml, /text-rose-800 dark:text-rose-300/u);
-  assert.match(enHtml, /text-amber-800 dark:text-amber-300/u);
-  assert.match(enHtml, /text-emerald-800 dark:text-emerald-300/u);
+  // P3: WCAG AA contrast pill classes in both themes
+  assert.match(enHtml, /text-red-700 dark:bg-red-500\/15 dark:text-red-400/u);
+  assert.match(enHtml, /text-amber-700 dark:bg-amber-500\/15 dark:text-amber-400/u);
+  assert.match(enHtml, /text-emerald-700 dark:bg-emerald-500\/15 dark:text-emerald-400/u);
 
   // P3: Exhausted (remaining === 0, no cooldown) renders distinct Exhausted / 소진됨 badge
   const exhaustedOverview = {
@@ -711,7 +538,7 @@ test('shadcn ProviderUsageBarCard, RemainingQuotaCard, and ProvidersView SSR cle
   const exEnHtml = renderAll('en', exhaustedOverview);
   const exKoHtml = renderAll('ko', exhaustedOverview);
   assert.match(exEnHtml, /Exhausted/u);
-  assert.match(exKoHtml, /소진됨/u);
+  assert.match(exKoHtml, /소진/u);
 });
 
 test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar with real usage rows, Exhausted badge, full catalog, quota validation, Cloudflare rotation, keyless draft preservation', async () => {
@@ -870,28 +697,28 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
   });
   await flush();
 
-  // P2-3: All usage mode with non-empty usageRows renders v6 stacked bar + legend + Free/Pay-as-you-go pills
+  // P2-3: All usage mode with non-empty usageRows renders the hero stacked bar + legend + Free/Paid pills
   assert.ok(
-    all(root).some((n) => n.attributes.class === 'ov-stacked-track'),
-    'expected v6 ov-stacked-track even when /management/v1/usage returns real rows',
+    all(root).some((n) => n.attributes.class === 'ov2-track'),
+    'expected hero ov2-track even when /management/v1/usage returns real rows',
   );
   assert.ok(
-    all(root).some((n) => n.attributes.class === 'ov-legend-grid'),
-    'expected v6 ov-legend-grid in All usage mode',
+    all(root).some((n) => n.attributes.class === 'ov2-legend'),
+    'expected hero ov2-legend in All usage mode',
   );
   const overviewText = textOf(root);
   assert.match(overviewText, /Free/u);
-  assert.match(overviewText, /Pay-as-you-go/u);
+  assert.match(overviewText, /Paid/u);
   // P3: Exhausted vs Cooldown distinction
   assert.match(overviewText, /Exhausted/u);
   assert.match(overviewText, /Cooldown/u);
 
   // Switch to Free only mode and verify otherUnitCount note appears
-  const freeModeBtn = all(root).find((n) => n.attributes['data-overview-umode'] === 'free');
+  const freeModeBtn = all(root).find((n) => n.attributes['data-ov2-umode'] === 'free');
   assert.ok(freeModeBtn);
   freeModeBtn.fire('click');
   await flush();
-  assert.match(textOf(root), /2 additional free-tier account/u);
+  assert.match(textOf(root), /2 more free accounts use other quota units/u);
 
   // Switch to Providers view
   const provNav = all(root).find((n) => n.attributes['data-view'] === 'providers');

@@ -42,6 +42,17 @@
   --ds-danger-soft: #fbe9e7;
   --ds-info: #235268;
   --ds-info-soft: #e8f0f4;
+
+  /* Overview chart series, meter tracks and accent highlights (#1194) */
+  --ds-chart-1: #773ed5;
+  --ds-chart-2: #2563eb;
+  --ds-chart-3: #0d9488;
+  --ds-chart-4: #d97706;
+  --ds-chart-5: #64748b;
+  --ds-meter-track: #e4e4e7;
+  --ds-highlight: #773ed5;
+  --ds-highlight-soft: rgba(119, 62, 213, 0.1);
+  --ds-highlight-ink: #6430bc;
 }
 
 /* Dark theme: neutral zinc canvas, cards and borders. The deck purple is kept only
@@ -78,6 +89,16 @@
   --ds-danger-soft: #3b1815;
   --ds-info: #86c8e6;
   --ds-info-soft: #13293a;
+
+  --ds-chart-1: #8b5cf6;
+  --ds-chart-2: #3b82f6;
+  --ds-chart-3: #14b8a6;
+  --ds-chart-4: #f59e0b;
+  --ds-chart-5: #71717a;
+  --ds-meter-track: #27272a;
+  --ds-highlight: #8b5cf6;
+  --ds-highlight-soft: rgba(139, 92, 246, 0.16);
+  --ds-highlight-ink: #c4b5fd;
 }
 
 @theme inline {
@@ -106,6 +127,15 @@
   --color-danger-soft: var(--ds-danger-soft);
   --color-info: var(--ds-info);
   --color-info-soft: var(--ds-info-soft);
+  --color-chart-1: var(--ds-chart-1);
+  --color-chart-2: var(--ds-chart-2);
+  --color-chart-3: var(--ds-chart-3);
+  --color-chart-4: var(--ds-chart-4);
+  --color-chart-5: var(--ds-chart-5);
+  --color-meter-track: var(--ds-meter-track);
+  --color-highlight: var(--ds-highlight);
+  --color-highlight-soft: var(--ds-highlight-soft);
+  --color-highlight-ink: var(--ds-highlight-ink);
 }
 
 /* Class-based scroll lock used by the CSP shim for Radix modal layers. */

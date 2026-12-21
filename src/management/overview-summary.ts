@@ -44,6 +44,25 @@ export interface OverviewRecentActivity {
   readonly principalId?: string;
 }
 
+/**
+ * Bounded 24-hour request summary derived from the same IAM-scoped record read.
+ * `succeeded`/`failed` count attempts; `requests` and `successRatePct` are per request ID.
+ * `truncated` is true when the bounded read ended inside the 24-hour window.
+ */
+export interface OverviewWindow24h {
+  readonly requests: number;
+  readonly attempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly successRatePct: number | null;
+  readonly avgLatencyMs: number | null;
+  readonly fallbackAttempts: number;
+  readonly truncated: boolean;
+}
+
+const OVERVIEW_USAGE_READ_LIMIT = 2000;
+const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
+
 export interface OverviewProviderUsageItem {
   readonly providerId: string;
   readonly displayName: string;
@@ -103,6 +122,7 @@ export interface OverviewSummaryPayload {
     readonly missingUsageCount: number;
     readonly estimatedCostByCurrency: Readonly<Record<string, string>>;
     readonly billedCostByCurrency: Readonly<Record<string, string>>;
+    readonly window24h: OverviewWindow24h;
   };
   readonly quota: {
     readonly mode: 'configured' | 'unlimited';
@@ -308,11 +328,11 @@ export async function readOverviewSummary(
       ? { rows: [] }
       : scope === 'admin'
         ? await client.query(
-            `SELECT record FROM usage_records ORDER BY occurred_at_ms DESC, attempt_id DESC LIMIT 2000`,
+            `SELECT record FROM usage_records ORDER BY occurred_at_ms DESC, attempt_id DESC LIMIT ${OVERVIEW_USAGE_READ_LIMIT}`,
             [],
           )
         : await client.query(
-            `SELECT record FROM usage_records WHERE principal_id = $1 ORDER BY occurred_at_ms DESC, attempt_id DESC LIMIT 2000`,
+            `SELECT record FROM usage_records WHERE principal_id = $1 ORDER BY occurred_at_ms DESC, attempt_id DESC LIMIT ${OVERVIEW_USAGE_READ_LIMIT}`,
             [actor.id],
           );
 
@@ -356,10 +376,34 @@ export async function readOverviewSummary(
       readonly totalTokens: number;
     }[] = [];
     const recentActivity: OverviewRecentActivity[] = [];
+    const windowStart24h = now - WINDOW_24H_MS;
+    const window24hRequests = new Map<string, boolean>();
+    let window24hAttempts = 0;
+    let window24hSucceeded = 0;
+    let window24hFailed = 0;
+    let window24hLatencySum = 0;
+    let window24hLatencyCount = 0;
+    let oldestOccurredAt: number | null = null;
 
     for (const rawRow of usageRes.rows as { record?: unknown }[]) {
       const rec = parseStoredUsageRecord(rawRow.record);
       if (scope === 'self' && rec.principalId !== actor.id) continue;
+      if (oldestOccurredAt === null || rec.occurredAt < oldestOccurredAt) {
+        oldestOccurredAt = rec.occurredAt;
+      }
+      if (rec.occurredAt >= windowStart24h && rec.occurredAt <= now) {
+        window24hAttempts++;
+        if (rec.outcome === 'succeeded') window24hSucceeded++;
+        else if (rec.outcome === 'failed') window24hFailed++;
+        window24hRequests.set(
+          rec.requestId,
+          (window24hRequests.get(rec.requestId) ?? false) || rec.outcome === 'succeeded',
+        );
+        if (rec.latencyMs !== null && Number.isFinite(rec.latencyMs)) {
+          window24hLatencySum += rec.latencyMs;
+          window24hLatencyCount++;
+        }
+      }
       totalRequests++;
       if (rec.outcome === 'succeeded') succeededRequests++;
       else if (rec.outcome === 'failed') failedRequests++;
@@ -452,6 +496,26 @@ export async function readOverviewSummary(
         ? null
         : Math.round(latencies.reduce((sum, v) => sum + v, 0) / latencies.length);
     const p95LatencyMs = percentile95(latencies);
+    const window24hSucceededRequests = [...window24hRequests.values()].filter(Boolean).length;
+    const window24h: OverviewWindow24h = {
+      requests: window24hRequests.size,
+      attempts: window24hAttempts,
+      succeeded: window24hSucceeded,
+      failed: window24hFailed,
+      successRatePct:
+        window24hRequests.size === 0
+          ? null
+          : Math.round((window24hSucceededRequests / window24hRequests.size) * 1000) / 10,
+      avgLatencyMs:
+        window24hLatencyCount === 0
+          ? null
+          : Math.round(window24hLatencySum / window24hLatencyCount),
+      fallbackAttempts: Math.max(0, window24hAttempts - window24hRequests.size),
+      truncated:
+        usageRes.rows.length >= OVERVIEW_USAGE_READ_LIMIT &&
+        oldestOccurredAt !== null &&
+        oldestOccurredAt >= windowStart24h,
+    };
     const successRatePct =
       totalRequests === 0 ? null : Math.round((succeededRequests / totalRequests) * 1000) / 10;
     const errorRatePct =
@@ -811,6 +875,7 @@ export async function readOverviewSummary(
           missingUsageCount,
           estimatedCostByCurrency: formatCostMap(estimatedCosts),
           billedCostByCurrency: formatCostMap(billedCosts),
+          window24h,
         },
         quota: {
           mode: configuredRows.length > 0 ? 'configured' : 'unlimited',

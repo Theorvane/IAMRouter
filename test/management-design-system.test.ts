@@ -136,6 +136,9 @@ test('console views are built on the design system, not legacy UI or hard-coded 
     ...(await readdir(new URL('views/', shadcn)))
       .filter((name) => name.endsWith('.tsx'))
       .map((name) => new URL(`views/${name}`, shadcn)),
+    ...(await readdir(new URL('components/', shadcn)))
+      .filter((name) => name.endsWith('.tsx'))
+      .map((name) => new URL(`components/${name}`, shadcn)),
   ];
   for (const file of files) {
     const source = await readFile(file, 'utf8');
@@ -163,7 +166,11 @@ test('console views are built on the design system, not legacy UI or hard-coded 
     assert.match(source, /<PageHeader\b/u, `${view} must use the design-system PageHeader`);
   }
   const overview = await readFile(new URL('views/OverviewView.tsx', shadcn), 'utf8');
-  assert.match(overview, /<StatCard\b/u);
+  assert.match(overview, /<OverviewKpiStrip\b/u);
+  assert.match(overview, /<UsageQuotaHeroCard\b/u);
+  assert.match(overview, /<OverviewPulseCards\b/u);
+  const hero = await readFile(new URL('components/UsageQuotaHeroCard.tsx', shadcn), 'utf8');
+  assert.match(hero, /<Card\b/u, 'hero card uses the design-system Card');
   const iam = await readFile(new URL('views/IamView.tsx', shadcn), 'utf8');
   assert.match(iam, /<Dialog\b/u);
   assert.match(iam, /<SegmentedControl\b/u);
@@ -187,9 +194,9 @@ test('compiled workspace bundle keeps strict CSP: no injected style elements', a
 
 test('review 6404480614: swatches, selects and dark-mode contrast stay readable', async () => {
   const view = (name: string) => readFile(new URL(`views/${name}`, shadcn), 'utf8');
-  const overview = await view('OverviewView.tsx');
-  assert.doesNotMatch(overview, /\bsize-2-xs\b/u, 'provider swatch class must not collapse');
-  assert.match(overview, /size-2 rounded-xs shrink-0/u, 'provider swatch keeps a 2x2 size');
+  const hero = await readFile(new URL('components/UsageQuotaHeroCard.tsx', shadcn), 'utf8');
+  assert.doesNotMatch(hero, /\bsize-2-xs\b/u, 'provider swatch class must not collapse');
+  assert.match(hero, /size-2 shrink-0 rounded-xs/u, 'provider swatch keeps a 2x2 size');
 
   const iam = await view('IamView.tsx');
   for (const match of iam.matchAll(/<Select\b[^>]*?className="([^"]*)"/gsu)) {
