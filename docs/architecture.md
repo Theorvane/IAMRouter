@@ -1,5 +1,16 @@
 # Architecture Draft
 
+## Live gateway authorities (#1201)
+
+Optional PostgreSQL authority tables have independent administrator/status/billing
+writers and narrow runtime readers. Approved runtime snapshots pin complete current
+IAM; the existing catalog enforces sourceAlias and destination scope. Original status
+observations feed the existing collector with explicit lifecycle. Independent final
+billing evidence matches durable reservation bindings with audited unique receipt/attempt
+pins. No usage estimate is billing authority. The adapters supply existing database-owned
+startup ports; actual source provenance, grants and complete service/management/ingress
+composition remain #1202. See [contract](../contracts/live-gateway-authorities.md).
+
 ## Database-owned gateway composition (#1200)
 
 The explicit process mode composes existing encrypted storage and owned runtime

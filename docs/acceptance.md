@@ -1,5 +1,26 @@
 # Acceptance and Verification Scenarios
 
+## Live gateway authorities (#1201)
+
+- Exact approved principal identity and runtime entries survive unchanged; current
+  policy/body/version drift, inactive identity, explicit model/provider Deny, missing
+  approval, denial, future/expired approval and TTL withhold authority.
+- Shared catalog retains named/source IAM, original source candidate health and exact
+  provider/model/origin scope; drift cannot expose an eligible model.
+- Health begins missing; only exact destination/policy and original fresh operational
+  observations become healthy. Stale/future/missing/degraded/outage evidence withholds.
+  Abort/close clears evidence and ignores late results without owning the DB connection.
+- Independent settlement must be final, approved, provider-billed, fresh and exactly
+  bound to the durable attempt/request/alias/candidate/providers. Estimates, unresolved
+  liability, denial, drift and expiry never release liability.
+- Failed mandatory audit withholds authority and rolls back pins. Identical settlement
+  retries are idempotent; changed evidence and receipt/attempt reuse fail across durable
+  unique pins. Expiry during audit also withholds authority.
+- Evidence: `test/live-gateway-authorities.test.ts` and existing automatic-health,
+  postgres-owned-gateway and durable-reservations suites. Actual writer provenance,
+  native restricted-role acceptance and deployment composition remain #1202. See
+  [contract](../contracts/live-gateway-authorities.md).
+
 ## Database-owned gateway composition (#1200)
 
 - Explicit process mode selects the DB composition; alternate secret/Jev/legacy ports

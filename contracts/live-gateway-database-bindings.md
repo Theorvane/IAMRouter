@@ -4,6 +4,10 @@ This first vertical slice composes existing owned routing with encrypted databas
 credentials. It creates no separate custody broker and does not declare LXC 125 ready
 for cutover. Live evidence authorities and deployment composition remain required.
 
+#1201 supplies opt-in [PostgreSQL authority adapters](live-gateway-authorities.md).
+Their optional SQL, independent source writers, approvals, TTLs and collector lifecycle
+must be explicitly composed by #1202; nothing activates them automatically.
+
 ## Runtime and deployment contract
 
 `npm start` accepts explicit `IAMROUTER_ROUTING_MODE=owned-database`. The trusted
@@ -88,7 +92,7 @@ startup does not start or modify management. Direct helper callers must erase
 
 ## Exact remaining PR sequence
 
-1. **#1201: THE-215 live authority adapters**: administrator-approved principal runtime
+1. **#1201: THE-215 live authority adapters** (opt-in library adapters): administrator-approved principal runtime
    snapshot loader, approved live health collector with explicit TTL/shutdown, and
    authoritative settlement evidence resolver. Test source drift, expiry, Deny,
    outages, unresolved liabilities and settlement replay. Usage estimates must never

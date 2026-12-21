@@ -1,5 +1,15 @@
 # OpenRouter external-client compatibility
 
+## Live authority adapters (#1201)
+
+The opt-in authority readers reuse the existing runtime approval, health and settlement
+ports. Shared catalog regression cases retain exact sourceAlias, candidate and provider
+scope. No client fields, routing overrides, request/response codecs, streams or tool
+protocols change. The existing owned gateway conformance cases remain required for
+both URL bases and all client paths, with the same IAM, limits, audit and usage controls.
+This library does not activate a deployment or expand the compatibility matrix. See
+[authority contract](../contracts/live-gateway-authorities.md).
+
 ## Database-owned runtime composition (#1200)
 
 The explicit DB composition reuses existing owned OpenRouter request/response/stream
