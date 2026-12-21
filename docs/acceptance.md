@@ -69,6 +69,7 @@ See [plan](plans/1135-unified-management-dashboard.md) and [contract](../contrac
 - A failed published-revision read shows unavailable in the routing KPI and routes pulse; it never remains loading after the request settles.
 - Entering Overview from Models lazily reads publication for routing readers without write permission; unavailable routing capability issues no routing request and settles to unavailable. Repeated navigation does not duplicate in-flight reads.
 - After routing Save, Overview reloads the saved revision's routes, hides stale routes while pending, and shows unavailable on a failed read with Refresh recovery; a new revision is never paired with the previous route list.
+- Superseded publication, settings, and revision reads cannot overwrite newer routing state after Refresh or Save, for either success or failure responses. Session resets still reject old responses. See [plan](plans/1198-routing-read-sequence-guard.md) and deterministic fake-DOM race cases.
 - Usage charts stay within their SVG track under extreme skew; all positive providers and folded others remain represented in the legend even if no drawable width remains.
 
 See [plan](plans/1194-overview-single-usage-hero.md).
