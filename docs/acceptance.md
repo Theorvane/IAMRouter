@@ -54,6 +54,9 @@ See [plan](plans/1135-unified-management-dashboard.md) and [contract](../contrac
 - `GET /management/v1/overview` adds `kpis.window24h` from the same IAM-scoped, 2,000-record bounded read. Self scope counts only `principal_id = actor.id`. `truncated` reports when the bound ends inside the window.
 - Self-scoped members never trigger a provider-account read, never see per-provider quota rows or other principals' identifiers, and keep their configured request quota and budget in the 24h KPI. The routes card always states `Publication ≠ activation`.
 - Fake-DOM and SSR tests prove zero inline `style` attributes, no inline scripts, class-only SVG bars, neutral light/dark tokens, and full `en`/`ko` key parity for `overview.v2.*`.
+- Near-limit filters and alerts use 80% used even when the legacy server status reports warning at 75%. Exhausted and cooldown states retain precedence.
+- A failed published-revision read shows unavailable in the routing KPI and routes pulse; it never remains loading after the request settles.
+- Usage charts stay within their SVG track under extreme skew; all positive providers and folded others remain represented in the legend even if no drawable width remains.
 
 See [plan](plans/1194-overview-single-usage-hero.md).
 

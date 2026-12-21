@@ -50,3 +50,12 @@
 - Steps: plan, red tests, server `window24h`, shared model, built-in renderer and CSS, shadcn components, i18n, test updates, full checks, PR.
 - Risks: Removing Overview tables could surprise users who used them as shortcuts. History and Models still provide them, and the pulse cards link there. The 2,000-record bound can make the 24h count partial; this is surfaced through `truncated`.
 - Verification evidence: red/green test output, `npm run check`, both builds, and CI on the PR.
+
+## PR #1196 review follow-up
+
+- Preserve the existing owner-approved behavior; no new domain or architecture decision is required.
+- Classify near-limit quotas at 80% used independently of the legacy server warning at 75%; retain exhausted and cooldown precedence. Cover actual server evaluator output, filters, and alerts.
+- Treat either publication-read or published-revision-read failure as unavailable in both built-in routing surfaces; retain workspace unavailable rendering.
+- Keep cumulative chart allocation within the 1,000-unit track and retain every positive provider and the others bucket in legend metadata even when drawable width is zero. Skip zero-width SVG rectangles.
+- Regression evidence: the inherited regression tests against original head 20a3b9b4 produced 11 passes and 6 expected failures; restoring the fixes produced 17 passes and no failures. Both commands used node --experimental-strip-types --test test/overview-dashboard-model.test.ts test/overview-redesign-ui.test.ts.
+- Expanded verification: 64 focused tests passed across model, built-in fake DOM, workspace SSR, window24h, quota UI, dashboard, icons, design system, and i18n suites. Both management build commands passed. No live browser or provider calls were used for this follow-up.

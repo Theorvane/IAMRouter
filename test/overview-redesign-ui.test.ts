@@ -304,7 +304,12 @@ function json(body: unknown, status = 200) {
   };
 }
 
-function mount(opts: { self: boolean; locale?: 'en' | 'ko' }) {
+function mount(opts: {
+  self: boolean;
+  locale?: 'en' | 'ko';
+  overview?: unknown;
+  routingRead?: (body: unknown) => ReturnType<typeof json>;
+}) {
   const root = new FakeNode('div');
   const i18n = createI18n({ navigator: { language: opts.locale === 'ko' ? 'ko-KR' : 'en-US' } });
   const requested: string[] = [];
@@ -326,9 +331,12 @@ function mount(opts: { self: boolean; locale?: 'en' | 'ko' }) {
       translateErrorCode: (code) => i18n.translateErrorCode(code),
       subscribe: (fn) => i18n.subscribe(fn),
     },
-    async request(path) {
+    async request(path, init) {
       requested.push(path);
-      if (path === '/management/v1/overview') return json(opts.self ? SELF_OVERVIEW : OVERVIEW);
+      if (path === '/management/v1/overview')
+        return json(opts.overview ?? (opts.self ? SELF_OVERVIEW : OVERVIEW));
+      if (path === '/management/v1/routing-configurations/read' && opts.routingRead)
+        return opts.routingRead(init?.body);
       if (path.startsWith('/management/v1/usage'))
         return json({ object: 'list', data: [], has_more: false, next_cursor: null });
       if (path === '/management/v1/models') return json({ object: 'list', data: [] });
@@ -765,4 +773,180 @@ test('shadcn Overview components SSR the deduplicated layout in en/ko and light/
   assert.match(selfOut.heroAll ?? '', /Personal usage only/u);
   assert.equal((selfOut.heroAll?.match(/data-quota-account=/gu) ?? []).length, 0);
   assert.doesNotMatch(selfOut.pulse ?? '', /Manage routing/u);
+});
+
+test('built-in Overview near-limit filter and alerts ignore 75%-used rows that the server marks warn (#1196 review P2)', async () => {
+  const overview = {
+    ...OVERVIEW,
+    providerQuotas: [
+      quotaRow({
+        accountId: 'acct-75',
+        label: 'Mistral Free',
+        used: 750,
+        limit: 1000,
+        remaining: 250,
+        remainingPct: 25,
+        status: 'warn',
+      }),
+      quotaRow({
+        accountId: 'acct-80',
+        label: 'Groq Free Tier',
+        used: 800,
+        limit: 1000,
+        remaining: 200,
+        remainingPct: 20,
+        status: 'warn',
+      }),
+    ],
+    recentActivity: [],
+  };
+  const { root } = mount({ self: false, overview });
+  await flush();
+  const hero = byAttr(root, 'data-ov2', 'hero')[0];
+  assert.ok(hero);
+  assert.match(textOf(hero), /Near limit ≥80% \(1\)/u);
+  assert.equal(
+    byAttr(root, 'data-quota-account', 'acct-75')[0]?.attributes['data-ov2-qstate'],
+    'ok',
+  );
+  byAttr(root, 'data-ov2-qfilter', 'near')[0]?.fire('click');
+  await flush();
+  assert.deepEqual(
+    byAttr(root, 'data-quota-account').map((n) => n.attributes['data-quota-account']),
+    ['acct-80'],
+  );
+  const events = byAttr(root, 'data-ov2', 'events')[0];
+  assert.ok(events);
+  assert.match(textOf(events), /Groq Free Tier reached 80% of its limit/u);
+  assert.doesNotMatch(textOf(events), /Mistral Free/u);
+});
+
+test('built-in Overview shows routing as unavailable when the published-revision read fails after the publication read (#1196 review P2)', async () => {
+  const { root } = mount({
+    self: false,
+    routingRead: (body) => {
+      const revision = (body as { revision?: number | null } | undefined)?.revision ?? null;
+      if (revision === null) return json({ publication: { revision: 3, generation: 3 } });
+      return json({ error: { code: 'unavailable', message: 'unavailable' } }, 503);
+    },
+  });
+  await flush();
+  const kpiNode = byAttr(root, 'data-ov2-kpi', 'routing')[0];
+  const routes = byAttr(root, 'data-ov2', 'routes')[0];
+  assert.ok(kpiNode && routes);
+  assert.doesNotMatch(textOf(kpiNode), /Loading/u);
+  assert.match(textOf(kpiNode), /Routing configuration is not readable/u);
+  assert.doesNotMatch(textOf(routes), /Loading routes/u);
+  assert.match(textOf(routes), /Routing configuration is not available for this session\./u);
+});
+
+test('built-in Overview usage bar stays inside the viewBox and keeps the others legend under extreme skew (#1196 review P3)', async () => {
+  const providers = [1_000_000_000, 1, 1, 1, 1, 1].map((tokens, i) => ({
+    providerId: `p${i}`,
+    displayName: `Provider ${i}`,
+    billingTier: 'payg',
+    isFreeTier: false,
+    tokens,
+    promptTokens: 0,
+    completionTokens: 0,
+    requests: 1,
+    colorSlot: i + 1,
+  }));
+  const overview = {
+    ...OVERVIEW,
+    providerUsage: { ...OVERVIEW.providerUsage, totalTokens: 1_000_000_005, providers },
+  };
+  const { root } = mount({ self: false, overview });
+  await flush();
+  const hero = byAttr(root, 'data-ov2', 'hero')[0];
+  assert.ok(hero);
+  const rects = all(hero).filter(
+    (n) => n.tag === 'rect' && (n.attributes.class ?? '').includes('ov2-seg'),
+  );
+  let cursor = 0;
+  for (const r of rects) {
+    assert.equal(Number(r.attributes.x), cursor);
+    cursor += Number(r.attributes.width);
+  }
+  assert.ok(cursor <= 1000, `rect widths sum to ${cursor}`);
+  assert.match(textOf(hero), /Top 4 providers \+ 2 others/u);
+  assert.match(textOf(hero), /Others \(2\)/u);
+  assert.equal(all(hero).filter((n) => (n.attributes.class ?? '') === 'ov2-legend-item').length, 5);
+});
+
+test('shadcn hero keeps the others legend under extreme skew and counts only >=80% rows as near (#1196 review P2/P3)', async () => {
+  const render = await loadShadcnRenderer();
+  const providers = [1_000_000_000, 1, 1, 1, 1, 1].map((tokens, i) => ({
+    providerId: `p${i}`,
+    displayName: `Provider ${i}`,
+    billingTier: 'payg',
+    isFreeTier: false,
+    tokens,
+    promptTokens: 0,
+    completionTokens: 0,
+    requests: 1,
+    colorSlot: i + 1,
+  }));
+  const overview = {
+    ...OVERVIEW,
+    providerUsage: { ...OVERVIEW.providerUsage, totalTokens: 1_000_000_005, providers },
+    providerQuotas: [
+      quotaRow({
+        accountId: 'acct-75',
+        label: 'Mistral Free',
+        used: 750,
+        limit: 1000,
+        remaining: 250,
+        remainingPct: 25,
+        status: 'warn',
+      }),
+      quotaRow({
+        accountId: 'acct-80',
+        label: 'Groq Free Tier',
+        used: 800,
+        limit: 1000,
+        remaining: 200,
+        remainingPct: 20,
+        status: 'warn',
+      }),
+    ],
+    recentActivity: [],
+  };
+  const out = render('en', 'light', {
+    isAdmin: true,
+    kpis: {
+      overview,
+      accounts: { state: 'restricted' },
+      routing: { state: 'unavailable' },
+    },
+    hero: { overview, nowMs: NOW },
+    pulse: {
+      routes: { state: 'unavailable' },
+      jevConfigured: false,
+      overview,
+      nowMs: NOW,
+      onOpenHistory: () => {},
+    },
+  });
+  const hero = out.heroAll ?? '';
+  assert.match(hero, /Top 4 providers \+ 2 others/u);
+  assert.match(hero, /Others \(2\)/u);
+  let cursor = 0;
+  const chart = hero.match(/<svg[^>]*viewBox="0 0 1000 14"[^>]*>(.*?)<\/svg>/u)?.[1];
+  assert.ok(chart);
+  for (const m of chart.matchAll(/<rect x="(\d+)" y="0" width="(\d+)"/gu)) {
+    assert.ok(Number(m[2]) > 0);
+    assert.equal(Number(m[1]), cursor);
+    cursor += Number(m[2]);
+  }
+  assert.ok(cursor <= 1000, `bar widths sum to ${cursor}`);
+  assert.match(hero, /Near limit ≥80% \(1\)/u);
+  assert.match(
+    hero,
+    /data-quota-account="acct-75"[^>]*data-ov2-qstate="ok"|data-ov2-qstate="ok"[^>]*data-quota-account="acct-75"/u,
+  );
+  assert.match(out.kpis ?? '', /Routing configuration is not readable/u);
+  assert.match(out.pulse ?? '', /Routing configuration is not available for this session/u);
+  assert.doesNotMatch(out.pulse ?? '', /Mistral Free/u);
+  assert.match(out.pulse ?? '', /Groq Free Tier/u);
 });

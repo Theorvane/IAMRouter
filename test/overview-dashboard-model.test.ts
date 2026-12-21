@@ -234,3 +234,76 @@ test('recent events list quota alerts first, then newest failed requests, withou
   assert.equal(JSON.stringify(events).includes('principal'), false);
   assert.deepEqual(buildRecentEvents({ quotas: [], activity: [], nowMs: NOW }), []);
 });
+
+test('near-limit filter and alerts use the 80% threshold, not the server 25%-remaining warn status (#1196 review P2)', async () => {
+  const { evaluateQuotaStatus } = await import('../src/providers/provider-catalog.ts');
+  const fromServer = (
+    accountId: string,
+    used: number,
+    limit: number,
+    cooldownUntilMs: number | null = null,
+  ) => {
+    const evaluated = evaluateQuotaStatus({ used, limit, cooldownUntilMs, nowMs: NOW });
+    return row({ accountId, used, limit, cooldownUntilMs, ...evaluated });
+  };
+  const warn75 = fromServer('warn-75', 750, 1000);
+  assert.equal(warn75.status, 'warn', 'server marks 75% used (25% remaining) as warn');
+  const rows = [
+    warn75,
+    fromServer('near-80', 800, 1000),
+    fromServer('out', 1000, 1000),
+    fromServer('cool', 100, 1000, NOW + 60_000),
+  ];
+  assert.equal(classifyQuotaRow(warn75, NOW), 'ok');
+  assert.equal(classifyQuotaRow(rows[1] as OverviewQuotaRowInput, NOW), 'near');
+  assert.equal(classifyQuotaRow(rows[2] as OverviewQuotaRowInput, NOW), 'exhausted');
+  assert.equal(classifyQuotaRow(rows[3] as OverviewQuotaRowInput, NOW), 'cooldown');
+  assert.deepEqual(countQuotaFilters(rows, NOW), { all: 4, near: 1, exhausted: 2 });
+  assert.deepEqual(
+    filterQuotaRows(rows, 'near', NOW).map((r) => r.accountId),
+    ['near-80'],
+  );
+  const events = buildRecentEvents({ quotas: rows, activity: [], nowMs: NOW, limit: 10 });
+  assert.deepEqual(
+    events.map((e) => e.key),
+    ['quota:cool', 'quota:out', 'quota:near-80'],
+  );
+});
+
+test('usage bar geometry stays inside the 1000-unit viewBox and keeps the others bucket under extreme skew (#1196 review P3)', () => {
+  const providers = [1_000_000_000, 1, 1, 1, 1, 1].map((tokens, i) => ({
+    providerId: `p${i}`,
+    displayName: `P${i}`,
+    tokens,
+    isFreeTier: false,
+  }));
+  const { totalTokens, segments } = buildUsageSegments(providers);
+  assert.equal(totalTokens, 1_000_000_005);
+  assert.deepEqual(
+    segments.map((s) => s.key),
+    ['p0', 'p1', 'p2', 'p3', '__others__'],
+  );
+  assert.equal(segments.at(-1)?.folded, 2);
+  let cursor = 0;
+  for (const s of segments) {
+    assert.ok(s.width >= 0, `${s.key} width is non-negative`);
+    assert.equal(s.x, cursor, `${s.key} starts where the previous segment ended`);
+    cursor += s.width;
+  }
+  assert.ok(cursor <= 1000, `segment widths sum to ${cursor}, beyond the viewBox`);
+  assert.equal(cursor, 1000, 'all-usage bar fills the track exactly');
+
+  const free = buildFreeSegments({
+    unit: 'RPD',
+    totalCapacity: 10_000,
+    totalUsed: 9_996,
+    providers: [9_990, 1, 1, 1, 1, 1, 1].map((used, i) => ({
+      providerId: `f${i}`,
+      displayName: `F${i}`,
+      used,
+    })),
+  });
+  assert.equal(free.length, 5);
+  assert.equal(free.at(-1)?.folded, 3);
+  assert.ok(free.reduce((sum, s) => sum + s.width, 0) <= 1000);
+});

@@ -2256,7 +2256,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const cd = num(q.cooldownUntilMs);
       if (cd !== undefined && cd > nowMs) return 'cooldown';
       if (str(q.status) === 'out' || (num(q.remaining) ?? 0) <= 0) return 'exhausted';
-      if (str(q.status) === 'warn' || quotaUsedPct(q) >= 80) return 'near';
+      // Legacy `warn` fires at 75% used; the Overview's near-limit threshold is 80%.
+      if (quotaUsedPct(q) >= 80) return 'near';
       return 'ok';
     };
     const quotaLabel = (q: Json): string =>
@@ -2346,6 +2347,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       })),
     );
     const routesLoaded = publication.state === 'ready' && publishedConfig.state === 'ready';
+    // Either stage of the two-step read (publication, then the published revision) can fail.
+    const routingFailed = publication.state === 'error' || publishedConfig.state === 'error';
     const routeList =
       routesLoaded && publishedConfig.state === 'ready' ? list(publishedConfig.data?.routes) : [];
     const isJevRoute = (r: Json) =>
@@ -2605,7 +2608,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     })();
     const routingKpi = (() => {
       const label = tr('overview.v2.kpi.routing', 'Routing · Jev Choice');
-      if (publication.state === 'error') {
+      if (routingFailed) {
         return kpi(
           'routing',
           label,
@@ -2659,14 +2662,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         role: 'img',
         'aria-label': aria,
       });
+      // Mirrors layoutSegments in overview-dashboard-model.ts: cumulative allocation keeps
+      // the bar inside the viewBox; zero-width segments are skipped but stay in the legend.
       let x = 0;
+      let cumulative = 0;
       const positive = segs.filter((s) => s.value > 0);
       positive.forEach((s, i) => {
-        const raw = Math.round((s.value / scale) * 1000);
-        const width =
+        cumulative += s.value;
+        const target =
           i === positive.length - 1 && fill
-            ? Math.max(0, 1000 - x)
-            : Math.max(1, Math.min(raw, 1000 - x));
+            ? 1000
+            : Math.min(1000, Math.round((cumulative / scale) * 1000));
+        const left = 1000 - x;
+        const width = Math.min(left, Math.max(target - x, left > 0 ? 1 : 0));
         if (width <= 0) return;
         const rect = svg('rect', {
           x: String(x),
@@ -3207,7 +3215,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       } · ${tr('overview.publicationNotActivation', 'Publication ≠ activation')}`,
     );
     const routesBody: DashboardNode = (() => {
-      if (publication.state === 'error')
+      if (routingFailed)
         return text(
           'p',
           'ov2-empty',

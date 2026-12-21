@@ -57,24 +57,26 @@ function StackedBar({
         role="img"
         aria-label={ariaLabel}
       >
-        {segments.map((seg) => (
-          <rect
-            key={seg.key}
-            x={seg.x}
-            y={0}
-            width={seg.width}
-            height={14}
-            className={slotFillClass(seg.slot)}
-          >
-            <title>
-              {t('overview.v2.hero.segTooltip', {
-                label: segmentLabel(seg, t),
-                value: formatCompact(seg.value),
-                pct: seg.sharePct,
-              })}
-            </title>
-          </rect>
-        ))}
+        {segments
+          .filter((seg) => seg.width > 0)
+          .map((seg) => (
+            <rect
+              key={seg.key}
+              x={seg.x}
+              y={0}
+              width={seg.width}
+              height={14}
+              className={slotFillClass(seg.slot)}
+            >
+              <title>
+                {t('overview.v2.hero.segTooltip', {
+                  label: segmentLabel(seg, t),
+                  value: formatCompact(seg.value),
+                  pct: seg.sharePct,
+                })}
+              </title>
+            </rect>
+          ))}
       </svg>
     </div>
   );

@@ -42,7 +42,9 @@ export function quotaUsedPct(row: OverviewQuotaRowInput): number {
 export function classifyQuotaRow(row: OverviewQuotaRowInput, nowMs: number): OverviewQuotaState {
   if (row.cooldownUntilMs !== null && row.cooldownUntilMs > nowMs) return 'cooldown';
   if (row.status === 'out' || row.remaining <= 0) return 'exhausted';
-  if (row.status === 'warn' || quotaUsedPct(row) >= NEAR_LIMIT_USED_PCT) return 'near';
+  // The server's legacy `warn` status fires at <=25% remaining (75% used); the Overview
+  // advertises a >=80% near-limit threshold, so classify by usage alone (#1196 review).
+  if (quotaUsedPct(row) >= NEAR_LIMIT_USED_PCT) return 'near';
   return 'ok';
 }
 
@@ -151,14 +153,20 @@ function layoutSegments(
   const positive = items.filter((item) => item.value > 0);
   if (!(scale > 0) || positive.length === 0) return [];
   const out: OverviewBarSegment[] = [];
+  // Cumulative allocation keeps every segment inside the viewBox: widths always sum to at
+  // most OVERVIEW_BAR_WIDTH. Tiny values get a 1-unit minimum while track remains; once the
+  // track is consumed, later segments keep width 0 so their legend metadata survives.
   let cursor = 0;
+  let cumulative = 0;
   positive.forEach((item, index) => {
+    cumulative += item.value;
     const isLast = index === positive.length - 1;
-    const raw = Math.round((item.value / scale) * OVERVIEW_BAR_WIDTH);
+    const target =
+      isLast && fillToEnd
+        ? OVERVIEW_BAR_WIDTH
+        : Math.min(OVERVIEW_BAR_WIDTH, Math.round((cumulative / scale) * OVERVIEW_BAR_WIDTH));
     const remaining = OVERVIEW_BAR_WIDTH - cursor;
-    const width =
-      isLast && fillToEnd ? Math.max(0, remaining) : Math.max(1, Math.min(raw, remaining));
-    if (width <= 0) return;
+    const width = Math.min(remaining, Math.max(target - cursor, remaining > 0 ? 1 : 0));
     out.push({
       ...item,
       sharePct: Math.round((item.value / scale) * 1000) / 10,
