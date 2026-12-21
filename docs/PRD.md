@@ -1,3 +1,12 @@
+## Live gateway authority adapters (#1201 / THE-215)
+
+Opt-in PostgreSQL adapters provide approved per-principal snapshots, exact-destination
+status collection with explicit TTL/lifecycle, and independent provider-billed settlement.
+Missing, denied, stale, drifted or unavailable evidence withholds authority; estimates
+never settle money. Actual source provisioning, approved writers, service composition
+and deployment remain #1202. See [contract](../contracts/live-gateway-authorities.md)
+and [plan](plans/1201-live-gateway-authority-adapters.md).
+
 ## Database-owned gateway composition (#1200 / THE-215)
 
 An explicit `owned-database` process mode binds an encrypted PostgreSQL reservation
