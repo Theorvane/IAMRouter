@@ -27,7 +27,11 @@ interface RouterModel {
 
 export interface SelfServicePanelEnv {
   readonly root: DashboardNode;
-  readonly document: { createElement(tag: string): DashboardNode };
+  readonly document: {
+    createElement(tag: string): DashboardNode;
+    readonly activeElement?: DashboardNode | null;
+    readonly body?: DashboardNode;
+  };
   readonly mode: 'models' | 'routing' | 'playground';
   readonly canWrite: boolean;
   readonly locale: 'en' | 'ko';
@@ -90,15 +94,27 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     return element;
   };
   const controls: DashboardNode[] = [];
-  function button(label: string, run: () => void, write = false) {
+  const controlKeys = new Map<DashboardNode, string>();
+  let pendingFocus: { node: DashboardNode; key: string; index: number } | undefined;
+  let nextFocusKey: string | undefined;
+  function register(control: DashboardNode, key: string) {
+    controls.push(control);
+    controlKeys.set(control, key);
+  }
+  function focusedControl() {
+    const active = env.document.activeElement;
+    const key = active ? controlKeys.get(active) : undefined;
+    return active && key ? { node: active, key, index: controls.indexOf(active) } : undefined;
+  }
+  function button(label: string, run: () => void, write = false, unavailable = false) {
     const element = node(
       'button',
       label,
       'btn-secondary rounded-md border px-3 py-2 text-sm min-h-11',
     );
     element.type = 'button';
-    element.disabled = busy || (write && !env.canWrite);
-    controls.push(element);
+    element.disabled = busy || unavailable || (write && !env.canWrite);
+    register(element, `button:${label}`);
     element.addEventListener('click', () => {
       if (!element.disabled && alive) run();
     });
@@ -120,7 +136,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     if (min !== undefined) input.setAttribute('min', String(min));
     if (max !== undefined) input.setAttribute('max', String(max));
     input.disabled = busy || !env.canWrite;
-    controls.push(input);
+    register(input, `field:${label}`);
     input.addEventListener('input', () => change(input.value));
     wrap.append(node('span', label, 'field-label'), input);
     return wrap;
@@ -130,6 +146,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     value: string,
     options: readonly { value: string; label: string }[],
     change: (value: string) => void,
+    write = true,
   ) {
     const wrap = node('label', '', 'field flex flex-col gap-1 text-sm');
     const input = node('select', '', 'input rounded-md border bg-background px-3 py-2 min-h-11');
@@ -141,8 +158,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       input.append(item);
     }
     input.value = value;
-    input.disabled = busy || !env.canWrite;
-    controls.push(input);
+    input.disabled = busy || (write && !env.canWrite);
+    register(input, `select:${label}`);
     input.addEventListener('change', () => change(input.value));
     wrap.append(node('span', label, 'field-label'), input);
     return wrap;
@@ -154,7 +171,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     input.checked = value;
     input.setAttribute('aria-label', label);
     input.disabled = busy || !env.canWrite;
-    controls.push(input);
+    register(input, `check:${label}`);
     input.addEventListener('change', () => change(input.checked === true));
     wrap.append(input, node('span', label));
     return wrap;
@@ -216,6 +233,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   }
   async function run(task: () => Promise<void>) {
     if (busy || !alive) return;
+    pendingFocus = focusedControl();
     busy = true;
     acceptedWrite = false;
     notice = '';
@@ -345,7 +363,22 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     discovered = [];
     dirty = false;
     state = 'ready';
-    selectedLive ||= models.find((m) => m.enabled)?.id ?? routers.find((r) => r.enabled)?.id ?? '';
+    const choices = liveChoices();
+    if (!choices.some((choice) => choice.value === selectedLive))
+      selectedLive = choices[0]?.value ?? '';
+    if (!routers.some((router) => router.id === selectedRouter))
+      selectedRouter = routers[0]?.id ?? '';
+    liveResult = undefined;
+  }
+  function liveChoices() {
+    return [
+      ...models
+        .filter((model) => model.enabled)
+        .map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
+      ...routers
+        .filter((router) => router.enabled)
+        .map((router) => ({ value: router.id, label: router.displayName ?? router.id })),
+    ];
   }
   function renderModels() {
     const box = section(tr('Register executable models', '실행 모델 등록'));
@@ -622,6 +655,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             selectedRouter = v;
             render();
           },
+          false,
         ),
       );
     const route = routers.find((r) => r.id === selectedRouter) ?? routers[0];
@@ -706,6 +740,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
                 weight: 1,
               });
               change();
+              nextFocusKey = `field:${model.id} ${tr('stage', '단계')}`;
               render();
             },
             true,
@@ -761,6 +796,10 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             () => {
               route.candidates.splice(index, 1);
               change();
+              const successor = route.candidates[index] ?? route.candidates[index - 1];
+              nextFocusKey = successor
+                ? `field:${successor.modelId} ${tr('stage', '단계')}`
+                : `button:${tr('Add', '추가')} ${candidate.modelId}`;
               render();
             },
             true,
@@ -775,6 +814,9 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             routers = routers.filter((r) => r !== route);
             selectedRouter = '';
             dirty = true;
+            nextFocusKey = routers.length
+              ? `select:${tr('Router', '라우터')}`
+              : `button:${tr('Add custom router', '사용자 정의 라우터 추가')}`;
             render();
           },
           true,
@@ -822,14 +864,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       select(
         tr('Live model or router', '실시간 모델 또는 라우터'),
         selectedLive,
-        [
-          ...models
-            .filter((m) => m.enabled)
-            .map((m) => ({ value: m.id, label: m.displayName ?? m.id })),
-          ...routers
-            .filter((r) => r.enabled)
-            .map((r) => ({ value: r.id, label: r.displayName ?? r.id })),
-        ],
+        liveChoices(),
         (v) => {
           selectedLive = v;
           liveResult = undefined;
@@ -854,7 +889,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         () =>
           void run(async () => {
             liveResult = undefined;
-            if (!selectedLive || !prompt.trim()) throw new Error('invalid');
+            if (!liveChoices().some((choice) => choice.value === selectedLive) || !prompt.trim())
+              throw new Error('invalid');
             const result = obj(
               await request('playground/test', {
                 model: selectedLive,
@@ -867,6 +903,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             liveResult = result;
           }),
         true,
+        !liveChoices().some((choice) => choice.value === selectedLive),
       ),
     );
     if (liveResult) {
@@ -916,7 +953,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     const id =
       env.mode === 'routing'
         ? selectedRouter || routers[0]?.id || 'router/priority'
-        : selectedLive || models[0]?.id || 'model/id';
+        : selectedLive || liveChoices()[0]?.value || 'model/id';
     const example = `curl '${externalBase}/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${JSON.stringify({ model: id, messages: [{ role: 'user', content: 'Hello' }], stream: false }).replaceAll("'", "'\\''")}'`;
     box.append(
       node(
@@ -954,7 +991,12 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   }
   function render() {
     if (!alive) return;
+    const focus = focusedControl() ?? pendingFocus;
+    const active = env.document.activeElement;
+    const restoreFocus =
+      focus && (!active || active === env.document.body || active === focus.node);
     controls.length = 0;
+    controlKeys.clear();
     const nodes: DashboardNode[] = [];
     if (notice) {
       const message = node('p', notice);
@@ -991,6 +1033,20 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         ),
       );
     env.root.replaceChildren(...nodes);
+    if (restoreFocus) {
+      const equivalent = controls.find(
+        (control) => !control.disabled && controlKeys.get(control) === (nextFocusKey ?? focus.key),
+      );
+      const successor =
+        controls.slice(focus.index).find((control) => !control.disabled) ??
+        controls
+          .slice(0, focus.index)
+          .reverse()
+          .find((control) => !control.disabled);
+      (equivalent ?? successor)?.focus();
+    }
+    pendingFocus = undefined;
+    nextFocusKey = undefined;
   }
   render();
   void run(async () => {

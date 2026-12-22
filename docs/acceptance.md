@@ -2,6 +2,8 @@
 
 ## Self-service models and router models (#1211)
 
+- Read-only configuration operators can select and inspect every saved router in either console while editing and mutation controls remain disabled. Refreshing Playground reconciles its selected model/router against the enabled choices, clears stale output, and disables live submission when no choices remain. Keyboard focus remains on the equivalent control after rerender or moves to a deliberate successor after candidate/router removal; asynchronous completion does not steal focus from outside the panel.
+
 - Create an encrypted provider account and register at least two model aliases through authenticated, CSRF-protected, IAM-checked management APIs. Enabled records immediately appear in approved choices, management discovery and external discovery without restarts or per-model manifests. Empty DB discovery is empty and invocation safely denies.
 - Atomically save priority, weighted, latency, Jev and custom router IDs across the registered models. Generation conflicts, duplicate IDs, unknown model references and legacy/static alias collisions reject without partial state. Revocation, deletion and account/model disabling remove eligible destinations immediately.
 - Synthetic upstream HTTP verifies actual assistant responses, stage priority, weighted choice, observed latency, eligible Jev selection and fallback on 429, 5xx, timeout and Jev errors. Caller IAM applies to router, candidate model and provider; explicit Deny and revoked proxy credentials prevent dispatch.

@@ -6,8 +6,24 @@ import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 const flush = async () => {
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-function fixture(mode: 'models' | 'routing' | 'playground', status = 200) {
-  const root = new FakeNode('div');
+function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWrite = true) {
+  const document = {
+    activeElement: null as FakeNode | null,
+    body: new FakeNode('body'),
+    createElement: (tag: string) => new FocusNode(tag),
+  };
+  class FocusNode extends FakeNode {
+    override focus() {
+      document.activeElement = this;
+      super.focus();
+    }
+    override replaceChildren(...nodes: FakeNode[]) {
+      if (document.activeElement && all(this).includes(document.activeElement))
+        document.activeElement = document.body;
+      super.replaceChildren(...nodes);
+    }
+  }
+  const root = new FocusNode('div');
   const calls: { path: string; body: unknown }[] = [];
   let routers: unknown[] = [];
   let generation = 3;
@@ -28,9 +44,9 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200) {
   let unauthorized = 0;
   const controller = mountSelfServicePanel({
     root,
-    document: { createElement: (tag) => new FakeNode(tag) },
+    document,
     mode,
-    canWrite: true,
+    canWrite,
     locale: 'en',
     unauthorized: () => {
       unauthorized++;
@@ -102,6 +118,14 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200) {
     failReadback: () => {
       readbackFailure = true;
     },
+    document,
+    setModels: (next: unknown[]) => {
+      models = next;
+    },
+    setRouters: (next: unknown[]) => {
+      routers = next;
+    },
+    model,
   };
 }
 test('discovery requires explicit registration and saves the chosen model bounds', async () => {
@@ -259,4 +283,129 @@ test('editing a saved router immediately identifies unsaved changes', async () =
   await flush();
   f.input('Maximum attempts', '2');
   assert.ok(all(f.root).some((node) => node.textContent === 'Unsaved router changes'));
+});
+
+const savedRouter = (id: string, strategy = 'priority') => ({
+  id,
+  enabled: true,
+  strategy,
+  candidates: [{ modelId: 'model/two', priority: 0, weight: 1 }],
+  maxAttempts: 4,
+  totalTimeoutMs: 60000,
+  sharePrompt: false,
+});
+const control = (root: FakeNode, label: string) => {
+  const node = all(root).find((node) => node.attributes['aria-label'] === label);
+  assert.ok(node, label);
+  return node;
+};
+test('read-only operators can navigate all saved routers without enabling edits or writes', async () => {
+  const f = fixture('routing', 200, false);
+  await flush();
+  f.setRouters([savedRouter('router/first'), savedRouter('router/second', 'weighted')]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Router').disabled, false);
+  f.input('Router', 'router/second');
+  assert.equal(control(f.root, 'Router model ID').value, 'router/second');
+  assert.equal(control(f.root, 'Strategy').value, 'weighted');
+  assert.equal(control(f.root, 'Strategy').disabled, true);
+  assert.equal(f.button('Save routers').disabled, true);
+  assert.equal(f.button('Add custom router').disabled, true);
+  assert.equal(
+    f.calls.some((call) => call.body !== undefined),
+    false,
+  );
+});
+test('reload replaces removed/disabled live choices, clears old output, and prevents empty submission', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.input('Prompt', 'Synthetic prompt');
+  f.button('Run live test').click();
+  await flush();
+  f.setModels([
+    { ...f.model, enabled: false },
+    { ...f.model, id: 'model/two' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  assert.equal(
+    all(f.root).some((node) => node.textContent?.includes('Live reply')),
+    false,
+  );
+  f.button('Run live test').click();
+  await flush();
+  const liveRequest = f.calls.filter((c) => c.path.endsWith('playground/test')).at(-1);
+  assert.ok(liveRequest);
+  assert.equal((liveRequest.body as { model: string }).model, 'model/two');
+  f.setRouters([savedRouter('router/available')]);
+  f.button('Reload saved state').click();
+  await flush();
+  f.input('Live model or router', 'router/available');
+  f.setRouters([{ ...savedRouter('router/available'), enabled: false }]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  f.setModels([{ ...f.model, enabled: false }]);
+  f.setRouters([]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, '');
+  assert.equal(f.button('Run live test').disabled, true);
+  assert.ok(
+    all(f.root).some(
+      (node) => node.tag === 'pre' && node.textContent?.includes('"model":"model/id"'),
+    ),
+  );
+  const count = f.calls.length;
+  f.button('Run live test').click();
+  await flush();
+  assert.equal(f.calls.length, count);
+});
+test('keyboard focus survives strategy/router changes, candidate operations and asynchronous save', async () => {
+  const f = fixture('routing');
+  await flush();
+  f.button('Configure Priority').focus();
+  f.button('Configure Priority').click();
+  control(f.root, 'Strategy').focus();
+  f.input('Strategy', 'weighted');
+  assert.equal(f.document.activeElement, control(f.root, 'Strategy'));
+  f.button('Add model/one').focus();
+  f.button('Add model/one').click();
+  assert.equal(f.document.activeElement, control(f.root, 'model/one stage'));
+  f.button('Add model/two').focus();
+  f.button('Add model/two').click();
+  f.button('Move up model/two').focus();
+  f.button('Move up model/two').click();
+  assert.equal(f.document.activeElement, f.button('Move up model/two'));
+  f.button('Remove model/two').focus();
+  f.button('Remove model/two').click();
+  assert.equal(f.document.activeElement, control(f.root, 'model/one stage'));
+  f.button('Save routers').focus();
+  f.button('Save routers').click();
+  await flush();
+  assert.equal(f.document.activeElement, f.button('Save routers'));
+  control(f.root, 'Router').focus();
+  f.input('Router', 'router/priority');
+  assert.equal(f.document.activeElement, control(f.root, 'Router'));
+  f.button('Remove router router/priority').focus();
+  f.button('Remove router router/priority').click();
+  assert.equal(f.document.activeElement, f.button('Add custom router'));
+});
+test('reload retains a valid live ID and asynchronous completion does not steal outside focus', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.input('Live model or router', 'model/two');
+  f.button('Reload saved state').focus();
+  f.button('Reload saved state').click();
+  const outside = f.document.createElement('button');
+  outside.focus();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  assert.equal(f.document.activeElement, outside);
+  f.setModels([f.model]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/one');
 });

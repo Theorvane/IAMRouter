@@ -26,6 +26,8 @@ Configuration permissions use `routing-configuration:organization`. A session ad
 
 ## Inference and IAM
 
+The management UI distinguishes saved-router navigation from configuration edits: read-only operators can choose any saved router without gaining write authority. Reload reconciles selected router/live IDs against the refreshed definitions and enabled live choices, clears prior live output, and withholds live submission for an empty choice set. The shared controller restores keyboard focus to a stable equivalent control, or to a deliberate successor after removing a control, without pulling focus back from outside the panel. These browser behaviors do not alter any server-side permission or execution contract.
+
 Input sizing includes the entire bounded chat request, including response schemas and metadata, plus a conservative wire/model-ID allowance. Candidates that cannot fit the input/output bounds or required tool capability are excluded before selection; a direct request or router with no capable candidate returns 400.
 
 An explicitly composed self-service runtime reads DB records on each discovery/resolution and rechecks current principal, token revocation, configuration, account enablement, limits and expiry across attempts. `/v1/models` and `/api/v1/models` list registered enabled models and enabled routers with at least one permitted destination. `POST /v1/chat/completions` and `/api/v1/chat/completions` accept their IDs through the existing HTTP parser and response projection. The same owned coordinator runs priority, weighted, latency and Jev selection, 429/5xx/timeout fallback, target cooldowns, audit, attempt usage and sanitized trace. No provider key is passed through a browser or caller-supplied URL.

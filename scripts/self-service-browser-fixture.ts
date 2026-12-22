@@ -63,6 +63,24 @@ await db.query(
   "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('fixture','user:fixture',$1,'v1',true)",
   [await hashManagementPassword('SyntheticBrowser!2026#Only')],
 );
+await db.query(
+  "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:reader','human',true)",
+);
+await db.query(
+  "INSERT INTO iam_policies(policy_id,version,statements) VALUES('reader','v1',$1::jsonb)",
+  [
+    JSON.stringify([
+      { effect: 'Allow', actions: ['routing:ReadConfiguration', 'llm:*'], resources: ['*'] },
+    ]),
+  ],
+);
+await db.query(
+  "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:reader','reader')",
+);
+await db.query(
+  "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('reader','user:reader',$1,'v1',true)",
+  [await hashManagementPassword('SyntheticReader!2026#Only')],
+);
 const accounts = createPostgresBuiltinProviderAccountsPort({
   connection,
   wrappingKeyFile: keyFile,
@@ -156,21 +174,25 @@ const headers = {
   'x-iamrouter-management': '1',
   accept: 'application/json',
 };
-const boot = await management(new Request(`${origin}/management/auth/bootstrap`, { headers }));
-const csrf = ((await boot.json()) as { csrf: string }).csrf;
-const login = await management(
-  new Request(`${origin}/management/auth/login`, {
-    method: 'POST',
-    headers: {
-      ...headers,
-      cookie: boot.headers.getSetCookie()[0]?.split(';')[0] ?? '',
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ account: 'fixture', password: 'SyntheticBrowser!2026#Only', csrf }),
-  }),
-);
-assert.equal(login.status, 200);
-const sessionCookie = login.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+async function loginFixture(account: string, password: string) {
+  const boot = await management(new Request(`${origin}/management/auth/bootstrap`, { headers }));
+  const csrf = ((await boot.json()) as { csrf: string }).csrf;
+  const login = await management(
+    new Request(`${origin}/management/auth/login`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        cookie: boot.headers.getSetCookie()[0]?.split(';')[0] ?? '',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ account, password, csrf }),
+    }),
+  );
+  assert.equal(login.status, 200);
+  return login.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+}
+const sessionCookie = await loginFixture('fixture', 'SyntheticBrowser!2026#Only');
+const readerCookie = await loginFixture('reader', 'SyntheticReader!2026#Only');
 const gateway = createPostgresOwnedChatHandler({
   connection,
   now: Date.now,
@@ -208,7 +230,7 @@ import {mountManagementDashboard} from './src/management/builtin-management-dash
 import {mountSelfServicePanel} from './src/management/self-service-panel.ts';
 import {createI18n} from './src/management/i18n/index.ts';
 const params=new URLSearchParams(location.search); const locale=params.get('locale')==='ko'?'ko':'en';
-const request=(path,init={})=>{const headers=new Headers(init.headers);headers.set('x-iamrouter-management','1');headers.set('accept','application/json');return fetch(path,{...init,headers});};
+const request=(path,init={})=>{const headers=new Headers(init.headers);headers.set('x-iamrouter-management','1');headers.set('accept','application/json');headers.set('x-fixture-role',params.get('role')||'admin');return fetch(path,{...init,headers});};
 if(params.get('surface')==='builtin') {
  document.documentElement.dataset.theme=params.get('theme')||'light';
  request('/management/auth/session').then(r=>r.json()).then(session=>{
@@ -268,7 +290,10 @@ const server = createServer(async (req, res) => {
       if (typeof value === 'string') incoming.set(key, value);
     incoming.set('host', 'management.example.com');
     if (url.pathname.startsWith('/management/')) {
-      incoming.set('cookie', sessionCookie);
+      incoming.set(
+        'cookie',
+        req.headers['x-fixture-role'] === 'reader' ? readerCookie : sessionCookie,
+      );
       incoming.set('origin', origin);
       incoming.set('sec-fetch-site', 'same-origin');
       incoming.set('sec-fetch-mode', 'same-origin');
