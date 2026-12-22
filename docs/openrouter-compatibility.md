@@ -2,6 +2,14 @@
 
 ## LXC 125 composition (#1202)
 
+Explicit empty deployment destination/provider-reference lists now permit deny-only
+startup (#1207). An unpublished registry returns authenticated empty model lists and
+rejects chat requests before provider dispatch on both compatible bases. Management
+uses the exact same catalog; IAM, limits, audit and usage boundaries remain unchanged.
+This adds no protocol fields, providers or supported external-client cases and does
+not claim complete compatibility. Empty-list and mismatched-list regressions are in
+`test/lxc125-empty-registry.test.ts`.
+
 The opt-in installed factory shares existing owned inference/catalog authority with
 management and preserves all IAM, health, limit, audit and usage controls. It changes
 no request/response fields or provider adapters. Disposable authenticated sourceAlias

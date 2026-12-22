@@ -16,6 +16,13 @@ Only package metadata, runtime source, bundled SQL migrations and the executable
 
 ## Required deployment bootstrap
 
+The image also includes `scripts/start-lxc125-gateway.ts` for the explicitly selected
+[combined LXC 125 service](service.md#lxc-125-combined-deployment-1202), including
+empty-registry deny-only startup. Select it with `--entrypoint node` and arguments
+`--experimental-strip-types /app/scripts/start-lxc125-gateway.ts`. Its pinned loopback
+listeners require the reviewed LXC networking arrangement; the bridge wildcard-bind
+example below is for the standalone service. The default entrypoint is unchanged.
+
 The same packaged entry point additionally supports explicit `IAMROUTER_ROUTING_MODE=owned` with `createOwnedGatewayPorts` under the [service guide](service.md#explicit-owned-routing). Keep the image's default legacy mode unless an administrator explicitly opts in. Existing owned approvals, health, keys, reservations and settlement provisioning are required; no new bootstrap or live acceptance is implied. Supply the mode as an explicit container environment setting alongside the existing bootstrap path. No image-layout change is required because the reviewed runtime source is already included. Local service-artifact tests are not a built-image or base-digest certification.
 
 Supply a trusted, administrator-owned ESM module exporting createGatewayPorts as described in the [service guide](service.md). Return explicit PostgreSQL connection, secret resolver and limits ports; no permissive implementation is bundled. In-container imports must use container paths, for example /app/src/storage/postgres-connection.ts for the connection helper. An externally mounted module does not resolve /app/node_modules through ordinary bare imports: use absolute imports or separately provision its dependencies. Mount any extra configuration/secrets read-only and make them readable only by the required runtime identity. Never bake raw credentials into an image or pass them on the command line.

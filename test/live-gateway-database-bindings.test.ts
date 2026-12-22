@@ -120,6 +120,38 @@ test('encrypted bindings expose only approved provider references and no DB writ
   }
 });
 
+test('empty provider allowlist starts with encrypted binding custody and still requires Jev metadata', async () => {
+  const f = await fixture();
+  try {
+    const config = { ...f.config, providerCredentialRefs: [] };
+    const before = await f.db.query('SELECT * FROM management_jev_config');
+    const bindings = await createPostgresLiveGatewayBindings({ ...f.sources, config });
+    try {
+      assert.equal(await bindings.resolveSecret('provider:openai'), undefined);
+      assert.equal(await bindings.resolveSecret('binding:live-v1'), undefined);
+      assert.equal(await bindings.loadJevChoice(new AbortController().signal), undefined);
+      assert.deepEqual(await f.db.query('SELECT * FROM management_jev_config'), before);
+    } finally {
+      bindings.bindingKey.key.fill(0);
+    }
+    await f.db.exec(
+      "DELETE FROM provider_credential_envelopes WHERE credential_ref='binding:live-v1'",
+    );
+    await assert.rejects(
+      createPostgresLiveGatewayBindings({ ...f.sources, config }),
+      /Live gateway bindings unavailable/,
+    );
+    await f.encrypted.put('binding:live-v1', 'wk1', '42'.repeat(32));
+    await f.db.exec('DROP TABLE management_jev_config');
+    await assert.rejects(
+      createPostgresLiveGatewayBindings({ ...f.sources, config }),
+      /Live gateway bindings unavailable/,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test('binding config, missing key, corrupt ciphertext and disabled accounts fail closed', async () => {
   const f = await fixture();
   try {
@@ -127,7 +159,7 @@ test('binding config, missing key, corrupt ciphertext and disabled accounts fail
       { ...f.config, bindingKey: { id: 'bad id', credentialRef: 'binding:live-v1' } },
       { ...f.config, bindingKey: { id: 'live-v1', credentialRef: 'missing' } },
       { ...f.config, providerCredentialRefs: ['binding:live-v1'] },
-      { ...f.config, providerCredentialRefs: [] },
+      { ...f.config, providerCredentialRefs: [''] },
       { ...f.config, wrappingKeyFile: 'relative.json' },
     ])
       await assert.rejects(
@@ -239,7 +271,7 @@ test('database-owned startup binds before listening and closes on binding failur
     await assert.rejects(
       startPostgresDatabaseOwnedRoutingGateway({
         ...ports,
-        databaseBindings: { ...f.config, providerCredentialRefs: [] },
+        databaseBindings: { ...f.config, providerCredentialRefs: [''] },
         openConnection: () => {
           invalidOpens++;
           return f.connection;

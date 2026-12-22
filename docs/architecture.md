@@ -2,6 +2,15 @@
 
 ## LXC 125 composition (#1202)
 
+Explicit empty deployment destination/provider-reference lists are valid deny-only
+scopes (#1207); the existing approval checks cannot authorize a destination or provider
+outside either list. Empty health collection performs no source reads and retains
+cancellable polling. An unpublished configuration produces the same absent snapshot
+and empty model list in inference and management. No alternate catalog or synthetic
+approval is introduced. All installed schema, privilege, binding and Jev metadata
+checks still run. The image additionally packages the explicitly selected combined
+executable, preserving its standalone default entrypoint.
+
 The trusted factory owns the #1201 authority adapters, cancellable status collector
 and one restricted inference connection. Installed-only startup pins the migration
 bundle and validates existing history without DDL. The exact runtime catalog is shared

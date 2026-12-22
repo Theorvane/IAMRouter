@@ -1,5 +1,10 @@
 # Automatic routing health evidence (#1019)
 
+An explicitly empty destination registry is valid (#1207). It produces no registered
+evidence or status-source reads, including during polling; abort and close still end
+the loop cleanly. Unknown destination evidence/ingestion/collection remains invalid.
+Policy and source-mode validation still apply, including the required status reader.
+
 The collector is a trusted server-only library, never an HTTP ingestion or authorization boundary. Deployment supplies a fixed destination registry (ID, transport provider, final provider, upstream model and optional region), a versioned policy and a clock. No caller URL, prompt, credential or free-form metadata is accepted. Registry/policy changes require a new collector, initially unknown.
 
 All numeric policy settings are explicit safe integers: positive windowMs/freshnessMs/pollIntervalMs/timeoutMs/backoffBaseMs/backoffMaxMs, minimumSamples and maxSamples, plus maxFailurePermille in 0–1000. Freshness cannot exceed the window; minimumSamples cannot exceed capacity. Capacity is at most10000 and timer durations at most2147483647 milliseconds (technical resource bounds, not production recommendations). Source mode is passive, status or both. Status modes require an injected non-inference status reader; passive mode never calls it.

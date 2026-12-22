@@ -92,7 +92,6 @@ const configSchema = z
     healthPolicy: z.unknown().transform(captureHealthPolicy),
     destinations: z
       .array(z.custom<HealthDestination>((v) => typeof v === 'object' && v !== null))
-      .min(1)
       .max(16384),
   })
   .refine((v) => new Set(v.principalIds).size === v.principalIds.length);

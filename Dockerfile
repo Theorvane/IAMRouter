@@ -11,6 +11,7 @@ COPY package.json ./package.json
 COPY src/ ./src/
 COPY migrations/ ./migrations/
 COPY scripts/start-gateway.ts ./scripts/start-gateway.ts
+COPY scripts/start-lxc125-gateway.ts ./scripts/start-lxc125-gateway.ts
 USER node
 EXPOSE 8080
 STOPSIGNAL SIGTERM

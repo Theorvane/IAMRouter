@@ -28,9 +28,13 @@ returning `DatabaseOwnedGatewayBootstrapPorts`:
 - `databaseBindings.bindingKey`: `{ id, credentialRef }`. That encrypted record holds
   exactly 64 lowercase hex characters representing a nonzero 32-byte reservation
   binding key. Startup never creates or rotates the record.
-- `databaseBindings.providerCredentialRefs`: nonempty unique administrator-approved
+- `databaseBindings.providerCredentialRefs`: explicit unique administrator-approved
   references. Binding and Jev references cannot appear here. Only allowlisted refs
   resolve for inference; disabled provider accounts withhold keys.
+  An empty list is valid and resolves no inference provider secrets. The encrypted
+  binding key, wrapping custody and normal Jev metadata read remain required.
+  Missing lists and malformed or duplicate nonempty entries remain invalid. See
+  [deny-only startup](lxc125-gateway-deployment.md#explicit-empty-registry-deny-only-startup-1207).
 - Required trusted `loadRuntimeApproval(principalId)`, `readHealth(destination)` and
   `resolveEvidence(evidenceId)` functions. No defaults manufacture approvals, healthy
   evidence or settled money.

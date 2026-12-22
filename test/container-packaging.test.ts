@@ -19,6 +19,9 @@ test('container keeps runtime root-owned, non-root and direct signal ownership',
   const image = await read('Dockerfile');
   for (const path of ['src', 'migrations']) assert.ok(image.includes(`COPY ${path}/ ./${path}/`));
   assert.ok(image.includes('COPY scripts/start-gateway.ts ./scripts/start-gateway.ts'));
+  assert.ok(
+    image.includes('COPY scripts/start-lxc125-gateway.ts ./scripts/start-lxc125-gateway.ts'),
+  );
   assert.ok(image.includes('COPY package.json ./package.json'));
   assert.ok(image.includes('USER node\n'));
   assert.ok(image.includes('STOPSIGNAL SIGTERM'));
@@ -46,5 +49,6 @@ test('container context allows runtime files only and never local configuration'
     '!migrations/**',
     '!scripts/',
     '!scripts/start-gateway.ts',
+    '!scripts/start-lxc125-gateway.ts',
   ]);
 });

@@ -28,7 +28,7 @@ const schema = z
       id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u),
       credentialRef: reference,
     }),
-    providerCredentialRefs: z.array(reference).min(1).max(1024),
+    providerCredentialRefs: z.array(reference).max(1024),
   })
   .refine(
     (value) =>
