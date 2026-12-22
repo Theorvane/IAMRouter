@@ -367,6 +367,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let historyPage: Load<{ data: Json[]; nextCursor: string | null }> = { state: 'idle' };
   let registry: Load<Json> = { state: 'idle' };
   let draftRoutes: DraftRoute[] | undefined;
+  let routingSourceAlias = '';
   let routingStates: Load<Json[]> = { state: 'idle' };
   let routingStateJev: { configured: boolean; origin?: string; source?: string } | null = null;
   let jevConfigLoad: Load<Json> = { state: 'idle' };
@@ -4014,7 +4015,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const pub = publication.state === 'ready' ? publication.data : undefined;
     return [
       publication.state === 'loading' ? loadingState() : null,
-      caps.routingWrites && session?.permissions?.routingWrite
+      isViewAllowed('routing')
         ? renderRoutingWrites(num(pub?.revision) ?? null, num(pub?.generation) ?? 0)
         : emptyState(
             tr('routing.settings.title', 'Routing & Fallbacks'),
@@ -4025,6 +4026,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
 
   function renderRoutingWrites(published: number | null, generation: number): DashboardNode {
+    const canWrite =
+      session?.capabilities.routingWrites === true && session.permissions?.routingWrite === true;
     const origins: Record<string, string> = {
       openai: 'https://api.openai.com',
       anthropic: 'https://api.anthropic.com',
@@ -4084,7 +4087,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     }
 
     async function saveVisualDraft() {
-      if (busy) return;
+      if (busy || !canWrite) return;
       if (!draftRoutes) {
         routingNotice = {
           tone: 'error',
@@ -4155,7 +4158,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           return {
             id: route.id,
             alias: route.alias,
-            ...(route.name ? { name: route.name } : {}),
+            ...(route.name?.trim() ? { name: route.name.trim() } : {}),
             ...(route.sourceAlias ? { sourceAlias: route.sourceAlias } : {}),
             strategy: route.strategy ?? 'administrator-priority',
             candidates: sortDraftCandidates(route.candidates).map((c) => ({
@@ -4241,9 +4244,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         opt.setAttribute('value', alias);
         aliasSelect.append(opt);
       }
-      aliasSelect.value = availableAliases[0] ?? '';
+      if (!availableAliases.includes(routingSourceAlias))
+        routingSourceAlias = availableAliases[0] ?? '';
+      aliasSelect.value = routingSourceAlias;
+      aliasSelect.disabled = !canWrite || !availableAliases.length;
+      aliasSelect.addEventListener('change', () => {
+        routingSourceAlias = aliasSelect.value;
+      });
       const createPreset = (preset: 'jev' | 'priority' | 'weighted' | 'latency') => {
-        if (!draftRoutes || draftRoutes.length >= 128) return;
+        if (!canWrite || !draftRoutes || draftRoutes.length >= 128) return;
         const sourceAlias = aliasSelect.value;
         const mappings = regMappings.filter((m) => str(m.alias) === sourceAlias);
         if (!mappings.length || mappings.length > 128) return;
@@ -4283,6 +4292,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ];
         render();
       };
+      const newCustom = button(
+        tr('routing.settings.addRoute', 'New Custom Router'),
+        'inline-switch-btn',
+        () => createPreset('priority'),
+      );
+      newCustom.disabled = !canWrite || !availableAliases.length || draftRoutes.length >= 128;
       editorBlocks.push(
         panel(
           'dash-editor',
@@ -4303,7 +4318,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               () => createPreset(preset),
             );
             duplicate.disabled =
-              !availableAliases.length || draftRoutes === undefined || draftRoutes.length >= 128;
+              !canWrite ||
+              !availableAliases.length ||
+              draftRoutes === undefined ||
+              draftRoutes.length >= 128;
             const connectionLink = text(
               'a',
               'inline-switch-btn',
@@ -4351,13 +4369,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               duplicate,
             );
           }),
-          button(tr('routing.settings.addRoute', 'New Custom Router'), 'inline-switch-btn', () => {
-            if (!availableAliases.length) {
-              navigate('providers');
-              return;
-            }
-            createPreset('priority');
-          }),
+          newCustom,
           !availableAliases.length
             ? button(
                 tr('routing.presets.approve', 'Register / approve providers and models'),
@@ -4516,7 +4528,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           option.setAttribute('value', source);
           sourceBinding.append(option);
         }
-        sourceBinding.value = route.sourceAlias ?? route.alias;
+        const currentBinding = route.sourceAlias ?? route.alias;
+        if (!availableAliases.includes(currentBinding)) {
+          const option = text('option', undefined, currentBinding);
+          option.setAttribute('value', currentBinding);
+          sourceBinding.append(option);
+        }
+        sourceBinding.value = currentBinding;
         sourceBinding.addEventListener('change', () => {
           const mappings = regMappings.filter(
             (mapping) => str(mapping.alias) === sourceBinding.value,
@@ -4547,6 +4565,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           render();
         });
         const nameInput = input(route.name ?? '', '');
+        const nameHeading = text('strong', undefined, route.name?.trim() || route.alias);
         nameInput.setAttribute('data-field', 'route-name');
         nameInput.setAttribute('maxlength', '256');
         nameInput.addEventListener('change', () => {
@@ -4554,14 +4573,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             draftRoutes = draftRoutes.map((r) =>
               r.id === route.id ? { ...r, name: nameInput.value } : r,
             );
+          nameHeading.textContent = nameInput.value.trim() || route.alias;
         });
         modelIdInput.setAttribute('data-field', 'route-model-id');
         modelIdInput.addEventListener('change', () => {
           if (!draftRoutes) return;
           const sourceAlias = route.sourceAlias ?? route.alias;
-          draftRoutes = draftRoutes.map((r) =>
-            r.id === route.id ? { ...r, alias: modelIdInput.value, sourceAlias } : r,
-          );
+          draftRoutes = draftRoutes.map((r) => {
+            if (r.id !== route.id) return r;
+            const { sourceAlias: _previous, ...rest } = r;
+            return {
+              ...rest,
+              alias: modelIdInput.value,
+              ...(sourceAlias === modelIdInput.value ? {} : { sourceAlias }),
+            };
+          });
           render();
         });
         const jevFields: Child[] = [];
@@ -4657,6 +4683,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           el(
             'div',
             'dash-provider-head',
+            nameHeading,
             mono(route.alias),
             badge(tr('routing.routeIdBadge', 'Route ID: {{id}}', { id: route.id }), 'secure'),
             button('Jev', 'inline-switch-btn', () => {
@@ -4730,10 +4757,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         upstreamModelId: str(mapping.upstreamModelId) ?? '',
                         providerSlug: str(mapping.providerSlug) ?? null,
                         priority:
-                          route.strategy === 'weighted' || route.onUndecided === 'weighted'
+                          route.strategy === 'weighted' ||
+                          ((route.strategy === 'jev' || route.strategy === 'jev-research') &&
+                            route.onUndecided === 'weighted')
                             ? 0
                             : index,
-                        ...(route.strategy === 'weighted' || route.onUndecided === 'weighted'
+                        ...(route.strategy === 'weighted' ||
+                        ((route.strategy === 'jev' || route.strategy === 'jev-research') &&
+                          route.onUndecided === 'weighted')
                           ? { weight: 1 }
                           : {}),
                       })),
@@ -4908,20 +4939,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   ),
                 ),
               ]),
-          el(
-            'div',
-            'dash-actions',
-            button(
-              tr('routing.settings.save', 'Save'),
-              'btn-primary btn-compact',
-              () => void saveVisualDraft(),
-            ),
-          ),
+          canWrite
+            ? el(
+                'div',
+                'dash-actions',
+                button(
+                  tr('routing.settings.save', 'Save'),
+                  'btn-primary btn-compact',
+                  () => void saveVisualDraft(),
+                ),
+              )
+            : null,
         ),
       );
     }
 
-    return card(
+    const content = card(
       tr('routing.settings.title', 'Routing & Fallbacks'),
       '',
       notice(routingNotice),
@@ -4935,6 +4968,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       ),
       ...editorBlocks,
     );
+    if (canWrite) return content;
+    const readonly = el(
+      'fieldset',
+      'dash-routing-readonly',
+      text('p', 'dash-muted', tr('routing.settings.readOnly', 'Routing settings are read-only.')),
+      content,
+    );
+    readonly.disabled = true;
+    readonly.setAttribute('disabled', '');
+    return readonly;
   }
 
   function renderProviders(): DashboardNode[] {
@@ -12454,6 +12497,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     historyPage = { state: 'idle' };
     registry = { state: 'idle' };
     draftRoutes = undefined;
+    routingSourceAlias = '';
     routingStates = { state: 'idle' };
     routingStateJev = null;
     jevConfigLoad = { state: 'idle' };
@@ -12536,7 +12580,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       void loadModels();
       void loadOverviewUsage();
       if (next.capabilities.overview) void loadOverviewSummary();
-      if (view !== 'routing' && view !== 'models') void loadPublication();
+      if (view !== 'routing' && view !== 'models' && isViewAllowed('routing'))
+        void loadPublication();
       if (
         view === 'overview' &&
         next.capabilities.providerAccounts &&

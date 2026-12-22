@@ -2,6 +2,8 @@
 
 ## Built-in router catalog and custom routers (#1209 / THE-222)
 
+Read-authorized administrators can inspect presets and custom router settings even without routing write capability; mutation controls remain disabled and Save is absent. Loading, denied and unavailable states do not imply an empty approved registry. An unavailable stored source binding remains visible as a fallback option until deliberately rebound. Save includes only providers referenced by remaining candidates, so removing the final route sends empty provider and route arrays. Raw control/format characters and line separators are rejected before trimming names and candidate notes.
+
 Both management surfaces always list Jev Router, Priority Router, Weighted Router and Latency Router as immutable templates. Their descriptions, strategy, type and configuration readiness remain inspectable with zero approved mappings. Missing models lead to provider/model registration and approval; Jev also links to connection settings. Readiness never promises inference availability or bypasses runtime health or IAM.
 
 Creating a custom router or duplicating a preset creates an ordinary independent source-bound route from one approved model group. Priority and Latency use ordered stages; Weighted starts equal-weight candidates in one stage; Jev uses Choice with priority fallback, a bounded 1,500 ms initial decision timeout and prompt sharing off. All settings remain editable. Templates themselves are never deleted, published or silently exposed as client model IDs.

@@ -20,6 +20,7 @@ const reference = z
   .regex(/^[^\s\p{Cc}]+$/u);
 const candidateDescription = z
   .string()
+  .refine((value) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value))
   .trim()
   .min(1)
   .max(256)

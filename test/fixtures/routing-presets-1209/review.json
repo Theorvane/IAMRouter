@@ -1,0 +1,23 @@
+{
+  "checks": [
+    "read-only built-in catalog and custom controls are visible, disabled and bounded",
+    "read-only route cards preserve the existing flex layout",
+    "read-only built-in mobile has no horizontal page overflow",
+    "workspace loading does not claim an empty approved registry",
+    "workspace denied does not claim an empty approved registry",
+    "workspace unavailable does not claim an empty approved registry",
+    "authorized routing deep link shows session loading without a denial flash",
+    "authorized iam deep link shows session loading without a denial flash",
+    "authorized providers deep link shows session loading without a denial flash",
+    "built-in name changes synchronize the route header",
+    "built-in save omits blank names and self bindings, and Priority reset ignores stale weighted fallback",
+    "workspace displays the actual revoked source binding",
+    "workspace can rebind when only one approved model group remains",
+    "built-in displays the actual revoked source binding",
+    "built-in can rebind to its sole approved group",
+    "failed oversized rebind is caught and preserves the draft binding",
+    "HTTP 400 displays the specific invalid-settings message",
+    "empty built-in creation matches workspace: disabled create plus active approval CTA",
+    "workspace final-router deletion sends exactly empty providers and routes"
+  ]
+}

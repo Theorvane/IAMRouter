@@ -36,10 +36,7 @@ test('standard routing screen uses settings and Save without publication, revisi
     /Publication|publication|revision history|Generation|Runtime readiness|Saved revisions|Loading publication/,
   );
   assert.match(html, /Save/);
-  for (const name of ['Jev Router', 'Priority Router', 'Weighted Router', 'Latency Router'])
-    assert.ok(html.includes(name), name);
-  assert.match(html, /Duplicate as Custom/);
-  assert.match(html, /New Custom Router/);
+  assert.doesNotMatch(html, /Needs approved models|Register \/ approve|Built-in Routers/);
 });
 
 test('workspace does not mount a private routing view before session read authority is known', async () => {
@@ -69,4 +66,6 @@ test('workspace does not mount a private routing view before session read author
     result.outputFiles[0]?.text ?? '',
   )(module.exports, module, createRequire(import.meta.url), process, Buffer);
   assert.doesNotMatch(module.exports.html ?? '', /Built-in Routers|Jev connection settings/);
+  assert.doesNotMatch(module.exports.html ?? '', /Access denied/);
+  assert.match(module.exports.html ?? '', /Checking authorization/);
 });

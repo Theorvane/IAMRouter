@@ -228,7 +228,9 @@ export function RoutingView(props: RoutingViewProps) {
             ? 'routing.settings.conflict'
             : result.state === 'denied'
               ? 'routing.settings.denied'
-              : 'routing.settings.failed',
+              : result.state === 'invalid'
+                ? 'routing.settings.invalid'
+                : 'routing.settings.failed',
         ),
       });
   };
@@ -268,117 +270,119 @@ export function RoutingView(props: RoutingViewProps) {
           <AlertDescription>{notice.text}</AlertDescription>
         </Alert>
       ) : null}
-      <section className="space-y-4" aria-label={t('routing.presets.catalog')}>
-        <h2 className="text-lg font-semibold">{t('routing.presets.catalog')}</h2>
-        <p className="text-sm text-muted-foreground">{t('routing.presets.hint')}</p>
-        {canWrite && sources.length ? (
-          <div className="max-w-lg space-y-2">
-            <Label htmlFor="routing-source">{t('routing.settings.source')}</Label>
-            <NativeSelect
-              id="routing-source"
-              value={source}
-              disabled={saving}
-              onChange={(event) => setSource(event.target.value)}
-            >
-              {sources.map((alias) => (
-                <option key={alias} value={alias}>
-                  {alias}
-                </option>
-              ))}
-            </NativeSelect>
-          </div>
-        ) : null}
-        <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-          {BUILTIN_ROUTER_PRESETS.map((preset) => (
-            <Card key={preset.id} data-router-preset={preset.id}>
-              <CardHeader>
-                <CardTitle>{preset.name}</CardTitle>
-                <CardDescription>{t(`routing.presets.${preset.id}`)}</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex flex-wrap gap-2">
-                  <Badge variant="neutral">{t('routing.presets.builtin')}</Badge>
-                  <Badge variant="outline">
-                    {preset.type === 'jev' ? 'Jev' : t('routing.presets.algorithmic')}
-                  </Badge>
-                </div>
-                <p className="text-sm">
-                  {t('routing.settings.strategy')}:{' '}
-                  {t(
-                    `routing.strategy${preset.strategy === 'priority' ? 'Priority' : preset.strategy === 'weighted' ? 'Weighted' : 'Latency'}`,
-                  )}
-                </p>
-                <p className="text-sm text-muted-foreground" role="status">
-                  {t(
-                    `routing.presets.${routerPresetStatus(preset, choices, props.jevChoiceEnabled ?? false)}`,
-                  )}
-                </p>
-                <details>
-                  <summary className="cursor-pointer text-sm font-medium">
-                    {t('routing.presets.inspect')}
-                  </summary>
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {t(`routing.presets.${preset.id}`)} {t('routing.presets.hint')}
+      {state === 'ready' ? (
+        <section className="space-y-4" aria-label={t('routing.presets.catalog')}>
+          <h2 className="text-lg font-semibold">{t('routing.presets.catalog')}</h2>
+          <p className="text-sm text-muted-foreground">{t('routing.presets.hint')}</p>
+          {canWrite && sources.length ? (
+            <div className="max-w-lg space-y-2">
+              <Label htmlFor="routing-source">{t('routing.settings.source')}</Label>
+              <NativeSelect
+                id="routing-source"
+                value={source}
+                disabled={saving}
+                onChange={(event) => setSource(event.target.value)}
+              >
+                {sources.map((alias) => (
+                  <option key={alias} value={alias}>
+                    {alias}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          ) : null}
+          <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+            {BUILTIN_ROUTER_PRESETS.map((preset) => (
+              <Card key={preset.id} data-router-preset={preset.id}>
+                <CardHeader>
+                  <CardTitle>{preset.name}</CardTitle>
+                  <CardDescription>{t(`routing.presets.${preset.id}`)}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    <Badge variant="neutral">{t('routing.presets.builtin')}</Badge>
+                    <Badge variant="outline">
+                      {preset.type === 'jev' ? 'Jev' : t('routing.presets.algorithmic')}
+                    </Badge>
+                  </div>
+                  <p className="text-sm">
+                    {t('routing.settings.strategy')}:{' '}
+                    {t(
+                      `routing.strategy${preset.strategy === 'priority' ? 'Priority' : preset.strategy === 'weighted' ? 'Weighted' : 'Latency'}`,
+                    )}
                   </p>
-                  {preset.id === 'jev' ? (
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        setConnectionOpen(true);
-                        document
-                          .getElementById('jev-connection')
-                          ?.scrollIntoView({ block: 'start' });
-                      }}
-                    >
-                      {t('routing.settings.connection')}
-                    </Button>
-                  ) : null}
-                  {!sources.length ? (
-                    <Button variant="ghost" onClick={props.onOpenProviders}>
-                      {t('routing.presets.approve')}
-                    </Button>
-                  ) : null}
-                </details>
-                <Button
-                  variant="outline"
-                  disabled={
-                    !canWrite ||
-                    state !== 'ready' ||
-                    !source ||
-                    saving ||
-                    configuration.routes.length >= 128
-                  }
-                  onClick={() => createCustom(preset.id)}
-                >
-                  {t('routing.presets.duplicate')}
-                </Button>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-        <Button
-          variant="outline"
-          disabled={
-            !canWrite ||
-            state !== 'ready' ||
-            !source ||
-            saving ||
-            configuration.routes.length >= 128
-          }
-          onClick={() => createCustom('priority')}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          {t('routing.settings.addRoute')}
-        </Button>
-        {!sources.length ? (
-          <div className="text-sm text-muted-foreground">
-            {t('routing.presets.needsModels')}{' '}
-            <Button variant="ghost" onClick={props.onOpenProviders}>
-              {t('routing.presets.approve')}
-            </Button>
+                  <p className="text-sm text-muted-foreground" role="status">
+                    {t(
+                      `routing.presets.${routerPresetStatus(preset, choices, props.jevChoiceEnabled ?? false)}`,
+                    )}
+                  </p>
+                  <details>
+                    <summary className="cursor-pointer text-sm font-medium">
+                      {t('routing.presets.inspect')}
+                    </summary>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {t(`routing.presets.${preset.id}`)} {t('routing.presets.hint')}
+                    </p>
+                    {preset.id === 'jev' ? (
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          setConnectionOpen(true);
+                          document
+                            .getElementById('jev-connection')
+                            ?.scrollIntoView({ block: 'start' });
+                        }}
+                      >
+                        {t('routing.settings.connection')}
+                      </Button>
+                    ) : null}
+                    {!sources.length ? (
+                      <Button variant="ghost" onClick={props.onOpenProviders}>
+                        {t('routing.presets.approve')}
+                      </Button>
+                    ) : null}
+                  </details>
+                  <Button
+                    variant="outline"
+                    disabled={
+                      !canWrite ||
+                      state !== 'ready' ||
+                      !source ||
+                      saving ||
+                      configuration.routes.length >= 128
+                    }
+                    onClick={() => createCustom(preset.id)}
+                  >
+                    {t('routing.presets.duplicate')}
+                  </Button>
+                </CardContent>
+              </Card>
+            ))}
           </div>
-        ) : null}
-      </section>
+          <Button
+            variant="outline"
+            disabled={
+              !canWrite ||
+              state !== 'ready' ||
+              !source ||
+              saving ||
+              configuration.routes.length >= 128
+            }
+            onClick={() => createCustom('priority')}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            {t('routing.settings.addRoute')}
+          </Button>
+          {!sources.length ? (
+            <div className="text-sm text-muted-foreground">
+              {t('routing.presets.needsModels')}{' '}
+              <Button variant="ghost" onClick={props.onOpenProviders}>
+                {t('routing.presets.approve')}
+              </Button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       {state === 'denied' ? (
         <BoundaryCard kind="denied" />
       ) : state === 'unavailable' ? (
@@ -489,10 +493,19 @@ export function RoutingView(props: RoutingViewProps) {
                       id="routing-source-binding"
                       value={route.sourceAlias ?? route.alias}
                       disabled={!canWrite || saving}
-                      onChange={(event) =>
-                        update(rebindCustomRouter(route, choices, event.target.value))
-                      }
+                      onChange={(event) => {
+                        try {
+                          update(rebindCustomRouter(route, choices, event.target.value));
+                        } catch {
+                          setNotice({ error: true, text: t('routing.settings.invalid') });
+                        }
+                      }}
                     >
+                      {!sources.includes(route.sourceAlias ?? route.alias) ? (
+                        <option value={route.sourceAlias ?? route.alias}>
+                          {route.sourceAlias ?? route.alias}
+                        </option>
+                      ) : null}
                       {sources.map((alias) => (
                         <option key={alias} value={alias}>
                           {alias}

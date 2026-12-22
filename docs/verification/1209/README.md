@@ -31,3 +31,23 @@ Both management build commands passed with fresh output paths, and `buildManagem
 ## Limits and rollout
 
 Presets are templates, not globally executable client model IDs or fabricated approvals. Runtime activation still requires approved exact source bindings, dual-ID model IAM, destination health, configured gateway composition, limits, accounting and audit. Jev additionally requires configured custody and its existing gates. Upgrade strict readers before selecting revisions with names or empty route lists. Deployment to LXC 125 remains a separate reviewed action after CI and independent approval; this work does not deploy.
+
+## Independent review 6456082076 follow-up
+
+All four P2 and three P3 findings are addressed additively. Save prunes unused providers, read-only built-in sessions retain preset/custom inspection, model/name edits normalize their wire values, Priority/Latency resets ignore stale Jev fallback settings, unavailable source bindings remain visible, rebind failures and HTTP 400 validation failures are surfaced, viewer publication reads are guarded, pending session/configuration states stay distinct from denial or missing approvals, raw controls reject before trimming, and source selection/header names remain synchronized.
+
+Focused regression suites passed 45 tests; the i18n/SSR suite passed 10 tests after confirming that public Settings remains immediately renderable while protected views await session resolution. The original 16-case browser matrix and interactive flows were refreshed. Additional review assertions and screenshots are recorded in [review evidence](../../../test/fixtures/routing-presets-1209/review.json).
+
+| Review state | Screenshot |
+| --- | --- |
+| Built-in read-only catalog and custom router | [Desktop](../../../test/fixtures/routing-presets-1209/review-builtin-readonly.png), [390×844 mobile](../../../test/fixtures/routing-presets-1209/review-builtin-readonly-mobile.png) |
+| Workspace configuration boundaries without misleading prerequisite CTAs | [Loading](../../../test/fixtures/routing-presets-1209/review-workspace-loading.png), [Denied](../../../test/fixtures/routing-presets-1209/review-workspace-denied.png), [Unavailable](../../../test/fixtures/routing-presets-1209/review-workspace-unavailable.png) |
+| Pending protected deep link | [Session loading](../../../test/fixtures/routing-presets-1209/review-session-loading.png) |
+| Built-in header synchronization | [Name edit](../../../test/fixtures/routing-presets-1209/review-builtin-name.png) |
+| Missing source and sole-group rebind | [Workspace](../../../test/fixtures/routing-presets-1209/review-workspace-rebound.png), [Built-in](../../../test/fixtures/routing-presets-1209/review-builtin-rebound.png) |
+| User-visible invalid input | [Oversized rebind](../../../test/fixtures/routing-presets-1209/review-workspace-rebind-invalid.png), [HTTP 400 Save](../../../test/fixtures/routing-presets-1209/review-workspace-save-invalid.png) |
+| Final-router deletion with empty provider array | [Saved empty selection](../../../test/fixtures/routing-presets-1209/review-workspace-deleted.png) |
+
+Fixture extensions: `role=reader` exposes read-only routing. `scenario=loading|denied|unavailable|session-loading|stale|oversized|builtin-edit|invalid-save` supplies synthetic failure/edit states; loading scenarios deliberately delay responses for five seconds. These controls are confined to the loopback development fixture and introduce no production endpoint behavior.
+
+Final follow-up validation: `npm run check` passed 12,181 tests (12,145 passed, 36 skipped, zero failed), including strict typecheck, lint, planning/contract checks and pinned compatibility checks. Both management build commands, an explicit built-in dashboard bundle, and shadcn assets passed; the latter contains 965,042 JavaScript bytes and 67,905 stylesheet bytes. All 16 matrix cases, existing interactive flows and 19 review browser assertions passed. Viewer Models/direct Routing entry on both surfaces and initial built-in Overview produced zero private configuration requests. Twelve review screenshots supplement the refreshed original screenshots.

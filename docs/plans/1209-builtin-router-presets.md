@@ -37,6 +37,12 @@ Risks: empty selection intentionally removes owned routes; legacy composition re
 
 ## Verification
 
+### Independent review follow-up
+
+Address review 6456082076 additively: prune unused providers at Save, expose disabled read-only built-in editors, normalize built-in names/model bindings, scope weighted reset behavior to active Jev settings, preserve unavailable source options and surface rebind/validation errors, guard initial publication reads, distinguish loading from denied states, reject raw control characters, and preserve source selection/header names/empty-registry actions. Add focused regressions before implementation, then repeat full checks, builds and affected browser states; no deployment or credential changes.
+
+Follow-up evidence: the initial 10 focused assertions failed for the expected review behaviors; 45 focused routing/UI/client tests and 10 i18n/SSR tests now pass. Final `npm run check`: 12,181 tests, 12,145 passed, 36 skipped, zero failed, with typecheck/lint/docs/compatibility green. Workspace, explicit built-in and shadcn builds passed (965,042 JavaScript bytes, 67,905 stylesheet bytes for shadcn). The 16-case browser matrix, interactive flows and 19 additional review assertions passed; refreshed screenshots and fixture scenarios are linked in verification.
+
 - Red: the new catalog assertions failed on both surfaces, preset exports were absent, built-in Jev enable controls were absent, and resetting a legacy alias retained a forbidden self source reference. Additional viewer probes reproduced private configuration reads when an unauthorized Routing view was requested directly; both corresponding regressions failed before the initial-view gates were added.
 - Green focused command: `node --experimental-strip-types --test test/router-presets.test.ts test/routing-settings-dashboard.test.ts test/routing-settings-screen.test.ts test/builtin-management-workflows-ui.test.ts test/routing-settings-client.test.ts` — 36 passed.
 - HTTP tests cover name persistence and removing the final router without reactivating defaults, plus stale CAS and the existing authorization, source approval, CSRF, immutable storage, audit rollback and runtime cases.

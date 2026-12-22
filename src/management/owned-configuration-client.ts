@@ -525,13 +525,20 @@ export function saveRoutingSettings(
   expected: ConfigurationPublication,
   signal: AbortSignal,
 ) {
+  const referencedProviderIds = new Set(
+    configuration.routes.flatMap((route) =>
+      route.candidates.map((candidate) => candidate.transportProviderId),
+    ),
+  );
   const savedConfiguration = {
     schemaVersion: 1,
-    providers: configuration.providers.map((provider) => ({
-      id: provider.id,
-      kind: provider.kind,
-      origin: provider.origin,
-    })),
+    providers: configuration.providers
+      .filter((provider) => referencedProviderIds.has(provider.id))
+      .map((provider) => ({
+        id: provider.id,
+        kind: provider.kind,
+        origin: provider.origin,
+      })),
     routes: configuration.routes.map((route) => {
       const draft = routingPreviewRoute(route);
       return {
