@@ -433,6 +433,45 @@ test('settings read suggests configured defaults only before the first explicit 
   }
 });
 
+test('atomic settings Save preserves custom router names and can remove the final router', async () => {
+  const f = await fixture();
+  try {
+    const config = configuration();
+    const save = await f.call('save', {
+      configuration: {
+        ...config,
+        routes: config.routes.map((route) => ({ ...route, name: 'Team router' })),
+      },
+      expectedRevision: null,
+      expectedGeneration: 0,
+    });
+    assert.equal(save.status, 200);
+    const selected = await f.call('read', { view: 'settings' });
+    assert.equal(selected.body.configuration?.routes[0]?.name, 'Team router');
+    const removed = await f.call('save', {
+      configuration: { schemaVersion: 1, providers: [], routes: [] },
+      expectedRevision: save.body.revision,
+      expectedGeneration: save.body.generation,
+    });
+    assert.equal(removed.status, 200);
+    const empty = await f.call('read', { view: 'settings' });
+    assert.deepEqual(empty.body.configuration?.routes, []);
+    assert.equal(empty.body.defaults, undefined);
+    assert.equal(
+      (
+        await f.call('save', {
+          configuration: { schemaVersion: 1, providers: [], routes: [] },
+          expectedRevision: save.body.revision,
+          expectedGeneration: save.body.generation,
+        })
+      ).status,
+      409,
+    );
+  } finally {
+    await f.db.close();
+  }
+});
+
 test('named settings save validates the source and rejects existing catalog model IDs before selecting a revision', async () => {
   const f = await fixture();
   try {

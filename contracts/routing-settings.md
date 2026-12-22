@@ -1,5 +1,17 @@
 # Named routing settings (#1195 / THE-215)
 
+## Built-in router catalog and custom routers (#1209 / THE-222)
+
+Read-authorized administrators can inspect presets and custom router settings even without routing write capability; mutation controls remain disabled and Save is absent. Loading, denied and unavailable states do not imply an empty approved registry. An unavailable stored source binding remains visible as a fallback option until deliberately rebound. Save includes only providers referenced by remaining candidates, so removing the final route sends empty provider and route arrays. Raw control/format characters and line separators are rejected before trimming names and candidate notes.
+
+Both management surfaces always list Jev Router, Priority Router, Weighted Router and Latency Router as immutable templates. Their descriptions, strategy, type and configuration readiness remain inspectable with zero approved mappings. Missing models lead to provider/model registration and approval; Jev also links to connection settings. Readiness never promises inference availability or bypasses runtime health or IAM.
+
+Creating a custom router or duplicating a preset creates an ordinary independent source-bound route from one approved model group. Priority and Latency use ordered stages; Weighted starts equal-weight candidates in one stage; Jev uses Choice with priority fallback, a bounded 1,500 ms initial decision timeout and prompt sharing off. All settings remain editable. Templates themselves are never deleted, published or silently exposed as client model IDs.
+
+The optional route `name` is trimmed, 1–256 characters, and rejects control/format characters and line separators. It is private descriptive metadata and does not replace `alias` or grant model permissions. Existing routes without names retain alias display. Duplicate aliases, registry collisions and source chains still fail closed. Changing the approved model group replaces candidates with that group's exact mappings while keeping the stable model ID and existing authorization checks.
+
+Deleting custom routers is a draft edit until the same atomic Save. A configuration may have zero providers and zero routes so the final router can be removed; an empty selected configuration exposes no owned models and never falls back to unsaved defaults. Nonempty routes still need approved candidates and providers. No new API endpoint, inference field or separate publication step is introduced. Upgrade strict readers before saving optional names or empty configurations. See [ADR 0016](../docs/adr/0016-router-presets-as-templates.md).
+
 ## Settings boundary
 
 `POST /management/v1/routing-configurations/read` with `{ "view": "settings" }` requires the existing `routing:ReadConfiguration` permission. It returns the currently selected immutable configuration and its concurrency token. Before the first selection it returns unsaved `defaults` with `state: ready` and a configuration, or `state: empty` when no approved mappings exist. Reads never create a revision, select a revision, contact an inference provider or change gateway mode. Built-in session responses remove credential references.

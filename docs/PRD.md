@@ -1,3 +1,7 @@
+## Built-in routers and custom routers (#1209 / THE-222)
+
+Routing & Fallbacks starts with an inspectable Jev, Priority, Weighted and Latency catalog, including empty approved registries. Administrators create independent custom routers from these templates and approved model groups, edit names, stable model IDs, modes, Jev controls and fallback stages, and save or remove routers with one atomic Save. Missing approvals and Jev connections are explicit prerequisites; no preset grants runtime authority. See [plan](plans/1209-builtin-router-presets.md), [ADR](adr/0016-router-presets-as-templates.md) and [contract](../contracts/routing-settings.md).
+
 ## LXC 125 gateway composition (#1202 / THE-215)
 
 An explicitly empty destination or provider-reference allowlist supports deny-only

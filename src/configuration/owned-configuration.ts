@@ -20,6 +20,7 @@ const reference = z
   .regex(/^[^\s\p{Cc}]+$/u);
 const candidateDescription = z
   .string()
+  .refine((value) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value))
   .trim()
   .min(1)
   .max(256)
@@ -77,12 +78,13 @@ const routePolicySchema = z.strictObject({
 });
 const configurationSchema = z.strictObject({
   schemaVersion: z.literal(1),
-  providers: z.array(providerSchema).min(1).max(128),
+  providers: z.array(providerSchema).max(128),
   routes: z
     .array(
       z.strictObject({
         id,
         alias: id,
+        name: candidateDescription.optional(),
         sourceAlias: id.optional(),
         strategy: z.enum([
           'administrator-priority',
@@ -101,7 +103,6 @@ const configurationSchema = z.strictObject({
         }),
       }),
     )
-    .min(1)
     .max(128),
 });
 const jevRegistrySchema = z.strictObject({

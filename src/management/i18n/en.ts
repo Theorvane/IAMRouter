@@ -1,4 +1,22 @@
 export const en = {
+  'routing.presets.catalog': 'Built-in Routers',
+  'routing.presets.hint':
+    'Presets are templates. Choose an approved model group, then create a custom router and save. Runtime IAM, approval and health checks still apply.',
+  'routing.presets.jev':
+    'Jev Choice selects an eligible target with deterministic priority fallback.',
+  'routing.presets.priority': 'Try approved targets in ordered fallback stages.',
+  'routing.presets.weighted': 'Distribute requests by weight across approved targets in one stage.',
+  'routing.presets.latency':
+    'Select eligible targets using observed latency, then fall back in order.',
+  'routing.presets.builtin': 'Built-in',
+  'routing.presets.algorithmic': 'Algorithmic',
+  'routing.presets.needsModels': 'Needs approved models',
+  'routing.presets.needsJev': 'Jev connection required',
+  'routing.presets.ready': 'Ready to configure',
+  'routing.presets.inspect': 'View / Configure',
+  'routing.presets.duplicate': 'Duplicate as Custom',
+  'routing.presets.approve': 'Register / approve providers and models',
+  'routing.presets.name': 'Router name',
   'routing.settings.enableJev': 'Enable Jev selection for this route',
   'models.metadataMissing': 'Not provided',
   'routing.settings.jevTimeout': 'Jev timeout (ms)',
@@ -15,12 +33,12 @@ export const en = {
   'routing.settings.invalid': 'Check unique model IDs and approved targets before saving.',
   'routing.settings.loading': 'Loading routing settings…',
   'routing.settings.readOnly': 'You can view these settings. Editing requires routing permissions.',
-  'routing.settings.source': 'Approved source',
-  'routing.settings.addRoute': 'Add route',
+  'routing.settings.source': 'Approved model group',
+  'routing.settings.addRoute': 'New Custom Router',
   'routing.settings.emptyTitle': 'No routes configured',
   'routing.settings.emptyBody':
     'Add a route from an approved provider/model source. If none are available, configure an approved source first.',
-  'routing.settings.routes': 'Named routes',
+  'routing.settings.routes': 'Custom Routers',
   'routing.settings.routeSettings': 'Route settings',
   'routing.settings.sourceBound': 'Approved source: {{source}}',
   'routing.settings.removeRoute': 'Remove route',

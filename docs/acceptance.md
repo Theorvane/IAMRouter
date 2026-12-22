@@ -1,5 +1,12 @@
 # Acceptance and Verification Scenarios
 
+## Router presets and custom routers (#1209)
+
+- Both surfaces list all four immutable presets with descriptions, type, strategy, prerequisites, inspection and duplicate actions even when no models are approved. Approval and Jev connection settings remain reachable.
+- Duplication uses only one explicit approved model group, produces unique independent model IDs, leaves prompt sharing off and maps Weighted to one equal-weight stage. Jev keeps bounded Choice and priority fallback.
+- Custom names, stable IDs, source binding, strategy, Jev settings and fallback chains survive one atomic Save; names never alter IAM. Custom routers can be deleted, including the final router, without removing preset definitions or reactivating defaults.
+- Existing saved routes, viewer isolation, CSRF, CAS, audit rollback, exact source bindings, dual-ID IAM, health, usage and deny-only startup remain covered by existing public-boundary suites. Verify en/ko, light/dark and 390x844 without horizontal overflow.
+
 ## LXC 125 trusted deployment composition (#1202)
 
 - Explicit empty destination and provider-reference lists start the factory, installed

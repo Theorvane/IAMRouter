@@ -655,7 +655,7 @@ test('routing editor blocks removing the last candidate, adds approved route, an
   const aliasSelect = all(h.root).find((n) => n.attributes['data-field'] === 'draft-alias-select');
   assert.ok(aliasSelect);
   aliasSelect.value = 'code/fast';
-  byText(h.root, 'button', 'Add route').fire('click');
+  byText(h.root, 'button', 'New Custom Router').fire('click');
   assert.match(content(h.root), /code\/fast/);
 
   // Attempting to remove the sole candidate is blocked cleanly
@@ -663,7 +663,7 @@ test('routing editor blocks removing the last candidate, adds approved route, an
     (n) =>
       n.tag === 'button' &&
       (n.attributes['data-action'] ?? '').startsWith('remove:') &&
-      (n.attributes['data-action'] ?? '').endsWith(':candidate-1'),
+      (n.attributes['data-action'] ?? '').endsWith(':target-1'),
   );
   assert.ok(removeBtn);
   removeBtn.fire('click');

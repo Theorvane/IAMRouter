@@ -1882,6 +1882,7 @@ body {
   gap: 12px;
 }
 
+.dash-routing-readonly { min-inline-size: 0; border: 0; margin: 0; padding: 0; }
 .dash-provider-grid .form-panel,
 .dash-route.form-panel,
 .dash-editor.form-panel {

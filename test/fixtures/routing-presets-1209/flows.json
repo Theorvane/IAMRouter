@@ -1,0 +1,20 @@
+{
+  "workspace": {
+    "weightedSingleSave": true,
+    "separatePublish": false,
+    "namedAliasSourceRoundTrip": true,
+    "jev": {
+      "max": "3000",
+      "timeout": "3000",
+      "checks": [true, false]
+    },
+    "deleteFinalRouter": true
+  },
+  "builtin": {
+    "weightedCopySingleSave": true,
+    "nameRoundTrip": true
+  },
+  "finalSaveCount": 3,
+  "viewerPrivateConfigurationReads": 0,
+  "viewerEntryViews": ["models", "routing", "overview"]
+}

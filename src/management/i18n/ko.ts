@@ -1,6 +1,22 @@
 import type { LocaleDictionary } from './en.ts';
 
 export const ko: LocaleDictionary = {
+  'routing.presets.catalog': '기본 라우터',
+  'routing.presets.hint':
+    '기본 라우터는 템플릿입니다. 승인된 모델 그룹에서 커스텀 라우터를 만들고 저장하세요. 실행 시 IAM·승인·상태 검증은 계속 적용됩니다.',
+  'routing.presets.jev': 'Jev Choice가 적격 대상을 선택하고 우선순위 순서로 안전하게 폴백합니다.',
+  'routing.presets.priority': '승인된 대상을 단계 순서대로 시도합니다.',
+  'routing.presets.weighted': '한 단계의 승인된 대상에 가중치에 따라 요청을 분배합니다.',
+  'routing.presets.latency': '관측된 지연 시간으로 대상을 선택하고 순서대로 폴백합니다.',
+  'routing.presets.builtin': '기본 제공',
+  'routing.presets.algorithmic': '알고리즘',
+  'routing.presets.needsModels': '승인된 모델 필요',
+  'routing.presets.needsJev': 'Jev 연결 필요',
+  'routing.presets.ready': '설정 가능',
+  'routing.presets.inspect': '보기 / 설정',
+  'routing.presets.duplicate': '커스텀으로 복제',
+  'routing.presets.approve': '공급자·모델 등록 및 승인',
+  'routing.presets.name': '라우터 이름',
   'routing.settings.enableJev': '이 경로에서 Jev 선택 활성화',
   'models.metadataMissing': '미제공',
   'routing.settings.jevTimeout': 'Jev 타임아웃 (ms)',
@@ -18,12 +34,12 @@ export const ko: LocaleDictionary = {
   'routing.settings.invalid': '저장하기 전에 모델 ID의 중복 여부와 승인된 대상을 확인하세요.',
   'routing.settings.loading': '라우팅 설정을 불러오는 중…',
   'routing.settings.readOnly': '설정을 볼 수 있습니다. 수정하려면 라우팅 권한이 필요합니다.',
-  'routing.settings.source': '승인된 소스',
-  'routing.settings.addRoute': '라우트 추가',
+  'routing.settings.source': '승인된 모델 그룹',
+  'routing.settings.addRoute': '새 커스텀 라우터',
   'routing.settings.emptyTitle': '설정된 라우트가 없습니다',
   'routing.settings.emptyBody':
     '승인된 제공자/모델 소스에서 라우트를 추가하세요. 사용 가능한 소스가 없다면 먼저 승인된 소스를 설정하세요.',
-  'routing.settings.routes': '이름이 지정된 라우트',
+  'routing.settings.routes': '커스텀 라우터',
   'routing.settings.routeSettings': '라우트 설정',
   'routing.settings.sourceBound': '승인된 소스: {{source}}',
   'routing.settings.removeRoute': '라우트 삭제',

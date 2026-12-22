@@ -12,8 +12,8 @@ const browser = await build({
     contents: `
 import React from 'react';import {createRoot} from 'react-dom/client';import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';import {createI18n} from './src/management/i18n/index.ts';
-const params=new URLSearchParams(location.search);const role=params.get('role')||'admin';
-if(params.get('surface')==='builtin'){document.documentElement.dataset.theme=params.get('theme')||'light';fetch('/management/auth/session',{headers:{'x-fixture-role':role}}).then(response=>response.json()).then(session=>{const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'routing',i18n:createI18n({initialLocale:params.get('locale')||'en'}),request:(path,init)=>fetch(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-fixture-role':role},...(init?.body?{body:JSON.stringify(init.body)}:{})}),now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}});dashboard.open({...session,capabilities:{...session.capabilities,usage:false,audit:false,routingConfiguration:true,approvedRegistry:true,tokenWrites:false}});});} else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={(path,init)=>fetch(path,{...init,headers:{...init.headers,'x-fixture-role':role}})} initialView={params.get('view')||'routing'} initialLocale={params.get('locale')||'en'} initialTheme={params.get('theme')||'light'}/>);
+const params=new URLSearchParams(location.search);const role=params.get('role')||'admin';const empty=params.get('empty')||'0';const scenario=params.get('scenario')||'';
+if(params.get('surface')==='builtin'){document.documentElement.dataset.theme=params.get('theme')||'light';fetch('/management/auth/session',{headers:{'x-fixture-role':role,'x-fixture-empty':empty,'x-fixture-scenario':scenario}}).then(response=>response.json()).then(session=>{const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'routing',i18n:createI18n({initialLocale:params.get('locale')||'en'}),request:(path,init)=>fetch(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-fixture-role':role,'x-fixture-empty':empty,'x-fixture-scenario':scenario},...(init?.body?{body:JSON.stringify(init.body)}:{})}),now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}});dashboard.open({...session,capabilities:{...session.capabilities,usage:false,audit:false,routingConfiguration:true,approvedRegistry:true,tokenWrites:false}});});} else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={(path,init)=>fetch(path,{...init,headers:{...init.headers,'x-fixture-role':role,'x-fixture-empty':empty,'x-fixture-scenario':scenario}})} initialView={params.get('view')||'routing'} initialLocale={params.get('locale')||'en'} initialTheme={params.get('theme')||'light'}/>);
 `,
   },
   bundle: true,
@@ -64,6 +64,9 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const role = req.headers['x-fixture-role'] ?? 'admin';
   const editor = role === 'admin';
+  const canReadRouting = editor || role === 'reader';
+  const scenario = req.headers['x-fixture-scenario'];
+  const emptyRegistry = req.headers['x-fixture-empty'] === '1';
   let raw = '';
   for await (const part of req) raw += part;
   const body = raw ? JSON.parse(raw) : {};
@@ -90,40 +93,82 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith('/management/'))
     calls.push({ path: url.pathname, method: req.method, body, role });
   if (url.pathname === '/management/auth/session') {
+    if (scenario === 'session-loading') await new Promise((resolve) => setTimeout(resolve, 5000));
     reply({
       principalId: `human:${role}`,
       csrf: 'synthetic-csrf',
       authMethod: 'standard',
       capabilities: { routingWrites: editor, jevChoice: false, jevConfigWrites: editor },
-      permissions: { isAdmin: editor, routingRead: editor, routingWrite: editor },
+      permissions: { isAdmin: editor, routingRead: canReadRouting, routingWrite: editor },
     });
     return;
   }
   if (url.pathname === '/management/v1/routing-configurations/read') {
-    if (!editor) {
+    if (!canReadRouting || scenario === 'denied') {
       reply({}, 403);
       return;
     }
+    if (scenario === 'unavailable') {
+      reply({}, 503);
+      return;
+    }
+    if (scenario === 'loading') await new Promise((resolve) => setTimeout(resolve, 5000));
+    const selectedConfiguration =
+      scenario === 'stale' || scenario === 'oversized' || scenario === 'builtin-edit'
+        ? {
+            ...configuration,
+            routes: configuration.routes.map((route) => ({
+              ...route,
+              name: 'Team router',
+              sourceAlias: scenario === 'builtin-edit' ? 'approved-work' : 'revoked',
+              research: { ...route.research, onUndecided: 'weighted' },
+            })),
+          }
+        : configuration;
     if (body.view === 'settings')
-      reply({ publication: { revision, generation: revision }, configuration });
+      reply(
+        emptyRegistry
+          ? { publication: { revision: null, generation: 0 }, defaults: { state: 'empty' } }
+          : {
+              publication: { revision, generation: revision },
+              configuration: selectedConfiguration,
+            },
+      );
     else if (body.view === 'approved-registry')
       reply({
         registry: {
           version: 'synthetic',
-          providers,
-          mappings: candidates.map((candidate) => ({
-            alias: 'approved-work',
-            ...candidate,
-            verified: true,
-          })),
+          providers: emptyRegistry ? [] : providers,
+          mappings: [
+            ...(emptyRegistry ? [] : candidates).map((candidate) => ({
+              alias: 'approved-work',
+              ...candidate,
+              verified: true,
+            })),
+            ...(scenario === 'oversized'
+              ? Array.from({ length: 129 }, (_, index) => ({
+                  ...candidates[0],
+                  alias: 'oversized',
+                  id: `extra-${index}`,
+                  upstreamModelId: `extra-${index}`,
+                  verified: true,
+                }))
+              : []),
+          ],
         },
       });
+    else if (body.revision === null) reply({ publication: { revision, generation: revision } });
+    else if (body.revision === revision) reply({ configuration });
     else reply({}, 400);
     return;
   }
   if (url.pathname === '/management/v1/routing-configurations/save') {
     if (!editor) {
       reply({}, 403);
+      return;
+    }
+    if (scenario === 'invalid-save') {
+      reply({}, 400);
       return;
     }
     if (body.expectedGeneration !== revision) {
@@ -152,7 +197,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/management/v1/models' || url.pathname === '/v1/models') {
     reply({
       object: 'list',
-      data: configuration.routes.map((route) => ({
+      data: (emptyRegistry ? [] : configuration.routes).map((route) => ({
         id: route.alias,
         object: 'model',
         created: 0,

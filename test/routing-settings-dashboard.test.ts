@@ -57,6 +57,119 @@ const configuration = {
 const flush = async () => {
   for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve));
 };
+test('a viewer entering a private initial routing view never fetches routing configuration', async () => {
+  const root = new FakeNode('div');
+  const calls: string[] = [];
+  const dashboard = mountManagementDashboard({
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    root,
+    initialView: 'routing',
+    request: async (path) => {
+      calls.push(path);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({}),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    },
+    now: () => 0,
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+  });
+  dashboard.open({
+    ...session,
+    permissions: { ...session.permissions!, routingRead: false, routingWrite: false },
+  });
+  await flush();
+  assert.equal(
+    calls.some((path) => path.includes('routing-configurations')),
+    false,
+  );
+});
+for (const empty of [true, false]) {
+  test(`built-in catalog is visible and duplication is approval-bound (empty registry: ${empty})`, async () => {
+    const root = new FakeNode('div');
+    const calls: string[] = [];
+    const dashboard = mountManagementDashboard({
+      document: {
+        createElement: (tag) => new FakeNode(tag),
+        createElementNS: (ns, tag) => new FakeNode(tag, ns),
+      },
+      root,
+      initialView: 'routing',
+      request: async (path, init) => {
+        calls.push(path);
+        const body = (init?.body ?? {}) as Record<string, unknown>;
+        const data =
+          body.view === 'settings'
+            ? { publication: { revision: null, generation: 0 }, defaults: { state: 'empty' } }
+            : body.view === 'approved-registry'
+              ? {
+                  registry: {
+                    providers: empty ? [] : configuration.providers,
+                    mappings: empty
+                      ? []
+                      : [
+                          {
+                            alias: 'approved',
+                            ...configuration.routes[0]?.candidates[0],
+                            verified: true,
+                          },
+                        ],
+                  },
+                }
+              : { publication: { revision: null, generation: 0 } };
+        return {
+          status: 200,
+          ok: true,
+          json: async () => data,
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      },
+      now: () => 0,
+      unauthorized: () => {},
+      signOut: () => {},
+      download: () => {},
+      copy: async () => {},
+    });
+    dashboard.open(session);
+    await flush();
+    for (const name of ['Jev Router', 'Priority Router', 'Weighted Router', 'Latency Router'])
+      assert.ok(
+        all(root).some((node) => node.textContent === name),
+        name,
+      );
+    const duplicate = all(root).filter(
+      (node) => node.tag === 'button' && node.textContent === 'Duplicate as Custom',
+    );
+    assert.equal(duplicate.length, 4);
+    assert.equal(
+      duplicate.every((node) => node.disabled),
+      empty,
+    );
+    assert.ok(all(root).some((node) => node.textContent === 'New Custom Router'));
+    if (!empty) {
+      duplicate[2]?.click();
+      assert.ok(all(root).some((node) => node.attributes['data-field'] === 'route-model-id'));
+      all(root)
+        .filter((node) => node.tag === 'button' && node.textContent === 'Duplicate as Custom')[0]
+        ?.click();
+      assert.ok(all(root).some((node) => node.attributes['data-field'] === 'route-jev-enabled'));
+    }
+    assert.equal(
+      calls.some((path) => path.endsWith('/save') || path.endsWith('/publish')),
+      false,
+    );
+  });
+}
 for (const revisionReadFails of [false, true]) {
   test(`built-in Save preserves legacy fields and refreshes Overview routes (read fails: ${revisionReadFails})`, async () => {
     const root = new FakeNode('div');

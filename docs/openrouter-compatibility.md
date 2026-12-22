@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Router presets (#1209)
+
+The management preset catalog creates ordinary source-bound custom routers; it introduces no external inference fields or adapter behavior. Optional router names are private metadata and aliases remain client model IDs on both compatible bases. Removing all owned routes through atomic Save selects a deny-only empty configuration. Existing sourceAlias IAM, exact approvals, health, limits, audit and usage apply unchanged; full compatibility remains subject to this matrix. See the [routing settings contract](../contracts/routing-settings.md).
+
 ## LXC 125 composition (#1202)
 
 Explicit empty deployment destination/provider-reference lists now permit deny-only

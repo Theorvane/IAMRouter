@@ -118,6 +118,7 @@ function ManagementShadcnShell({
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [iamRead, setIamRead] = useState<boolean>(false);
   const [routingRead, setRoutingRead] = useState<boolean>(false);
+  const [sessionResolved, setSessionResolved] = useState(false);
   const [routingWrite, setRoutingWrite] = useState<boolean>(false);
   const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
@@ -154,6 +155,7 @@ function ManagementShadcnShell({
 
   useEffect(() => {
     let active = true;
+    setSessionResolved(false);
     void request('/management/auth/session', { cache: 'no-store' })
       .then(async (res) => {
         if (!active || !res.ok) return;
@@ -217,7 +219,10 @@ function ManagementShadcnShell({
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setSessionResolved(true);
+      });
     return () => {
       active = false;
     };
@@ -367,7 +372,11 @@ function ManagementShadcnShell({
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
             <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
-              {view === 'overview' ? (
+              {!sessionResolved && !isVisible(view) ? (
+                <BoundaryCard kind="loading" />
+              ) : !isVisible(view) ? (
+                <BoundaryCard kind="denied" />
+              ) : view === 'overview' ? (
                 <OverviewView
                   request={request}
                   onNavigate={setView}
@@ -390,6 +399,7 @@ function ManagementShadcnShell({
                 />
               ) : view === 'routing' ? (
                 <RoutingView
+                  onOpenProviders={() => setView('providers')}
                   selectedAlias={routingAlias}
                   request={sessionRequest}
                   canWrite={canWriteRouting}
