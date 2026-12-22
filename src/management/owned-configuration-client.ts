@@ -35,6 +35,7 @@ export interface ConfigurationDisplay {
   readonly routes: readonly {
     readonly id: string;
     readonly alias: string;
+    readonly name?: string;
     readonly sourceAlias?: string;
     readonly strategy: ConfigurationRouteStrategy;
     readonly candidates: readonly Destination[];
@@ -87,9 +88,19 @@ function id(value: unknown): string {
     throw new Error();
   return value;
 }
-function list(value: unknown, maximum = 128): unknown[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > maximum) throw new Error();
+function list(value: unknown, maximum = 128, minimum = 1): unknown[] {
+  if (!Array.isArray(value) || value.length < minimum || value.length > maximum) throw new Error();
   return value;
+}
+function routeName(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.trim().length > 256 ||
+    /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value)
+  )
+    throw new Error();
+  return value.trim();
 }
 function unique(values: readonly string[]) {
   if (new Set(values).size !== values.length) throw new Error();
@@ -115,9 +126,9 @@ function providerDisplay(value: unknown) {
 function display(value: unknown, referencesRedacted = false): ConfigurationDisplay {
   const row = object(value);
   if (row.schemaVersion !== 1) throw new Error();
-  const providers = list(row.providers).map(providerDisplay);
+  const providers = list(row.providers, 128, 0).map(providerDisplay);
   unique(providers.map((p) => p.id));
-  const routes = list(row.routes).map((value) => {
+  const routes = list(row.routes, 128, 0).map((value) => {
     const route = object(value);
     const validStrategies: readonly ConfigurationRouteStrategy[] = [
       'administrator-priority',
@@ -232,6 +243,7 @@ function display(value: unknown, referencesRedacted = false): ConfigurationDispl
     return {
       id: id(route.id),
       alias: id(route.alias),
+      ...(route.name === undefined ? {} : { name: routeName(route.name) }),
       ...(route.sourceAlias === undefined ? {} : { sourceAlias: id(route.sourceAlias) }),
       strategy,
       candidates,
@@ -522,7 +534,11 @@ export function saveRoutingSettings(
     })),
     routes: configuration.routes.map((route) => {
       const draft = routingPreviewRoute(route);
-      return { ...draft, research: { ...draft.research, environment: 'research' } };
+      return {
+        ...draft,
+        ...(route.name === undefined ? {} : { name: route.name }),
+        research: { ...draft.research, environment: 'research' },
+      };
     }),
   };
   return execute(

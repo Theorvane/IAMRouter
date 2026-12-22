@@ -1,5 +1,9 @@
 # Architecture Draft
 
+## Router preset catalog (#1209)
+
+Built-in routers are immutable management templates over the existing source-bound owned-route contract, not implicit runtime model registrations. Shared workspace helpers instantiate approved candidates; the serialized built-in dashboard maintains the same mapping without external imports. Optional private names leave aliases and dual-ID IAM unchanged. Empty owned selections allow removal of the last custom router and remain deny-only. Atomic Save, immutable revisions, audit, CSRF and CAS are reused. See [ADR 0016](adr/0016-router-presets-as-templates.md) and [contract](../contracts/routing-settings.md).
+
 ## LXC 125 composition (#1202)
 
 Explicit empty deployment destination/provider-reference lists are valid deny-only

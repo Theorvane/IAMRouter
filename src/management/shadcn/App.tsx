@@ -367,7 +367,9 @@ function ManagementShadcnShell({
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
             <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
-              {view === 'overview' ? (
+              {!isVisible(view) ? (
+                <BoundaryCard kind="denied" />
+              ) : view === 'overview' ? (
                 <OverviewView
                   request={request}
                   onNavigate={setView}
@@ -390,6 +392,7 @@ function ManagementShadcnShell({
                 />
               ) : view === 'routing' ? (
                 <RoutingView
+                  onOpenProviders={() => setView('providers')}
                   selectedAlias={routingAlias}
                   request={sessionRequest}
                   canWrite={canWriteRouting}

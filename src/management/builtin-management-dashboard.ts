@@ -175,6 +175,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     description?: string;
   };
   type DraftRoute = {
+    name?: string;
     sourceAlias?: string;
     id: string;
     alias: string;
@@ -861,6 +862,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       return {
         id,
         alias,
+        ...(typeof route.name === 'string' ? { name: route.name } : {}),
         ...(typeof route.sourceAlias === 'string' ? { sourceAlias: route.sourceAlias } : {}),
         strategy,
         ...(maxAttempts !== undefined ? { maxAttempts } : {}),
@@ -4002,6 +4004,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       el('div', 'dash-actions', jevSaveBtn, jevTestBtn, jevResetBtn),
     );
     jevPanelBody.setAttribute('data-panel', 'jev-config');
+    jevPanelBody.setAttribute('id', 'jev-connection');
     const jev = card(
       tr('routing.jevConfig.title', 'Jev Choice Configuration'),
       jevSourceLabel.toUpperCase(),
@@ -4082,7 +4085,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
     async function saveVisualDraft() {
       if (busy) return;
-      if (!draftRoutes || draftRoutes.length === 0) {
+      if (!draftRoutes) {
         routingNotice = {
           tone: 'error',
           text: tr(
@@ -4152,6 +4155,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           return {
             id: route.id,
             alias: route.alias,
+            ...(route.name ? { name: route.name } : {}),
             ...(route.sourceAlias ? { sourceAlias: route.sourceAlias } : {}),
             strategy: route.strategy ?? 'administrator-priority',
             candidates: sortDraftCandidates(route.candidates).map((c) => ({
@@ -4238,74 +4242,136 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         aliasSelect.append(opt);
       }
       aliasSelect.value = availableAliases[0] ?? '';
-      const addRouteBar =
-        availableAliases.length > 0
-          ? el(
-              'div',
-              'dash-inline-form',
-              field(tr('routing.addApprovedAlias', 'Add approved model alias'), aliasSelect),
-              button(tr('routing.addRoute', 'Add route'), 'inline-switch-btn', () => {
-                const sourceAlias = aliasSelect.value;
-                if (!sourceAlias || !draftRoutes) return;
-                const mappings = regMappings.filter((m) => str(m.alias) === sourceAlias);
-                const base = `route/${sourceAlias}`;
-                let alias = base;
-                for (
-                  let n = 2;
-                  draftRoutes.some((r) => r.alias === alias) ||
-                  regMappings.some((m) => str(m.alias) === alias);
-                  n++
-                )
-                  alias = `${base}-${n}`;
-                if (mappings.length === 0) return;
-                let routeId = `route-${alias.replace(/[^A-Za-z0-9._-]/gu, '-')}`;
-                for (let n = 1; draftRoutes.some((r) => r.id === routeId); n++)
-                  routeId = `route-${n}`;
-                draftRoutes = [
-                  ...draftRoutes,
-                  {
-                    id: routeId,
-                    alias,
-                    sourceAlias,
-                    maxAttempts: Math.min(4, mappings.length),
-                    totalTimeoutMs: 45000,
-                    strategy: 'administrator-priority',
-                    sharePrompt: false,
-                    candidates: mappings.map((m, idx) => ({
-                      id: `candidate-${idx + 1}`,
-                      transportProviderId: str(m.transportProviderId) ?? '',
-                      providerId: str(m.providerId) ?? '',
-                      upstreamModelId: str(m.upstreamModelId) ?? '',
-                      providerSlug: str(m.providerSlug) ?? null,
-                      priority: idx * 10,
-                      weight: 1,
-                    })),
-                  },
-                ];
-                routingNotice = {
-                  tone: 'info',
-                  text: tr(
-                    'routing.addedRouteNotice',
-                    'Added route {{alias}} with {{count}} approved candidates.',
-                    { alias, count: mappings.length },
-                  ),
-                };
-                render();
-              }),
-            )
-          : text(
-              'p',
-              'dash-muted',
-              registry.state === 'ready'
-                ? tr(
-                    'routing.allAliasesInDraft',
-                    'All approved aliases in the registry are already in this draft.',
-                  )
-                : tr(
-                    'routing.loadRegistryForAliases',
-                    'Load the approved registry to add additional aliases.',
-                  ),
+      const createPreset = (preset: 'jev' | 'priority' | 'weighted' | 'latency') => {
+        if (!draftRoutes || draftRoutes.length >= 128) return;
+        const sourceAlias = aliasSelect.value;
+        const mappings = regMappings.filter((m) => str(m.alias) === sourceAlias);
+        if (!mappings.length || mappings.length > 128) return;
+        const base = `route/${sourceAlias.slice(0, 240)}`;
+        let alias = base;
+        for (
+          let n = 2;
+          draftRoutes.some((r) => r.alias === alias || r.id === alias) ||
+          regMappings.some((m) => str(m.alias) === alias);
+          n++
+        )
+          alias = `${base}-${n}`;
+        const name = `${preset === 'jev' ? 'Jev' : preset[0]?.toUpperCase() + preset.slice(1)} Router Custom`;
+        draftRoutes = [
+          ...draftRoutes,
+          {
+            id: alias,
+            alias,
+            name,
+            sourceAlias,
+            strategy: preset,
+            jevEnabled: preset === 'jev',
+            sharePrompt: false,
+            ...(preset === 'jev' ? { onUndecided: 'priority', timeoutMs: 1500 } : {}),
+            maxAttempts: Math.min(4, mappings.length),
+            totalTimeoutMs: 45000,
+            candidates: mappings.map((m, index) => ({
+              id: `target-${index + 1}`,
+              transportProviderId: str(m.transportProviderId) ?? '',
+              providerId: str(m.providerId) ?? '',
+              upstreamModelId: str(m.upstreamModelId) ?? '',
+              providerSlug: str(m.providerSlug) ?? null,
+              priority: preset === 'weighted' ? 0 : index,
+              ...(preset === 'weighted' ? { weight: 1 } : {}),
+            })),
+          },
+        ];
+        render();
+      };
+      editorBlocks.push(
+        panel(
+          'dash-editor',
+          text('h3', 'dash-subhead', tr('routing.presets.catalog', 'Built-in Routers')),
+          text(
+            'p',
+            'dash-muted',
+            tr(
+              'routing.presets.hint',
+              'Choose an approved model group, then create a custom router and save.',
+            ),
+          ),
+          field(tr('routing.settings.source', 'Approved model group'), aliasSelect),
+          ...(['jev', 'priority', 'weighted', 'latency'] as const).map((preset) => {
+            const duplicate = button(
+              tr('routing.presets.duplicate', 'Duplicate as Custom'),
+              'inline-switch-btn',
+              () => createPreset(preset),
             );
+            duplicate.disabled =
+              !availableAliases.length || draftRoutes === undefined || draftRoutes.length >= 128;
+            const connectionLink = text(
+              'a',
+              'inline-switch-btn',
+              tr('routing.settings.connection', 'Jev connection settings'),
+            );
+            connectionLink.setAttribute('href', '#jev-connection');
+            const details = el(
+              'details',
+              undefined,
+              text('summary', undefined, tr('routing.presets.inspect', 'View / Configure')),
+              text('p', 'dash-muted', tr(`routing.presets.${preset}`, preset)),
+              preset === 'jev' ? connectionLink : null,
+            );
+            const status = !availableAliases.length
+              ? 'needsModels'
+              : preset === 'jev' && !session?.capabilities.jevChoice && !routingStateJev?.configured
+                ? 'needsJev'
+                : 'ready';
+            return panel(
+              'dash-route',
+              text(
+                'h4',
+                'dash-subhead',
+                `${preset === 'jev' ? 'Jev' : preset[0]?.toUpperCase() + preset.slice(1)} Router`,
+              ),
+              badge(tr('routing.presets.builtin', 'Built-in'), 'secure'),
+              badge(
+                preset === 'jev' ? 'Jev' : tr('routing.presets.algorithmic', 'Algorithmic'),
+                'secure',
+              ),
+              text('p', 'dash-muted', tr(`routing.presets.${preset}`, preset)),
+              text(
+                'p',
+                'dash-muted',
+                tr('routing.settings.strategy', 'Selection strategy') +
+                  ': ' +
+                  (preset === 'jev' || preset === 'priority'
+                    ? tr('routing.strategyPriority', 'Priority')
+                    : preset === 'weighted'
+                      ? tr('routing.strategyWeighted', 'Weighted')
+                      : tr('routing.strategyLatency', 'Latency')),
+              ),
+              text('p', 'dash-muted', tr(`routing.presets.${status}`, status)),
+              details,
+              duplicate,
+            );
+          }),
+          button(tr('routing.settings.addRoute', 'New Custom Router'), 'inline-switch-btn', () => {
+            if (!availableAliases.length) {
+              navigate('providers');
+              return;
+            }
+            createPreset('priority');
+          }),
+          !availableAliases.length
+            ? button(
+                tr('routing.presets.approve', 'Register / approve providers and models'),
+                'inline-switch-btn',
+                () => navigate('providers'),
+              )
+            : null,
+        ),
+      );
+      const addRouteBar = text(
+        'h3',
+        'dash-subhead',
+        tr('routing.settings.routes', 'Custom Routers'),
+      );
 
       const routeEditors = draftRoutes.map((route) => {
         const ordered = sortDraftCandidates(route.candidates);
@@ -4443,6 +4509,52 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         });
 
         const modelIdInput = input(route.alias, 'route/model');
+        const sourceBinding = el('select', 'input');
+        sourceBinding.setAttribute('data-field', 'route-source-binding');
+        for (const source of availableAliases) {
+          const option = text('option', undefined, source);
+          option.setAttribute('value', source);
+          sourceBinding.append(option);
+        }
+        sourceBinding.value = route.sourceAlias ?? route.alias;
+        sourceBinding.addEventListener('change', () => {
+          const mappings = regMappings.filter(
+            (mapping) => str(mapping.alias) === sourceBinding.value,
+          );
+          if (!draftRoutes || !mappings.length || mappings.length > 128) return;
+          const weighted =
+            route.strategy === 'weighted' ||
+            ((route.strategy === 'jev' || route.strategy === 'jev-research') &&
+              route.onUndecided === 'weighted');
+          draftRoutes = draftRoutes.map((item) => {
+            if (item.id !== route.id) return item;
+            const { sourceAlias: _previous, ...rest } = item;
+            return {
+              ...rest,
+              ...(sourceBinding.value === route.alias ? {} : { sourceAlias: sourceBinding.value }),
+              maxAttempts: Math.min(route.maxAttempts ?? 4, mappings.length),
+              candidates: mappings.map((mapping, index) => ({
+                id: `target-${index + 1}`,
+                transportProviderId: str(mapping.transportProviderId) ?? '',
+                providerId: str(mapping.providerId) ?? '',
+                upstreamModelId: str(mapping.upstreamModelId) ?? '',
+                providerSlug: str(mapping.providerSlug) ?? null,
+                priority: weighted ? 0 : index,
+                ...(weighted ? { weight: 1 } : {}),
+              })),
+            };
+          });
+          render();
+        });
+        const nameInput = input(route.name ?? '', '');
+        nameInput.setAttribute('data-field', 'route-name');
+        nameInput.setAttribute('maxlength', '256');
+        nameInput.addEventListener('change', () => {
+          if (draftRoutes)
+            draftRoutes = draftRoutes.map((r) =>
+              r.id === route.id ? { ...r, name: nameInput.value } : r,
+            );
+        });
         modelIdInput.setAttribute('data-field', 'route-model-id');
         modelIdInput.addEventListener('change', () => {
           if (!draftRoutes) return;
@@ -4454,7 +4566,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         });
         const jevFields: Child[] = [];
         if (route.strategy === 'jev' || route.strategy === 'jev-research') {
+          const enabled = el('input');
+          enabled.setAttribute('type', 'checkbox');
+          enabled.setAttribute('data-field', 'route-jev-enabled');
+          enabled.checked = route.jevEnabled === true;
+          enabled.addEventListener('change', () => {
+            if (draftRoutes)
+              draftRoutes = draftRoutes.map((item) =>
+                item.id === route.id ? { ...item, jevEnabled: enabled.checked === true } : item,
+              );
+          });
+          jevFields.push(
+            field(tr('routing.settings.enableJev', 'Enable Jev selection for this route'), enabled),
+          );
           const questionInput = input(route.question ?? '', '');
+          questionInput.setAttribute('maxlength', '512');
           questionInput.addEventListener('change', () => {
             if (draftRoutes)
               draftRoutes = draftRoutes.map((r) =>
@@ -4524,6 +4650,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         }
         return panel(
           'dash-route',
+          field(tr('routing.presets.name', 'Router name'), nameInput),
+          field(tr('routing.settings.source', 'Approved model group'), sourceBinding),
           ...jevFields,
           field(tr('routing.settings.modelId', 'Model ID'), modelIdInput),
           el(
@@ -4593,13 +4721,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 item.id === route.id
                   ? {
                       ...item,
+                      maxAttempts: Math.min(4, mappings.length),
+                      totalTimeoutMs: 45000,
                       candidates: mappings.map((mapping, index) => ({
                         id: 'target-' + (index + 1),
                         transportProviderId: str(mapping.transportProviderId) ?? '',
                         providerId: str(mapping.providerId) ?? '',
                         upstreamModelId: str(mapping.upstreamModelId) ?? '',
                         providerSlug: str(mapping.providerSlug) ?? null,
-                        priority: index,
+                        priority:
+                          route.strategy === 'weighted' || route.onUndecided === 'weighted'
+                            ? 0
+                            : index,
+                        ...(route.strategy === 'weighted' || route.onUndecided === 'weighted'
+                          ? { weight: 1 }
+                          : {}),
                       })),
                     }
                   : item,
@@ -12383,6 +12519,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       playgroundJevMode = next.capabilities.jevChoice === true ? 'live' : 'ok';
       playgroundJevModeUserSet = false;
       view = resolveViewId(env.initialView);
+      if (!isViewAllowed(view)) view = 'models';
       principalNode.textContent = next.principalId;
       const cleanInitial = next.principalId.replace(/^(?:human|service):/u, '').slice(0, 1);
       avatarNode.textContent = (cleanInitial || 'U').toUpperCase();

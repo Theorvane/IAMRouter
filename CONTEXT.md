@@ -176,3 +176,9 @@ The sum of a principal's unresolved reservation liability across all windows and
 
 **Reservation readback**:
 A timestamped observation of a principal's reservation policy, admitted request count and monetary exposure, without a promise of future admission.
+
+**Built-in router preset**:
+A predefined routing template that administrators can inspect and use to create a custom router without granting destination authority.
+
+**Custom router**:
+An independently named routing configuration with a stable client model ID, an approved model group and an editable selection and fallback policy.

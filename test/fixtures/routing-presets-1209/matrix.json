@@ -1,0 +1,130 @@
+[
+  {
+    "name": "workspace-empty-en-light",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": true
+  },
+  {
+    "name": "workspace-empty-en-dark",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": true
+  },
+  {
+    "name": "workspace-empty-ko-light-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": true
+  },
+  {
+    "name": "workspace-empty-ko-dark-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": true
+  },
+  {
+    "name": "workspace-populated-en-light",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": false
+  },
+  {
+    "name": "workspace-populated-en-dark",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": false
+  },
+  {
+    "name": "workspace-populated-ko-light-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": false
+  },
+  {
+    "name": "workspace-populated-ko-dark-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": false
+  },
+  {
+    "name": "builtin-empty-en-light",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": true
+  },
+  {
+    "name": "builtin-empty-en-dark",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": true
+  },
+  {
+    "name": "builtin-empty-ko-light-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": true
+  },
+  {
+    "name": "builtin-empty-ko-dark-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": true
+  },
+  {
+    "name": "builtin-populated-en-light",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": false
+  },
+  {
+    "name": "builtin-populated-en-dark",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 1440,
+    "needsModels": false
+  },
+  {
+    "name": "builtin-populated-ko-light-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": false
+  },
+  {
+    "name": "builtin-populated-ko-dark-mobile",
+    "names": true,
+    "create": true,
+    "overflow": false,
+    "width": 390,
+    "needsModels": false
+  }
+]

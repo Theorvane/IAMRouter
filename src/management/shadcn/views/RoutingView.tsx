@@ -12,11 +12,18 @@ import {
   saveRoutingSettings,
 } from '../../owned-configuration-client.ts';
 import {
-  addNamedRoutingRoute,
+  BUILTIN_ROUTER_PRESETS,
+  createRouterFromPreset,
+  type RouterPresetId,
+  rebindCustomRouter,
+  routerPresetStatus,
+} from '../../router-presets.ts';
+import {
   moveRoutingStage,
   renameRoutingModel,
   type SettingsRoute,
 } from '../../routing-settings-editor.ts';
+import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ds/card.tsx';
@@ -38,6 +45,7 @@ export interface RoutingViewProps {
   readonly jevChoiceEnabled?: boolean;
   readonly jevChoiceOrigin?: string;
   readonly selectedAlias?: string | undefined;
+  readonly onOpenProviders?: () => void;
   readonly onJevStatusChanged?: (next: {
     readonly active: boolean;
     readonly origin: string | null;
@@ -72,12 +80,15 @@ export function RoutingView(props: RoutingViewProps) {
   const [reload, setReload] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [connectionOpen, setConnectionOpen] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   useEffect(() => {
     // An explicit refresh restarts this read without writing settings.
     void reload;
     const controller = new AbortController();
     setState('loading');
+    setChoices({ providers: [], mappings: [] });
+    setSource('');
     void Promise.all([
       readRoutingSettings(request, controller.signal),
       readRoutingSettingsChoices(request, controller.signal),
@@ -123,8 +134,25 @@ export function RoutingView(props: RoutingViewProps) {
   const update = (next: SettingsRoute) =>
     change({
       ...configuration,
+      providers: [
+        ...configuration.providers,
+        ...choices.providers.filter(
+          (provider) =>
+            !configuration.providers.some((existing) => existing.id === provider.id) &&
+            next.candidates.some((candidate) => candidate.transportProviderId === provider.id),
+        ),
+      ],
       routes: configuration.routes.map((route) => (route.id === next.id ? next : route)),
     });
+  const createCustom = (preset: RouterPresetId) => {
+    try {
+      const next = createRouterFromPreset(configuration, choices, source, preset);
+      change(next);
+      setSelected(next.routes.at(-1)?.id ?? '');
+    } catch {
+      setNotice({ error: true, text: t('routing.settings.invalid') });
+    }
+  };
   const updateTarget = (target: Destination) => {
     if (route)
       update({
@@ -168,7 +196,6 @@ export function RoutingView(props: RoutingViewProps) {
     if (!saved || saving || !canWrite) return;
     const validId = (id: string) => /^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(id);
     if (
-      !configuration.routes.length ||
       new Set(configuration.routes.map((route) => route.alias)).size !==
         configuration.routes.length ||
       configuration.routes.some((route) => !validId(route.alias) || !route.candidates.length)
@@ -225,10 +252,7 @@ export function RoutingView(props: RoutingViewProps) {
               {t('common.refresh')}
             </Button>
             {canWrite ? (
-              <Button
-                disabled={state !== 'ready' || saving || !dirty || !configuration.routes.length}
-                onClick={() => void save()}
-              >
+              <Button disabled={state !== 'ready' || saving || !dirty} onClick={() => void save()}>
                 <Save className="size-4" aria-hidden="true" />
                 {t(saving ? 'routing.settings.saving' : 'routing.settings.save')}
               </Button>
@@ -244,6 +268,117 @@ export function RoutingView(props: RoutingViewProps) {
           <AlertDescription>{notice.text}</AlertDescription>
         </Alert>
       ) : null}
+      <section className="space-y-4" aria-label={t('routing.presets.catalog')}>
+        <h2 className="text-lg font-semibold">{t('routing.presets.catalog')}</h2>
+        <p className="text-sm text-muted-foreground">{t('routing.presets.hint')}</p>
+        {canWrite && sources.length ? (
+          <div className="max-w-lg space-y-2">
+            <Label htmlFor="routing-source">{t('routing.settings.source')}</Label>
+            <NativeSelect
+              id="routing-source"
+              value={source}
+              disabled={saving}
+              onChange={(event) => setSource(event.target.value)}
+            >
+              {sources.map((alias) => (
+                <option key={alias} value={alias}>
+                  {alias}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+        ) : null}
+        <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+          {BUILTIN_ROUTER_PRESETS.map((preset) => (
+            <Card key={preset.id} data-router-preset={preset.id}>
+              <CardHeader>
+                <CardTitle>{preset.name}</CardTitle>
+                <CardDescription>{t(`routing.presets.${preset.id}`)}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="neutral">{t('routing.presets.builtin')}</Badge>
+                  <Badge variant="outline">
+                    {preset.type === 'jev' ? 'Jev' : t('routing.presets.algorithmic')}
+                  </Badge>
+                </div>
+                <p className="text-sm">
+                  {t('routing.settings.strategy')}:{' '}
+                  {t(
+                    `routing.strategy${preset.strategy === 'priority' ? 'Priority' : preset.strategy === 'weighted' ? 'Weighted' : 'Latency'}`,
+                  )}
+                </p>
+                <p className="text-sm text-muted-foreground" role="status">
+                  {t(
+                    `routing.presets.${routerPresetStatus(preset, choices, props.jevChoiceEnabled ?? false)}`,
+                  )}
+                </p>
+                <details>
+                  <summary className="cursor-pointer text-sm font-medium">
+                    {t('routing.presets.inspect')}
+                  </summary>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {t(`routing.presets.${preset.id}`)} {t('routing.presets.hint')}
+                  </p>
+                  {preset.id === 'jev' ? (
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setConnectionOpen(true);
+                        document
+                          .getElementById('jev-connection')
+                          ?.scrollIntoView({ block: 'start' });
+                      }}
+                    >
+                      {t('routing.settings.connection')}
+                    </Button>
+                  ) : null}
+                  {!sources.length ? (
+                    <Button variant="ghost" onClick={props.onOpenProviders}>
+                      {t('routing.presets.approve')}
+                    </Button>
+                  ) : null}
+                </details>
+                <Button
+                  variant="outline"
+                  disabled={
+                    !canWrite ||
+                    state !== 'ready' ||
+                    !source ||
+                    saving ||
+                    configuration.routes.length >= 128
+                  }
+                  onClick={() => createCustom(preset.id)}
+                >
+                  {t('routing.presets.duplicate')}
+                </Button>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+        <Button
+          variant="outline"
+          disabled={
+            !canWrite ||
+            state !== 'ready' ||
+            !source ||
+            saving ||
+            configuration.routes.length >= 128
+          }
+          onClick={() => createCustom('priority')}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+          {t('routing.settings.addRoute')}
+        </Button>
+        {!sources.length ? (
+          <div className="text-sm text-muted-foreground">
+            {t('routing.presets.needsModels')}{' '}
+            <Button variant="ghost" onClick={props.onOpenProviders}>
+              {t('routing.presets.approve')}
+            </Button>
+          </div>
+        ) : null}
+      </section>
       {state === 'denied' ? (
         <BoundaryCard kind="denied" />
       ) : state === 'unavailable' ? (
@@ -259,43 +394,7 @@ export function RoutingView(props: RoutingViewProps) {
               <AlertDescription>{t('routing.settings.readOnly')}</AlertDescription>
             </Alert>
           ) : null}
-          {canWrite ? (
-            <Card>
-              <CardContent className="flex flex-wrap items-end gap-3">
-                <div className="min-w-0 flex-1 space-y-2">
-                  <Label htmlFor="routing-source">{t('routing.settings.source')}</Label>
-                  <NativeSelect
-                    id="routing-source"
-                    value={source}
-                    disabled={!sources.length || saving}
-                    onChange={(event) => setSource(event.target.value)}
-                  >
-                    {sources.map((alias) => (
-                      <option key={alias} value={alias}>
-                        {alias}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </div>
-                <Button
-                  variant="outline"
-                  disabled={!source || saving || configuration.routes.length >= 128}
-                  onClick={() => {
-                    try {
-                      const next = addNamedRoutingRoute(configuration, choices, source);
-                      change(next);
-                      setSelected(next.routes.at(-1)?.id ?? '');
-                    } catch {
-                      setNotice({ error: true, text: t('routing.settings.invalid') });
-                    }
-                  }}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                  {t('routing.settings.addRoute')}
-                </Button>
-              </CardContent>
-            </Card>
-          ) : null}
+          <h2 className="text-lg font-semibold">{t('routing.settings.routes')}</h2>
           {!route ? (
             <Card>
               <CardHeader>
@@ -315,7 +414,7 @@ export function RoutingView(props: RoutingViewProps) {
                     onClick={() => setSelected(item.id)}
                   >
                     <span className="min-w-0 break-all">
-                      {item.alias}
+                      {item.name ?? item.alias}
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">
                         {item.strategy === 'jev' || item.strategy === 'jev-research'
                           ? 'Jev'
@@ -336,7 +435,7 @@ export function RoutingView(props: RoutingViewProps) {
                         })}
                       </CardDescription>
                     </div>
-                    {canWrite && configuration.routes.length > 1 ? (
+                    {canWrite ? (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -357,6 +456,22 @@ export function RoutingView(props: RoutingViewProps) {
                 </CardHeader>
                 <CardContent className="flex min-w-0 flex-col gap-6">
                   <div className="space-y-2">
+                    <Label htmlFor="routing-name">{t('routing.presets.name')}</Label>
+                    <Input
+                      id="routing-name"
+                      value={route.name ?? ''}
+                      maxLength={256}
+                      disabled={!canWrite || saving}
+                      onChange={(event) => {
+                        const { name: _name, ...rest } = route;
+                        update({
+                          ...rest,
+                          ...(event.target.value.trim() ? { name: event.target.value } : {}),
+                        });
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-2">
                     <Label htmlFor="routing-model-id">{t('routing.settings.modelId')}</Label>
                     <Input
                       id="routing-model-id"
@@ -367,6 +482,23 @@ export function RoutingView(props: RoutingViewProps) {
                     <p className="text-xs text-muted-foreground">
                       {t('routing.settings.modelHint')}
                     </p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="routing-source-binding">{t('routing.settings.source')}</Label>
+                    <NativeSelect
+                      id="routing-source-binding"
+                      value={route.sourceAlias ?? route.alias}
+                      disabled={!canWrite || saving}
+                      onChange={(event) =>
+                        update(rebindCustomRouter(route, choices, event.target.value))
+                      }
+                    >
+                      {sources.map((alias) => (
+                        <option key={alias} value={alias}>
+                          {alias}
+                        </option>
+                      ))}
+                    </NativeSelect>
                   </div>
                   <fieldset disabled={!canWrite || saving} className="min-w-0">
                     <legend className="mb-3 text-sm font-medium">
@@ -540,12 +672,18 @@ export function RoutingView(props: RoutingViewProps) {
                         size="sm"
                         disabled={saving}
                         onClick={() => {
-                          const preset = addNamedRoutingRoute(
-                            { providers: configuration.providers, routes: [] },
+                          const reset = rebindCustomRouter(
+                            route,
                             choices,
                             route.sourceAlias ?? route.alias,
-                          ).routes[0];
-                          if (preset) update({ ...route, candidates: preset.candidates });
+                          );
+                          update({
+                            ...reset,
+                            policy: {
+                              maxAttempts: Math.min(4, reset.candidates.length),
+                              totalTimeoutMs: 45000,
+                            },
+                          });
                         }}
                       >
                         {t('routing.settings.resetPreset')}
@@ -794,7 +932,12 @@ export function RoutingView(props: RoutingViewProps) {
           )}
         </>
       )}
-      <details className="rounded-xl border border-border bg-card p-4">
+      <details
+        id="jev-connection"
+        open={connectionOpen}
+        onToggle={(event) => setConnectionOpen(event.currentTarget.open)}
+        className="rounded-xl border border-border bg-card p-4"
+      >
         <summary className="cursor-pointer text-sm font-semibold">
           {t('routing.settings.connection')}
         </summary>
