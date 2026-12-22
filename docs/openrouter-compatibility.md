@@ -1,5 +1,14 @@
 # OpenRouter external-client compatibility
 
+## LXC 125 composition (#1202)
+
+The opt-in installed factory shares existing owned inference/catalog authority with
+management and preserves all IAM, health, limit, audit and usage controls. It changes
+no request/response fields or provider adapters. Disposable authenticated sourceAlias
+text, stream and tool fixtures verify composition; this is not complete OpenRouter
+or production external-client certification. See the
+[deployment contract](../contracts/lxc125-gateway-deployment.md).
+
 ## Live authority adapters (#1201)
 
 The opt-in authority readers reuse the existing runtime approval, health and settlement

@@ -1,5 +1,10 @@
 # Live owned gateway database bindings (#1200 / THE-215)
 
+#1202 now supplies the [trusted LXC 125 composition](lxc125-gateway-deployment.md),
+restricted installed startup and shared management injection. The historical blocker
+audit below records this slice's original frontier; actual production provisioning
+and deployment remain separately authorized Infra work.
+
 This first vertical slice composes existing owned routing with encrypted database
 credentials. It creates no separate custody broker and does not declare LXC 125 ready
 for cutover. Live evidence authorities and deployment composition remain required.

@@ -78,6 +78,8 @@ import { createProxyTokenService } from './proxy-tokens.ts';
 export { ownedHealthDestination } from './owned-runtime-approval.ts';
 
 export interface PostgresOwnedChatHandlerPorts {
+  /** Trusted shared catalog; management and inference use this exact authority object. */
+  readonly runtimeModelCatalog?: ReturnType<typeof createPostgresOwnedModelCatalog>;
   /** Fresh configured Jev client; absence/errors use the route's deterministic default fallback. */
   readonly loadJevChoice?: (signal: AbortSignal) => Promise<ManagementJevChoicePort | undefined>;
   /** Explicit coexistence with existing adapters, never inferred from saved settings. */
@@ -233,13 +235,15 @@ export function createPostgresOwnedChatHandler(
   const audit = createPostgresGatewayAuditStore(connection, now);
   const reservations = createDurableReservations({ connection, now, resolveEvidence });
   const scopes = new WeakMap<object, RouteScope>();
-  const { snapshot, destinations, listPublishedModels } = createPostgresOwnedModelCatalog({
-    connection,
-    now,
-    loadRuntimeApproval,
-    readHealth,
-    ...(ports.legacy ? { legacyCatalog: ports.legacy } : {}),
-  });
+  const { snapshot, destinations, listPublishedModels } =
+    ports.runtimeModelCatalog ??
+    createPostgresOwnedModelCatalog({
+      connection,
+      now,
+      loadRuntimeApproval,
+      readHealth,
+      ...(ports.legacy ? { legacyCatalog: ports.legacy } : {}),
+    });
   async function resolveRoute(
     alias: string,
     input?: AuthenticatedPrincipal,

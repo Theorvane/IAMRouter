@@ -1,5 +1,30 @@
 # Acceptance and Verification Scenarios
 
+## LXC 125 trusted deployment composition (#1202)
+
+- Validate explicit caller inventory, binding/provider references, source TTLs,
+  migration digest and distinct loopback ports before listener startup.
+- Compose actual PostgreSQL authorities and encrypted bindings; authenticated named
+  sourceAlias text, stream and tool requests retain current IAM and real reservations.
+- Management and inference receive the exact same runtime catalog; missing/expired
+  approval, IAM drift, stale status and closed authority withhold invocation.
+- The effective inference role cannot approve snapshots, mint status/billing evidence,
+  modify credentials/Jev or erase usage, reservations, resolution pins or audit.
+- Exact column UPDATE privileges are enforced on ordinary and partitioned tables;
+  excess table/column UPDATE and effective database TEMP withhold startup. Neither
+  inference nor approval writers can read unused assumed-role session hashes.
+- Invalid direct installed listeners open no DB connection. The combined service
+  requires explicit loopback host/port before bootstrap import and rejects returned
+  legacy/custody override keys before runtime startup.
+- Installed startup validates existing history without applying migrations. Invalid
+  binding or management startup failure closes inference, collector and connection.
+- Rollback closes only the new listeners, preserving the independent FreeLLMAPI
+  listener, encrypted records, saved Jev and all durable accounting.
+- Disposable verification does not authorize deployment or certify production source
+  provenance, native login authentication, multi-connection MVCC or live providers.
+- Infra records the exact manifest, native effective-role verification, reviewed ingress
+  map and tested rollback from the [contract](../contracts/lxc125-gateway-deployment.md).
+
 ## Live gateway authorities (#1201)
 
 - Exact approved principal identity and runtime entries survive unchanged; current

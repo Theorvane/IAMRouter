@@ -100,7 +100,7 @@ function isOwnedRoutingBootstrapPorts(value: unknown): value is OwnedRoutingGate
   );
 }
 
-function isDatabaseOwnedBootstrapPorts(
+export function isDatabaseOwnedBootstrapPorts(
   value: unknown,
 ): value is DatabaseOwnedGatewayBootstrapPorts {
   return (

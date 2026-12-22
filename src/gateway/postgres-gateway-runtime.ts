@@ -67,54 +67,90 @@ export interface PostgresDatabaseOwnedRoutingGatewayRuntimePorts
     | 'jevFetcher'
   > {
   readonly databaseBindings: LiveGatewayDatabaseConfig;
+  /** Explicit installed-only startup; validate history without DDL. */
+  readonly installedMigrationDigest?: string;
+  readonly deploymentListener?: { readonly host: string; readonly port: number };
 }
 
 /** Explicit DB-only owned listener. Required authority sources are still supplied by trusted code. */
 export async function startPostgresDatabaseOwnedRoutingGateway(
   ports: PostgresDatabaseOwnedRoutingGatewayRuntimePorts,
 ) {
+  if (!validGatewayRuntimeInput(ports)) throw new InvalidGatewayRuntimeInput();
   let databaseBindings: LiveGatewayDatabaseConfig;
   try {
     databaseBindings = parseLiveGatewayDatabaseConfig(ports.databaseBindings);
+    if (
+      ports.deploymentListener &&
+      (ports.host !== ports.deploymentListener.host || ports.port !== ports.deploymentListener.port)
+    )
+      throw new GatewayStartupUnavailable();
+    if (
+      ports.installedMigrationDigest !== undefined &&
+      !/^[a-f0-9]{64}$/u.test(ports.installedMigrationDigest)
+    )
+      throw new GatewayStartupUnavailable();
   } catch {
     throw new GatewayStartupUnavailable();
   }
-  return startOwnedPostgresGateway(ports, async (connection) => {
-    const bindings = await createPostgresLiveGatewayBindings({
-      connection,
-      config: databaseBindings,
-      now: ports.now,
-      loadRuntimeApproval: ports.loadRuntimeApproval,
-      readHealth: ports.readHealth,
-    });
-    try {
-      return await buildOwnedRoutingServer(
-        {
-          host: ports.host,
-          port: ports.port,
-          now: ports.now,
-          newRequestId: ports.newRequestId,
-          loadRuntimeApproval: ports.loadRuntimeApproval,
-          readHealth: ports.readHealth,
-          resolveEvidence: ports.resolveEvidence,
-          bindingKey: bindings.bindingKey,
-          resolveSecret: bindings.resolveSecret,
-          loadJevChoice: bindings.loadJevChoice,
-          ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
-          ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
-          ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
-          ...(ports.targetStateStore === undefined
-            ? {}
-            : { targetStateStore: ports.targetStateStore }),
-          ...(ports.traceStore === undefined ? {} : { traceStore: ports.traceStore }),
-        },
+  return startOwnedPostgresGateway(
+    ports,
+    async (connection) => {
+      const bindings = await createPostgresLiveGatewayBindings({
         connection,
-      );
-    } finally {
-      // The handler captured its own process-lifetime copy; discard bootstrap bytes.
-      bindings.bindingKey.key.fill(0);
-    }
-  });
+        config: databaseBindings,
+        now: ports.now,
+        loadRuntimeApproval: ports.loadRuntimeApproval,
+        readHealth: ports.readHealth,
+        ...(ports.runtimeModelCatalog === undefined
+          ? {}
+          : { runtimeModelCatalog: ports.runtimeModelCatalog }),
+      });
+      try {
+        return await buildOwnedRoutingServer(
+          {
+            host: ports.host,
+            port: ports.port,
+            now: ports.now,
+            newRequestId: ports.newRequestId,
+            loadRuntimeApproval: ports.loadRuntimeApproval,
+            readHealth: ports.readHealth,
+            resolveEvidence: ports.resolveEvidence,
+            bindingKey: bindings.bindingKey,
+            resolveSecret: bindings.resolveSecret,
+            loadJevChoice: bindings.loadJevChoice,
+            runtimeModelCatalog: ports.runtimeModelCatalog ?? bindings.runtimeModelCatalog,
+            ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
+            ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
+            ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
+            ...(ports.targetStateStore === undefined
+              ? {}
+              : { targetStateStore: ports.targetStateStore }),
+            ...(ports.traceStore === undefined ? {} : { traceStore: ports.traceStore }),
+          },
+          connection,
+        );
+      } finally {
+        // The handler captured its own process-lifetime copy; discard bootstrap bytes.
+        bindings.bindingKey.key.fill(0);
+      }
+    },
+    ports.installedMigrationDigest === undefined
+      ? undefined
+      : async () => {
+          const sources = await loadPostgresMigrationSources(ports.migrationDirectory);
+          if (migrationBundleDigest(sources) !== ports.installedMigrationDigest)
+            throw new GatewayStartupUnavailable();
+          const connection = await ports.openConnection();
+          try {
+            await validatePostgresMigrationHistory(connection, sources);
+            return connection;
+          } catch {
+            await connection.close();
+            throw new GatewayStartupUnavailable();
+          }
+        },
+  );
 }
 
 /** Explicit owned routing; never inferred from publication or bootstrap contents. */
@@ -138,6 +174,9 @@ async function buildOwnedRoutingServer(
       newRequestId: ports.newRequestId,
       loadRuntimeApproval: ports.loadRuntimeApproval,
       readHealth: ports.readHealth,
+      ...(ports.runtimeModelCatalog === undefined
+        ? {}
+        : { runtimeModelCatalog: ports.runtimeModelCatalog }),
       bindingKey: ports.bindingKey,
       resolveSecret: ports.resolveSecret,
       resolveEvidence: ports.resolveEvidence,
@@ -351,6 +390,18 @@ async function closeResources(server: Server | undefined, connection: PostgresCo
   if (failed) throw new GatewayShutdownUnavailable();
 }
 
+function validGatewayRuntimeInput(ports: Pick<GatewayRuntimeInfrastructure, 'host' | 'port'>) {
+  return (
+    typeof ports.host === 'string' &&
+    ports.host.length > 0 &&
+    ports.host.length <= 253 &&
+    !/\s|\0/u.test(ports.host) &&
+    Number.isInteger(ports.port) &&
+    ports.port >= 0 &&
+    ports.port <= 65535
+  );
+}
+
 /** Shared private ownership boundary; public wrappers choose the trusted server composition. */
 async function startOwnedPostgresGateway(
   ports: GatewayRuntimeInfrastructure,
@@ -360,16 +411,7 @@ async function startOwnedPostgresGateway(
   readonly address: Readonly<AddressInfo>;
   readonly close: () => Promise<void>;
 }> {
-  if (
-    typeof ports.host !== 'string' ||
-    ports.host.length === 0 ||
-    ports.host.length > 253 ||
-    /\s/u.test(ports.host) ||
-    ports.host.includes('\0') ||
-    !Number.isInteger(ports.port) ||
-    ports.port < 0 ||
-    ports.port > 65535
-  ) {
+  if (!validGatewayRuntimeInput(ports)) {
     if (prevalidated) {
       try {
         await (await prevalidated()).close();
