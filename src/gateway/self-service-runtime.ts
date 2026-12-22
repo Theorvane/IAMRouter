@@ -12,6 +12,7 @@ import {
   resolvePublicModelsEndpoint,
   sendPinnedJson,
 } from '../providers/public-endpoint-network.ts';
+import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
@@ -20,7 +21,7 @@ import type {
   StrategyCandidate,
   StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
-import { createRoutingTraceStore } from '../routing/routing-trace.ts';
+import { createRoutingTraceStore, type RoutingTraceStore } from '../routing/routing-trace.ts';
 import {
   createRoutingTargetStateStore,
   type RoutingTargetStateStore,
@@ -72,6 +73,8 @@ export interface SelfServiceRuntimePorts {
   readonly loadJevChoice?: (signal: AbortSignal) => Promise<ManagementJevChoicePort | undefined>;
   readonly random?: () => number;
   readonly targetStateStore?: RoutingTargetStateStore;
+  readonly traceStore?: RoutingTraceStore;
+  readonly jevChoice?: ManagementJevChoicePort;
 }
 const permitted = (principal: Principal, action: string, resource: string) =>
   evaluate({
@@ -86,7 +89,7 @@ const permitted = (principal: Principal, action: string, resource: string) =>
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
   const scopes = new WeakMap<object, { resolved: Resolved; principal: AuthenticatedPrincipal }>();
-  const traces = createRoutingTraceStore();
+  const traces = ports.traceStore ?? createRoutingTraceStore();
   const targets = ports.targetStateStore ?? createRoutingTargetStateStore();
   const resolveSecret = createEncryptedProviderSecretResolver(connection, {
     enabled: true,
@@ -255,7 +258,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(503);
     const { principal, requestId, request } = input;
     const { router } = scope.resolved;
-    if (!scope.resolved.models.length) return { status: 'denied', reason: 'no-candidates' };
+    const denial = async (reason: 'no-candidates' | 'limit') => {
+      await audit.append({
+        principalId: principal.id,
+        credentialId: principal.credentialId,
+        policyVersions: principal.policyVersions,
+        requestId,
+        routeVersion: input.route.version,
+        modelAlias: router.id,
+        kind: 'owned-denied',
+        reason: reason === 'limit' ? 'reservation' : reason,
+      });
+      return { status: 'denied' as const, reason };
+    };
+    if (!scope.resolved.models.length) return denial('no-candidates');
     const outputTokens =
       request.max_completion_tokens ??
       request.max_tokens ??
@@ -267,12 +283,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       (m) =>
         inputTokens <= m.maxInputTokens &&
         outputTokens <= m.maxOutputTokens &&
-        (!request.tools?.length || m.capabilities.includes('tools')),
+        (!(
+          request.tools !== undefined ||
+          request.tool_choice !== undefined ||
+          request.parallel_tool_calls !== undefined ||
+          request.messages.some((message) => message.role === 'tool' || 'tool_calls' in message)
+        ) ||
+          m.capabilities.includes('tools')),
     );
     if (request.modalities?.some((v) => v !== 'text') || !capable.length)
       throw new OwnedRequestUnsupported();
     const running = active.get(principal.id) ?? 0;
-    if (running >= 4) return { status: 'denied', reason: 'limit' };
+    if (running >= 4) return denial('limit');
     active.set(principal.id, running + 1);
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(router.totalTimeoutMs)]);
     let handle: ReservationHandle | undefined;
@@ -318,7 +340,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                       wrappingKeyFile: ports.wrappingKeyFile,
                       now,
                     });
-                    const config = await waitForStreamOperation(store.get(), decisionSignal);
+                    const schema = await connection.query(
+                      "SELECT to_regclass('management_jev_config') IS NOT NULL AS exists",
+                      [],
+                    );
+                    const config = (schema.rows[0] as { exists?: boolean } | undefined)?.exists
+                      ? await waitForStreamOperation(store.get(), decisionSignal)
+                      : undefined;
+                    if (!config) client = ports.jevChoice;
                     if (config?.enabled && config.tokenConfigured)
                       client = createConfiguredJevChoiceClient({
                         ...config,
@@ -456,17 +485,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           invokeOpenRouter: async () => {
             throw new SelfServiceError(503);
           },
-          invokeDirect: async (candidate) => {
+          beforeAttempt: async (candidate) => {
             await fresh();
             const model = scope.resolved.models.find((m) => m.id === candidate.id);
             if (!model) throw new SelfServiceError(503);
             const account = await models.account(model.accountId);
             if (!account) throw new SelfServiceError(503);
-            const attemptId = handle
-              ? await reservations.start(handle, model.id)
-              : `${requestId}/managed/${++attemptNumber}`;
-            const state = { id: attemptId, retryable: false, uncertain: false };
-            attempts.set(model.id, state);
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.
             const admitted = await connection.transaction(async (tx) => {
               // Serialize quota admission across all instances without allowing inference to edit accounts.
@@ -518,6 +542,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 if (!Number.isSafeInteger(units) || units + quotaUnits > current.quotaLimit)
                   return false;
               }
+              const attemptId = handle
+                ? await createDurableReservations({
+                    connection: { transaction: (callback) => callback(tx) },
+                    now,
+                    resolveEvidence: async () => undefined,
+                  }).start(handle, model.id)
+                : `${requestId}/managed/${attemptNumber + 1}`;
+              if (attemptId !== `${requestId}/managed/${attemptNumber + 1}`)
+                throw new SelfServiceError(503);
               await tx.query(
                 'INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms,quota_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
                 [
@@ -531,9 +564,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   inputTokens + outputTokens,
                 ],
               );
-              return true;
+              return attemptId;
             });
-            if (!admitted) throw new DirectProviderFailure('rate-limit', false, false);
+            if (!admitted) return { allowed: false, reason: 'quota' };
+            attemptNumber++;
+            attempts.set(model.id, { id: admitted, retryable: false, uncertain: false });
+            return { allowed: true };
+          },
+          invokeDirect: async (candidate) => {
+            await fresh();
+            const model = scope.resolved.models.find((m) => m.id === candidate.id);
+            if (!model) throw new SelfServiceError(503);
+            const account = await models.account(model.accountId);
+            const state = attempts.get(model.id);
+            if (!account || !state) throw new SelfServiceError(503);
             let pin: PublicEndpointPin | undefined;
             let secret: string | undefined;
             const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
@@ -572,13 +616,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
                   },
                 );
-                return new Response(Buffer.from(response.body), { status: response.status });
+                return new Response(
+                  [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
+                  {
+                    status: response.status,
+                    headers:
+                      response.retryAfter === undefined
+                        ? {}
+                        : { 'retry-after': response.retryAfter },
+                  },
+                );
               },
             });
             try {
               const completion = await invoke(candidate, bounded);
               if (
-                JSON.stringify(completion).includes(secret ?? '\0') ||
+                (!account.keyless && JSON.stringify(completion).includes(secret ?? '\0')) ||
                 JSON.stringify(completion).includes(account.credentialRef)
               )
                 throw new DirectProviderFailure('other', true, true);
@@ -587,9 +640,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               return completion;
             } catch (error) {
               if (error instanceof DirectProviderFailure) {
-                state.retryable = ['rate-limit', 'server-error', 'timeout'].includes(
-                  error.category,
-                );
+                state.retryable =
+                  classifyRoutingFailure({
+                    category: error.category,
+                    httpStatus: error.httpStatus ?? error.upstreamStatus,
+                    networkError: error.networkError,
+                    contentDelivered: error.contentDelivered,
+                    retryAfterSeconds: error.retryAfterSeconds,
+                    clientAborted: signal.aborted,
+                  }).disposition === 'failover';
                 state.uncertain = error.possiblyBilled;
               }
               throw error;
@@ -636,10 +695,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         };
       return result;
     } finally {
-      if (handle) await reservations.complete(handle);
-      const count = (active.get(principal.id) ?? 1) - 1;
-      if (count) active.set(principal.id, count);
-      else active.delete(principal.id);
+      try {
+        if (handle) await reservations.complete(handle);
+      } finally {
+        const count = (active.get(principal.id) ?? 1) - 1;
+        if (count) active.set(principal.id, count);
+        else active.delete(principal.id);
+      }
     }
   };
   async function discover(accountId: string, basePath = '/v1', externalSignal?: AbortSignal) {
@@ -656,7 +718,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       signal,
       ports.resolveHost,
     );
-    const secret = await resolveSecret(account.credentialRef);
+    const secret = await waitForStreamOperation(
+      connection.transaction(async (tx) => {
+        await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const current = await models.account(accountId, tx);
+        if (!current || canonical(current) !== canonical(account) || signal.aborted)
+          throw new SelfServiceError(503);
+        const bound = createEncryptedProviderSecretResolver(tx, {
+          enabled: true,
+          wrappingKeyFile: ports.wrappingKeyFile,
+        });
+        return waitForStreamOperation(bound(current.credentialRef), signal);
+      }),
+      signal,
+    );
     if (!secret) throw new SelfServiceError(503);
     const response = await sendPinnedJson(pin, new Uint8Array(), secret, signal, {
       maxResponseBytes: 1048576,
@@ -674,7 +749,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         if (
           typeof id !== 'string' ||
           !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(id) ||
-          id.includes(secret) ||
+          (!account.keyless && id.includes(secret)) ||
           id.includes(account.credentialRef)
         )
           throw new SelfServiceError(503);

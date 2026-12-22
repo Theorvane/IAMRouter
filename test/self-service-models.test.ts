@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
+import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';
 import { createPostgresBuiltinJevConfigStore } from '../src/gateway/postgres-builtin-jev-config.ts';
 import { createPostgresBuiltinProviderAccountsPort } from '../src/gateway/postgres-builtin-provider-accounts.ts';
 import { createPostgresOwnedChatHandler } from '../src/gateway/postgres-owned-chat-handler.ts';
@@ -24,13 +25,667 @@ import {
 } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import type { HttpsRequestPort } from '../src/providers/public-endpoint-network.ts';
+import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
+import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import type { MigrationConnection } from '../src/storage/postgres-migrations.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
+async function managementFixture(
+  f: Awaited<ReturnType<typeof executionFixture>>,
+  options: {
+    models?: typeof f.service;
+    runtime?: ReturnType<typeof f.runtime>;
+    send?: (request: Request) => Promise<Response>;
+  } = {},
+) {
+  await f.db.query(
+    "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('admin','user:admin',$1,'r1',true)",
+    [await hashManagementPassword('StrongPass!2026#Review')],
+  );
+  const origin = 'https://management.example.com';
+  const send =
+    options.send ??
+    createBuiltinManagementHandler({
+      client: f.connection,
+      connection: f.connection,
+      origin,
+      now: () => 1000,
+      selfService: { models: options.models ?? f.service, runtime: options.runtime ?? f.runtime() },
+    });
+  const headers = {
+    host: 'management.example.com',
+    origin,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'same-origin',
+    'sec-fetch-dest': 'empty',
+    'x-iamrouter-management': '1',
+    accept: 'application/json',
+  };
+  const bootstrap = await send(new Request(`${origin}/management/auth/bootstrap`, { headers }));
+  const boot = (await bootstrap.json()) as { csrf: string };
+  const login = await send(
+    new Request(`${origin}/management/auth/login`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        cookie: bootstrap.headers.getSetCookie()[0]?.split(';')[0] ?? '',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        account: 'admin',
+        password: 'StrongPass!2026#Review',
+        csrf: boot.csrf,
+      }),
+    }),
+  );
+  assert.equal(login.status, 200, await login.clone().text());
+  const session = (await login.json()) as { csrf: string };
+  const authenticated = {
+    ...headers,
+    cookie: login.headers.getSetCookie()[0]?.split(';')[0] ?? '',
+    'x-csrf-token': session.csrf,
+    'content-type': 'application/json',
+  };
+  return {
+    post: (path: string, body: unknown) =>
+      send(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: authenticated,
+          body: JSON.stringify(body),
+        }),
+      ),
+    get: (path: string) => send(new Request(`${origin}${path}`, { headers: authenticated })),
+  };
+}
+
+test('review P1 discovery binds rotated/disabled accounts to the pinned origin and aborts secret resolution', async (t) => {
+  for (const mutation of ['rotate', 'disable'] as const)
+    await t.test(mutation, async () => {
+      const f = await executionFixture();
+      try {
+        let contacts = 0;
+        const runtime = f.runtime({
+          resolveHost: async () => {
+            if (mutation === 'rotate') {
+              await f.accounts.write(actor, {
+                action: 'update',
+                accountId: 'synthetic',
+                label: 'Changed',
+                enabled: true,
+                origin: 'https://new.example.com',
+              });
+              await f.accounts.write(actor, {
+                action: 'rotate-credential',
+                accountId: 'synthetic',
+                credential: 'synthetic-rotated-secret',
+              });
+            } else
+              await f.accounts.write(actor, {
+                action: 'set-enabled',
+                accountId: 'synthetic',
+                enabled: false,
+              });
+            return [{ address: '8.8.8.8', family: 4 }];
+          },
+          httpsRequest: syntheticHttps(() => {
+            contacts++;
+            return { status: 200, body: '{"data":[]}' };
+          }),
+        });
+        await assert.rejects(runtime.discover('synthetic'));
+        assert.equal(contacts, 0);
+      } finally {
+        await f.close();
+      }
+    });
+  await t.test('secret timeout', async () => {
+    const f = await executionFixture();
+    try {
+      const query = (sql: string, params: readonly unknown[]) =>
+        sql.includes('FROM provider_credential_envelopes')
+          ? new Promise<{ rows: unknown[] }>(() => {})
+          : f.connection.query(sql, params);
+      const runtime = f.runtime({
+        connection: {
+          query,
+          transaction: (callback) =>
+            f.connection.transaction((tx) =>
+              callback({
+                ...tx,
+                query: (sql, params) =>
+                  sql.includes('FROM provider_credential_envelopes')
+                    ? new Promise(() => {})
+                    : tx.query(sql, params),
+              }),
+            ),
+        },
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await assert.rejects(
+          Promise.race([
+            runtime.discover('synthetic', '/v1', AbortSignal.timeout(20)),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error('watchdog')), 300);
+            }),
+          ]),
+          (error: unknown) => error instanceof Error && error.message !== 'watchdog',
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      await f.close();
+    }
+  });
+});
+
+test('review P1 quota skips release unstarted reservation liability and network failures permit fallback', async (t) => {
+  const f = await executionFixture();
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'secondary',
+      providerKind: 'custom',
+      label: 'Secondary',
+      origin: 'https://secondary.example.com',
+      enabled: true,
+      credential: 'synthetic-secondary-secret',
+    });
+    await f.service.writeModel(actor, {
+      action: 'update',
+      model: { id: 'b', accountId: 'secondary', upstreamModelId: 'b', timeoutMs: 500 },
+    });
+    await f.db.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','limits','USD',100000,100,100,100000,false)",
+    );
+    await t.test('quota skip', async () => {
+      await f.accounts.write(actor, {
+        action: 'update',
+        accountId: 'synthetic',
+        label: 'Limited',
+        enabled: true,
+        quotaUnit: 'RPD',
+        quotaLimit: 1,
+      });
+      await f.db.query(
+        "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:admin','a','synthetic',1,1000)",
+      );
+      const targets = createRoutingTargetStateStore();
+      let releasedProbes = 0;
+      const result = await f.invoke(
+        f.runtime({
+          targetStateStore: {
+            ...targets,
+            acquireProbe: () => ({ allowed: true, halfOpenProbe: true }),
+            releaseProbe: (key, now) => {
+              releasedProbes++;
+              targets.releaseProbe(key, now);
+            },
+          },
+        }),
+        'router/priority',
+      );
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal((result.body as { selectedModel: string }).selectedModel, 'b');
+      const skipped = await f.db.query(
+        "SELECT attempt_id,debit::text FROM routing_reservation_attempts WHERE candidate_id='a'",
+      );
+      assert.deepEqual(skipped.rows, [{ attempt_id: null, debit: '0' }]);
+      assert.equal(releasedProbes, 1, 'quota-skipped half-open probe releases before fallback');
+    });
+    await t.test('network fallback', async () => {
+      await f.accounts.write(actor, {
+        action: 'update',
+        accountId: 'synthetic',
+        label: 'Ready',
+        enabled: true,
+        quotaLimit: null,
+      });
+      const success = syntheticHttps((wire) => ({
+        status: 200,
+        body: f.completion((JSON.parse(wire) as { model: string }).model),
+      }));
+      const runtime = f.runtime({
+        httpsRequest: (options, receive) => {
+          if (options.hostname !== 'provider.example.com') return success(options, receive);
+          const req = new EventEmitter() as ClientRequest;
+          req.destroy = () => req;
+          req.end = (() => {
+            queueMicrotask(() => req.emit('error', new Error('synthetic network failure')));
+            return req;
+          }) as ClientRequest['end'];
+          return req;
+        },
+      });
+      const result = await f.invoke(runtime, 'router/priority');
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal((result.body as { selectedModel: string }).selectedModel, 'b');
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P2 external IAM and concurrency denials append gateway audit and cleanup releases local slots', async () => {
+  const f = await executionFixture();
+  try {
+    const runtime = f.runtime();
+    const denied = { ...f.principal, statements: [] };
+    const route = await runtime.resolveRoute('a', denied);
+    assert.ok(route);
+    await runtime.invokeOwned({
+      route,
+      principal: denied,
+      requestId: 'iam-denied',
+      request: { model: 'a', messages: [{ role: 'user', content: 'Hello' }] },
+      signal: new AbortController().signal,
+    });
+    assert.equal(
+      (await f.db.query("SELECT kind FROM gateway_audit_events WHERE request_id='iam-denied'")).rows
+        .length,
+      1,
+    );
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blocked = f.runtime({
+      loadJevChoice: async () => {
+        await gate;
+        return undefined;
+      },
+    });
+    const pending = Array.from({ length: 4 }, () => f.invoke(blocked, 'router/jev'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const limited = await f.invoke(blocked, 'a');
+    assert.equal(limited.status, 429);
+    const deniedAudit = await f.db.query(
+      "SELECT details FROM gateway_audit_events WHERE kind='owned-denied'",
+    );
+    assert.ok(deniedAudit.rows.length >= 2);
+    release?.();
+    await Promise.all(pending);
+    await f.db.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','limits','USD',100000,100,100,100000,false)",
+    );
+    const bad = f.runtime({
+      connection: {
+        query: f.connection.query,
+        transaction: (callback) =>
+          f.connection.transaction((tx) =>
+            callback({
+              ...tx,
+              query: (sql, params) => {
+                if (sql.startsWith('UPDATE routing_reservations SET owner_token=NULL'))
+                  throw new Error('cleanup unavailable');
+                return tx.query(sql, params);
+              },
+            }),
+          ),
+      },
+    });
+    for (let n = 0; n < 5; n++) {
+      const result = await f.invoke(bad, 'b');
+      assert.notEqual(result.status, 429, 'failed cleanup must not exhaust process-local slots');
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P2 collided registrations can be disabled and deleted; registration uses exact egress origins', async () => {
+  const f = await executionFixture();
+  try {
+    const registry = {
+      version: 'static',
+      providers: [
+        { id: 'p', kind: 'openai', origin: 'https://api.openai.com', credentialRef: 'p' },
+      ],
+      mappings: [
+        {
+          alias: 'a',
+          transportProviderId: 'p',
+          providerId: 'p',
+          upstreamModelId: 'a',
+          providerSlug: null,
+          verified: true,
+        },
+      ],
+    };
+    const collided = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      loadStaticRegistry: async () => registry,
+    });
+    await collided.writeModel(actor, { action: 'set-enabled', id: 'a', enabled: false });
+    await collided.writeModel(actor, { action: 'delete', id: 'a' });
+    for (const [index, origin] of [
+      'https://openrouter.ai.',
+      'https://provider.example.com.',
+      'https://8.8.8.8',
+      'https://provider.example.com:8443',
+    ].entries()) {
+      const accountId = `invalid-${index}`;
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind: 'custom',
+        label: 'Invalid egress',
+        origin,
+        enabled: true,
+        credential: 'synthetic-secret',
+      });
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'create',
+          model: { id: accountId, accountId, upstreamModelId: 'a' },
+        }),
+      );
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P2 function controls and continuation history require tools capability before contact', async () => {
+  const f = await executionFixture();
+  try {
+    let contacts = 0;
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: f.completion('a') };
+      }),
+    });
+    for (const extra of [
+      { tool_choice: 'none' },
+      { parallel_tool_calls: false },
+      {
+        messages: [
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'call1', type: 'function', function: { name: 'f', arguments: '{}' } },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call1', content: 'done' },
+        ],
+      },
+    ]) {
+      const result = await runtime.playground(
+        f.principal,
+        { model: 'a', messages: [{ role: 'user', content: 'Hello' }], ...extra },
+        new AbortController().signal,
+        randomUUID(),
+      );
+      assert.equal(result.status, 400);
+    }
+    assert.equal(contacts, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P2 management mutations audit once, audit denials accurately, and listed model details resolve', async () => {
+  const f = await executionFixture();
+  try {
+    let duplicate = 0;
+    const models = {
+      ...f.service,
+      audit: async (...args: Parameters<typeof f.service.audit>) => {
+        if (['registered-models-write', 'router-models-save'].includes(args[1])) {
+          duplicate++;
+          throw new Error('duplicate audit must not run after commit');
+        }
+        await f.service.audit(...args);
+      },
+    };
+    const session = await managementFixture(f, { models });
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'create',
+          model: { id: 'c', accountId: 'synthetic', upstreamModelId: 'c' },
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/router-models/save', {
+          expectedGeneration: 1,
+          routers: [],
+        })
+      ).status,
+      200,
+    );
+    assert.equal(duplicate, 0);
+    assert.equal((await session.get('/management/v1/models/a')).status, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P2 management audit records invalid input, upstream failure, rate limiting and Publish denial', async () => {
+  const f = await executionFixture();
+  try {
+    const runtime = f.runtime({ httpsRequest: syntheticHttps(() => ({ status: 500, body: '' })) });
+    const session = await managementFixture(f, { runtime });
+    assert.equal((await session.post('/management/v1/playground/test', {})).status, 400);
+    let events = await f.db.query(
+      "SELECT outcome FROM self_service_management_audit WHERE operation='playground-test' ORDER BY event_id DESC LIMIT 1",
+    );
+    assert.deepEqual(events.rows, [{ outcome: 'invalid' }]);
+    assert.equal(
+      (
+        await session.post('/management/v1/playground/test', {
+          model: 'a',
+          messages: [{ role: 'user', content: 'Hello' }],
+        })
+      ).status,
+      502,
+    );
+    events = await f.db.query(
+      "SELECT outcome FROM self_service_management_audit WHERE operation='playground-test' ORDER BY event_id DESC LIMIT 1",
+    );
+    assert.deepEqual(events.rows, [{ outcome: 'unavailable' }]);
+    for (let n = 0; n < 10; n++) runtime.admitManagement('user:admin');
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'synthetic',
+        })
+      ).status,
+      429,
+    );
+    assert.deepEqual(
+      (
+        await f.db.query(
+          "SELECT outcome FROM self_service_management_audit WHERE operation='provider-models-discover' ORDER BY event_id DESC LIMIT 1",
+        )
+      ).rows,
+      [{ outcome: 'denied' }],
+    );
+    await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
+      JSON.stringify([
+        { effect: 'Allow', actions: ['routing:WriteConfiguration'], resources: ['*'] },
+      ]),
+    ]);
+    assert.equal(
+      (
+        await session.post('/management/v1/router-models/save', {
+          expectedGeneration: 1,
+          routers: [],
+        })
+      ).status,
+      403,
+    );
+    assert.deepEqual(
+      (await f.db.query('SELECT outcome FROM management_auth_audit ORDER BY event_id DESC LIMIT 1'))
+        .rows,
+      [{ outcome: 'denied' }],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('review P3 Retry-After survives the fetch bridge, null-body statuses are handled, and keyless anonymous text is valid', async () => {
+  const f = await executionFixture();
+  try {
+    let first = true;
+    const response = syntheticHttps((wire) => {
+      const model = (JSON.parse(wire) as { model: string }).model;
+      if (model === 'a' && first) {
+        first = false;
+        return { status: 429, body: '' };
+      }
+      return { status: 200, body: f.completion(model) };
+    });
+    const runtime = f.runtime({
+      httpsRequest: (options, receive) =>
+        response(options, (res) => {
+          res.headers['retry-after'] = '120';
+          receive(res);
+        }),
+    });
+    assert.equal((await f.invoke(runtime, 'router/priority')).status, 200);
+    f.advance(31000);
+    const stillCooling = await f.invoke(runtime, 'router/priority');
+    assert.equal((stillCooling.body as { selectedModel: string }).selectedModel, 'b');
+    const noBody = f.runtime({ httpsRequest: syntheticHttps(() => ({ status: 204, body: '' })) });
+    const nullStatus = await noBody.playground(
+      f.principal,
+      { model: 'a', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      'null-status',
+    );
+    assert.equal(nullStatus.status, 502);
+    assert.equal(noBody.trace('null-status')?.attempts[0]?.errorClass, 'content-delivered');
+    await f.accounts.write(actor, {
+      action: 'rotate-credential',
+      accountId: 'synthetic',
+      keyless: true,
+    });
+    const anonymous = await f.invoke(
+      f.runtime({
+        httpsRequest: syntheticHttps(() => ({ status: 200, body: f.completion('anonymous') })),
+      }),
+      'a',
+    );
+    assert.equal(anonymous.status, 200, JSON.stringify(anonymous.body));
+  } finally {
+    await f.close();
+  }
+});
+test('review P3 management bootstrap shares target state, traces and configured Jev fallback', async () => {
+  const f = await executionFixture();
+  let running: Awaited<ReturnType<typeof startBuiltinManagementRuntime>> | undefined;
+  try {
+    await f.accounts.write(actor, {
+      action: 'update',
+      accountId: 'synthetic',
+      label: 'Limited',
+      enabled: true,
+      quotaUnit: 'RPD',
+      quotaLimit: 1,
+    });
+    await f.db.query(
+      "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:admin','a','synthetic',1,1000)",
+    );
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const address = probe.address();
+    assert.ok(address && typeof address !== 'string');
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const traces = createRoutingTraceStore();
+    const targets = createRoutingTargetStateStore();
+    let snapshots = 0;
+    let decisions = 0;
+    const connection = { ...f.connection, close: async () => {} };
+    running = await startBuiltinManagementRuntime({
+      origin: 'https://management.example.com',
+      host: '127.0.0.1',
+      port: address.port,
+      now: () => 1000,
+      openConnection: () => connection,
+      providerAccounts: { openConnection: () => connection, wrappingKeyFile: f.keyFile },
+      traceStore: traces,
+      targetStateStore: {
+        ...targets,
+        snapshotMap: (now) => {
+          snapshots++;
+          return targets.snapshotMap(now);
+        },
+      },
+      jevChoice: {
+        origin: 'https://jev.sanhouse.kr',
+        decide: async () => {
+          decisions++;
+          return { outcome: 'selected', choice: 'b', fallbackStrategy: 'priority' };
+        },
+      },
+    });
+    const send = async (request: Request) => {
+      const body = request.body ? await request.text() : undefined;
+      return new Promise<Response>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: new URL(request.url).pathname,
+            method: request.method,
+            headers: {
+              ...Object.fromEntries(request.headers),
+              ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('error', reject);
+            res.on('end', () => {
+              const headers = new Headers();
+              for (const [name, value] of Object.entries(res.headers)) {
+                for (const entry of Array.isArray(value)
+                  ? value
+                  : value === undefined
+                    ? []
+                    : [value])
+                  headers.append(name, entry);
+              }
+              resolve(
+                new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500, headers }),
+              );
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    };
+    const session = await managementFixture(f, { send });
+    const live = await session.post('/management/v1/playground/test', {
+      model: 'router/jev',
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    assert.equal(decisions, 1, await live.text());
+    assert.ok(snapshots > 0);
+    assert.equal(traces.list().length, 1);
+  } finally {
+    await running?.close();
+    await f.close();
+  }
+});
+
 function syntheticHttps(
   reply: (body: string, path: string) => { status: number; body: string; hang?: boolean },
 ): HttpsRequestPort {
@@ -1144,12 +1799,17 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
   const suffix = randomUUID().replaceAll('-', '');
   const runtimeRole = `ssrt_${suffix}`;
   const managementRole = `ssmg_${suffix}`;
+  const readerRole = `ssrd_${suffix}`;
   try {
-    await f.db.exec(`CREATE ROLE ${runtimeRole} NOLOGIN; CREATE ROLE ${managementRole} NOLOGIN`);
+    await f.db.exec(
+      `CREATE ROLE ${runtimeRole} NOLOGIN; CREATE ROLE ${managementRole} NOLOGIN; CREATE ROLE ${readerRole} NOLOGIN`,
+    );
     const schema = (await f.db.query('SELECT current_schema() AS name')).rows[0] as {
       name: string;
     };
-    await f.db.exec(`GRANT USAGE ON SCHEMA ${schema.name} TO ${runtimeRole},${managementRole}`);
+    await f.db.exec(
+      `GRANT USAGE ON SCHEMA ${schema.name} TO ${runtimeRole},${managementRole},${readerRole}`,
+    );
     const sql = await readFile(
       new URL('../contracts/sql/self-service-model-grants.sql', import.meta.url),
       'utf8',
@@ -1157,7 +1817,32 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
     await f.db.exec(
       sql
         .replaceAll('iamrouter_self_service_runtime', runtimeRole)
-        .replaceAll('iamrouter_self_service_management', managementRole),
+        .replaceAll('iamrouter_self_service_management', managementRole)
+        .replaceAll('iamrouter_self_service_reader', readerRole),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'metadata',
+      providerKind: 'custom',
+      label: 'Metadata',
+      origin: 'https://provider.example.com',
+      enabled: true,
+      credential: 'synthetic-private-key',
+    });
+    for (const role of [runtimeRole, readerRole]) {
+      await f.connection.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${role}`);
+        const account = await f.service.account('metadata', tx);
+        assert.equal(account?.id, 'metadata');
+        assert.ok(!JSON.stringify(account).includes('synthetic-private-key'));
+      });
+    }
+    await assert.rejects(
+      f.connection.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${readerRole}`);
+        await tx.query('SELECT envelope FROM provider_credential_envelopes', []);
+      }),
+      /unavailable|permission denied/iu,
     );
     await f.connection.transaction(async (tx) => {
       await tx.exec(`SET LOCAL ROLE ${runtimeRole}`);
@@ -1195,7 +1880,7 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
     assert.equal((await f.service.listRouters()).generation, 0);
   } finally {
     await f.db.exec(
-      `DROP OWNED BY ${runtimeRole},${managementRole}; DROP ROLE ${runtimeRole}; DROP ROLE ${managementRole}`,
+      `DROP OWNED BY ${runtimeRole},${managementRole},${readerRole}; DROP ROLE ${runtimeRole}; DROP ROLE ${managementRole}; DROP ROLE ${readerRole}`,
     );
     await f.close();
   }

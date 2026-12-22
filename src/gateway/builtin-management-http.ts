@@ -1629,8 +1629,19 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         } catch {
           alias = undefined;
         }
+        const selfServiceModel =
+          alias === undefined
+            ? undefined
+            : (
+                await ports.selfService?.runtime.listPublishedModels({
+                  id: principalId,
+                  active: true,
+                  statements: policy.statements,
+                })
+              )?.find((model) => model.alias === alias);
         const model =
-          alias !== undefined && alias.length <= 256 && catalogAlias.test(alias)
+          selfServiceModel ??
+          (alias !== undefined && alias.length <= 256 && catalogAlias.test(alias)
             ? ports.runtimeModelCatalog
               ? await ports.runtimeModelCatalog.findPublishedModel(alias, {
                   id: principalId,
@@ -1638,7 +1649,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   statements: policy.statements,
                 })
               : await catalog.findPublishedModel(alias)
-            : undefined;
+            : undefined);
         const visible =
           model?.enabled === true &&
           model.routes.some(
@@ -1729,6 +1740,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               if (sessions.get(found.key) !== found.session || !alive(found.session))
                 return error(401);
               if (domain === 'registered-models-write') {
+                await audit('allowed', principalId, policy.policyVersions);
                 data = await service.models.writeModel(context, body);
                 status = body.action === 'create' ? 201 : 200;
               } else if (domain === 'router-models-save') {
@@ -1742,8 +1754,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   }).effect !== 'Allow'
                 ) {
                   await service.models.audit(context, domain, 'denied');
+                  await audit('denied', principalId, policy.policyVersions);
                   return commit(error(403));
                 }
+                await audit('allowed', principalId, policy.policyVersions);
                 data = await service.models.saveRouters(context, body);
               } else if (domain === 'provider-models-discover') {
                 service.runtime.admitManagement(principalId);
@@ -1776,8 +1790,30 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 data = result.body;
               }
             }
-            await service.models.audit(context, domain, status < 400 ? 'allowed' : 'denied');
-            await audit(status < 400 ? 'allowed' : 'denied', principalId, policy.policyVersions);
+            if (domain !== 'registered-models-write' && domain !== 'router-models-save') {
+              await service.models.audit(
+                context,
+                domain,
+                status < 400
+                  ? 'allowed'
+                  : status === 400
+                    ? 'invalid'
+                    : status === 403 || status === 429
+                      ? 'denied'
+                      : 'unavailable',
+              );
+              await audit(
+                status < 400
+                  ? 'allowed'
+                  : status === 429
+                    ? 'throttled'
+                    : status === 403 || status === 400
+                      ? 'denied'
+                      : 'unavailable',
+                principalId,
+                policy.policyVersions,
+              );
+            }
             return commit(response(status, data));
           } catch (failure) {
             const status = failure instanceof SelfServiceError ? failure.status : 503;
@@ -1790,7 +1826,14 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   ? 'not_found'
                   : status === 400
                     ? 'invalid'
-                    : 'unavailable',
+                    : status === 429
+                      ? 'denied'
+                      : 'unavailable',
+            );
+            await audit(
+              status === 429 ? 'throttled' : status === 400 ? 'denied' : 'unavailable',
+              principalId,
+              policy.policyVersions,
             );
             return commit(error(status));
           }

@@ -233,6 +233,9 @@ export async function startBuiltinManagementRuntime(
                 models,
                 wrappingKeyFile: providerWrappingKeyFile,
                 now: ports.now,
+                ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
+                ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
+                ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
               }),
             };
           })(),

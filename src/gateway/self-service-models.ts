@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
+import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
@@ -154,7 +155,7 @@ export function createSelfServiceModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
   ) {
     const result = await client.query(
-      'SELECT account_id,provider_kind,origin,enabled,credential_ref,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy FROM management_provider_accounts WHERE account_id=$1',
+      'SELECT account_id,provider_kind,origin,enabled,credential_ref,credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy FROM management_provider_accounts WHERE account_id=$1',
       [accountId],
     );
     if (result.rows.length !== 1) return undefined;
@@ -169,7 +170,7 @@ export function createSelfServiceModels(
       return undefined;
     // This path speaks OpenAI-compatible JSON only, never native Anthropic/Gemini auth.
     const catalog = getProviderCatalogEntry(String(row.provider_kind));
-    const hostname = new URL(row.origin).hostname;
+    const hostname = new URL(row.origin).hostname.replace(/\.+$/u, '');
     if (
       row.provider_kind === 'openrouter' ||
       hostname === 'openrouter.ai' ||
@@ -177,6 +178,11 @@ export function createSelfServiceModels(
     )
       return undefined;
     if (!catalog || !['openai', 'openai_compat'].includes(catalog.protocol)) return undefined;
+    try {
+      capturePublicEndpointTarget({ origin: row.origin, path: '/v1/chat/completions' });
+    } catch {
+      return undefined;
+    }
     if (
       row.cooldown_until_ms !== null &&
       row.cooldown_until_ms !== undefined &&
@@ -187,6 +193,7 @@ export function createSelfServiceModels(
       id: accountId,
       origin: String(row.origin),
       credentialRef: row.credential_ref,
+      keyless: row.credential_configured === false,
       quotaUnit: row.quota_unit as string | null,
       quotaLimit: row.quota_limit === null ? null : Number(row.quota_limit),
       quotaResetPolicy: row.quota_reset_policy as string | null,
@@ -225,9 +232,12 @@ export function createSelfServiceModels(
     const modelId = 'model' in mutation ? mutation.model.id : mutation.id;
     return durable.transaction(async (tx) => {
       await lock(tx);
-      await collision(tx, [modelId]);
+      const revoking =
+        mutation.action === 'delete' || (mutation.action === 'set-enabled' && !mutation.enabled);
+      if (!revoking) await collision(tx, [modelId]);
       const routers = await listRouters(tx);
-      if (routers.routers.some((r) => r.id === modelId)) throw new SelfServiceError(409);
+      if (!revoking && routers.routers.some((r) => r.id === modelId))
+        throw new SelfServiceError(409);
       const models = await listModels(tx);
       if (mutation.action === 'create' && models.length >= 1024) throw new SelfServiceError(409);
       const existing = models.find((m) => m.id === modelId);
