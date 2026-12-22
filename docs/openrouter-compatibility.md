@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Self-service discovery and router execution (#1211)
+
+Explicitly configured self-service runtime composition adds enabled registered model IDs and active callable router IDs to both existing model-discovery bases. The existing strict client parser and response projection handle nonstream compatible chat; the owned routing coordinator retains model/provider IAM, fallback, configured principal reservations, provider quotas, audit and per-attempt usage. The management Playground uses the same execution pipeline behind session/CSRF authorization. Missing provider billing is explicitly unverified only for DB-registered models; existing attested and sourceAlias routes retain strict settlement. No claim is made for self-service streaming, Responses, media, native Anthropic/Google/Cloudflare or provider-specific OAuth/session dialects. Existing static paths and their conformance cases are preserved. See the [self-service contract](../contracts/self-service-models.md) and `test/self-service-models.test.ts`.
+
 ## Router presets (#1209)
 
 The management preset catalog creates ordinary source-bound custom routers; it introduces no external inference fields or adapter behavior. Optional router names are private metadata and aliases remain client model IDs on both compatible bases. Removing all owned routes through atomic Save selects a deny-only empty configuration. Existing sourceAlias IAM, exact approvals, health, limits, audit and usage apply unchanged; full compatibility remains subject to this matrix. See the [routing settings contract](../contracts/routing-settings.md).

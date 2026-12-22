@@ -90,7 +90,7 @@ export interface PublicEndpointPin {
 }
 const pins = new WeakMap<
   object,
-  Readonly<{ hostname: string; path: string; address: string; family: 4 | 6 }>
+  Readonly<{ hostname: string; path: string; address: string; family: 4 | 6; method?: 'GET' }>
 >();
 
 /** A network pin is not IAM/approval. The adapter must obtain its admitted binding first. */
@@ -142,6 +142,23 @@ export type HttpsRequestPort = (
   options: RequestOptions,
   receive: (response: IncomingMessage) => void,
 ) => ClientRequest;
+
+/** GET discovery shares the same DNS/address pinning; callers cannot supply an arbitrary path. */
+export async function resolvePublicModelsEndpoint(
+  endpoint: { readonly origin: string; readonly basePath: string },
+  signal: AbortSignal,
+  resolver?: ProviderAddressResolver,
+): Promise<PublicEndpointPin> {
+  const pin = await resolvePublicEndpoint(
+    { origin: endpoint.origin, path: `${endpoint.basePath}/chat/completions` },
+    signal,
+    resolver,
+  );
+  const target = pins.get(pin);
+  if (!target) return fail();
+  pins.set(pin, Object.freeze({ ...target, path: `${endpoint.basePath}/models`, method: 'GET' }));
+  return pin;
+}
 export interface PinnedJsonResponse {
   readonly status: number;
   readonly body: Uint8Array;
@@ -205,7 +222,7 @@ export async function sendPinnedJson(
           hostname: target.hostname,
           port: 443,
           path: target.path,
-          method: 'POST',
+          method: target.method ?? 'POST',
           servername: target.hostname,
           rejectUnauthorized: true,
           agent: false,

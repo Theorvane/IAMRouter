@@ -30,7 +30,9 @@ function pgliteConnection(db: PGlite) {
 test('migration 020 migrates legacy iam_roles into iam_groups and backfills policy versions', async () => {
   const db = new PGlite();
   try {
-    const sources = await loadPostgresMigrationSources();
+    const sources = (await loadPostgresMigrationSources()).filter(
+      (source) => source.version <= '020',
+    );
     assert.equal(sources.length, 20);
     assert.equal(sources.at(-1)?.version, '020');
 

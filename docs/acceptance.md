@@ -1,5 +1,15 @@
 # Acceptance and Verification Scenarios
 
+## Self-service models and router models (#1211)
+
+- Create an encrypted provider account and register at least two model aliases through authenticated, CSRF-protected, IAM-checked management APIs. Enabled records immediately appear in approved choices, management discovery and external discovery without restarts or per-model manifests. Empty DB discovery is empty and invocation safely denies.
+- Atomically save priority, weighted, latency, Jev and custom router IDs across the registered models. Generation conflicts, duplicate IDs, unknown model references and legacy/static alias collisions reject without partial state. Revocation, deletion and account/model disabling remove eligible destinations immediately.
+- Synthetic upstream HTTP verifies actual assistant responses, stage priority, weighted choice, observed latency, eligible Jev selection and fallback on 429, 5xx, timeout and Jev errors. Caller IAM applies to router, candidate model and provider; explicit Deny and revoked proxy credentials prevent dispatch.
+- Discovery rejects private/mixed DNS, unsafe HTTPS targets, redirects, timeout, oversized/invalid JSON and credential-bearing IDs. Live Playground returns sanitized selected model/provider, attempt reasons/status/latency and assistant response; CSRF, missing auth, body size and management rate limits remain enforced.
+- Record administrator ceilings as unverified liability before contact; retain missing counters and null billed cost, reuse configured principal budgets/reservations and preserve provider quota admission across instances. Existing attested/sourceAlias settlement requirements remain unchanged.
+- Disposable PostgreSQL verifies migration checksums/history, CRUD, atomic Save rollback, restricted runtime append/read grants and denial of configuration edits/history deletion. Jev wire regressions verify absent/blank/whitespace model omission and explicit override preservation.
+- Slice 2 browser implementation and verification on both management surfaces remain separate; nonstream compatible text/tools are the certified self-service scope. See the [contract](../contracts/self-service-models.md).
+
 ## Router presets and custom routers (#1209)
 
 - Both surfaces list all four immutable presets with descriptions, type, strategy, prerequisites, inspection and duplicate actions even when no models are approved. Approval and Jev connection settings remain reachable.

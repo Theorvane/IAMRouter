@@ -74,10 +74,12 @@ import {
 } from './postgres-owned-model-catalog.ts';
 import { createPostgresProxyCredentialStore } from './postgres-proxy-credentials.ts';
 import { createProxyTokenService } from './proxy-tokens.ts';
+import type { SelfServiceRuntime } from './self-service-runtime.ts';
 
 export { ownedHealthDestination } from './owned-runtime-approval.ts';
 
 export interface PostgresOwnedChatHandlerPorts {
+  readonly selfServiceRuntime?: SelfServiceRuntime;
   /** Trusted shared catalog; management and inference use this exact authority object. */
   readonly runtimeModelCatalog?: ReturnType<typeof createPostgresOwnedModelCatalog>;
   /** Fresh configured Jev client; absence/errors use the route's deterministic default fallback. */
@@ -843,6 +845,7 @@ export function createPostgresOwnedChatHandler(
   const invokeOwnedStream: NonNullable<
     import('./chat-handler.ts').ChatHandlerPorts<ChatCompletion>['invokeOwnedTextStream']
   > = async (input) => {
+    if (ports.selfServiceRuntime?.owns(input.route)) throw new OwnedRequestUnsupported();
     const scope = scopes.get(input.route.reference);
     if (!scope) throw new OwnedRuntimeUnavailable();
     if (scope.destinations.length) boundedRequest(input.request, scope.destinations, true);
@@ -882,11 +885,28 @@ export function createPostgresOwnedChatHandler(
       loadSnapshot: identity.loadSnapshot,
     }),
     resolveRoute: async (alias, principal) =>
-      (await resolveRoute(alias, principal)) ?? ports.legacy?.resolveRoute(alias, principal),
-    invokeOwned,
+      (await ports.selfServiceRuntime?.resolveRoute(alias, principal)) ??
+      (await resolveRoute(alias, principal)) ??
+      ports.legacy?.resolveRoute(alias, principal),
+    invokeOwned: (input) =>
+      ports.selfServiceRuntime?.owns(input.route)
+        ? ports.selfServiceRuntime.invokeOwned(input)
+        : invokeOwned(input),
     invokeOwnedTextStream: invokeOwnedStream,
     invokeOwnedFunctionStream: invokeOwnedStream,
-    listPublishedModels,
+    listPublishedModels: async (principal) => {
+      const selfService = (await ports.selfServiceRuntime?.listPublishedModels(principal)) ?? [];
+      let attested: readonly PublishedModel[] = [];
+      try {
+        attested = await listPublishedModels(principal);
+      } catch (error) {
+        if (!selfService.length) throw error;
+      }
+      const all = [...attested, ...selfService];
+      if (new Set(all.map((model) => model.alias)).size !== all.length)
+        throw new OwnedRuntimeUnavailable();
+      return all;
+    },
     writeAudit: audit.append,
     writeUsage: createPostgresUsageLedger(connection),
     listUsage: createPostgresUsageReader(connection),
