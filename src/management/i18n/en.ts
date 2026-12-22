@@ -27,6 +27,7 @@ export const en = {
   'routing.settings.save': 'Save',
   'routing.settings.saving': 'Saving…',
   'routing.settings.saved': 'Routing settings saved.',
+  'routing.settings.other': 'Other routing and Jev settings',
   'routing.settings.failed': 'Could not save settings. Your changes are still here.',
   'routing.settings.conflict': 'Settings changed elsewhere. Reload before saving again.',
   'routing.settings.denied': 'Saving requires routing Write and Publish permissions.',

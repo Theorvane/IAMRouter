@@ -3,6 +3,7 @@ import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
 import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
 import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
+import { mountSelfServicePanel } from './self-service-panel.ts';
 import { THEME_STORAGE_KEY } from './theme/index.ts';
 
 /** Serialized typed source; the runtime strips erasable types, so this is plain JavaScript. */
@@ -19,6 +20,7 @@ const script = `(function () {
   const LOCALE_KEY = ${JSON.stringify(LOCALE_STORAGE_KEY)};
   const THEME_KEY = ${JSON.stringify(THEME_STORAGE_KEY)};
   const mountManagementDashboard = ${dashboardSource};
+  const mountSelfServicePanel = ${mountSelfServicePanel.toString()};
 
   function normalizeLocale(val) {
     if (typeof val !== 'string') return undefined;
@@ -637,6 +639,12 @@ const script = `(function () {
       : '';
 
   const dashboard = mountManagementDashboard({
+    mountSelfService: function (root, mode, canWrite) {
+      return mountSelfServicePanel({ root: root, document: document, mode: mode, canWrite: canWrite,
+        locale: i18n.getLocale(), request: dashboardRequest,
+        copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
+        unauthorized: function () { void refresh().catch(showUnavailable); } });
+    },
     document: document,
     root: dashboardRoot,
     request: dashboardRequest,
@@ -736,6 +744,8 @@ const script = `(function () {
         routingTraces: caps.routingTraces === true,
         jevChoice: caps.jevChoice === true,
         jevConfigWrites: caps.jevConfigWrites === true,
+        selfServiceModels: caps.selfServiceModels === true,
+        livePlayground: caps.livePlayground === true,
       },
       ...(jevMeta && jevMeta.configured === true
         ? {

@@ -37,6 +37,7 @@ import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
 import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
 import { ProvidersView } from './views/ProvidersView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
+import { SelfServicePanel } from './views/SelfServicePanel.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { TokensView } from './views/TokensView.tsx';
 
@@ -129,6 +130,8 @@ function ManagementShadcnShell({
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
   const [providerAccountsEnabled, setProviderAccountsEnabled] = useState<boolean>(false);
+  const [selfServiceEnabled, setSelfServiceEnabled] = useState(false);
+  const [livePlaygroundEnabled, setLivePlaygroundEnabled] = useState(false);
   const [jevChoiceEnabled, setJevChoiceEnabled] = useState<boolean>(false);
   const [jevConfigWritesEnabled, setJevConfigWritesEnabled] = useState<boolean>(false);
   const [jevChoiceOrigin, setJevChoiceOrigin] = useState<string | undefined>(undefined);
@@ -169,6 +172,8 @@ function ManagementShadcnShell({
             iamWrites?: boolean;
             routingWrites?: boolean;
             providerAccounts?: boolean;
+            selfServiceModels?: boolean;
+            livePlayground?: boolean;
             jevChoice?: boolean;
             jevConfigWrites?: boolean;
           };
@@ -194,6 +199,8 @@ function ManagementShadcnShell({
           setAccountSessionsEnabled(Boolean(data.capabilities.accountSessions));
           setPasswordChangeEnabled(Boolean(data.capabilities.passwordChange));
           setProviderAccountsEnabled(Boolean(data.capabilities.providerAccounts));
+          setSelfServiceEnabled(data.capabilities.selfServiceModels === true);
+          setLivePlaygroundEnabled(data.capabilities.livePlayground === true);
           setJevChoiceEnabled(Boolean(data.capabilities.jevChoice));
           setJevConfigWritesEnabled(Boolean(data.capabilities.jevConfigWrites));
         }
@@ -372,6 +379,20 @@ function ManagementShadcnShell({
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
             <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
+              {sessionResolved &&
+              selfServiceEnabled &&
+              routingRead &&
+              isVisible(view) &&
+              (view === 'models' ||
+                view === 'routing' ||
+                (view === 'playground' && livePlaygroundEnabled)) ? (
+                <SelfServicePanel
+                  mode={view as 'models' | 'routing' | 'playground'}
+                  request={sessionRequest}
+                  canWrite={routingWrite}
+                  onUnauthenticated={handleUnauthenticated}
+                />
+              ) : null}
               {!sessionResolved && !isVisible(view) ? (
                 <BoundaryCard kind="loading" />
               ) : !isVisible(view) ? (
@@ -398,25 +419,30 @@ function ManagementShadcnShell({
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : view === 'routing' ? (
-                <RoutingView
-                  onOpenProviders={() => setView('providers')}
-                  selectedAlias={routingAlias}
-                  request={sessionRequest}
-                  canWrite={canWriteRouting}
-                  canWriteJev={routingWrite}
-                  jevConfigWritable={jevConfigWritesEnabled}
-                  jevChoiceEnabled={jevChoiceEnabled}
-                  {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
-                  onJevStatusChanged={(next) => {
-                    setJevChoiceEnabled(next.active);
-                    setJevChoiceOrigin(next.origin ?? undefined);
-                  }}
-                  onOpenPlayground={(draft) => {
-                    setPlaygroundDraft(draft);
-                    setView('playground');
-                  }}
-                  onUnauthenticated={handleUnauthenticated}
-                />
+                <details open={!selfServiceEnabled}>
+                  <summary className="cursor-pointer text-sm font-semibold mb-4">
+                    {t('routing.settings.other')}
+                  </summary>
+                  <RoutingView
+                    onOpenProviders={() => setView('providers')}
+                    selectedAlias={routingAlias}
+                    request={sessionRequest}
+                    canWrite={canWriteRouting}
+                    canWriteJev={routingWrite}
+                    jevConfigWritable={jevConfigWritesEnabled}
+                    jevChoiceEnabled={jevChoiceEnabled}
+                    {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
+                    onJevStatusChanged={(next) => {
+                      setJevChoiceEnabled(next.active);
+                      setJevChoiceOrigin(next.origin ?? undefined);
+                    }}
+                    onOpenPlayground={(draft) => {
+                      setPlaygroundDraft(draft);
+                      setView('playground');
+                    }}
+                    onUnauthenticated={handleUnauthenticated}
+                  />
+                </details>
               ) : view === 'playground' ? (
                 <PlaygroundView
                   request={sessionRequest}

@@ -27,6 +27,7 @@ export const ko: LocaleDictionary = {
   'routing.settings.save': '저장',
   'routing.settings.saving': '저장 중…',
   'routing.settings.saved': '라우팅 설정을 저장했습니다.',
+  'routing.settings.other': '기타 라우팅 및 Jev 설정',
   'routing.settings.failed': '설정을 저장하지 못했습니다. 변경 사항은 유지됩니다.',
   'routing.settings.conflict':
     '다른 곳에서 설정이 변경되었습니다. 다시 저장하기 전에 새로고침하세요.',

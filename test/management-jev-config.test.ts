@@ -1099,6 +1099,8 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
     'https://api.anthropic.com',
     'https://generativelanguage.googleapis.com',
     'https://openrouter.ai',
+    // Informational external-client example; never used by browser fetch or provider egress.
+    'https://llm.sanhouse.kr/v1',
   ]);
   for (const match of jsSource.matchAll(/https?:\/\/[^'"\s]+/gu))
     assert.ok(allowedEligibilityOrigins.has(match[0]), match[0]);
