@@ -12405,7 +12405,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!meta) return;
     rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
     titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
-    subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
+    subtitleNode.textContent =
+      view === 'playground' && session.capabilities.livePlayground
+        ? tr(
+            'playground.liveSubtitle',
+            'Run live inference or inspect separate dry-run simulations.',
+          )
+        : tr(meta.subtitleKey, meta.subtitleFallback);
     roleFootNode.textContent =
       session.permissions?.isAdmin || session.permissions?.iamWrite
         ? tr('shell.roleAdmin', 'Administrator')

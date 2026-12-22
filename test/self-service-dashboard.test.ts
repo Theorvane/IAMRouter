@@ -80,12 +80,20 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
       (node) => node.tag === 'summary' && node.textContent === 'Other routing and Jev settings',
     ),
   );
+  const playground = all(root).find((node) => node.attributes['data-view'] === 'playground');
+  assert.ok(playground);
+  playground.click();
+  assert.ok(
+    all(root).some(
+      (node) => node.textContent === 'Run live inference or inspect separate dry-run simulations.',
+    ),
+  );
   dashboard.close();
-  assert.deepEqual(disposed, ['models', 'routing']);
+  assert.deepEqual(disposed, ['models', 'routing', 'playground']);
   dashboard.open({
     ...session,
     capabilities: { ...session.capabilities, selfServiceModels: false },
   });
-  assert.deepEqual(mounted, ['models', 'routing']);
+  assert.deepEqual(mounted, ['models', 'routing', 'playground']);
   dashboard.close();
 });
