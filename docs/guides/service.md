@@ -73,3 +73,13 @@ distinct pinned loopback ports and `IAMROUTER_ROUTING_MODE=owned-database`.
 See the [complete service, ingress and rollback contract](../../contracts/lxc125-gateway-deployment.md).
 Infra Engineer owns later separately authorized deployment; FreeLLMAPI remains an
 independent service, and saved Jev credentials are entered only by the owner in UI.
+
+For an empty registry, explicitly configure `destinations: []` and
+`databaseBindings.providerCredentialRefs: []` in the trusted factory. This starts
+deny-only inference alongside reachable management with the same empty catalog.
+Installed schema, restricted roles, encrypted binding custody and Jev metadata
+readability remain required. Saving routes in the UI does not activate inference;
+review and provision authorities and nonempty deployment scopes separately.
+The image packages the combined executable; explicitly use `--entrypoint node` and
+arguments `--experimental-strip-types /app/scripts/start-lxc125-gateway.ts` instead
+of the default standalone entrypoint. Preserve this contract's loopback networking.

@@ -151,7 +151,6 @@ export function createHealthCollector(ports: {
     typeof now !== 'function' ||
     (policy.mode !== 'passive' && typeof readStatus !== 'function') ||
     !Array.isArray(ports.destinations) ||
-    ports.destinations.length < 1 ||
     ports.destinations.length > 1024
   )
     throw new InvalidHealthInput();

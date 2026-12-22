@@ -8,3 +8,4 @@
 !migrations/**
 !scripts/
 !scripts/start-gateway.ts
+!scripts/start-lxc125-gateway.ts

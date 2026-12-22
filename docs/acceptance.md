@@ -2,6 +2,16 @@
 
 ## LXC 125 trusted deployment composition (#1202)
 
+- Explicit empty destination and provider-reference lists start the factory, installed
+  runtime, combined deployment and service in deny-only mode (#1207). Authenticated
+  discovery and management share an empty catalog on an unpublished registry; UI and
+  API remain reachable, with unchanged authentication and browser-origin controls.
+- Either empty scope blocks an otherwise approved published route before provider
+  dispatch. No placeholder models, approvals, status, reservations or usage are created.
+- Empty health startup and polling perform no source reads and cancel/close cleanly.
+  Missing fields, malformed nonempty entries, missing encrypted binding/Jev schema
+  and excess inference privileges continue to reject startup.
+
 - Validate explicit caller inventory, binding/provider references, source TTLs,
   migration digest and distinct loopback ports before listener startup.
 - Compose actual PostgreSQL authorities and encrypted bindings; authenticated named

@@ -50,6 +50,29 @@ const candidate = {
   priority: 0,
 };
 const destination = ownedHealthDestination('source', candidate, provider.origin);
+test('empty live health registry collects and cancels without database status reads', async () => {
+  let reads = 0;
+  const health = createPostgresLiveHealth({
+    policy,
+    destinations: [],
+    now: () => 1000,
+    connection: {
+      transaction: async () => {
+        reads++;
+        throw new Error('No status source may be read');
+      },
+    },
+  });
+  await health.collect();
+  assert.throws(() => health.readHealth(destination), /Owned runtime unavailable/);
+  const abort = new AbortController();
+  const running = health.run(abort.signal);
+  abort.abort();
+  await running;
+  health.close();
+  await health.collect(AbortSignal.abort());
+  assert.equal(reads, 0);
+});
 const configuration = {
   schemaVersion: 1,
   providers: [provider],

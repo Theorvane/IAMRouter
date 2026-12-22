@@ -43,6 +43,48 @@ starts inference, injects the catalog, then starts built-in management on the pi
 management port. Management startup failure closes inference. Shutdown closes both
 new lifetimes and does not operate the independent FreeLLMAPI service.
 
+## Explicit empty-registry deny-only startup (#1207)
+
+Supply `destinations: []` and `databaseBindings.providerCredentialRefs: []` in the
+trusted deployment config to start a newly initialized registry without inference
+authority. Both fields remain mandatory; omission is invalid. Either list may also
+be empty independently: every approval entry must match a configured destination
+and every approved provider credential reference must be allowlisted, so either
+empty scope withholds inference even if a route is already published. Nonempty
+entries retain existing identity, origin, scope, duplicate and credential validation.
+
+With no published configuration, the existing shared `runtimeModelCatalog` snapshot
+is absent and authenticated discovery and management model lists return empty lists.
+Both listeners use the exact same catalog object, not a permissive fallback catalog.
+Chat requests to either compatible base fail closed before provider dispatch, with
+zero provider egress, reservations or usage charges. Existing denial auditing remains
+required. Published but unapproved or out-of-scope configurations remain unavailable;
+startup never fabricates models, candidates, approvals, health or billing evidence.
+
+Initial health collection with zero destinations performs no status reads. The empty
+polling loop has no source calls and retains clean abort/close semantics. All other
+startup prerequisites remain required: installed schemas/digest, restricted inference
+role, explicit principal inventory and settlement authorities, protected wrapping file
+and an existing encrypted reservation binding key. Empty registry does not mean an
+empty credential store. Normal non-secret `management_jev_config` metadata reads
+still run; missing schema or unreadable metadata fails startup. Startup never seeds
+or overwrites Jev settings or reads environment credentials.
+
+Management UI, authentication and API remain reachable with their existing Fetch
+Metadata, origin, cookie, session, CSRF, IAM and DB-only encryption boundaries. Operators
+can save real Routing & Fallbacks configuration there. UI publication alone does not
+activate inference: independently approve runtime snapshots, health/status sources,
+limits and encrypted provider references, then restart with reviewed nonempty scope
+lists. No automatic reload or activation is introduced. A missing publication differs
+from database failure: catalog errors continue to fail closed.
+
+The container includes `scripts/start-lxc125-gateway.ts`. Its default entrypoint stays
+the standalone gateway; explicitly replace the entrypoint with `node` and pass
+`--experimental-strip-types /app/scripts/start-lxc125-gateway.ts` to run the combined
+service. Use container-absolute bootstrap imports and the reviewed loopback/network
+arrangement; the generic bridge wildcard-bind example does not satisfy this contract.
+No bootstrap, credentials or operational deployment authorization are bundled.
+
 ## Operator inventory and source writers
 
 Before deployment, attach a protected, reviewed manifest containing exact values:

@@ -1,5 +1,11 @@
 ## LXC 125 gateway composition (#1202 / THE-215)
 
+An explicitly empty destination or provider-reference allowlist supports deny-only
+startup (#1207). New registries expose the shared empty model catalog to authenticated
+management and discovery while chat requests fail before provider dispatch. Operators
+can configure Routing & Fallbacks in the UI before separately authorizing inference.
+Installed schema, restricted-role validation and encrypted binding custody still apply.
+
 An explicit trusted deployment factory composes the live PostgreSQL authorities and
 DB-only runtime, shares its exact catalog with management, validates installed schema
 history with a restricted inference role, and owns a separate pinned loopback listener.

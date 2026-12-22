@@ -35,6 +35,30 @@ function fixture(overrides = {}) {
     },
   };
 }
+test('explicit empty health registry polls without source reads and closes or cancels cleanly', async () => {
+  for (const stop of ['close', 'abort']) {
+    let reads = 0;
+    const collector = createHealthCollector({
+      policy: { ...policy, mode: 'status' },
+      destinations: [],
+      now: () => 100,
+      readStatus: async () => {
+        reads++;
+        throw new Error('No destination may be contacted');
+      },
+    });
+    const abort = new AbortController();
+    const running = collector.run(abort.signal);
+    assert.throws(() => collector.evidence('unregistered'));
+    await assert.rejects(collector.collect('unregistered'));
+    if (stop === 'close') collector.close();
+    else abort.abort();
+    await running;
+    collector.close();
+    await collector.run(AbortSignal.abort());
+    assert.equal(reads, 0);
+  }
+});
 test('missing, insufficient, failed and stale passive evidence never becomes healthy', () => {
   const { collector: c, time } = fixture();
   assert.equal(c.evidence('route-a').healthy, false);

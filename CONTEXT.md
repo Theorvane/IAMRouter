@@ -19,6 +19,9 @@ Shared domain language for the product that controls access to company-provided 
 
 ## Language
 
+**Deny-only startup**:
+A service start that exposes management while withholding all inference authority.
+
 **Configuration revision**:
 An immutable complete set of approved provider registrations and owned-route settings saved for review or publication.
 
