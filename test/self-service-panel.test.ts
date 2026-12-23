@@ -33,8 +33,22 @@ function fixture(
     createElement: (tag: string) => new FocusNode(tag),
   };
   class FocusNode extends FakeNode {
+    selectionStart: number | null = null;
+    selectionEnd: number | null = null;
+    selectionDirection: 'forward' | 'backward' | 'none' = 'none';
+    setSelectionRange(
+      start: number,
+      end: number,
+      direction: 'forward' | 'backward' | 'none' = 'none',
+    ) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+      this.selectionDirection = direction;
+    }
     override focus() {
       document.activeElement = this;
+      if (this.tag === 'input' && this.type === 'text')
+        this.setSelectionRange(this.value.length, this.value.length);
       super.focus();
     }
     override replaceChildren(...nodes: FakeNode[]) {
@@ -102,6 +116,10 @@ function fixture(
         data = { object: 'list', data: catalog.map((id) => ({ id })) };
       } else if (path.endsWith('registered-models/write')) {
         if (!ignoreWrite && body?.action === 'create') models = [...models, body.model];
+        if (!ignoreWrite && body?.action === 'update')
+          models = models.map((value) =>
+            (value as typeof model).id === (body.model as typeof model).id ? body.model : value,
+          );
         if (!ignoreWrite && body?.action === 'set-enabled')
           models = models.map((value) => {
             const row = value as typeof model;
@@ -185,6 +203,138 @@ function fixture(
     },
   };
 }
+test('catalog enablement readback reconciles an editing draft without losing unrelated edits', async () => {
+  const f = fixture('models');
+  await flush();
+  f.button('Edit model/one').click();
+  f.input('Display name', 'Local name');
+  const checkbox = control(f.root, 'Enable one on account');
+  Object.assign(checkbox, { checked: false });
+  checkbox.fire('change');
+  await flush();
+  assert.equal(Reflect.get(control(f.root, 'Enabled'), 'checked'), false);
+  assert.equal(control(f.root, 'Display name').value, 'Local name');
+  f.button('Update model').click();
+  await flush();
+  const writes = f.calls.filter((call) => call.path.endsWith('/write'));
+  const update = writes.at(-1)?.body as {
+    action: string;
+    model: { enabled: boolean; displayName: string };
+  };
+  assert.equal(update.action, 'update');
+  assert.equal(update.model.enabled, false);
+  assert.equal(update.model.displayName, 'Local name');
+});
+test('saved field conflicts preserve local edits and require explicit reconfirmation', async () => {
+  const f = fixture('models');
+  await flush();
+  f.button('Edit model/one').click();
+  f.input('Display name', 'Local name');
+  f.input('Maximum output tokens', '200');
+  f.setModels([
+    {
+      ...f.model,
+      enabled: false,
+      upstreamModelId: 'migrated-one',
+      maxInputTokens: 2048,
+      maxOutputTokens: 123,
+    },
+    { ...f.model, id: 'model/two', upstreamModelId: 'two' },
+  ]);
+  const checkbox = control(f.root, 'Enable two on account');
+  Object.assign(checkbox, { checked: false });
+  checkbox.fire('change');
+  await flush();
+  assert.equal(f.button('Update model').disabled, true);
+  assert.equal(control(f.root, 'Display name').value, 'Local name');
+  assert.equal(control(f.root, 'Maximum input tokens').value, '2048');
+  assert.equal(control(f.root, 'Upstream model ID').value, 'migrated-one');
+  assert.equal(control(f.root, 'Maximum output tokens').value, '200');
+  f.button('Reconfirm model edits').click();
+  f.button('Update model').click();
+  await flush();
+  const update = f.calls.filter((call) => call.path.endsWith('/write')).at(-1)?.body as {
+    model: {
+      enabled: boolean;
+      maxOutputTokens: number;
+      maxInputTokens: number;
+      upstreamModelId: string;
+      displayName: string;
+    };
+  };
+  assert.deepEqual(update.model, {
+    ...f.model,
+    enabled: false,
+    upstreamModelId: 'migrated-one',
+    maxInputTokens: 2048,
+    maxOutputTokens: 200,
+    displayName: 'Local name',
+  });
+});
+test('advanced Update verifies authoritative definition readback before resetting its draft', async () => {
+  const f = fixture('models');
+  await flush();
+  f.button('Edit model/one').click();
+  f.input('Display name', 'Local name');
+  f.ignoreWriteReadback();
+  f.button('Update model').click();
+  await flush();
+  assert.ok(
+    all(f.root).some((node) =>
+      node.textContent?.includes('Write accepted; readback unavailable or changed'),
+    ),
+  );
+  assert.equal(control(f.root, 'Display name').value, 'Local name');
+  assert.equal(f.calls.filter((call) => call.path.endsWith('/write')).length, 1);
+});
+test('background rendering preserves selection only for the same unchanged draft field', async () => {
+  for (const status of [200, 503]) {
+    for (const range of [
+      [2, 6, 'backward'],
+      [4, 4, 'none'],
+    ] as const) {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const f = fixture('models', 200, true, 'en', 'custom', { holdDiscovery: () => held });
+      try {
+        f.setCatalog(['discovered'], status);
+        await flush();
+        f.input('Model ID', 'model/one');
+        const input = control(f.root, 'Model ID');
+        input.focus();
+        Object.assign(input, {
+          selectionStart: range[0],
+          selectionEnd: range[1],
+          selectionDirection: range[2],
+        });
+        release();
+        await flush();
+        const replacement = control(f.root, 'Model ID');
+        assert.equal(f.document.activeElement, replacement);
+        assert.deepEqual(
+          ['selectionStart', 'selectionEnd', 'selectionDirection'].map((key) =>
+            Reflect.get(replacement, key),
+          ),
+          [...range],
+        );
+        f.button('Edit model/one').click();
+        const edited = control(f.root, 'Model ID');
+        assert.equal(edited.value, 'model/one');
+        assert.deepEqual(
+          ['selectionStart', 'selectionEnd', 'selectionDirection'].map((key) =>
+            Reflect.get(edited, key),
+          ),
+          [9, 9, 'none'],
+        );
+      } finally {
+        release();
+        f.controller.dispose();
+      }
+    }
+  }
+});
 test('background discovery retains expanded advanced editor, draft and keyboard focus', async () => {
   let release = () => {};
   const held = new Promise<void>((resolve) => {

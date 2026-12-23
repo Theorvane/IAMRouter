@@ -46,3 +46,9 @@
 - Reproduce a pending catalog completing while Advanced model management is expanded and an input is focused; retain native disclosure state, draft values and usable keyboard focus across background renders and Edit/New actions.
 - Reproduce a discovery 401 while a second request is held and a third account is queued; abort active catalog and panel lifecycles immediately, invalidate session discovery state, notify session rejection once and suppress all late responses/queued work.
 - Run focused regressions before implementation, then combined UI/security tests, full checks, management builds and local browser checks on both consoles. Keep prior P2 fixes, server admission and #1214 eligibility/diagnostics intact; add an additive commit and request exact-head re-review without merging.
+
+## Editing baseline and selection follow-up
+
+- Reproduce Edit followed by a catalog disable and Update silently re-enabling the record. Keep a saved editing baseline, merge authoritative changes into clean fields, retain unrelated local edits and block conflicting or missing-record updates until explicit review. Refresh the baseline before Update; never silently replace another model identity.
+- Reproduce a selected substring/caret being lost when a held catalog settles. Capture selection only for model draft text fields and restore it only when control identity, draft generation and value are unchanged. New/Edit/save/reload reset the draft generation.
+- Cover clean enablement/binding/bounds reconciliation, conflicting bounds with unrelated name edits, successful/error discovery selection retention and same-value Edit resets. Verify affected React/built-in browser flows and retain all earlier editor, 401, eligibility and admission regressions.

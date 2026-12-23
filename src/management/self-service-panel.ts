@@ -166,6 +166,49 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     timeoutMs: 30000,
   });
   let draft = defaults();
+  let draftVersion = 0;
+  let editingBaseline: RegisteredModel | undefined;
+  let editedModelMissing = false;
+  const editConflicts = new Set<keyof RegisteredModel>();
+  const modelFields = [
+    'id',
+    'accountId',
+    'upstreamModelId',
+    'displayName',
+    'basePath',
+    'enabled',
+    'capabilities',
+    'maxInputTokens',
+    'maxOutputTokens',
+    'liabilityCeilingUsd',
+    'timeoutMs',
+  ] as const;
+  function resetModelDraft(model?: RegisteredModel) {
+    draftVersion++;
+    draft = model ? structuredClone(model) : defaults();
+    editing = model !== undefined;
+    editingBaseline = model ? structuredClone(model) : undefined;
+    editedModelMissing = false;
+    editConflicts.clear();
+  }
+  function reconcileModelDraft(savedModels: readonly RegisteredModel[]) {
+    if (!editing || !editingBaseline) return;
+    const saved = savedModels.find((model) => model.id === editingBaseline?.id);
+    editedModelMissing = !saved;
+    if (!saved) return;
+    for (const key of modelFields) {
+      const local = JSON.stringify(draft[key]);
+      const previous = JSON.stringify(editingBaseline[key]);
+      const current = JSON.stringify(saved[key]);
+      if (local === previous) {
+        if (saved[key] === undefined) Reflect.deleteProperty(draft, key);
+        else Object.assign(draft, { [key]: structuredClone(saved[key]) });
+        editConflicts.delete(key);
+      } else if (local === current) editConflicts.delete(key);
+      else if (current !== previous) editConflicts.add(key);
+    }
+    editingBaseline = structuredClone(saved);
+  }
   const tr = (en: string, ko: string) => (env.locale === 'ko' ? ko : en);
   const obj = (value: unknown): Record<string, unknown> | undefined =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -180,7 +223,17 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   };
   const controls: DashboardNode[] = [];
   const controlKeys = new Map<DashboardNode, string>();
-  let pendingFocus: { node: DashboardNode; key: string; index: number } | undefined;
+  const fieldDraftVersions = new Map<DashboardNode, number>();
+  type DraftSelection = {
+    version: number;
+    value: string;
+    start: number;
+    end: number;
+    direction: 'forward' | 'backward' | 'none';
+  };
+  let pendingFocus:
+    | { node: DashboardNode; key: string; index: number; selection?: DraftSelection }
+    | undefined;
   let nextFocusKey: string | undefined;
   function register(control: DashboardNode, key: string) {
     controls.push(control);
@@ -189,7 +242,34 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   function focusedControl() {
     const active = env.document.activeElement;
     const key = active ? controlKeys.get(active) : undefined;
-    return active && key ? { node: active, key, index: controls.indexOf(active) } : undefined;
+    if (!active || !key) return undefined;
+    const input = active as DashboardNode & {
+      selectionStart?: number | null;
+      selectionEnd?: number | null;
+      selectionDirection?: string | null;
+    };
+    const version = fieldDraftVersions.get(active);
+    const selection: DraftSelection | undefined =
+      version !== undefined &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number'
+        ? {
+            version,
+            value: input.value,
+            start: input.selectionStart,
+            end: input.selectionEnd,
+            direction:
+              input.selectionDirection === 'backward' || input.selectionDirection === 'forward'
+                ? input.selectionDirection
+                : 'none',
+          }
+        : undefined;
+    return {
+      node: active,
+      key,
+      index: controls.indexOf(active),
+      ...(selection ? { selection } : {}),
+    };
   }
   function button(label: string, run: () => void, write = false, unavailable = false) {
     const element = node(
@@ -222,6 +302,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     if (max !== undefined) input.setAttribute('max', String(max));
     input.disabled = busy || !env.canWrite;
     register(input, `field:${label}`);
+    if (env.mode === 'models') fieldDraftVersions.set(input, draftVersion);
     input.addEventListener('input', () => change(input.value));
     wrap.append(node('span', label, 'field-label'), input);
     return wrap;
@@ -496,7 +577,9 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     return { generation: Number(row.generation), routers: parsed };
   }
   async function readModels() {
-    models = parseModels(await request('registered-models'));
+    const nextModels = parseModels(await request('registered-models'));
+    reconcileModelDraft(nextModels);
+    models = nextModels;
   }
   async function fetchCatalog(
     accountId: string,
@@ -633,8 +716,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     models = nextModels;
     routers = nextRouters.routers;
     generation = nextRouters.generation;
-    draft = defaults();
-    editing = false;
+    resetModelDraft();
     discovered = [];
     dirty = false;
     state = 'ready';
@@ -954,24 +1036,77 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         editing ? tr('Update model', '모델 수정') : tr('Register model', '모델 등록'),
         () =>
           void run(async () => {
+            if (editing) {
+              if (!editingBaseline || draft.id !== editingBaseline.id) throw new Error('invalid');
+              await readModels();
+              if (editedModelMissing || editConflicts.size) throw new Error('conflict');
+            }
+            const intended = structuredClone(draft);
             await request('registered-models/write', {
               action: editing ? 'update' : 'create',
               model: draft,
             });
             await readModels();
-            draft = defaults();
-            editing = false;
+            const saved = models.find((model) => model.id === intended.id);
+            if (
+              !saved ||
+              !modelFields.every((key) =>
+                key === 'displayName'
+                  ? saved.displayName === intended.displayName?.trim()
+                  : JSON.stringify(saved[key]) === JSON.stringify(intended[key]),
+              )
+            )
+              throw new Error('conflict');
+            resetModelDraft();
             notice = tr('Model saved and read back.', '모델을 저장하고 다시 읽었습니다.');
           }),
         true,
-        !draft.accountId,
+        !draft.accountId || editedModelMissing || editConflicts.size > 0,
       ),
       button(tr('New model', '새 모델'), () => {
-        draft = defaults();
-        editing = false;
+        resetModelDraft();
         render();
       }),
     );
+    if (editedModelMissing)
+      box.append(
+        node(
+          'p',
+          tr(
+            'The edited model no longer exists. Your draft is retained; choose New or another saved model.',
+            '편집 중인 모델이 더 이상 없습니다. 초안을 유지합니다. 새 모델 또는 다른 저장된 모델을 선택하세요.',
+          ),
+        ),
+      );
+    if (editConflicts.size) {
+      box.append(
+        node(
+          'p',
+          tr(
+            'Saved model changed. Review conflicting fields before updating (saved → draft):',
+            '저장된 모델이 변경되었습니다. 수정 전에 충돌하는 필드를 확인하세요 (저장값 → 초안):',
+          ),
+        ),
+      );
+      for (const key of editConflicts)
+        box.append(
+          node(
+            'p',
+            `${key}: ${JSON.stringify(editingBaseline?.[key]) ?? '—'} → ${JSON.stringify(draft[key]) ?? '—'}`,
+          ),
+        );
+      box.append(
+        button(
+          tr('Reconfirm model edits', '모델 수정 재확인'),
+          () => {
+            editConflicts.clear();
+            render();
+          },
+          true,
+          editedModelMissing,
+        ),
+      );
+    }
     for (const model of models) {
       const row = section(model.displayName ?? model.id);
       row.append(
@@ -982,8 +1117,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         button(
           `${tr('Edit', '수정')} ${model.id}`,
           () => {
-            draft = structuredClone(model);
-            editing = true;
+            resetModelDraft(model);
             render();
           },
           true,
@@ -1450,6 +1584,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       focus && (!active || active === env.document.body || active === focus.node);
     controls.length = 0;
     controlKeys.clear();
+    fieldDraftVersions.clear();
     const nodes: DashboardNode[] = [];
     if (notice) {
       const message = node('p', notice);
@@ -1514,7 +1649,26 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
           .slice(0, focus.index)
           .reverse()
           .find((control) => !control.disabled);
-      (equivalent ?? successor)?.focus();
+      const target = equivalent ?? successor;
+      target?.focus();
+      const selection = focus.selection;
+      if (
+        target &&
+        equivalent === target &&
+        selection &&
+        controlKeys.get(target) === focus.key &&
+        fieldDraftVersions.get(target) === selection.version &&
+        target.value === selection.value
+      ) {
+        const input = target as DashboardNode & {
+          setSelectionRange?: (
+            start: number,
+            end: number,
+            direction: 'forward' | 'backward' | 'none',
+          ) => void;
+        };
+        input.setSelectionRange?.(selection.start, selection.end, selection.direction);
+      }
     }
     pendingFocus = undefined;
     nextFocusKey = undefined;
