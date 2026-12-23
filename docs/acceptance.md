@@ -2629,3 +2629,10 @@ Supervised owned-chat acceptance additionally denies unpinned/mixed workloads, o
 - Dummy PostgreSQL schema installation, encrypted round trip, randomization, missing reference, substituted row, tampered metadata, missing/wrong keys and SQL failure reject safely where applicable; dummy rollback removes the optional table.
 - Wrapping keys and plaintext never enter SQL. No runtime migration registration or inference composition is enabled. Production key custody and independent request authorization remain activation holds.
 - See [contract](../contracts/encrypted-provider-storage.md) and [plan](plans/1160-encrypted-provider-storage.md).
+
+## Automatic provider model catalogs (#1211)
+
+- After saving or enabling a supported direct account, opening Models automatically discovers its catalog, including NVIDIA NIM. No routine upstream ID or runtime-bound entry is needed to enable a discovered model.
+- Check and uncheck catalog models, reload, and verify persisted enablement; preserve explicit existing IDs and bounds and registrations missing from current upstream discovery.
+- Distinguish failed discovery, unsupported adapters and empty catalogs; retry without losing registrations or enabling anything implicitly. Read-only sessions perform no discovery POST or model write.
+- Enabled models are selectable as routing candidates and authorized Playground choices. Save a router in Routing & Fallback, then verify its authorized Playground and external Bearer `/v1/models` and `/v1/chat/completions` behavior, including controlled upstream failure and fallback. Report deployed-provider verification separately.

@@ -141,7 +141,9 @@ const runtime = createSelfServiceRuntime({
   now: Date.now,
   resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
   httpsRequest: (options, receive) => {
-    assert.equal(options.servername, 'provider.example.com');
+    assert.ok(
+      ['provider.example.com', 'integrate.api.nvidia.com'].includes(String(options.servername)),
+    );
     assert.equal(options.rejectUnauthorized, true);
     return httpRequest(
       {
@@ -228,6 +230,7 @@ import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';
 import {mountSelfServicePanel} from './src/management/self-service-panel.ts';
+import {PROVIDER_CATALOG} from './src/providers/provider-catalog.ts';
 import {createI18n} from './src/management/i18n/index.ts';
 const params=new URLSearchParams(location.search); const locale=params.get('locale')==='ko'?'ko':'en';
 const request=(path,init={})=>{const headers=new Headers(init.headers);headers.set('x-iamrouter-management','1');headers.set('accept','application/json');headers.set('x-fixture-role',params.get('role')||'admin');return fetch(path,{...init,headers});};
@@ -236,7 +239,7 @@ if(params.get('surface')==='builtin') {
  request('/management/auth/session').then(r=>r.json()).then(session=>{
  const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body)}:{})});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n:createI18n({initialLocale:locale}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountSelfServicePanel({root,document,mode,canWrite,locale,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountSelfServicePanel({root,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { PROVIDER_CATALOG } from '../../../providers/provider-catalog.ts';
 import type { DashboardDocument, DashboardNode } from '../../builtin-management-dashboard.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { mountSelfServicePanel } from '../../self-service-panel.ts';
@@ -27,6 +28,7 @@ export function SelfServicePanel({
       mode,
       canWrite,
       locale,
+      providerCatalog: PROVIDER_CATALOG,
       unauthorized: onUnauthenticated,
       copy: (text) => navigator.clipboard.writeText(text),
       request: createSelfServicePanelRequest(request, abort.signal),

@@ -1,4 +1,5 @@
 import { validateBuiltinManagementSsoOrigin } from '../gateway/builtin-management-sso-config.ts';
+import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
 import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
@@ -641,6 +642,7 @@ const script = `(function () {
   const dashboard = mountManagementDashboard({
     mountSelfService: function (root, mode, canWrite) {
       return mountSelfServicePanel({ root: root, document: document, mode: mode, canWrite: canWrite,
+        providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
         locale: i18n.getLocale(), request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { void refresh().catch(showUnavailable); } });

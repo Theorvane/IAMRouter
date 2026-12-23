@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mountSelfServicePanel } from '../src/management/self-service-panel.ts';
+import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
 const flush = async () => {
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWrite = true) {
+function fixture(
+  mode: 'models' | 'routing' | 'playground',
+  status = 200,
+  canWrite = true,
+  providerKind = 'custom',
+) {
   const document = {
     activeElement: null as FakeNode | null,
     body: new FakeNode('body'),
@@ -41,6 +47,8 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
   };
   let models: unknown[] = [model, { ...model, id: 'model/two', upstreamModelId: 'two' }];
   let readbackFailure = false;
+  let catalog: string[] = ['discovered'];
+  let discoveryStatus = 200;
   let unauthorized = 0;
   const controller = mountSelfServicePanel({
     root,
@@ -48,6 +56,7 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
     mode,
     canWrite,
     locale: 'en',
+    providerCatalog: PROVIDER_CATALOG,
     unauthorized: () => {
       unauthorized++;
     },
@@ -63,9 +72,21 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
         };
       const body = init?.body as Record<string, unknown> | undefined;
       let data: unknown = {};
-      if (path.endsWith('discover-models')) data = { object: 'list', data: [{ id: 'discovered' }] };
-      else if (path.endsWith('registered-models/write')) {
+      if (path.endsWith('discover-models')) {
+        if (discoveryStatus !== 200)
+          return {
+            status: discoveryStatus,
+            ok: false,
+            json: async () => ({ secret: 'never render' }),
+          };
+        data = { object: 'list', data: catalog.map((id) => ({ id })) };
+      } else if (path.endsWith('registered-models/write')) {
         if (body?.action === 'create') models = [...models, body.model];
+        if (body?.action === 'set-enabled')
+          models = models.map((value) => {
+            const row = value as typeof model;
+            return row.id === body.id ? { ...row, enabled: body.enabled } : row;
+          });
         data = { id: 'model/new' };
       } else if (path.endsWith('router-models/save')) {
         assert.equal(body?.expectedGeneration, generation);
@@ -75,7 +96,7 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
       } else if (path.endsWith('router-models')) data = { generation, routers };
       else if (path.endsWith('registered-models')) data = { object: 'list', data: models };
       else if (path.endsWith('provider-accounts'))
-        data = { data: [{ accountId: 'account', providerKind: 'custom', enabled: true }] };
+        data = { data: [{ accountId: 'account', providerKind, enabled: true }] };
       else if (path.endsWith('playground/test'))
         data = {
           response: { choices: [{ message: { content: 'Live reply' } }] },
@@ -126,8 +147,106 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
       routers = next;
     },
     model,
+    setCatalog: (ids: string[], nextStatus = 200) => {
+      catalog = ids;
+      discoveryStatus = nextStatus;
+    },
   };
 }
+test('Models discovers accounts automatically and persists catalog checkbox selection', async () => {
+  const f = fixture('models');
+  await flush();
+  assert.ok(f.calls.some((call) => call.path.endsWith('discover-models')));
+  assert.ok(all(f.root).some((node) => node.textContent?.includes('USD 1 per attempt')));
+  assert.equal(
+    f.calls.some((call) => call.path.endsWith('/write')),
+    false,
+  );
+  const checkbox = all(f.root).find(
+    (node) =>
+      node.type === 'checkbox' && node.attributes['aria-label'] === 'Enable discovered on account',
+  );
+  assert.ok(checkbox, 'discovered model should have an enable checkbox');
+  Object.assign(checkbox, { checked: true });
+  checkbox.fire('change');
+  await flush();
+  const write = f.calls.find((call) => call.path.endsWith('/write'));
+  assert.ok(write);
+  assert.equal((write.body as { action: string }).action, 'create');
+  assert.equal(
+    (write.body as { model: { upstreamModelId: string } }).model.upstreamModelId,
+    'discovered',
+  );
+});
+test('NVIDIA catalog loads with its adapter path and existing checkboxes preserve bounds', async () => {
+  const f = fixture('models', 200, true, 'nvidia');
+  await flush();
+  const list = all(f.root).find(
+    (node) => node.tag === 'ul' && node.attributes['aria-label'] === 'Available models',
+  );
+  assert.ok(list, 'models should form one flat list with provider metadata');
+  assert.equal(list.children.length, 3);
+  assert.equal(
+    all(f.root).some((node) => node.tag === 'h2' && node.textContent?.includes('NVIDIA')),
+    false,
+  );
+  assert.deepEqual(f.calls.find((call) => call.path.endsWith('discover-models'))?.body, {
+    accountId: 'account',
+    basePath: '/v1',
+  });
+  const checkbox = all(f.root).find(
+    (node) => node.attributes['aria-label'] === 'Enable one on account',
+  );
+  assert.ok(checkbox);
+  Object.assign(checkbox, { checked: false });
+  checkbox.fire('change');
+  await flush();
+  assert.deepEqual(f.calls.find((call) => call.path.endsWith('/write'))?.body, {
+    action: 'set-enabled',
+    id: 'model/one',
+    enabled: false,
+  });
+  assert.ok(all(f.root).some((node) => node.textContent?.includes('NVIDIA NIM')));
+});
+test('failed discovery is distinct from empty catalogs and retry retains existing registrations', async () => {
+  const f = fixture('models');
+  f.setCatalog([], 503);
+  await flush();
+  assert.ok(all(f.root).some((node) => node.textContent?.includes('Discovery unavailable')));
+  assert.ok(all(f.root).some((node) => node.attributes['aria-label'] === 'Enable one on account'));
+  assert.equal(
+    all(f.root).some((node) => node.textContent?.includes('never render')),
+    false,
+  );
+  f.setCatalog([]);
+  f.button('Retry discovery account').click();
+  await flush();
+  assert.ok(all(f.root).some((node) => node.textContent?.includes('empty catalog')));
+  assert.ok(all(f.root).some((node) => node.attributes['aria-label'] === 'Enable one on account'));
+  f.setCatalog(['retry-model']);
+  f.button('Retry discovery account').click();
+  await flush();
+  assert.ok(
+    all(f.root).some((node) => node.attributes['aria-label'] === 'Enable retry-model on account'),
+  );
+  assert.equal(
+    f.calls.some((call) => call.path.endsWith('/write')),
+    false,
+  );
+});
+test('read-only and unsupported adapter accounts do not trigger discovery writes', async () => {
+  for (const f of [
+    fixture('models', 200, false),
+    fixture('models', 200, true, 'anthropic'),
+    fixture('models', 200, true, 'codex'),
+  ]) {
+    await flush();
+    assert.equal(
+      f.calls.some((call) => call.path.endsWith('discover-models')),
+      false,
+    );
+  }
+});
 test('discovery requires explicit registration and saves the chosen model bounds', async () => {
   const f = fixture('models');
   await flush();

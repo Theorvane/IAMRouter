@@ -1785,3 +1785,5 @@ requires durable one-use commit before a protected credential operation and does
 not activate inference or establish issuer, key-custody or deployment authority.
 Management-only startup remains separate. See
 [contract](../contracts/signed-credential-admission.md).
+
+The #1211 provider workflow automatically loads supported enabled account catalogs when Models opens after account save or enable. Administrators select persistent model enablement by checkbox; advanced direct registration and bounds remain in Models. Router identity, strategy, ordered/weighted candidates and fallback are configured in Routing & Fallback. Failed and empty catalogs remain distinguishable and existing registrations remain manageable.

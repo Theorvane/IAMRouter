@@ -35,6 +35,13 @@ export interface SelfServicePanelEnv {
   readonly mode: 'models' | 'routing' | 'playground';
   readonly canWrite: boolean;
   readonly locale: 'en' | 'ko';
+  readonly providerCatalog?: readonly {
+    kind: string;
+    name: string;
+    protocol: string;
+    authMechanism: string;
+    apiBasePath: string;
+  }[];
   readonly unauthorized: () => void;
   readonly copy?: (text: string) => Promise<void>;
   readonly request: (
@@ -57,8 +64,15 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   let generation = 0;
   let models: RegisteredModel[] = [];
   let routers: RouterModel[] = [];
-  let accounts: { accountId: string; enabled: boolean }[] = [];
+  let accounts: {
+    accountId: string;
+    enabled: boolean;
+    label: string;
+    basePath: string;
+    supported: boolean;
+  }[] = [];
   let discovered: string[] = [];
+  const catalogs = new Map<string, { ids: string[]; error: boolean }>();
   let selectedRouter = '';
   let selectedLive = '';
   let prompt = '';
@@ -339,6 +353,30 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   async function readModels() {
     models = parseModels(await request('registered-models'));
   }
+  async function discoverAccount(accountId: string) {
+    try {
+      const account = accounts.find((account) => account.accountId === accountId);
+      const result = obj(
+        await request('provider-accounts/discover-models', {
+          accountId,
+          basePath: account?.basePath ?? '/v1',
+        }),
+      );
+      if (
+        !Array.isArray(result?.data) ||
+        result.data.length > 4096 ||
+        !result.data.every((value) => str(obj(value)?.id))
+      )
+        throw new Error('unavailable');
+      catalogs.set(accountId, {
+        ids: [...new Set(result.data.map((value) => str(obj(value)?.id)))],
+        error: false,
+      });
+    } catch (error) {
+      if (!alive) throw error;
+      catalogs.set(accountId, { ids: [], error: true });
+    }
+  }
   async function load() {
     const [modelData, routerData, accountData] = await Promise.all([
       request('registered-models'),
@@ -353,7 +391,21 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       const row = obj(a);
       if (!row || !str(row.accountId) || typeof row.enabled !== 'boolean')
         throw new Error('unavailable');
-      return { accountId: str(row.accountId), enabled: row.enabled };
+      const provider = env.providerCatalog?.find((provider) => provider.kind === row.providerKind);
+      const auth = str(row.authMechanism) || provider?.authMechanism;
+      return {
+        accountId: str(row.accountId),
+        enabled: row.enabled,
+        label: `${provider?.name || str(row.providerKind) || str(row.accountId)}${str(row.label) && str(row.label) !== provider?.name ? ` · ${str(row.label)}` : ''} (${str(row.accountId)})`,
+        basePath: provider?.apiBasePath ?? '/v1',
+        supported:
+          !env.providerCatalog ||
+          (!!provider &&
+            ['openai', 'openai_compat'].includes(provider.protocol) &&
+            provider.kind !== 'openrouter' &&
+            !['oauth_device', 'oauth_token', 'account_session'].includes(auth ?? '') &&
+            !provider.apiBasePath.includes('{')),
+      };
     });
     models = nextModels;
     routers = nextRouters.routers;
@@ -363,6 +415,11 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     discovered = [];
     dirty = false;
     state = 'ready';
+    catalogs.clear();
+    if (env.mode === 'models' && env.canWrite) {
+      for (const account of accounts.filter((account) => account.enabled && account.supported))
+        await discoverAccount(account.accountId);
+    }
     const choices = liveChoices();
     if (!choices.some((choice) => choice.value === selectedLive))
       selectedLive = choices[0]?.value ?? '';
@@ -381,6 +438,146 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     ];
   }
   function renderModels() {
+    const catalogBox = section(tr('Available models', '사용 가능한 모델'));
+    catalogBox.append(
+      node(
+        'p',
+        tr(
+          'Available models load automatically from enabled accounts. Check a model to enable it with bounded defaults; uncheck to disable it. Edit advanced settings below when needed.',
+          '활성 계정에서 사용 가능한 모델을 자동으로 불러옵니다. 모델을 선택하면 제한된 기본값으로 활성화되고 선택을 해제하면 비활성화됩니다. 필요한 경우 아래에서 고급 설정을 수정하세요.',
+        ),
+      ),
+    );
+    catalogBox.append(
+      node(
+        'p',
+        tr(
+          'New models use a liability ceiling of USD 1 per attempt, 32,768 input tokens, 4,096 output tokens and a 30-second timeout. Existing model bounds are preserved. These are limits, not provider price estimates.',
+          '새 모델은 시도별 비용 책임 한도 USD 1, 입력 32,768 토큰, 출력 4,096 토큰, 시간 제한 30초를 사용합니다. 기존 모델의 제한은 유지됩니다. 이는 한도이며 공급자 가격 추정이 아닙니다.',
+        ),
+      ),
+    );
+    if (!accounts.length)
+      catalogBox.append(
+        node(
+          'p',
+          tr(
+            'Add a provider account in Providers & Keys first.',
+            '먼저 공급자 및 키에서 공급자 계정을 추가하세요.',
+          ),
+        ),
+      );
+    const modelRows: { key: string; node: DashboardNode }[] = [];
+    const discoveryStatus = node('details');
+    discoveryStatus.append(
+      node('summary', tr('Provider discovery status and retry', '공급자 검색 상태 및 재시도')),
+    );
+    for (const account of accounts) {
+      const group = node('div', '', 'flex flex-col gap-2 text-sm');
+      group.append(node('p', account.label, 'font-medium'));
+      const catalog = catalogs.get(account.accountId);
+      if (catalog?.error || catalog?.ids.length === 0) discoveryStatus.setAttribute('open', '');
+      const existing = models.filter((model) => model.accountId === account.accountId);
+      const ids = [
+        ...new Set([...(catalog?.ids ?? []), ...existing.map((model) => model.upstreamModelId)]),
+      ];
+      group.append(
+        node(
+          'p',
+          !account.enabled
+            ? tr(
+                'Account disabled. Enable it in Providers & Keys to discover available models.',
+                '계정이 비활성화되었습니다. 공급자 및 키에서 활성화하면 모델을 검색합니다.',
+              )
+            : !account.supported
+              ? tr(
+                  'This account uses a separate adapter. Automatic direct model discovery is unavailable here.',
+                  '이 계정은 별도 어댑터를 사용합니다. 여기서는 자동 직접 모델 검색을 사용할 수 없습니다.',
+                )
+              : catalog?.error
+                ? tr(
+                    'Discovery unavailable for this account. Retry, check the account credentials and supported adapter, or manage existing models below.',
+                    '이 계정의 모델 검색을 사용할 수 없습니다. 다시 시도하거나 자격 증명과 지원 어댑터를 확인하고 아래에서 기존 모델을 관리하세요.',
+                  )
+                : !catalog
+                  ? tr(
+                      'Discovery requires configuration write permission.',
+                      '모델 검색에는 설정 쓰기 권한이 필요합니다.',
+                    )
+                  : !catalog.ids.length
+                    ? tr(
+                        'The provider returned an empty catalog. Existing registrations are retained.',
+                        '공급자가 빈 목록을 반환했습니다. 기존 등록은 유지됩니다.',
+                      )
+                    : tr('Choose enabled models.', '활성화할 모델을 선택하세요.'),
+        ),
+      );
+      if (account.enabled && account.supported)
+        group.append(
+          button(
+            `${tr('Retry discovery', '모델 검색 재시도')} ${account.accountId}`,
+            () => void run(() => discoverAccount(account.accountId)),
+            true,
+          ),
+        );
+      for (const upstreamId of ids) {
+        const registrations = existing.filter((model) => model.upstreamModelId === upstreamId);
+        // Keep every existing alias independently manageable; never overwrite its explicit bounds.
+        const entries = registrations.length ? registrations : [undefined];
+        for (const registration of entries) {
+          const label = `${tr('Enable', '활성화')} ${upstreamId} ${tr('on', '계정')} ${account.accountId}${registrations.length > 1 ? ` (${registration?.id})` : ''}`;
+          const row = node('li', '', 'rounded-md border p-3 flex flex-col gap-1');
+          row.append(
+            check(
+              label,
+              registration?.enabled ?? false,
+              (enabled) =>
+                void run(async () => {
+                  if (registration) {
+                    await request('registered-models/write', {
+                      action: 'set-enabled',
+                      id: registration.id,
+                      enabled,
+                    });
+                  } else {
+                    const id = `model/${account.accountId}/${upstreamId}`;
+                    if (id.length > 256 || models.some((model) => model.id === id))
+                      throw new Error('invalid');
+                    await request('registered-models/write', {
+                      action: 'create',
+                      model: {
+                        ...defaults(),
+                        id,
+                        accountId: account.accountId,
+                        upstreamModelId: upstreamId,
+                        basePath: account.basePath,
+                        enabled,
+                      },
+                    });
+                  }
+                  await readModels();
+                  notice = tr(
+                    'Model selection saved and read back.',
+                    '모델 선택을 저장하고 다시 읽었습니다.',
+                  );
+                }),
+            ),
+            node('p', account.label, 'text-sm text-muted-foreground'),
+          );
+          modelRows.push({
+            key: `${upstreamId}\u0000${account.accountId}\u0000${registration?.id ?? ''}`,
+            node: row,
+          });
+        }
+      }
+      discoveryStatus.append(group);
+    }
+    const list = node('ul', '', 'flex flex-col gap-2');
+    list.setAttribute('aria-label', tr('Available models', '사용 가능한 모델'));
+    for (const row of modelRows.sort((left, right) => left.key.localeCompare(right.key)))
+      list.append(row.node);
+    if (!modelRows.length) discoveryStatus.setAttribute('open', '');
+    catalogBox.append(list, discoveryStatus);
     const box = section(tr('Register executable models', '실행 모델 등록'));
     box.append(
       node(
@@ -580,7 +777,11 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       );
       box.append(row);
     }
-    return box;
+    const advanced = node('details');
+    advanced.append(node('summary', tr('Advanced model management', '고급 모델 관리')), box);
+    const container = node('div', '', 'flex flex-col gap-4');
+    container.append(catalogBox, advanced);
+    return container;
   }
   function renderRouters() {
     const box = section(tr('Callable router models', '호출 가능한 라우터 모델'));
