@@ -6,7 +6,12 @@ import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 const flush = async () => {
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWrite = true) {
+function fixture(
+  mode: 'models' | 'routing' | 'playground',
+  status = 200,
+  canWrite = true,
+  locale: 'en' | 'ko' = 'en',
+) {
   const document = {
     activeElement: null as FakeNode | null,
     body: new FakeNode('body'),
@@ -42,12 +47,14 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
   let models: unknown[] = [model, { ...model, id: 'model/two', upstreamModelId: 'two' }];
   let readbackFailure = false;
   let unauthorized = 0;
+  let errorReason: string | undefined;
+  let accountEligibility: unknown;
   const controller = mountSelfServicePanel({
     root,
     document,
     mode,
     canWrite,
-    locale: 'en',
+    locale,
     unauthorized: () => {
       unauthorized++;
     },
@@ -58,6 +65,7 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
           status: status >= 400 ? status : 503,
           ok: false,
           json: async () => {
+            if (errorReason) return { reason: errorReason, message: 'private upstream secret' };
             throw new Error('Private error body must not be read');
           },
         };
@@ -73,7 +81,8 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
         generation++;
         data = { generation, routers };
       } else if (path.endsWith('router-models')) data = { generation, routers };
-      else if (path.endsWith('registered-models')) data = { object: 'list', data: models };
+      else if (path.endsWith('registered-models'))
+        data = { object: 'list', data: models, accounts: accountEligibility };
       else if (path.endsWith('provider-accounts'))
         data = { data: [{ accountId: 'account', providerKind: 'custom', enabled: true }] };
       else if (path.endsWith('playground/test'))
@@ -126,8 +135,67 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
       routers = next;
     },
     model,
+    setErrorReason: (reason: string) => {
+      errorReason = reason;
+    },
+    setAccountEligibility: (value: unknown) => {
+      accountEligibility = value;
+    },
   };
 }
+test('shared management panel explains unsupported accounts and storage failure without rendering server text', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setErrorReason('account_protocol_unsupported');
+  f.setStatus(400);
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(
+    all(f.root).some((n) => n.textContent?.includes('Choose an OpenAI-compatible account.')),
+  );
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+  f.setStatus(503);
+  f.setErrorReason('management_audit_unavailable');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('SELECT(event_id)')));
+  f.setErrorReason('unknown_private_reason');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('database grants')));
+});
+test('Korean panel renders actionable local messages for missing capability and discovery failure', async () => {
+  const f = fixture('models', 200, true, 'ko');
+  await flush();
+  f.setErrorReason('discovery_rejected');
+  f.setStatus(503);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자가 모델 검색을 거부했습니다.')));
+  f.setErrorReason('unrecognized');
+  f.setStatus(404);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('기능 활성화 및 배포 버전')));
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+});
+test('shared panel removes ineligible accounts from the registration selector and explains recovery', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_protocol_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(
+    all(control(f.root, 'Provider account')).some(
+      (n) => n.tag === 'option' && n.value === 'account',
+    ),
+    false,
+  );
+  assert.equal(f.button('Discover models').disabled, true);
+  assert.equal(f.button('Register model').disabled, true);
+});
 test('discovery requires explicit registration and saves the chosen model bounds', async () => {
   const f = fixture('models');
   await flush();
@@ -299,6 +367,109 @@ const control = (root: FakeNode, label: string) => {
   assert.ok(node, label);
   return node;
 };
+test('reload excludes ineligible callable targets, retains repair definitions and exposes recovery', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setRouters([savedRouter('router/all')]);
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
+  assert.equal(f.button('Run live test').disabled, true);
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
+  f.setAccountEligibility([{ accountId: 'account', eligible: true }]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(f.button('Run live test').disabled, false);
+  assert.ok(all(f.root).some((n) => n.tag === 'option' && n.value === 'router/all'));
+  const routing = fixture('routing');
+  await flush();
+  routing.setRouters([savedRouter('router/saved')]);
+  routing.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  routing.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(routing.root, 'Router model ID').value, 'router/saved');
+  assert.ok(
+    !all(routing.root).some((n) => n.tag === 'button' && n.textContent === 'Add model/one'),
+  );
+  assert.ok(all(routing.root).some((n) => n.textContent?.includes('model/two')));
+  const models = fixture('models');
+  await flush();
+  models.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  models.button('Reload saved state').click();
+  await flush();
+  assert.ok(models.button('Edit model/one'));
+});
+test('reload selects an eligible replacement and retains routers with an eligible candidate', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setModels([f.model, { ...f.model, id: 'model/two', accountId: 'usable' }]);
+  f.setRouters([
+    {
+      ...savedRouter('router/blocked'),
+      candidates: [{ modelId: 'model/one', priority: 0, weight: 1 }],
+    },
+    {
+      ...savedRouter('router/mixed'),
+      candidates: [
+        { modelId: 'model/one', priority: 0, weight: 1 },
+        { modelId: 'model/two', priority: 1, weight: 1 },
+      ],
+    },
+  ]);
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
+    { accountId: 'usable', eligible: true },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  assert.deepEqual(
+    all(f.root)
+      .filter((n) => n.tag === 'option')
+      .map((n) => n.value),
+    ['model/two', 'router/mixed'],
+  );
+});
+test('Korean Playground shows account recovery when eligibility removes callable choices', async () => {
+  const f = fixture('playground', 200, true, 'ko');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
+  ]);
+  f.button('저장 상태 새로고침').click();
+  await flush();
+  assert.equal(f.button('실시간 테스트 실행').disabled, true);
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자 및 키를 확인한 후')));
+});
+test('malformed reload diagnostics preserve prior eligibility exclusions and recovery guidance', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  for (const malformed of [
+    { malformed: true },
+    [{}],
+    [{ accountId: 'account', eligible: true }, null],
+  ]) {
+    f.setAccountEligibility(malformed);
+    f.button('Reload saved state').click();
+    await flush();
+    assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
+    f.input('Live model or router', 'model/one');
+    assert.equal(f.button('Run live test').disabled, true);
+    assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
+  }
+});
 test('read-only operators can navigate all saved routers without enabling edits or writes', async () => {
   const f = fixture('routing', 200, false);
   await flush();

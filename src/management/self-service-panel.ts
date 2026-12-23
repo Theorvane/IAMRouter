@@ -58,6 +58,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   let models: RegisteredModel[] = [];
   let routers: RouterModel[] = [];
   let accounts: { accountId: string; enabled: boolean }[] = [];
+  let accountProblems: { accountId: string; reason: string }[] = [];
+  let eligibleAccountIds: Set<string> | undefined;
   let discovered: string[] = [];
   let selectedRouter = '';
   let selectedLive = '';
@@ -185,6 +187,59 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     el.append(node('h2', title, 'dash-card-title text-lg font-semibold'));
     return el;
   }
+  function reasonMessage(code: string): string | undefined {
+    const messages: Record<string, string> = {
+      management_audit_unavailable: tr(
+        'Management audit could not be saved. Ask an operator to check audit INSERT, SELECT(event_id), sequence grants and durable storage. Reload saved state before retrying.',
+        '관리 감사 기록을 저장하지 못했습니다. 운영자에게 감사 INSERT, SELECT(event_id), 시퀀스 권한 및 영구 저장소 확인을 요청하세요. 다시 시도하기 전에 저장 상태를 새로고침하세요.',
+      ),
+      account_not_found: tr(
+        'Provider account no longer exists. Reload Providers & Keys.',
+        '공급자 계정이 없습니다. 공급자 및 키를 새로고침하세요.',
+      ),
+      account_disabled: tr(
+        'Enable this account in Providers & Keys before registering a model.',
+        '모델 등록 전에 공급자 및 키에서 계정을 활성화하세요.',
+      ),
+      account_credential_missing: tr(
+        'Configure this account credential in Providers & Keys.',
+        '공급자 및 키에서 계정 인증 정보를 설정하세요.',
+      ),
+      account_protocol_unsupported: tr(
+        'Choose an OpenAI-compatible account. Native protocols and OpenRouter use their existing adapters.',
+        'OpenAI 호환 계정을 선택하세요. 네이티브 프로토콜과 OpenRouter는 기존 어댑터를 사용합니다.',
+      ),
+      account_auth_unsupported: tr(
+        'Choose an API-key or supported keyless account. OAuth and account-session connections require their existing adapters.',
+        'API 키 또는 지원되는 키 없는 계정을 선택하세요. OAuth 및 계정 세션 연결은 기존 어댑터가 필요합니다.',
+      ),
+      account_origin_unsupported: tr(
+        'Use a public HTTPS hostname on port 443, without an IP literal or trailing dot. Update the account origin in Providers & Keys.',
+        '공개 HTTPS 호스트 이름과 443 포트를 사용하세요. IP 주소나 끝의 점은 지원하지 않습니다. 공급자 및 키에서 원본 주소를 수정하세요.',
+      ),
+      account_cooldown: tr(
+        'Account cooldown is active. Wait or update it in Providers & Keys.',
+        '계정 대기 시간이 적용 중입니다. 기다리거나 공급자 및 키에서 수정하세요.',
+      ),
+      discovery_endpoint_unavailable: tr(
+        'Discovery could not reach a permitted public HTTPS endpoint. Check DNS, TLS and the API base path; private destinations are blocked.',
+        '검색이 허용된 공개 HTTPS 엔드포인트에 연결하지 못했습니다. DNS, TLS 및 API 기본 경로를 확인하세요. 비공개 주소는 차단됩니다.',
+      ),
+      discovery_credential_unavailable: tr(
+        'Discovery could not read the encrypted credential. Ask an operator to check key custody and database grants.',
+        '검색이 암호화된 인증 정보를 읽지 못했습니다. 운영자에게 키 보관 설정과 데이터베이스 권한 확인을 요청하세요.',
+      ),
+      discovery_rejected: tr(
+        'Provider rejected model discovery. Check the credential and API base path, or register a known model ID manually.',
+        '공급자가 모델 검색을 거부했습니다. 인증 정보와 API 기본 경로를 확인하거나 알려진 모델 ID를 직접 등록하세요.',
+      ),
+      discovery_response_invalid: tr(
+        'Provider returned an unsupported model list. Register a known model ID manually.',
+        '공급자가 지원하지 않는 모델 목록을 반환했습니다. 알려진 모델 ID를 직접 등록하세요.',
+      ),
+    };
+    return Object.hasOwn(messages, code) ? messages[code] : undefined;
+  }
   async function request(path: string, body?: unknown) {
     const response = await env.request(
       `/management/v1/${path}`,
@@ -198,10 +253,18 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       throw new Error('session');
     }
     if (!response.ok) {
+      // Render only our reviewed messages, never upstream/server exception text.
+      try {
+        const reason = str(obj(await response.json())?.reason);
+        if (reasonMessage(reason)) throw new Error(`reason:${reason}`);
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('reason:')) throw error;
+      }
       if (response.status === 403) throw new Error('denied');
       if (response.status === 409) throw new Error('conflict');
       if (response.status === 400) throw new Error('invalid');
       if (response.status === 429) throw new Error('limited');
+      if (response.status === 404) throw new Error('not-found');
       throw new Error('unavailable');
     }
     if (path === 'registered-models/write' || path === 'router-models/save') acceptedWrite = true;
@@ -209,13 +272,23 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   }
   function failure(error: unknown) {
     const code = error instanceof Error ? error.message : '';
+    const reason = code.startsWith('reason:') ? reasonMessage(code.slice(7)) : undefined;
+    if (reason) return reason;
+    if (code === 'not-found')
+      return tr(
+        'Self-service endpoint not found. Ask an operator to enable the capability and check the deployed version, then reload.',
+        '등록 모델 엔드포인트가 없습니다. 운영자에게 기능 활성화 및 배포 버전 확인을 요청한 후 새로고침하세요.',
+      );
     return code === 'conflict'
       ? tr(
           'Configuration changed. Your draft is retained; reload and reapply it.',
           '설정이 변경되었습니다. 초안을 유지합니다. 새로고침 후 다시 적용하세요.',
         )
       : code === 'denied'
-        ? tr('Permission denied.', '권한이 없습니다.')
+        ? tr(
+            'Permission denied or session verification failed. Reload and check IAM permissions before retrying.',
+            '권한이 없거나 세션 검증에 실패했습니다. 새로고침하고 IAM 권한을 확인한 후 다시 시도하세요.',
+          )
         : code === 'invalid'
           ? tr(
               'Check the model, candidates and bounds. The server rejected this change.',
@@ -227,8 +300,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
                 '요청 한도에 도달했습니다. 나중에 다시 시도하세요.',
               )
             : tr(
-                'Operation unavailable. No success was confirmed.',
-                '작업을 사용할 수 없습니다. 성공이 확인되지 않았습니다.',
+                'Operation failed. Ask an operator to check self-service database grants, audit storage and key custody. Reload saved state before retrying.',
+                '작업에 실패했습니다. 운영자에게 등록 모델 데이터베이스 권한, 감사 저장소 및 키 보관 설정 확인을 요청하세요. 다시 시도하기 전에 저장 상태를 새로고침하세요.',
               );
   }
   async function run(task: () => Promise<void>) {
@@ -349,12 +422,31 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     const nextRouters = parseRouters(routerData);
     const accountRows = obj(accountData)?.data;
     if (!Array.isArray(accountRows)) throw new Error('unavailable');
-    accounts = accountRows.map((a) => {
+    let nextAccounts = accountRows.map((a) => {
       const row = obj(a);
       if (!row || !str(row.accountId) || typeof row.enabled !== 'boolean')
         throw new Error('unavailable');
       return { accountId: str(row.accountId), enabled: row.enabled };
     });
+    const eligibility = obj(modelData)?.accounts;
+    const nextAccountProblems: { accountId: string; reason: string }[] = [];
+    let nextEligibleAccountIds: Set<string> | undefined;
+    if (eligibility !== undefined) {
+      if (!Array.isArray(eligibility)) throw new Error('unavailable');
+      const eligibleIds = new Set<string>();
+      for (const value of eligibility) {
+        const row = obj(value);
+        if (!row || !str(row.accountId) || typeof row.eligible !== 'boolean')
+          throw new Error('unavailable');
+        if (row.eligible) eligibleIds.add(str(row.accountId));
+        else nextAccountProblems.push({ accountId: str(row.accountId), reason: str(row.reason) });
+      }
+      nextAccounts = nextAccounts.filter((a) => eligibleIds.has(a.accountId));
+      nextEligibleAccountIds = eligibleIds;
+    }
+    accounts = nextAccounts;
+    accountProblems = nextAccountProblems;
+    eligibleAccountIds = nextEligibleAccountIds;
     models = nextModels;
     routers = nextRouters.routers;
     generation = nextRouters.generation;
@@ -370,13 +462,23 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       selectedRouter = routers[0]?.id ?? '';
     liveResult = undefined;
   }
+  function callableModels() {
+    return models.filter(
+      (model) => model.enabled && (eligibleAccountIds?.has(model.accountId) ?? true),
+    );
+  }
   function liveChoices() {
+    const callable = callableModels();
     return [
-      ...models
-        .filter((model) => model.enabled)
-        .map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
+      ...callable.map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
       ...routers
-        .filter((router) => router.enabled)
+        .filter(
+          (router) =>
+            router.enabled &&
+            router.candidates.some((candidate) =>
+              callable.some((model) => model.id === candidate.modelId),
+            ),
+        )
         .map((router) => ({ value: router.id, label: router.displayName ?? router.id })),
     ];
   }
@@ -430,6 +532,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             );
           }),
         true,
+        !draft.accountId,
       ),
     );
     if (discovered.length)
@@ -519,6 +622,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             notice = tr('Model saved and read back.', '모델을 저장하고 다시 읽었습니다.');
           }),
         true,
+        !draft.accountId,
       ),
       button(tr('New model', '새 모델'), () => {
         draft = defaults();
@@ -727,8 +831,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             ),
           ),
         );
-      for (const model of models.filter(
-        (m) => m.enabled && !route.candidates.some((c) => c.modelId === m.id),
+      for (const model of callableModels().filter(
+        (m) => !route.candidates.some((c) => c.modelId === m.id),
       )) {
         box.append(
           button(
@@ -749,7 +853,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       }
       for (const [index, candidate] of route.candidates.entries()) {
         const row = section(
-          `${index + 1}. ${candidate.modelId}${models.some((m) => m.id === candidate.modelId && m.enabled) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
+          `${index + 1}. ${candidate.modelId}${callableModels().some((m) => m.id === candidate.modelId) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
         );
         row.append(
           field(
@@ -1002,6 +1106,24 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       const message = node('p', notice);
       message.setAttribute('role', 'status');
       nodes.push(message);
+    }
+    if (state === 'ready' && accountProblems.length) {
+      for (const problem of accountProblems)
+        nodes.push(
+          node(
+            'p',
+            `${problem.accountId}: ${reasonMessage(problem.reason) ?? tr('Account unavailable.', '계정을 사용할 수 없습니다.')}`,
+          ),
+        );
+      nodes.push(
+        node(
+          'p',
+          tr(
+            'Review Providers & Keys, then reload saved state.',
+            '공급자 및 키를 확인한 후 저장 상태를 새로고침하세요.',
+          ),
+        ),
+      );
     }
     if (state === 'ready')
       nodes.push(
