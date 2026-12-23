@@ -29,7 +29,10 @@ function panel(
     readonly models?: readonly Json[];
     readonly routers?: readonly Json[];
     readonly discover?: (body: Json) => Reply | Promise<Reply>;
-    readonly intercept?: (path: string, body: Json | undefined) => Reply | undefined;
+    readonly intercept?: (
+      path: string,
+      body: Json | undefined,
+    ) => Reply | Promise<Reply> | undefined;
   } = {},
 ) {
   const doc = {
@@ -59,9 +62,11 @@ function panel(
     }
   }
   const root = new Focusable('div');
-  const accounts = options.accounts ?? [
-    { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
-  ];
+  const accounts: Json[] = (
+    options.accounts ?? [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+    ]
+  ).map((account) => ({ origin: 'https://provider.example.com', ...account }));
   const state = {
     models: [...(options.models ?? [])] as Json[],
     routers: [...(options.routers ?? [])] as Json[],
@@ -617,7 +622,7 @@ test('Korean has its own wording for every visible sentence', async () => {
   await r.press('모델 추가');
   const plain = (value: string) =>
     value.replace(
-      /IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|model/gu,
+      /provider\.example\.com|IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|model/gu,
       '',
     );
   assert.match(p.text(), /시간 초과/u);
@@ -902,4 +907,349 @@ test('session rejection during loading aborts every request and suppresses late 
   slow.release(catalogue('late'));
   await settle();
   assert.equal(p.root.children.length, 0);
+});
+
+/** Applies nothing until released, like a slow server holding one POST. */
+const holdWrite = (path: string) => {
+  const gate = held<Reply | undefined>();
+  let waiting = true;
+  return {
+    release: (reply?: Reply) => gate.release(reply),
+    first: (called: string) => {
+      if (called !== path || !waiting) return false;
+      waiting = false;
+      return true;
+    },
+    reply: gate.promise,
+  };
+};
+
+test('settings cannot be edited while their save is pending, and open again if it fails', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p = panel('models', {
+    models: [registered('alpha'), registered('beta')],
+    intercept: (path) =>
+      slow.first(path) ? slow.reply.then((reply) => reply ?? { status: 200, body: {} }) : undefined,
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Most output tokens', '77');
+  await p.press('Save settings');
+  for (const label of [
+    'Display name',
+    'Most input tokens',
+    'Most output tokens',
+    'Timeout (ms)',
+    'Cost reserved per attempt (USD)',
+    'API path',
+    'Can use tools',
+    'Discard edits',
+    'Remove',
+  ])
+    assert.equal(p.labelled(label).disabled, true, label);
+  slow.release({ status: 503, body: {} });
+  await settle();
+  assert.equal(p.labelled('Most output tokens').disabled, false);
+  assert.equal(p.labelled('Most output tokens').value, '77');
+  await p.press('Save settings');
+  assert.match(p.text(), /Model settings saved/u);
+});
+
+test('another model write does not lock or reset an open settings form', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p = panel('models', {
+    models: [registered('alpha'), registered('beta')],
+    intercept: (path) =>
+      slow.first(path)
+        ? slow.reply.then(() => {
+            p.state.models = [registered('alpha'), registered('beta', false)];
+            return { status: 200, body: {} };
+          })
+        : undefined,
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.press('beta on');
+  await p.type('Most output tokens', '88');
+  slow.release();
+  await settle();
+  assert.equal(p.labelled('Most output tokens').value, '88');
+});
+
+test('a ranking cannot be edited while its save is pending', async () => {
+  const slow = holdWrite('router-models/save');
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta'), registered('gamma')],
+    routers: [router('router/a', ['alpha', 'beta'], { strategy: 'priority' })],
+    intercept: (path) =>
+      slow.first(path) ? slow.reply.then((reply) => reply ?? { status: 200, body: {} }) : undefined,
+  });
+  await settle();
+  await p.press('Add models');
+  await p.press('Advanced settings');
+  await p.press('Move beta up');
+  await p.press('Save');
+  for (const label of [
+    'Router name',
+    'Router on',
+    'Router ID',
+    'Most tries per request',
+    'Total time limit (ms)',
+    'Jev',
+    'Move beta down',
+    'Remove beta from this router',
+    'Use beta in this router',
+    'Add gamma',
+    'Delete router',
+    '+ New router',
+    'Discard',
+  ])
+    assert.equal(p.labelled(label).disabled, true, label);
+  await p.event('Move alpha, rank 2. Drag, or press the up and down arrow keys.', 'keydown', {
+    key: 'ArrowUp',
+  });
+  assert.deepEqual(p.names().slice(0, 2), ['beta', 'alpha']);
+  slow.release({ status: 503, body: {} });
+  await settle();
+  assert.deepEqual(p.names().slice(0, 2), ['beta', 'alpha']);
+  assert.equal(p.labelled('Router name').disabled, false);
+  await p.press('Save');
+  assert.deepEqual(candidatesOf(p.writes('router-models/save')[1]), ['beta', 'alpha']);
+  assert.match(p.text(), /Saved/u);
+});
+
+test('bulk actions keep rows that were selected while they were running', async () => {
+  for (const action of ['On', 'Off', 'Router'] as const) {
+    const slow = holdWrite(action === 'Router' ? 'router-models/save' : 'registered-models/write');
+    const p: ReturnType<typeof panel> = panel('models', {
+      models: [registered('alpha', action === 'Off'), registered('beta', action === 'Off')],
+      routers: [router('router/a', ['beta'])],
+      intercept: (path, body) =>
+        slow.first(path)
+          ? slow.reply.then(() => {
+              if (action === 'Router') {
+                p.state.routers = body?.routers as Json[];
+                p.state.generation++;
+              } else
+                p.state.models = [
+                  registered('alpha', action === 'On'),
+                  registered('beta', action === 'Off'),
+                ];
+              return { status: 200, body: {} };
+            })
+          : undefined,
+    });
+    await settle();
+    await p.check('Select alpha');
+    if (action === 'Router') {
+      await p.press('Add to router');
+      await p.press('router/a');
+    } else await p.press(action === 'On' ? 'Turn on' : 'Turn off');
+    await p.check('Select beta');
+    slow.release();
+    await settle();
+    assert.match(p.text(), /1 selected/u, action);
+    const checked = (label: string) => Reflect.get(p.labelled(label), 'checked');
+    assert.deepEqual([checked('Select alpha'), checked('Select beta')], [false, true], action);
+    if (action !== 'Router')
+      assert.deepEqual(
+        action === 'On'
+          ? [item(p.writes('registered-models/write')[0], 'models').id]
+          : p.writes('registered-models/write')[0]?.ids,
+        ['alpha'],
+      );
+  }
+});
+
+test('typing the next model ID while one is being turned on keeps the text', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p: ReturnType<typeof panel> = panel('models', {
+    intercept: (path) =>
+      slow.first(path)
+        ? slow.reply.then(() => {
+            p.state.models = [registered('model/one/first', true, { upstreamModelId: 'first' })];
+            return { status: 200, body: {} };
+          })
+        : undefined,
+  });
+  await settle();
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'first');
+  await p.press('Turn on model');
+  await p.type('Model ID at the provider', 'second');
+  slow.release();
+  await settle();
+  assert.match(p.text(), /first is on/u);
+  assert.equal(p.labelled('Model ID at the provider').value, 'second');
+});
+
+test('a refused addition to a router is not shown as part of its ranking', async () => {
+  const p = panel('models', {
+    models: [registered('alpha')],
+    routers: [router('router/a', ['other'])],
+    intercept: (path) => (path === 'router-models/save' ? { status: 409, body: {} } : undefined),
+  });
+  await settle();
+  await p.press('Add alpha to a router');
+  await p.press('router/a');
+  assert.match(p.text(), /Someone else changed/u);
+  assert.doesNotMatch(p.text(), /router\/a #2/u);
+});
+
+test('a refresh keeps selected models that are not registered yet', async () => {
+  let ids = ['alpha', 'beta'];
+  const slow = held<Reply>();
+  let hold = false;
+  const p = panel('models', { discover: () => (hold ? slow.promise : catalogue(...ids)) });
+  await settle();
+  await p.check('Select all 2 from First');
+  hold = true;
+  await p.press('Refresh');
+  assert.match(p.text(), /2 selected/u);
+  ids = ['alpha'];
+  slow.release(catalogue(...ids));
+  await settle();
+  assert.match(p.text(), /1 selected/u);
+});
+
+test('one malformed row in any part of a reload keeps the last valid state', async () => {
+  const model = registered('changed');
+  const without = (row: Json, key: string) =>
+    Object.fromEntries(Object.entries(row).filter(([name]) => name !== key));
+  const blocked = [{ accountId: 'one', eligible: false, reason: 'account_auth_unsupported' }];
+  const usable = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  const account = {
+    accountId: 'one',
+    providerKind: 'custom',
+    label: 'First',
+    enabled: true,
+    origin: 'https://provider.example.com',
+  };
+  const ranking = router('router/b', ['changed']);
+  const entry = { modelId: 'changed', priority: 0, weight: 1 };
+  const cases: [path: string, body: Json][] = [
+    ...[
+      ...Object.keys(model).map((key) => without(model, key)),
+      ...Object.entries({
+        id: 'has space',
+        accountId: 7,
+        upstreamModelId: '',
+        basePath: 'v1',
+        enabled: 'true',
+        capabilities: ['text', 'images'],
+        maxInputTokens: 0,
+        maxOutputTokens: 1.5,
+        liabilityCeilingUsd: 1,
+        timeoutMs: '30000',
+        displayName: 5,
+        providerSlug: false,
+      }).map(([key, value]) => ({ ...model, [key]: value })),
+      { ...model, capabilities: [] },
+      { ...model, liabilityCeilingUsd: '0.00' },
+      null,
+    ].map((row): [string, Json] => [
+      'registered-models',
+      { data: [registered('fine'), row], accounts: usable },
+    ]),
+    ['registered-models', { data: [model, model], accounts: usable }],
+    ...[
+      { accountId: 'one', eligible: false },
+      { accountId: 'one', eligible: true, notice: 4 },
+      { accountId: 'one', eligible: true, basePath: 'https://elsewhere.example' },
+    ].map((row): [string, Json] => ['registered-models', { data: [model], accounts: [row] }]),
+    ['registered-models', { data: [model], accounts: [...blocked, ...usable] }],
+    ...[
+      ...Object.keys(account).map((key) => without(account, key)),
+      { ...account, enabled: 'yes' },
+      { ...account, providerKind: 3 },
+      { ...account, label: {} },
+      { ...account, origin: 3 },
+    ].map((row): [string, Json] => ['provider-accounts', { data: [row] }]),
+    ['provider-accounts', { data: [account, account] }],
+    ...[
+      ...Object.keys(ranking).map((key) => without(ranking, key)),
+      { ...ranking, strategy: 'random' },
+      { ...ranking, enabled: 1 },
+      { ...ranking, maxAttempts: 0 },
+      { ...ranking, displayName: 9 },
+      { ...ranking, candidates: [] },
+      { ...ranking, candidates: [entry, entry] },
+      { ...ranking, candidates: [{ ...entry, priority: '0' }] },
+      { ...ranking, candidates: [{ ...entry, weight: null }] },
+      { ...ranking, candidates: [{ ...entry, enabled: 'no' }] },
+    ].map((row): [string, Json] => ['router-models', { generation: 5, routers: [row] }]),
+    ['router-models', { generation: 5, routers: [ranking, ranking] }],
+  ];
+  for (const [path, body] of cases) {
+    let broken = false;
+    const label = `${path} ${JSON.stringify(body)}`;
+    const options = {
+      models: [registered('alpha')],
+      routers: [router('router/a', ['alpha'])],
+      eligibility: blocked,
+      intercept: (called: string): Reply | undefined =>
+        !broken
+          ? undefined
+          : called === path
+            ? { status: 200, body }
+            : called === 'registered-models'
+              ? { status: 200, body: { data: [model], accounts: usable } }
+              : called === 'router-models'
+                ? { status: 200, body: { generation: 5, routers: [ranking] } }
+                : undefined,
+    };
+    for (const mode of ['models', 'routing'] as const) {
+      broken = false;
+      const p = panel(mode, options);
+      await settle();
+      broken = true;
+      await p.press('Refresh');
+      assert.match(p.text(), /Something went wrong/u, `${mode} ${label}`);
+      assert.deepEqual(p.names(), ['alpha'], `${mode} ${label}`);
+      assert.match(p.text(), mode === 'models' ? /router\/a #1/u : /Skipped: Sign-in/u, label);
+      assert.equal(p.writes('provider-accounts/discover-models').length, 0, label);
+      p.controller.dispose();
+    }
+  }
+});
+
+test('a malformed catalogue keeps the previous list, and malformed providers are not pinned', async () => {
+  let broken = false;
+  const p = panel('models', {
+    discover: () =>
+      broken ? { status: 200, body: { data: [{ id: 'new' }, { id: 4 }] } } : catalogue('alpha'),
+  });
+  await settle();
+  broken = true;
+  await p.press('Refresh');
+  assert.deepEqual(p.names(), ['alpha']);
+  assert.match(p.text(), /Unreadable list/u);
+
+  const pinned = panel('models', {
+    accounts: [{ accountId: 'or', providerKind: 'openrouter', label: 'OR', enabled: true }],
+    discover: ({ modelId }) =>
+      modelId ? { status: 200, body: { data: [{ id: 'groq' }, {}] } } : catalogue('alpha'),
+  });
+  await settle();
+  await pinned.press('alpha on');
+  assert.equal(pinned.writes('registered-models/write').length, 0);
+});
+
+test('a failed account read keeps router labels, while a reader without access still loads', async () => {
+  let status = 200;
+  const options = {
+    models: [registered('alpha')],
+    routers: [router('router/a', ['alpha'])],
+    intercept: (path: string): Reply | undefined =>
+      path === 'provider-accounts' && status !== 200 ? { status, body: {} } : undefined,
+  };
+  const p = panel('routing', options);
+  await settle();
+  status = 503;
+  await p.press('Refresh');
+  assert.match(p.text(), /First/u);
+  status = 403;
+  const reader = panel('routing', { ...options, canWrite: false });
+  await settle();
+  assert.deepEqual(reader.names(), ['alpha']);
 });

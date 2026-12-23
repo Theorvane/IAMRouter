@@ -142,7 +142,10 @@ Saved state and drafts on these screens:
 - Saving settings first reads the current record. Untouched fields, including enablement, follow it. A field changed on both sides blocks saving and shows both values until "Keep my values" or "Discard edits". A removed model is not recreated.
 - This comparison narrows the time in which two administrators can overwrite each other; it is not a revision check (#1216).
 - "Add models" offers only models that are on and whose account is eligible. Entries already in a router stay visible with the reason they are skipped.
-- A reload validates models, routers, eligibility and account rows before publishing any of them. A malformed response leaves the previous state and exclusions in place.
+- While settings are being saved, that form is locked. While a ranking is being saved or discarded, the whole Routing & Fallback screen is locked, because the save covers every router. A failed save unlocks the form with its edits. Rows selected, or a model ID typed, while another action runs are kept.
+- A refused "Add to router" leaves the displayed ranking as it was saved.
+- A reload checks every field these screens use in every model, router, candidate, eligibility and account row, including types, limits and duplicate IDs, before publishing any of them. One bad row leaves the previous state and exclusions in place and starts no discovery. The same check covers readbacks, provider model lists and OpenRouter provider lists.
+- A refresh keeps each account's earlier model list, and the selection, until the new list arrives. If provider accounts cannot be read during a Routing & Fallback refresh, the previous state stays; only a reader without permission sees account IDs instead of names.
 - Each account's newest catalogue load owns its list. A refresh aborts older requests and ignores their late results; a 401 or leaving the page aborts all of them.
 
 ## Provider catalog selection (#1211)

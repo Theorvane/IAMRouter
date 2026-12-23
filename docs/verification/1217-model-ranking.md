@@ -22,6 +22,7 @@ The synthetic upstream answers chat only at each provider's real path and return
 1. A Groq model switched on from the list was saved with `/openai/v1`, and both routers called `/openai/v1/chat/completions` with status 200.
 2. A settings draft with an active backward text selection survived a full refresh with value, focus, range and direction unchanged.
 3. A second console (390 px, touch) saved a different output limit and switched the model off. Saving the draft was blocked and showed both values. After "Keep my values" it was saved, and the model stayed off.
+4. With the save request held open, every settings field and every ranking control was disabled; both saves then completed. A reload with one incomplete model row kept the previous list and sent no discovery request.
 
 ## Screenshots
 

@@ -55,6 +55,8 @@ interface SettingsDraft {
   draft: RegisteredModel;
   /** Fields that were changed both here and in the saved record. */
   conflicts: Set<string>;
+  /** While a save is pending the form is locked, so no later edit can be lost with it. */
+  saving: boolean;
 }
 interface Catalog {
   state: 'loading' | 'ready' | 'error';
@@ -123,6 +125,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let alive = true;
   let loaded = false;
   let writing = 0;
+  /** A ranking save covers every router, so nothing on that screen may change until it ends. */
+  const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
   let models: RegisteredModel[] = [];
   let accounts: Account[] = [];
   let routers: Router[] = [];
@@ -162,7 +166,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   ) {
     const node = track(el('button', options.className ?? 'mr-btn', text), key);
     node.type = 'button';
-    node.disabled = options.disabled === true || (options.write === true && !env.canWrite);
+    node.disabled = options.disabled === true || (options.write === true && locked());
     if (options.label) node.setAttribute('aria-label', options.label);
     node.addEventListener('click', () => {
       if (alive && !node.disabled) run();
@@ -187,6 +191,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       max?: number;
       hint?: string;
       write?: boolean;
+      disabled?: boolean;
       commit?: () => void;
     } = {},
   ) {
@@ -197,7 +202,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     input.setAttribute('aria-label', label);
     if (options.min !== undefined) input.setAttribute('min', String(options.min));
     if (options.max !== undefined) input.setAttribute('max', String(options.max));
-    input.disabled = options.write !== false && !env.canWrite;
+    input.disabled = options.disabled === true || (options.write !== false && locked());
     input.addEventListener('input', () => change(input.value));
     if (options.commit) input.addEventListener('change', options.commit);
     wrap.append(el('span', 'mr-field-label', label), input);
@@ -211,6 +216,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     options: readonly { value: string; label: string }[],
     change: (value: string) => void,
     write = true,
+    disabled = false,
   ) {
     const wrap = el('label', 'mr-field');
     const input = track(el('select', 'mr-input'), key);
@@ -222,18 +228,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       input.append(item);
     }
     input.value = value;
-    input.disabled = write && !env.canWrite;
+    input.disabled = disabled || (write && locked());
     input.addEventListener('change', () => change(input.value));
     wrap.append(el('span', 'mr-field-label', label), input);
     return wrap;
   }
-  function checkbox(key: string, label: string, on: boolean, change: (on: boolean) => void) {
+  function checkbox(
+    key: string,
+    label: string,
+    on: boolean,
+    change: (on: boolean) => void,
+    disabled = false,
+  ) {
     const wrap = el('label', 'mr-check');
     const input = track(el('input'), key);
     input.type = 'checkbox';
     input.checked = on;
     input.setAttribute('aria-label', label);
-    input.disabled = !env.canWrite;
+    input.disabled = disabled || locked();
     input.addEventListener('change', () => change(input.checked === true));
     wrap.append(input);
     return wrap;
@@ -484,6 +496,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
         '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
       );
+    if (code === 'router-conflict')
+      return tr(
+        'Someone else changed the routers at the same time. Nothing was added; try again.',
+        '다른 사용자가 동시에 라우터를 변경했습니다. 추가되지 않았으니 다시 시도하세요.',
+      );
     if (code === 'model-conflict')
       return tr(
         'Someone else changed the same settings. Compare the values, then keep yours or discard them.',
@@ -536,38 +553,107 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
     throw new Error(codes[response.status] ?? 'unavailable');
   }
-  function parseModels(value: unknown): RegisteredModel[] {
-    const rows = obj(value)?.data;
-    if (!Array.isArray(rows)) throw new Error('unavailable');
-    return rows.map((value) => {
-      const row = obj(value);
-      if (!row || !str(row.id) || !str(row.accountId) || !str(row.upstreamModelId))
+  /*
+   * Reload validation. Each parser checks every field this panel relies on, with the limits of
+   * contracts/self-service-models.md, and throws on the first bad row. Callers publish only after
+   * all parts have passed, so a malformed answer never replaces the last valid state.
+   */
+  const filled = (value: unknown): value is string => typeof value === 'string' && value !== '';
+  const optional = (value: unknown) => value === undefined || filled(value);
+  const inside = (value: unknown, min: number, max: number) =>
+    Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max;
+  const isId = (value: unknown) =>
+    typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(value);
+  const isPath = (value: unknown) =>
+    typeof value === 'string' && /^(?:\/[A-Za-z0-9_-]+)*$/u.test(value);
+  /** Rows of one list; `key` must be unique and every row must pass `valid`. */
+  function rowsFrom(
+    value: unknown,
+    key: string,
+    valid: (row: Record<string, unknown>) => boolean,
+  ): Record<string, unknown>[] {
+    if (!Array.isArray(value)) throw new Error('unavailable');
+    const seen = new Set<unknown>();
+    return value.map((entry) => {
+      const row = obj(entry);
+      if (!row || !filled(row[key]) || seen.has(row[key]) || !valid(row))
         throw new Error('unavailable');
-      return row as unknown as RegisteredModel;
+      seen.add(row[key]);
+      return row;
     });
+  }
+  function parseModels(value: unknown): RegisteredModel[] {
+    return rowsFrom(
+      obj(value)?.data,
+      'id',
+      (row) =>
+        isId(row.id) &&
+        filled(row.accountId) &&
+        filled(row.upstreamModelId) &&
+        optional(row.providerSlug) &&
+        optional(row.displayName) &&
+        isPath(row.basePath) &&
+        typeof row.enabled === 'boolean' &&
+        Array.isArray(row.capabilities) &&
+        row.capabilities.length > 0 &&
+        row.capabilities.every((entry) => entry === 'text' || entry === 'tools') &&
+        inside(row.maxInputTokens, 1, 262144) &&
+        inside(row.maxOutputTokens, 1, 32768) &&
+        inside(row.timeoutMs, 500, 120000) &&
+        typeof row.liabilityCeilingUsd === 'string' &&
+        /^(?:0|[1-9]\d{0,2})(?:\.\d{1,8})?$/u.test(row.liabilityCeilingUsd) &&
+        /[1-9]/u.test(row.liabilityCeilingUsd),
+    ) as unknown as RegisteredModel[];
+  }
+  /** Rows of a provider list; one bad row makes the whole list unreadable. */
+  function parseCatalog(value: unknown): Catalog['models'] {
+    try {
+      return rowsFrom(
+        obj(value)?.data,
+        'id',
+        (row) => row.chat === undefined || typeof row.chat === 'boolean',
+      ).map((row) => ({ id: str(row.id), chat: row.chat !== false }));
+    } catch {
+      throw new Error('reason:discovery_response_invalid');
+    }
   }
   const isRanked = (strategy: Strategy) => strategy === 'priority' || strategy === 'jev';
   function parseRouters(value: unknown): { generation: number; routers: Router[] } {
     const body = obj(value);
-    if (!body || !Number.isSafeInteger(body.generation) || !Array.isArray(body.routers))
-      throw new Error('unavailable');
+    if (!inside(body?.generation, 0, Number.MAX_SAFE_INTEGER)) throw new Error('unavailable');
+    const rows = rowsFrom(
+      body?.routers,
+      'id',
+      (row) =>
+        isId(row.id) &&
+        optional(row.displayName) &&
+        typeof row.enabled === 'boolean' &&
+        ['priority', 'weighted', 'latency', 'jev'].includes(str(row.strategy)) &&
+        inside(row.maxAttempts, 1, 32) &&
+        inside(row.totalTimeoutMs, 500, 120000) &&
+        typeof row.sharePrompt === 'boolean',
+    );
     return {
-      generation: Number(body.generation),
-      routers: body.routers.map((value) => {
-        const row = obj(value);
-        if (!row || !str(row.id) || !Array.isArray(row.candidates)) throw new Error('unavailable');
+      generation: Number(body?.generation),
+      routers: rows.map((row) => {
+        const candidates = rowsFrom(
+          row.candidates,
+          'modelId',
+          (entry) =>
+            isId(entry.modelId) &&
+            inside(entry.priority, 0, 128) &&
+            inside(entry.weight, 1, 1000) &&
+            (entry.enabled === undefined || typeof entry.enabled === 'boolean'),
+        );
+        if (!candidates.length || candidates.length > 32) throw new Error('unavailable');
         const router = {
           ...row,
-          candidates: row.candidates.map((value) => {
-            const entry = obj(value);
-            if (!entry || !str(entry.modelId)) throw new Error('unavailable');
-            return {
-              modelId: str(entry.modelId),
-              priority: Number(entry.priority ?? 0),
-              weight: Number(entry.weight ?? 1),
-              enabled: entry.enabled !== false,
-            };
-          }),
+          candidates: candidates.map((entry) => ({
+            modelId: str(entry.modelId),
+            priority: Number(entry.priority),
+            weight: Number(entry.weight),
+            enabled: entry.enabled !== false,
+          })),
         } as unknown as Router;
         // Show the order the server really uses: stage first, then model ID within one stage.
         const position = new Map(router.candidates.map((entry, index) => [entry, index]));
@@ -611,29 +697,33 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     current = routers.find((router) => router.id === previous) ?? routers[0];
   }
   const dirty = () => JSON.stringify(wire(routers)) !== saved;
-  /** Throws on any malformed row, so callers can stage it before replacing valid state. */
   function parseAccounts(modelData: unknown, accountData: unknown): Account[] {
-    const byId = (value: unknown) => {
-      if (!Array.isArray(value)) throw new Error('unavailable');
-      return new Map(
-        value.map((entry): [string, Record<string, unknown>] => {
-          const row = obj(entry);
-          if (!row || !str(row.accountId)) throw new Error('unavailable');
-          return [str(row.accountId), row];
-        }),
-      );
-    };
-    const states = byId(obj(modelData)?.accounts);
-    for (const state of states.values())
-      if (
-        typeof state.eligible !== 'boolean' ||
-        (state.basePath !== undefined && typeof state.basePath !== 'string')
-      )
-        throw new Error('unavailable');
-    const details =
+    const byId = (rows: Record<string, unknown>[]) =>
+      new Map(rows.map((row) => [str(row.accountId), row]));
+    const states = byId(
+      rowsFrom(
+        obj(modelData)?.accounts,
+        'accountId',
+        (row) =>
+          (row.eligible === true || (row.eligible === false && filled(row.reason))) &&
+          optional(row.notice) &&
+          (row.basePath === undefined || isPath(row.basePath)),
+      ),
+    );
+    // Undefined only for a reader without access to provider accounts.
+    const details = byId(
       accountData === undefined
-        ? new Map<string, Record<string, unknown>>()
-        : byId(obj(accountData)?.data);
+        ? []
+        : rowsFrom(
+            obj(accountData)?.data,
+            'accountId',
+            (row) =>
+              filled(row.providerKind) &&
+              filled(row.label) &&
+              filled(row.origin) &&
+              typeof row.enabled === 'boolean',
+          ),
+    );
     return [...new Set([...details.keys(), ...states.keys()])].map((id) => {
       const row = details.get(id);
       const state = states.get(id);
@@ -676,6 +766,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         base: structuredClone(model),
         draft: structuredClone(model),
         conflicts: new Set(),
+        saving: false,
       };
       drafts.set(model.id, entry);
     }
@@ -903,10 +994,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
   async function finalProviders(accountId: string, modelId: string): Promise<string[]> {
-    const data = obj(
+    return parseCatalog(
       await request('provider-accounts/discover-models', { accountId, modelId }),
-    )?.data;
-    return (Array.isArray(data) ? data : []).map((value) => str(obj(value)?.id)).filter(Boolean);
+    ).map(({ id }) => id);
   }
   /** Returns the IDs that are confirmed on after reading the server state back. */
   async function turnOn(rows: readonly ModelRow[], providerSlug = ''): Promise<string[]> {
@@ -1013,7 +1103,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   async function addToRouter(rows: readonly ModelRow[], target: string | undefined) {
     const ids = await turnOn(rows);
-    acceptRouters(await readRouters());
+    const before = await readRouters();
+    acceptRouters(structuredClone(before));
     let router = routers.find((entry) => entry.id === target);
     if (!router) {
       if (target !== undefined) throw new Error('not-found');
@@ -1021,7 +1112,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       routers.push(router);
     }
     const added = ids.filter((id) => router && addEntry(router, id));
-    if (added.length) await saveRouters();
+    if (added.length)
+      await saveRouters().catch((error: unknown) => {
+        // This screen has no unsaved ranking, so a refused addition must not look saved.
+        acceptRouters(before);
+        throw error instanceof Error && error.message === 'conflict'
+          ? new Error('router-conflict')
+          : error;
+      });
     const name = routerName(router);
     const first = added[0] ?? ids[0] ?? '';
     const rank = rankOf(routers.find((entry) => entry.id === router?.id) ?? router, first);
@@ -1046,10 +1144,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }`,
       added.length ? 'ok' : 'bad',
     );
-    selected.clear();
     expanded.delete('bulk-router');
   }
-  function routerChoices(key: string, rows: () => readonly ModelRow[], done: () => void) {
+  function routerChoices(
+    key: string,
+    rows: () => readonly ModelRow[],
+    done: () => void,
+    finished: () => void = () => {},
+  ) {
+    const add = (target: string | undefined) => {
+      done();
+      void act(() => addToRouter(rows(), target).then(finished), paintModels);
+    };
     const box = el('div', 'mr-choices');
     box.append(el('span', 'mr-hint', tr('Add to:', '추가할 라우터:')));
     for (const router of routers) {
@@ -1061,24 +1167,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           rank
             ? `${routerName(router)} · ${isRanked(router.strategy) ? `#${rank}` : tr('added', '추가됨')}`
             : routerName(router),
-          () => {
-            done();
-            void act(() => addToRouter(rows(), router.id), paintModels);
-          },
+          () => add(router.id),
           { className: 'mr-btn mr-btn-small', write: true, disabled: rank > 0 || writing > 0 },
         ),
       );
     }
     box.append(
-      button(
-        `${key}:new`,
-        tr('+ New router', '+ 새 라우터'),
-        () => {
-          done();
-          void act(() => addToRouter(rows(), undefined), paintModels);
-        },
-        { className: 'mr-btn mr-btn-small', write: true, disabled: writing > 0 },
-      ),
+      button(`${key}:new`, tr('+ New router', '+ 새 라우터'), () => add(undefined), {
+        className: 'mr-btn mr-btn-small',
+        write: true,
+        disabled: writing > 0,
+      }),
     );
     return box;
   }
@@ -1101,7 +1200,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
     const entry = draftOf(model);
-    const { draft, base, conflicts } = entry;
+    const { draft, base, conflicts, saving: disabled } = entry;
     const formKey = `${entry.version}:${row.key}`;
     const labels: Record<string, string> = {
       displayName: tr('Display name', '표시 이름'),
@@ -1132,13 +1231,19 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         (value) => {
           draft[key] = value.trim() ? Number(value) : Number.NaN;
         },
-        { type: 'number', min: key === 'timeoutMs' ? 500 : 1, max },
+        { type: 'number', min: key === 'timeoutMs' ? 500 : 1, max, disabled },
       );
     grid.append(
-      field(`name:${formKey}`, labelOf('displayName'), draft.displayName ?? '', (value) => {
-        if (value.trim()) draft.displayName = value;
-        else delete draft.displayName;
-      }),
+      field(
+        `name:${formKey}`,
+        labelOf('displayName'),
+        draft.displayName ?? '',
+        (value) => {
+          if (value.trim()) draft.displayName = value;
+          else delete draft.displayName;
+        },
+        { disabled },
+      ),
       number('maxInputTokens', 262144),
       number('maxOutputTokens', 32768),
       number('timeoutMs', 120000),
@@ -1150,6 +1255,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           draft.liabilityCeilingUsd = value.trim();
         },
         {
+          disabled,
           hint: tr('A safety limit, not a price.', '가격이 아닌 안전 한도입니다.'),
         },
       ),
@@ -1164,6 +1270,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             draft.basePath = value.trim();
           },
           {
+            disabled,
             hint: tr(
               `Usually ${row.account.basePath} for this provider.`,
               `이 공급자의 기본값은 ${row.account.basePath}입니다.`,
@@ -1185,6 +1292,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           (value) => {
             draft.providerSlug = value;
           },
+          true,
+          disabled,
         ),
       );
       if (!options && env.canWrite && !row.account.blocked) {
@@ -1204,6 +1313,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       (on) => {
         draft.capabilities = on ? ['text', 'tools'] : ['text'];
       },
+      disabled,
     );
     tools.append(el('span', '', labelOf('capabilities')));
     const actions = el('div', 'mr-actions');
@@ -1212,7 +1322,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       button(
         `save:${row.key}`,
         tr('Save settings', '설정 저장'),
-        () => void act(() => saveSettings(model.id), paintModels),
+        () => {
+          entry.saving = true;
+          void act(
+            () =>
+              saveSettings(model.id).finally(() => {
+                entry.saving = false;
+              }),
+            paintModels,
+          );
+        },
         {
           className: 'mr-btn mr-btn-primary',
           write: true,
@@ -1490,11 +1609,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const rows = () => [...selected.values()];
     const bar = el('div', 'mr-actions');
     const usable = rows().filter((row) => row.account && !row.account.blocked);
-    const finish = async (task: Promise<unknown>) => {
-      await task;
-      selected.clear();
+    // Rows picked while the action is running were not part of it and stay selected.
+    const run = (task: (rows: ModelRow[]) => Promise<unknown>) => {
+      const all = rows();
+      void act(async () => {
+        await task(all);
+        for (const row of all) selected.delete(row.key);
+      }, paintModels);
     };
     const key = 'bulk-router';
+    let submitted: ModelRow[] = [];
     const open = button(
       'bulk:router',
       tr('Add to router', '라우터에 추가'),
@@ -1507,22 +1631,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     open.setAttribute('aria-expanded', String(expanded.has(key)));
     bar.append(
       el('strong', '', tr(`${selected.size} selected`, `${selected.size}개 선택됨`)),
-      button(
-        'bulk:on',
-        tr('Turn on', '켜기'),
-        () => void act(() => finish(turnOn(usable)), paintModels),
-        {
-          className: 'mr-btn mr-btn-primary',
-          write: true,
-          disabled: writing > 0 || !usable.length,
-        },
-      ),
-      button(
-        'bulk:off',
-        tr('Turn off', '끄기'),
-        () => void act(() => finish(turnOff(rows())), paintModels),
-        { write: true, disabled: writing > 0 || !rows().some((row) => row.model?.enabled) },
-      ),
+      button('bulk:on', tr('Turn on', '켜기'), () => run(() => turnOn(usable)), {
+        className: 'mr-btn mr-btn-primary',
+        write: true,
+        disabled: writing > 0 || !usable.length,
+      }),
+      button('bulk:off', tr('Turn off', '끄기'), () => run(turnOff), {
+        write: true,
+        disabled: writing > 0 || !rows().some((row) => row.model?.enabled),
+      }),
       open,
       button(
         'bulk:clear',
@@ -1542,7 +1659,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             routerChoices(
               'bulk-choice',
               () => usable,
-              () => {},
+              () => {
+                submitted = rows();
+              },
+              () => {
+                for (const row of submitted) selected.delete(row.key);
+              },
             ),
           ]
         : []),
@@ -1786,6 +1908,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 () => {
                   const upstreamId = manual.modelId.trim();
                   const accountId = manual.accountId;
+                  const typed = { ...manual };
                   if (!/^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,200}$/u.test(upstreamId)) {
                     notify(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
                     return;
@@ -1804,10 +1927,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     ...(model ? { model } : {}),
                   };
                   void act(async () => {
-                    await turnOn([row], openRouter ? manual.slug.trim() : '');
+                    await turnOn([row], openRouter ? typed.slug.trim() : '');
                     pinned.add(`${accountId}\n${upstreamId}`);
-                    manual.modelId = '';
-                    manual.slug = '';
+                    // Text typed for the next model while this one was saved is kept.
+                    if (manual.modelId === typed.modelId) manual.modelId = '';
+                    if (manual.slug === typed.slug) manual.slug = '';
                     paintMore();
                   }, paintModels);
                 },
@@ -1845,14 +1969,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
     paint(regions.more, ...nodes);
   }
-  function paintModels() {
-    if (!alive || !loaded) return;
-    // Refresh the definitions behind the current selection after every readback.
+  /** Points the selection at the latest definitions and drops rows that disappeared. */
+  function syncSelection() {
     for (const [key, row] of [...selected]) {
       const next = rowsOf(groupKey(row.account, row.accountId)).find((entry) => entry.key === key);
       if (next) selected.set(key, next);
       else selected.delete(key);
     }
+  }
+  function paintModels() {
+    if (!alive || !loaded) return;
+    syncSelection();
     const order = groupsInOrder().map(([key]) => key);
     if (order.join('\n') !== [...groupNodes.keys()].join('\n')) {
       groupNodes.clear();
@@ -1890,22 +2017,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const obsolete = () => !alive || !scan || scans.get(account.id) !== scan;
       if (obsolete()) return;
       try {
-        const data = obj(
+        const found = parseCatalog(
           await request(
             'provider-accounts/discover-models',
             { accountId: account.id, ...(refresh ? { refresh: true } : {}) },
             scan?.signal,
           ),
-        )?.data;
+        );
         if (obsolete()) return;
-        if (!Array.isArray(data)) throw new Error('reason:discovery_response_invalid');
-        catalogs.set(account.id, {
-          state: 'ready',
-          models: data.flatMap((value) => {
-            const id = str(obj(value)?.id);
-            return id ? [{ id, chat: obj(value)?.chat !== false }] : [];
-          }),
-        });
+        catalogs.set(account.id, { state: 'ready', models: found });
       } catch (error) {
         if (obsolete()) return;
         const code = error instanceof Error ? error.message : '';
@@ -1921,6 +2041,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }
       // Only this provider is repainted, so a click elsewhere is never lost while loading.
       paintGroup(groupKey(account, account.id));
+      syncSelection();
+      paintBulk();
       paintSummary();
       paintIssues();
     });
@@ -1956,7 +2078,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
       loaded = true;
       stopScans();
-      catalogs.clear();
+      // Earlier lists stay until their replacement arrives, so a refresh keeps the selection.
+      for (const id of [...catalogs.keys()])
+        if (!accounts.some((account) => account.id === id && !account.blocked)) catalogs.delete(id);
       buildToolbar();
       paintMore();
       paintModels();
@@ -2087,7 +2211,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function move(router: Router, from: number, to: number) {
     const target = router.candidates[to];
     const [entry] = router.candidates.slice(from, from + 1);
-    if (!target || !entry || from === to) return;
+    if (!target || !entry || from === to || locked()) return;
     // Groups stay contiguous in modes that do not rank.
     entry.priority = target.priority;
     router.candidates.splice(from, 1);
@@ -2572,7 +2696,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   modelSearch = value.trim();
                   paintPicker(router);
                 },
-                { type: 'search' },
+                { type: 'search', write: false },
               ),
               regions.picker,
             ];
@@ -2674,18 +2798,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           `Add a model to ${name} before saving.`,
           `저장하기 전에 ${name}에 모델을 추가하세요.`,
         );
-      if (
-        !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(router.id) ||
-        ids.has(router.id) ||
-        models.some((model) => model.id === router.id)
-      )
+      if (!isId(router.id) || ids.has(router.id) || models.some((model) => model.id === router.id))
         return tr(
           `${name} needs a unique ID without spaces.`,
           `${name}에는 공백 없는 고유 ID가 필요합니다.`,
         );
       ids.add(router.id);
-      const inside = (value: number, min: number, max: number) =>
-        Number.isSafeInteger(value) && value >= min && value <= max;
       if (
         !inside(router.maxAttempts, 1, 32) ||
         !inside(router.totalTimeoutMs, 500, 120000) ||
@@ -2753,7 +2871,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         request('router-models'),
         // Labels only; a reader without provider access still sees and edits routers.
         request('provider-accounts').catch((error: unknown) => {
-          if (error instanceof Error && error.message === 'disposed') throw error;
+          // Any other failure during a refresh keeps the labels that are already shown.
+          const code = error instanceof Error ? error.message : '';
+          if (code === 'disposed' || (loaded && code !== 'denied')) throw error;
           return undefined;
         }),
       ]);
