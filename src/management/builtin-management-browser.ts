@@ -1,9 +1,10 @@
 import { validateBuiltinManagementSsoOrigin } from '../gateway/builtin-management-sso-config.ts';
+import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
 import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
 import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
-import { mountSelfServicePanel } from './self-service-panel.ts';
+import { createProviderDiscoverySession, mountSelfServicePanel } from './self-service-panel.ts';
 import { THEME_STORAGE_KEY } from './theme/index.ts';
 
 /** Serialized typed source; the runtime strips erasable types, so this is plain JavaScript. */
@@ -21,6 +22,7 @@ const script = `(function () {
   const THEME_KEY = ${JSON.stringify(THEME_STORAGE_KEY)};
   const mountManagementDashboard = ${dashboardSource};
   const mountSelfServicePanel = ${mountSelfServicePanel.toString()};
+  const createProviderDiscoverySession = ${createProviderDiscoverySession.toString()};
 
   function normalizeLocale(val) {
     if (typeof val !== 'string') return undefined;
@@ -608,6 +610,7 @@ const script = `(function () {
     const hasBody = isMutation && init && init.body !== undefined;
     return fetch(path, {
       method,
+      ...(init && init.signal ? {signal:init.signal} : {}),
       mode:'same-origin',
       credentials:'same-origin',
       cache:'no-store',
@@ -638,12 +641,16 @@ const script = `(function () {
       ? window.location.hash.replace(/^#/, '')
       : '';
 
+  let providerDiscovery = createProviderDiscoverySession();
+  let providerDiscoveryPrincipal = '';
   const dashboard = mountManagementDashboard({
     mountSelfService: function (root, mode, canWrite) {
       return mountSelfServicePanel({ root: root, document: document, mode: mode, canWrite: canWrite,
+        providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
         locale: i18n.getLocale(), request: dashboardRequest,
+        discoverySession: providerDiscovery,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
-        unauthorized: function () { void refresh().catch(showUnavailable); } });
+        unauthorized: function () { providerDiscovery.clear(); void refresh().catch(showUnavailable); } });
     },
     document: document,
     root: dashboardRoot,
@@ -653,6 +660,7 @@ const script = `(function () {
       void refresh().catch(showUnavailable);
     },
     signOut: function () {
+      providerDiscovery.clear();
       void signOut();
     },
     onSessionRotated: function (nextCsrf) {
@@ -680,6 +688,7 @@ const script = `(function () {
   });
 
   function showSignedOut() {
+    providerDiscovery.clear();
     csrf = '';
     sessionActiveState = false;
     dashboard.close();
@@ -703,6 +712,11 @@ const script = `(function () {
     }
     if (!result.ok) throw new Error();
     const session = await result.json();
+    if (providerDiscoveryPrincipal !== String(session.principalId)) {
+      providerDiscovery.clear();
+      providerDiscoveryPrincipal = String(session.principalId);
+      providerDiscovery = createProviderDiscoverySession(Date.now, providerDiscoveryPrincipal);
+    }
     csrf = session.csrf;
 
     const meRes = await api('/management/v1/me');

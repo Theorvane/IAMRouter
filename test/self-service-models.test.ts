@@ -684,6 +684,68 @@ test('review P2 management mutations audit once, audit denials accurately, and l
   }
 });
 
+test('discovery admissions reserve four shared Playground requests across browser reloads', async () => {
+  const f = await executionFixture();
+  let catalogCalls = 0;
+  try {
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps((body) => {
+        if (!body) {
+          catalogCalls++;
+          return { status: 200, body: JSON.stringify({ data: [{ id: 'a' }] }) };
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({
+            ...JSON.parse(f.completion('a')),
+            usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+          }),
+        };
+      }),
+    });
+    const session = await managementFixture(f, { runtime });
+    for (let index = 0; index < 13; index++)
+      assert.equal(
+        (
+          await session.post('/management/v1/provider-accounts/discover-models', {
+            accountId: 'synthetic',
+          })
+        ).status,
+        index < 8 ? 200 : 429,
+      );
+    assert.equal(catalogCalls, 8);
+    for (let index = 0; index < 4; index++)
+      assert.equal(
+        (
+          await session.post('/management/v1/playground/test', {
+            model: 'a',
+            messages: [{ role: 'user', content: 'Hello' }],
+          })
+        ).status,
+        200,
+      );
+    assert.equal(
+      (
+        await session.post('/management/v1/playground/test', {
+          model: 'a',
+          messages: [{ role: 'user', content: 'Hello' }],
+        })
+      ).status,
+      429,
+    );
+    f.advance(60001);
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'synthetic',
+        })
+      ).status,
+      200,
+    );
+  } finally {
+    await f.close();
+  }
+});
 test('review P2 management audit records invalid input, upstream failure, rate limiting and Publish denial', async () => {
   const f = await executionFixture();
   try {

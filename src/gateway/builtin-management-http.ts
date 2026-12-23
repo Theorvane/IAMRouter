@@ -1765,7 +1765,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 await audit('allowed', principalId, policy.policyVersions);
                 data = await service.models.saveRouters(context, body);
               } else if (domain === 'provider-models-discover') {
-                service.runtime.admitManagement(principalId);
+                service.runtime.admitDiscovery(principalId);
                 if (
                   Object.keys(body).some((key) => !['accountId', 'basePath'].includes(key)) ||
                   typeof body.accountId !== 'string' ||

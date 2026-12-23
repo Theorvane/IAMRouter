@@ -9,7 +9,7 @@ export function createSelfServicePanelRequest(
   return (path, init) =>
     request(path, {
       cache: 'no-store',
-      signal,
+      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
       headers: {
         'x-iamrouter-management': '1',
         accept: 'application/json',

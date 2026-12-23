@@ -1586,3 +1586,7 @@ The pure two-model codec preserves exact proposals and all9 image rows, serializ
 ## Offline AI Horde text subset (#1084 / THE-100)
 
 The pure source codec must preserve31 original models/30 literal identities plus the unresolved inactive row, exact68 credential namespaces and NULL key assignments. Explicit bounded text history, output minimum16 without flooring/defaulting, stop-array intent and strict supplied model/choice/finish/JSON/usage parsing must pass synthetic zero-fetch tests. This blocking historical proxy framing is not native streaming, anonymous permission, billed/free usage, worker identity, actual admission/invocation or complete OpenRouter/provider/runtime parity. See [plan](plans/1084-aihorde-text.md) and [contract](../contracts/source-aihorde-text.md).
+
+The #1211 provider catalog checkbox workflow changes management discovery and model selection only. It uses the existing supported direct OpenAI-compatible account path, including NVIDIA NIM, and does not admit delegated OpenRouter or native/OAuth adapters. External IAM-filtered `/v1/models`, router-as-model chat, usage bounds and existing nonstream limitations are unchanged; this UI work does not certify additional OpenRouter request or streaming compatibility.
+
+Management catalog discovery has an eight-request subset limit within the unchanged twelve-request discovery/Playground principal window. This reserves interactive management capacity and changes no external Bearer model-listing/chat admission, policy scope, billed-cost or usage semantics.

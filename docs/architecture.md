@@ -1882,3 +1882,7 @@ Existing authentication/policy/reservations/usage controls are still required.
 Issuer authority (item346), real protected custody and production composition
 remain unresolved; PR1161 stays storage-only. See the
 [contract](../contracts/signed-credential-admission.md).
+
+The #1211 model-selection UI reuses authenticated discovery and registration boundaries instead of creating a second catalog or inference path. Provider catalog metadata supplies supported direct adapter API paths to both consoles; server-side account eligibility, egress, audit and IAM checks remain authoritative. Automatic discovery never enables inference implicitly. Existing registered definitions retain their explicit IDs and cost bounds during checkbox enablement changes.
+
+Discovery consumes a stricter eight-request subset of the existing twelve-request per-principal management runtime window, reserving four admissions for Playground independently of browser remounts/reloads. The browser caches revision-bound catalog results in memory for five minutes and paces automatic requests; its admission state is advisory and the server remains authoritative. Existing browser-storage restrictions are preserved.

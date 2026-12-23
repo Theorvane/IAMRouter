@@ -469,7 +469,7 @@ test('review regression (P2 #5): shadcn PlaygroundView avoids inline styles for 
 
   // App.tsx handleUnauthenticated resets csrfRef, playgroundDraft, canWriteRouting, and canWriteIam
   const unauthMatch = appSrc.match(
-    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[\]\);/,
+    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[providerDiscovery\]\);/,
   );
   assert.ok(unauthMatch, 'handleUnauthenticated callback must exist');
   assert.match(unauthMatch[0], /csrfRef\.current\s*=\s*''/);

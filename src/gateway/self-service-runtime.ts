@@ -103,18 +103,26 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     resolveEvidence: async () => undefined,
   });
   const active = new Map<string, number>();
-  const managementWindows = new Map<string, { start: number; count: number }>();
-  function admitManagement(principalId: string) {
+  const managementWindows = new Map<
+    string,
+    { start: number; count: number; discoveries: number }
+  >();
+  function admitManagement(principalId: string, discovery = false) {
     const time = now();
     for (const [id, window] of managementWindows) {
       if (time - window.start >= 60000) managementWindows.delete(id);
     }
     const window = managementWindows.get(principalId);
-    if ((window?.count ?? 0) >= 12 || (!window && managementWindows.size >= 1024))
+    if (
+      (window?.count ?? 0) >= 12 ||
+      (discovery && (window?.discoveries ?? 0) >= 8) ||
+      (!window && managementWindows.size >= 1024)
+    )
       throw new SelfServiceError(429);
     managementWindows.set(principalId, {
       start: window?.start ?? time,
       count: (window?.count ?? 0) + 1,
+      discoveries: (window?.discoveries ?? 0) + (discovery ? 1 : 0),
     });
   }
   const identity = createPostgresIdentitySnapshotStore(connection);
@@ -819,6 +827,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   return {
     listPublishedModels,
     admitManagement,
+    admitDiscovery: (principalId: string) => admitManagement(principalId, true),
     resolveRoute,
     invokeOwned,
     discover,
