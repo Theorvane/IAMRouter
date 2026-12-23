@@ -14,16 +14,26 @@ import { loadPostgresMigrationSources } from '../../src/storage/postgres-migrati
 import { applyPostgresMigrations } from '../../src/storage/postgres-migrations.ts';
 import { openLxc125TestDatabase } from './lxc125-test-database.ts';
 
-export async function unusedPort() {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Test listener missing');
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return address.port;
+/** Holds every port until all are chosen; a released port can be handed out again at once. */
+async function unusedPorts(count: number) {
+  const servers = Array.from({ length: count }, () => createServer());
+  try {
+    const ports: number[] = [];
+    for (const server of servers) {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Test listener missing');
+      ports.push(address.port);
+    }
+    return ports;
+  } finally {
+    await Promise.all(
+      servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    );
+  }
 }
 
 export async function lxc125Fixture() {
@@ -218,12 +228,13 @@ export async function lxc125Fixture() {
       await db.restrictedConnection()?.close();
     },
   };
+  const [port = 0, freeLlmApiPort = 0, managementPort = 0] = await unusedPorts(3);
   const config = {
     listener: {
       host: '127.0.0.1' as const,
-      port: await unusedPort(),
-      freeLlmApiPort: await unusedPort(),
-      managementPort: await unusedPort(),
+      port,
+      freeLlmApiPort,
+      managementPort,
     },
     databaseBindings: {
       wrappingKeyFile,
