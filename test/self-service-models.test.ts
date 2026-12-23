@@ -688,6 +688,66 @@ test('review P2 management mutations audit once, audit denials accurately, and l
   }
 });
 
+test('a failed Playground request returns its sanitized attempts and reasons', async () => {
+  const f = await executionFixture();
+  try {
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps((body) => ({
+        status: (JSON.parse(body) as { model: string }).model === 'a' ? 429 : 503,
+        body: 'private upstream detail',
+      })),
+    });
+    const session = await managementFixture(f, { runtime });
+    const failed = await session.post('/management/v1/playground/test', {
+      model: 'router/priority',
+      messages: [{ role: 'user', content: 'private prompt text' }],
+    });
+    assert.equal(failed.status, 502);
+    const text = await failed.text();
+    const body = JSON.parse(text) as {
+      error: { code: string };
+      trace: { attempts: { candidateId: string; httpStatus: number; errorClass: string }[] };
+    };
+    assert.equal(body.error.code, 'upstream_failed');
+    assert.deepEqual(
+      body.trace.attempts.map((a) => [a.candidateId, a.httpStatus, a.errorClass]),
+      [
+        ['a', 429, 'rate-limit'],
+        ['b', 503, 'server-error'],
+      ],
+    );
+    assert.doesNotMatch(text, /private upstream detail|private prompt text|synthetic-secret/u);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a Playground conversation above 32 KiB reaches the model limit check', async () => {
+  const f = await executionFixture();
+  try {
+    const session = await managementFixture(f, {});
+    const send = (model: string) =>
+      session.post('/management/v1/playground/test', {
+        model,
+        messages: [{ role: 'user', content: 'x'.repeat(40000) }],
+      });
+    await f.service.writeModel(actor, {
+      action: 'update',
+      model: {
+        id: 'b',
+        accountId: 'synthetic',
+        upstreamModelId: 'b',
+        enabled: true,
+        maxInputTokens: 100000,
+      },
+    });
+    assert.equal((await send('a')).status, 400);
+    assert.equal((await send('b')).status, 200);
+  } finally {
+    await f.close();
+  }
+});
+
 test('catalogue loading never consumes the shared live-test allowance', async () => {
   const f = await executionFixture();
   let catalogCalls = 0;

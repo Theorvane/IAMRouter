@@ -1740,7 +1740,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               try {
                 body = await json(
                   request,
-                  domain === 'router-models-save' || domain === 'registered-models-write'
+                  // Playground conversations carry their whole history; model limits still apply.
+                  domain === 'router-models-save' ||
+                    domain === 'registered-models-write' ||
+                    domain === 'playground-test'
                     ? 262144
                     : 32768,
                 );
