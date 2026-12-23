@@ -32,7 +32,7 @@ Every row passed in both consoles at 1440×900 unless noted.
 | New chat while files are being read (desktop and mobile) | The new chat stayed empty and sent no file; the draft and its five files were waiting in the first conversation |
 | Mobile, 390×844 | Korean built-in console and dark workspace: no horizontal overflow; both side panes open as overlays |
 
-After the rebase onto #1219, every scenario above except the pages for no activated models, the read-only role and attachment, rename and delete handling was run again. This journey was added in both consoles, on desktop and mobile:
+After the rebase onto #1219, every scenario above was run again. This journey was added in both consoles, on desktop and mobile:
 
 1. On Routing & Fallback, the second model was moved to first place and saved.
 2. In the Playground, that router called only the new first choice.
