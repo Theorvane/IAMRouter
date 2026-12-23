@@ -25,6 +25,7 @@
 ## TDD plan
 
 - First red tests: a failed Playground request must return its attempts and reasons; a 40 KiB conversation must reach the model limit check instead of the transport limit.
+- Found in the browser and fixed with red tests first: Enter reopened a rename, a rename ended by a click swallowed that click, and a non-ASCII separator broke without a charset.
 - Panel tests: target choice, multi-turn history, answer metadata, fallback sequence, stop, retry, clear, conversations, settings, attachments, Markdown safety, every empty/permission/error state, both locales, and 401 cleanup.
 - Smallest implementation: extend the existing Playground response; add the panel; remove the old UI.
 - Full check: `npm run check`, then the disposable browser fixture at desktop and mobile widths.
@@ -33,4 +34,4 @@
 
 - Implementation steps: backend, panel, both consoles, removal, documents, browser evidence.
 - Risks and rollback or recovery: no migration or stored data; reverting the pull request restores the old page. Operators lose the dry-run form in the UI but keep its API.
-- Verification evidence: `docs/verification/1218-playground-chat-rebuild.md` with screenshots.
+- Verification evidence: [`docs/verification/1218/README.md`](../verification/1218/README.md) with screenshots.
