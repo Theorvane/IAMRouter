@@ -56,6 +56,8 @@ export interface DashboardSession {
     readonly routingTraces?: boolean;
     readonly jevChoice?: boolean;
     readonly jevConfigWrites?: boolean;
+    readonly selfServiceModels?: boolean;
+    readonly livePlayground?: boolean;
   };
   readonly jevChoice?: {
     readonly configured: boolean;
@@ -96,6 +98,11 @@ export interface DashboardTheme {
   ): () => void;
 }
 export interface DashboardEnv {
+  readonly mountSelfService?: (
+    root: DashboardNode,
+    mode: 'models' | 'routing' | 'playground',
+    canWrite: boolean,
+  ) => { dispose(): void };
   readonly document: DashboardDocument;
   readonly root: DashboardNode;
   /** Same-origin private request; the host adds markers and the session CSRF header. */
@@ -126,6 +133,7 @@ export interface DashboardController {
 }
 
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
+  let selfServicePanel: { node: DashboardNode; key: string; dispose(): void } | undefined;
   const doc = env.document;
   const svgNs = 'http://www.w3.org/2000/svg';
   function tr(key: string, fallback: string, vars?: Record<string, string | number>): string {
@@ -12397,7 +12405,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!meta) return;
     rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
     titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
-    subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
+    subtitleNode.textContent =
+      view === 'playground' && session.capabilities.livePlayground
+        ? tr(
+            'playground.liveSubtitle',
+            'Run live inference or inspect separate dry-run simulations.',
+          )
+        : tr(meta.subtitleKey, meta.subtitleFallback);
     roleFootNode.textContent =
       session.permissions?.isAdmin || session.permissions?.iamWrite
         ? tr('shell.roleAdmin', 'Administrator')
@@ -12442,10 +12456,39 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       : view === 'settings'
                         ? renderSettings()
                         : renderAccount();
-    content.replaceChildren(...nodes);
+    const selfServiceMode =
+      view === 'models' || view === 'routing' || view === 'playground' ? view : undefined;
+    const enabled =
+      session.capabilities.selfServiceModels &&
+      (selfServiceMode !== 'playground' || session.capabilities.livePlayground);
+    const panelKey = `${selfServiceMode}:${env.i18n?.getLocale() ?? 'en'}:${session.permissions?.routingWrite === true}`;
+    if (selfServicePanel && (!enabled || !selfServiceMode || selfServicePanel.key !== panelKey)) {
+      selfServicePanel.dispose();
+      selfServicePanel = undefined;
+    }
+    if (enabled && selfServiceMode && env.mountSelfService) {
+      if (!selfServicePanel) {
+        const node = doc.createElement('div');
+        const panel = env.mountSelfService(
+          node,
+          selfServiceMode,
+          session.permissions?.routingWrite === true,
+        );
+        selfServicePanel = { node, key: panelKey, dispose: () => panel.dispose() };
+      }
+      if (selfServiceMode === 'routing') {
+        const other = doc.createElement('details');
+        const summary = doc.createElement('summary');
+        summary.textContent = tr('routing.settings.other', 'Other routing and Jev settings');
+        other.append(summary, ...nodes);
+        content.replaceChildren(selfServicePanel.node, other);
+      } else content.replaceChildren(selfServicePanel.node, ...nodes);
+    } else content.replaceChildren(...nodes);
   }
 
   function reset() {
+    selfServicePanel?.dispose();
+    selfServicePanel = undefined;
     epoch++;
     secretEpoch++;
     session = undefined;
