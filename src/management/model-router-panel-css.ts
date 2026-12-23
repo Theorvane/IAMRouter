@@ -23,7 +23,7 @@ export const modelRouterPanelStylesheet = `
   white-space: nowrap;
 }
 .mr-header, .mr-issues-head, .mr-card-head, .mr-group-head, .mr-row, .mr-actions, .mr-row-actions,
-.mr-id, .mr-choices, .mr-callout, .mr-lead {
+.mr-id, .mr-callout, .mr-lead {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -34,7 +34,7 @@ export const modelRouterPanelStylesheet = `
 .mr-sub, .mr-meta, .mr-hint, .mr-field-label { color: var(--ds-ink-muted); font-size: 13px; }
 .mr-name { font-weight: 500; overflow-wrap: anywhere; }
 .mr-meta { overflow-wrap: anywhere; }
-.mr-actions, .mr-id, .mr-choices, .mr-callout { flex-wrap: wrap; }
+.mr-actions, .mr-id, .mr-callout { flex-wrap: wrap; }
 .mr-row-actions { flex: none; justify-content: flex-end; }
 
 .mr-btn, .mr-icon, .mr-tab, .mr-segment, .mr-handle, .mr-disclosure-head {
@@ -127,7 +127,7 @@ export const modelRouterPanelStylesheet = `
 .mr-chips:empty { display: none; }
 .mr-chip { margin-top: 4px; padding: 1px 8px; border-radius: 6px; font-size: 12px; background: var(--ds-surface-track); color: var(--ds-ink-muted); }
 .mr-chip-warn { background: var(--ds-warning-soft); color: var(--ds-warning); }
-.mr-choices, .mr-settings { padding: 0 16px 12px 48px; }
+.mr-settings { padding: 0 16px 12px 48px; }
 .mr-settings { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; padding-bottom: 16px; }
 .mr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; align-items: start; }
 .mr-code { padding: 2px 6px; border-radius: 6px; background: var(--ds-surface-track); font-size: 13px; overflow-wrap: anywhere; }
@@ -149,7 +149,6 @@ export const modelRouterPanelStylesheet = `
   border-radius: 12px;
   background: var(--ds-surface);
 }
-.mr-bulk .mr-choices { padding: 10px 0 0; }
 .mr-save { display: flex; align-items: center; gap: 8px; }
 
 .mr-more { display: flex; flex-direction: column; gap: 8px; }
@@ -170,7 +169,11 @@ export const modelRouterPanelStylesheet = `
 .mr-card-head > .mr-id { min-height: 36px; }
 .mr-explain { max-width: 72ch; color: var(--ds-ink-muted); }
 .mr-card > .mr-list { border: 1px solid var(--ds-line); border-radius: 8px; }
-.mr-card > .mr-list .mr-row { padding: 8px 12px; }
+.mr-card > .mr-list .mr-row, .mr-unranked .mr-row { padding: 8px 12px; }
+.mr-unranked { display: flex; flex-direction: column; gap: 8px; }
+.mr-unranked > .mr-main, .mr-unranked > .mr-field { flex: none; }
+.mr-unranked > .mr-list { border: 1px dashed var(--ds-line); border-radius: 8px; }
+.mr-offer-name { overflow-wrap: anywhere; font-weight: 500; }
 .mr-lead { flex: none; gap: 4px; }
 .mr-rank { min-width: 24px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
 .mr-rank-off { color: var(--ds-ink-subtle); }
@@ -190,10 +193,12 @@ export const modelRouterPanelStylesheet = `
   .mr-row, .mr-card > .mr-list .mr-row { flex-wrap: wrap; gap: 4px 8px; padding: 8px 12px; }
   .mr-row > .mr-main { flex: 1 1 calc(100% - 40px); }
   .mr-row > .mr-row-actions { width: 100%; }
+  .mr-row.mr-offer { flex-wrap: nowrap; }
+  .mr-offer > .mr-main { flex: 1 1 0; }
   .mr-entry > .mr-main { flex: 1 1 calc(100% - 90px); }
   .mr-issues-head { flex-wrap: wrap; }
   .mr-issues-head > .mr-main { flex: 1 1 100%; }
-  .mr-choices, .mr-settings { padding-left: 12px; padding-right: 12px; }
+  .mr-settings { padding-left: 12px; padding-right: 12px; }
   .mr-card { padding: 12px; }
   .mr-group-head { padding: 8px 12px; }
 }

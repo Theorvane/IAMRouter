@@ -14,7 +14,7 @@
 
 ## Scope and expected behavior
 
-- In scope: discovery admission, concurrency, caching, parsing and diagnostics; self-service listing and nonstream execution for OpenRouter, Google, Cloudflare Workers AI and static-bearer providers; bulk activation; per-candidate enablement; the Models and Routing & Fallback screens in both consoles.
+- In scope: discovery admission, concurrency, caching, parsing and diagnostics; self-service listing and nonstream execution for OpenRouter, Google, Cloudflare Workers AI and static-bearer providers; bulk activation; the Models and Routing & Fallback screens in both consoles.
 - Out of scope: the Playground, streaming and Responses for self-service models, Puter and AI Horde execution, OAuth device accounts (Codex, OpenCode), native Anthropic, model revision comparison (#1216), and the failover classification in `docs/routing.md`.
 - User-visible behavior and contract: see [the self-service contract](../../contracts/self-service-models.md).
 - Permission, secret, usage and audit effects: no permission is widened. OpenRouter models additionally require `llm:UseProvider` on the pinned final provider. Discovery logs contain only account ID, provider kind, reason code and HTTP status.
@@ -25,7 +25,7 @@
 - OpenRouter keeps ADR 0004 and ADR 0009: a registered model names exactly one final provider slug, sent as `provider.only`, and model, transport account and final provider must all be allowed.
 - Discovery has its own admission window, at most six upstream requests at once, request coalescing, a ten-minute success cache and a one-minute failure cache. The cache key includes a keyed digest of the credential, so rotation invalidates it. "Retry" bypasses the cache.
 - Rank is stored as the existing candidate `priority`. The editor sorts by the real execution order on load and writes `priority = position` for priority and Jev routers. Weighted and latency routers keep their stage, because distinct stages would silently turn them into strict priority. Their list order is stored but documented as unused for selection.
-- `candidate.enabled` is written only when false, so unchanged routers keep their stored form.
+- Owner decision: Models alone sets whether a model is used; Routing & Fallback alone sets how requests are routed. A router entry therefore has no on/off state, Models cannot add to routers, and activated models are listed under each ranking but never ranked automatically, because that would change live traffic and cost.
 - A new self-contained panel serves both consoles for Models and Routing. `mountSelfServicePanel` stays because the Playground still runs on it. The Playground rebuild (#1218) replaces that use and edits the same file, so the unused Models and Routing modes are removed after both changes land.
 
 Alternatives considered: executing by array index (rejected, it changes saved API routers whose stages differ from array order); a second ranking table (rejected, it duplicates the atomic router document); automatic use of every OpenRouter provider (rejected, the destination could not be authorized before sending).
@@ -36,11 +36,11 @@ Open decisions: whether HTTP 401 and 404 from a first choice should fall back. T
 
 - First red tests: 34 accounts discovered in one minute without affecting live tests; each failure class has its own code; Requesty-size, bare-array and odd-ID catalogues load.
 - Review regressions: the draft, conflict, readback, exclusion, late-response and selection guarantees of #1213, #1214 and #1215 are tested against the new panel. Each test fails when its fix is reverted.
-- Then: dialect paths and headers, denied final provider, credential split, disabled candidates, order in every strategy, bulk activation atomicity, and the browser flows.
+- Then: dialect paths and headers, denied final provider, credential split, models that are off, order in every strategy, bulk activation atomicity, and the browser flows.
 - Full check: `npm run check`, with the test suite run in parallel shards locally.
 
 ## Delivery
 
-- Steps: discovery and dialects, activation and candidate enablement, shared panel, documentation, browser verification.
-- Risks and rollback: definitions that use `providerSlug`, an upstream ID starting with `@`, or a disabled candidate are not readable by older builds. Remove those entries before rolling back. No migration or grant change is needed.
+- Steps: discovery and dialects, activation, shared panel, documentation, browser verification.
+- Risks and rollback: model definitions that use `providerSlug` or an upstream ID starting with `@` are not readable by older builds. Remove them before rolling back. Saved routers keep the form older builds read. No migration or grant change is needed.
 - Evidence: the ranking, activation and dialect tests fail on `f6d01ab0` and pass here; see the [verification record](../verification/1217-model-ranking.md) for the browser journey and screenshots.

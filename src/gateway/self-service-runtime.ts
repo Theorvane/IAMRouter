@@ -260,7 +260,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       for (const candidate of router.candidates) {
         const model = all.find((m) => m.id === candidate.modelId);
         if (
-          ('enabled' in candidate && candidate.enabled === false) ||
           !model?.enabled ||
           !permitted(principal, 'llm:InvokeModel', `model:${model.id}`) ||
           !permitted(principal, 'llm:UseProvider', `provider:${model.accountId}`) ||

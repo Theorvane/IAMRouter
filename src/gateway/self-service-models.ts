@@ -62,8 +62,6 @@ export const routerModelSchema = z.strictObject({
         modelId: id,
         priority: z.number().int().min(0).max(128).default(0),
         weight: z.number().int().min(1).max(1000).default(1),
-        /** Stored only when false, so routers without a switched-off entry keep their form. */
-        enabled: z.boolean().optional(),
       }),
     )
     .min(1)
@@ -431,13 +429,7 @@ export function createSelfServiceModels(
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
-    const { expectedGeneration } = parsed.data;
-    const routers = parsed.data.routers.map((router) => ({
-      ...router,
-      candidates: router.candidates.map(({ enabled, ...candidate }) =>
-        enabled === false ? { ...candidate, enabled } : candidate,
-      ),
-    }));
+    const { expectedGeneration, routers } = parsed.data;
     return durable.transaction(async (tx) => {
       await lock(tx);
       if ((await listRouters(tx)).generation !== expectedGeneration)

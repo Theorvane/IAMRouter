@@ -354,23 +354,25 @@ test('switching, searching, filtering and bulk activation use confirmed state', 
   assert.deepEqual(p.names(), ['alpha', 'gamma']);
 });
 
-test('Add to router turns the model on, appends it at the end and reports its rank', async () => {
+test('Models shows ranks but has no control that changes a router', async () => {
   const p = panel('models', {
     models: [registered('x'), registered('y')],
     routers: [router('router/a', ['y', 'x'], { displayName: 'Main' })],
   });
   await settle();
   assert.match(p.text(), /Main #2/u);
-  await p.press('Add beta to a router');
-  await p.press('Main');
-  const saved = p.writes('router-models/save')[0];
-  assert.equal(saved?.expectedGeneration, 4);
-  assert.deepEqual(candidatesOf(saved), ['y', 'x', 'model/one/beta']);
-  assert.match(p.text(), /Added to Main as #3/u);
-  await p.press('Add beta to a router');
-  assert.equal(p.labelled('Main · #3').disabled, true);
-  await p.press('+ New router');
-  assert.deepEqual(candidatesOf(p.writes('router-models/save')[1], 1), ['model/one/beta']);
+  await p.press('Settings for x');
+  await p.check('Select all 5 from First');
+  const controls = all(p.root)
+    .filter((node) => ['button', 'input', 'select'].includes(node.tag))
+    .map((node) => node.attributes['aria-label'] ?? node.textContent ?? '');
+  assert.ok(controls.includes('x on') && controls.includes('Turn on'));
+  assert.deepEqual(
+    controls.filter((label) => /router/iu.test(label)),
+    [],
+  );
+  await p.press('Turn on');
+  assert.equal(p.writes('router-models/save').length, 0);
 });
 
 test('OpenRouter models are pinned to a listed provider before they are turned on', async () => {
@@ -452,7 +454,6 @@ test('each router keeps its own ranking; buttons, keys and drag write priority b
   await p.event(handle, 'pointermove', { pointerId: 1, clientY: 10 });
   await p.event(handle, 'pointerup', { pointerId: 1 });
   assert.deepEqual(p.names(), ['gamma', 'alpha', 'beta']);
-  await p.press('Use alpha in this router');
   await p.press('B');
   assert.deepEqual(p.names(), ['gamma', 'beta', 'alpha']);
   await p.press('Move gamma down');
@@ -461,7 +462,7 @@ test('each router keeps its own ranking; buttons, keys and drag write priority b
   assert.equal(saved.length, 1);
   assert.deepEqual(item(saved[0], 'routers').candidates, [
     { modelId: 'gamma', priority: 0, weight: 1 },
-    { modelId: 'alpha', priority: 1, weight: 1, enabled: false },
+    { modelId: 'alpha', priority: 1, weight: 1 },
     { modelId: 'beta', priority: 2, weight: 1 },
   ]);
   assert.deepEqual(candidatesOf(saved[0], 1), ['beta', 'gamma', 'alpha']);
@@ -511,23 +512,103 @@ test('modes that ignore ranking show no rank and never become strict priority', 
   assert.deepEqual(p.ranks(), ['1', '2', '3']);
 });
 
-test('the picker offers only models that are on, and unreachable entries are explained', async () => {
+test('every router shows the models that are on but not ranked, without opening anything', async () => {
   const p = panel('routing', {
     models: [...three, registered('off', false), registered('delta')],
-    routers: [router('router/a', ['alpha', 'beta', 'off'], { maxAttempts: 2 })],
+    routers: [
+      router('router/a', ['alpha', 'beta', 'off'], { displayName: 'A', maxAttempts: 2 }),
+      router('router/b', ['delta'], { displayName: 'B' }),
+    ],
   });
   await settle();
+  assert.match(p.text(), /On, not ranked in this router/u);
   assert.match(p.text(), /Skipped: model is off/u);
-  await p.press('Add models');
   assert.ok(p.has('Add gamma') && p.has('Add delta'));
   assert.ok(!p.has('Add off') && !p.has('Add alpha'));
+  // Showing a model changes nothing until it is added and saved.
+  assert.ok(!p.has('Save'));
+  await p.press('B');
+  assert.ok(p.has('Add alpha') && p.has('Add beta') && p.has('Add gamma') && !p.has('Add delta'));
+  assert.ok(!p.has('Add off'));
+  await p.press('A');
   await p.press('Add gamma');
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'off', 'gamma']);
+  assert.match(p.doc.activeElement?.attributes['aria-label'] ?? '', /^Add delta/u);
   assert.match(p.text(), /Not reached: only 2 tries per request/u);
   await p.press('Allow all');
   assert.ok(!p.text().includes('Not reached'));
   await p.press('Remove beta from this router');
+  assert.ok(p.has('Add beta'));
   await p.press('Save');
-  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['alpha', 'off', 'gamma']);
+  const saved = p.writes('router-models/save')[0];
+  assert.deepEqual(candidatesOf(saved), ['alpha', 'off', 'gamma']);
+  assert.deepEqual(candidatesOf(saved, 1), ['delta']);
+});
+
+test('a ranking entry has no switch and is saved without an enabled field', async () => {
+  const p = panel('routing', { models: three, routers: [router('router/a', ['alpha', 'beta'])] });
+  await settle();
+  const switches = all(p.root).filter((node) => node.attributes.role === 'switch');
+  assert.deepEqual(
+    switches.map((node) => node.attributes['aria-label']),
+    ['Router on'],
+  );
+  await p.press('Move beta up');
+  await p.press('Save');
+  for (const entry of item(p.writes('router-models/save')[0], 'routers').candidates as Json[])
+    assert.deepEqual(Object.keys(entry).sort(), ['modelId', 'priority', 'weight']);
+});
+
+test('percentages and try limits ignore entries that are never called', async () => {
+  const accounts = ['one', 'gone'].map((accountId) => ({
+    accountId,
+    providerKind: 'custom',
+    label: accountId,
+    enabled: true,
+  }));
+  const p = panel('routing', {
+    accounts,
+    eligibility: [
+      { accountId: 'one', eligible: true, basePath: '/v1' },
+      { accountId: 'gone', eligible: false, reason: 'account_credential_missing' },
+    ],
+    models: [
+      registered('off', false),
+      registered('blocked', true, { accountId: 'gone' }),
+      registered('alpha'),
+      registered('beta'),
+    ],
+    routers: [
+      router('router/a', ['off', 'blocked', 'removed', 'alpha', 'beta'], { maxAttempts: 2 }),
+    ],
+  });
+  await settle();
+  assert.doesNotMatch(p.text(), /Not reached|stops after/u);
+  await p.press('Split by weight');
+  assert.deepEqual(p.text().match(/\d+%/gu), ['0%', '0%', '0%', '50%', '50%']);
+  await p.press('Priority');
+  await p.press('Advanced settings');
+  await p.type('Most tries per request', '1');
+  await p.press('Jev');
+  assert.match(p.text(), /stops after 1 tries, but has 2 models/u);
+  assert.equal(p.text().split('Not reached').length - 1, 1);
+});
+
+test('a long list of unranked models can be searched without losing focus', async () => {
+  const p = panel('routing', {
+    models: Array.from({ length: 60 }, (_, index) => registered(`model-${index + 1}`)),
+    routers: [router('router/a', ['model-60'])],
+  });
+  await settle();
+  assert.match(p.text(), /9 more\. Search to narrow the list/u);
+  const search = p.labelled('Search models that are on');
+  search.focus();
+  await p.type('Search models that are on', 'model-59');
+  assert.equal(p.doc.activeElement, search);
+  assert.ok(p.has('Add model-59') && !p.has('Add model-1'));
+  await p.press('Add model-59');
+  assert.deepEqual(p.names(), ['model-60', 'model-59']);
+  assert.match(p.text(), /No models that are on match/u);
 });
 
 test('a conflicting save keeps the edits and offers the latest state', async () => {
@@ -619,7 +700,6 @@ test('Korean has its own wording for every visible sentence', async () => {
   await settle();
   await p.press('세부 정보');
   await r.press('고급 설정');
-  await r.press('모델 추가');
   const plain = (value: string) =>
     value.replace(
       /provider\.example\.com|IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|model/gu,
@@ -804,7 +884,6 @@ test('models of an unusable account stay visible in a router but cannot be added
   await settle();
   assert.deepEqual(p.names(), ['alpha']);
   assert.match(p.text(), /Skipped: Sign-in account/u);
-  await p.press('Add models');
   assert.ok(!p.has('Add beta'));
   assert.match(p.text(), /accounts cannot be used/u);
 });
@@ -985,7 +1064,6 @@ test('a ranking cannot be edited while its save is pending', async () => {
       slow.first(path) ? slow.reply.then((reply) => reply ?? { status: 200, body: {} }) : undefined,
   });
   await settle();
-  await p.press('Add models');
   await p.press('Advanced settings');
   await p.press('Move beta up');
   await p.press('Save');
@@ -998,7 +1076,6 @@ test('a ranking cannot be edited while its save is pending', async () => {
     'Jev',
     'Move beta down',
     'Remove beta from this router',
-    'Use beta in this router',
     'Add gamma',
     'Delete router',
     '+ New router',
@@ -1019,45 +1096,36 @@ test('a ranking cannot be edited while its save is pending', async () => {
 });
 
 test('bulk actions keep rows that were selected while they were running', async () => {
-  for (const action of ['On', 'Off', 'Router'] as const) {
-    const slow = holdWrite(action === 'Router' ? 'router-models/save' : 'registered-models/write');
+  for (const action of ['On', 'Off'] as const) {
+    const slow = holdWrite('registered-models/write');
     const p: ReturnType<typeof panel> = panel('models', {
       models: [registered('alpha', action === 'Off'), registered('beta', action === 'Off')],
-      routers: [router('router/a', ['beta'])],
-      intercept: (path, body) =>
+      intercept: (path) =>
         slow.first(path)
           ? slow.reply.then(() => {
-              if (action === 'Router') {
-                p.state.routers = body?.routers as Json[];
-                p.state.generation++;
-              } else
-                p.state.models = [
-                  registered('alpha', action === 'On'),
-                  registered('beta', action === 'Off'),
-                ];
+              p.state.models = [
+                registered('alpha', action === 'On'),
+                registered('beta', action === 'Off'),
+              ];
               return { status: 200, body: {} };
             })
           : undefined,
     });
     await settle();
     await p.check('Select alpha');
-    if (action === 'Router') {
-      await p.press('Add to router');
-      await p.press('router/a');
-    } else await p.press(action === 'On' ? 'Turn on' : 'Turn off');
+    await p.press(action === 'On' ? 'Turn on' : 'Turn off');
     await p.check('Select beta');
     slow.release();
     await settle();
     assert.match(p.text(), /1 selected/u, action);
     const checked = (label: string) => Reflect.get(p.labelled(label), 'checked');
     assert.deepEqual([checked('Select alpha'), checked('Select beta')], [false, true], action);
-    if (action !== 'Router')
-      assert.deepEqual(
-        action === 'On'
-          ? [item(p.writes('registered-models/write')[0], 'models').id]
-          : p.writes('registered-models/write')[0]?.ids,
-        ['alpha'],
-      );
+    assert.deepEqual(
+      action === 'On'
+        ? [item(p.writes('registered-models/write')[0], 'models').id]
+        : p.writes('registered-models/write')[0]?.ids,
+      ['alpha'],
+    );
   }
 });
 
@@ -1081,19 +1149,6 @@ test('typing the next model ID while one is being turned on keeps the text', asy
   await settle();
   assert.match(p.text(), /first is on/u);
   assert.equal(p.labelled('Model ID at the provider').value, 'second');
-});
-
-test('a refused addition to a router is not shown as part of its ranking', async () => {
-  const p = panel('models', {
-    models: [registered('alpha')],
-    routers: [router('router/a', ['other'])],
-    intercept: (path) => (path === 'router-models/save' ? { status: 409, body: {} } : undefined),
-  });
-  await settle();
-  await p.press('Add alpha to a router');
-  await p.press('router/a');
-  assert.match(p.text(), /Someone else changed/u);
-  assert.doesNotMatch(p.text(), /router\/a #2/u);
 });
 
 test('a refresh keeps selected models that are not registered yet', async () => {
@@ -1176,7 +1231,6 @@ test('one malformed row in any part of a reload keeps the last valid state', asy
       { ...ranking, candidates: [entry, entry] },
       { ...ranking, candidates: [{ ...entry, priority: '0' }] },
       { ...ranking, candidates: [{ ...entry, weight: null }] },
-      { ...ranking, candidates: [{ ...entry, enabled: 'no' }] },
     ].map((row): [string, Json] => ['router-models', { generation: 5, routers: [row] }]),
     ['router-models', { generation: 5, routers: [ranking, ranking] }],
   ];

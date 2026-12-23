@@ -135,43 +135,39 @@ test('two routers rank the same activated models differently and execute exactly
   }
 });
 
-test('a switched-off entry keeps its rank but is never called', async () => {
+test('only Models decides whether a model is used: routers skip it and cannot store a switch', async () => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      models: [model('alpha'), model('beta'), model('gamma')],
+      models: [model('alpha'), model('beta')],
     });
-    const candidates = ranked('gamma', 'beta', 'alpha').map((entry) => ({
-      ...entry,
-      enabled: entry.modelId !== 'gamma',
-    }));
-    await f.service.saveRouters(actor, {
-      expectedGeneration: 0,
-      routers: [
-        { id: 'router/one', strategy: 'priority', candidates },
-        {
-          id: 'router/off',
-          strategy: 'priority',
-          candidates: [{ modelId: 'alpha', priority: 0, enabled: false }],
-        },
-      ],
-    });
-    assert.deepEqual((await f.service.listRouters()).routers[0]?.candidates, [
-      { modelId: 'gamma', priority: 0, weight: 1, enabled: false },
-      { modelId: 'beta', priority: 1, weight: 1 },
-      { modelId: 'alpha', priority: 2, weight: 1 },
-    ]);
-    const gateway = await externalGateway(f, () => ({ status: 503, body: '{}' }));
-    assert.deepEqual((await gateway.chat('router/one')).calls, ['beta', 'alpha']);
-    const off = await gateway.chat('router/off');
-    assert.notEqual(off.status, 200);
-    assert.deepEqual(off.calls, []);
+    const candidates = ranked('beta', 'alpha');
+    const save = (expectedGeneration: number, entries: unknown[]) =>
+      f.service.saveRouters(actor, {
+        expectedGeneration,
+        routers: [{ id: 'router/one', strategy: 'priority', candidates: entries }],
+      });
+    await save(0, candidates);
+    const saved = await f.service.listRouters();
+    for (const enabled of [false, true])
+      await assert.rejects(
+        save(
+          1,
+          candidates.map((entry) => ({ ...entry, enabled })),
+        ),
+        { status: 400 },
+      );
+    assert.deepEqual(await f.service.listRouters(), saved);
     // Switching a model off removes it from every router without editing them.
     await f.service.writeModel(actor, { action: 'deactivate', ids: ['beta'] });
-    const next = await externalGateway(f, ok, { reader: 'user:next' });
-    assert.deepEqual((await next.chat('router/one')).calls, ['alpha']);
+    const off = await externalGateway(f, ok);
+    assert.deepEqual((await off.chat('router/one')).calls, ['alpha']);
+    assert.deepEqual(await f.service.listRouters(), saved);
+    await f.service.writeModel(actor, { action: 'activate', models: [model('beta')] });
+    const on = await externalGateway(f, ok, { reader: 'user:next' });
+    assert.deepEqual((await on.chat('router/one')).calls, ['beta']);
   } finally {
     await f.close();
   }

@@ -6,8 +6,9 @@
 - Each discovery failure class has its own reason and one log line without credentials, URLs or upstream text. Reloading reuses results; retry and credential rotation do not.
 - OpenRouter, Google and Cloudflare models list and execute through their own path and header. An OpenRouter model without one final provider is rejected, and a Deny on that provider removes only that model.
 - Bulk activation changes all requested models or none, audits each one and preserves existing bounds.
-- Two routers that rank the same models differently contact upstreams in their own saved order through `/v1/chat/completions`, including after the first choice fails. A switched-off entry or model is never contacted.
-- Models shows one entry per model, and each account problem once. Search, filters, switches, bulk actions, manual IDs and "Add to router" work in both consoles, in English and Korean, at desktop and mobile widths.
+- Two routers that rank the same models differently contact upstreams in their own saved order through `/v1/chat/completions`, including after the first choice fails. A model that is off is never contacted; its place in each saved ranking is unchanged and applies again when it is turned on. A router entry with an `enabled` field is rejected.
+- Models shows one entry per model, and each account problem once. Search, filters, switches, bulk actions and manual IDs work in both consoles, in English and Korean, at desktop and mobile widths.
+- Models has no control that changes a router, and Routing & Fallback has no control that turns a model on or off. A newly activated model is visible under every router's ranking without opening a section, is not used until it is added and saved, and can then be ordered.
 - Rankings can be changed by drag, touch, arrow keys and buttons. Modes that ignore order show no rank. A conflict keeps the edits, and an unverified write is never reported as saved.
 
 ## Self-service models and router models (#1211)

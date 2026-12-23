@@ -19,7 +19,6 @@ interface Candidate {
   modelId: string;
   priority: number;
   weight: number;
-  enabled: boolean;
 }
 type Strategy = 'priority' | 'weighted' | 'latency' | 'jev';
 interface Router {
@@ -496,11 +495,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
         '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
       );
-    if (code === 'router-conflict')
-      return tr(
-        'Someone else changed the routers at the same time. Nothing was added; try again.',
-        '다른 사용자가 동시에 라우터를 변경했습니다. 추가되지 않았으니 다시 시도하세요.',
-      );
     if (code === 'model-conflict')
       return tr(
         'Someone else changed the same settings. Compare the values, then keep yours or discard them.',
@@ -640,10 +634,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           row.candidates,
           'modelId',
           (entry) =>
-            isId(entry.modelId) &&
-            inside(entry.priority, 0, 128) &&
-            inside(entry.weight, 1, 1000) &&
-            (entry.enabled === undefined || typeof entry.enabled === 'boolean'),
+            isId(entry.modelId) && inside(entry.priority, 0, 128) && inside(entry.weight, 1, 1000),
         );
         if (!candidates.length || candidates.length > 32) throw new Error('unavailable');
         const router = {
@@ -652,7 +643,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             modelId: str(entry.modelId),
             priority: Number(entry.priority),
             weight: Number(entry.weight),
-            enabled: entry.enabled !== false,
           })),
         } as unknown as Router;
         // Show the order the server really uses: stage first, then model ID within one stage.
@@ -681,7 +671,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         modelId: entry.modelId,
         priority: isRanked(router.strategy) ? index : entry.priority,
         weight: entry.weight,
-        ...(entry.enabled ? {} : { enabled: false }),
       })),
       maxAttempts: router.maxAttempts,
       totalTimeoutMs: router.totalTimeoutMs,
@@ -852,7 +841,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
   }
 
-  /* ---------- router edits shared by both screens ---------- */
+  /* ---------- router edits ---------- */
   function rankOf(router: Router, modelId: string) {
     return router.candidates.findIndex((entry) => entry.modelId === modelId) + 1;
   }
@@ -876,15 +865,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
   function addEntry(router: Router, modelId: string) {
-    if (router.candidates.length >= 32 || rankOf(router, modelId)) return false;
+    if (router.candidates.length >= 32 || rankOf(router, modelId)) return;
     router.candidates.push({
       modelId,
       // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
       priority: Math.max(0, ...router.candidates.map((entry) => entry.priority)),
       weight: 1,
-      enabled: true,
     });
-    return true;
   }
   async function saveRouters() {
     const intended = JSON.stringify(wire(routers));
@@ -915,7 +902,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     tabs: el('div', 'mr-tabs'),
     card: el('div'),
     save: el('div'),
-    picker: el('ul', 'mr-list'),
   };
   const groupNodes = new Map<string, PanelNode>();
   const groupKey = (account: Account | undefined, accountId: string) =>
@@ -1100,86 +1086,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }`,
       'ok',
     );
-  }
-  async function addToRouter(rows: readonly ModelRow[], target: string | undefined) {
-    const ids = await turnOn(rows);
-    const before = await readRouters();
-    acceptRouters(structuredClone(before));
-    let router = routers.find((entry) => entry.id === target);
-    if (!router) {
-      if (target !== undefined) throw new Error('not-found');
-      router = newRouter();
-      routers.push(router);
-    }
-    const added = ids.filter((id) => router && addEntry(router, id));
-    if (added.length)
-      await saveRouters().catch((error: unknown) => {
-        // This screen has no unsaved ranking, so a refused addition must not look saved.
-        acceptRouters(before);
-        throw error instanceof Error && error.message === 'conflict'
-          ? new Error('router-conflict')
-          : error;
-      });
-    const name = routerName(router);
-    const first = added[0] ?? ids[0] ?? '';
-    const rank = rankOf(routers.find((entry) => entry.id === router?.id) ?? router, first);
-    const over = router.candidates.length > router.maxAttempts;
-    notify(
-      `${
-        added.length === 0
-          ? tr(
-              `Already in ${name}, or ${name} is full (32).`,
-              `이미 있거나 ${name}이(가) 가득 찼습니다(32개).`,
-            )
-          : added.length === 1 && isRanked(router.strategy)
-            ? tr(`Added to ${name} as #${rank}.`, `${name}에 ${rank}순위로 추가했습니다.`)
-            : tr(`Added ${added.length} to ${name}.`, `${name}에 ${added.length}개 추가했습니다.`)
-      }${
-        added.length && over
-          ? tr(
-              ` It tries only ${router.maxAttempts} per request; change that in Routing & Fallback.`,
-              ` 요청당 ${router.maxAttempts}개까지만 시도합니다. 라우팅 및 폴백에서 변경하세요.`,
-            )
-          : ''
-      }`,
-      added.length ? 'ok' : 'bad',
-    );
-    expanded.delete('bulk-router');
-  }
-  function routerChoices(
-    key: string,
-    rows: () => readonly ModelRow[],
-    done: () => void,
-    finished: () => void = () => {},
-  ) {
-    const add = (target: string | undefined) => {
-      done();
-      void act(() => addToRouter(rows(), target).then(finished), paintModels);
-    };
-    const box = el('div', 'mr-choices');
-    box.append(el('span', 'mr-hint', tr('Add to:', '추가할 라우터:')));
-    for (const router of routers) {
-      const single = rows().length === 1 ? rows()[0]?.model?.id : undefined;
-      const rank = single ? rankOf(router, single) : 0;
-      box.append(
-        button(
-          `${key}:${router.id}`,
-          rank
-            ? `${routerName(router)} · ${isRanked(router.strategy) ? `#${rank}` : tr('added', '추가됨')}`
-            : routerName(router),
-          () => add(router.id),
-          { className: 'mr-btn mr-btn-small', write: true, disabled: rank > 0 || writing > 0 },
-        ),
-      );
-    }
-    box.append(
-      button(`${key}:new`, tr('+ New router', '+ 새 라우터'), () => add(undefined), {
-        className: 'mr-btn mr-btn-small',
-        write: true,
-        disabled: writing > 0,
-      }),
-    );
-    return box;
   }
   const slugOptions = new Map<string, string[]>();
   async function saveSettings(id: string) {
@@ -1473,35 +1379,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     main.append(chips);
     const actions = el('div', 'mr-row-actions');
-    const expand = (kind: 'router' | 'settings', text: string, label: string) => {
-      const key = `${kind}:${row.key}`;
+    const settingsKey = `settings:${row.key}`;
+    if (row.model) {
       const node = button(
-        `open:${key}`,
-        text,
+        `open:${settingsKey}`,
+        tr('Settings', '설정'),
         () => {
-          const open = expanded.has(key);
-          expanded.delete(`router:${row.key}`);
-          expanded.delete(`settings:${row.key}`);
-          if (!open) expanded.add(key);
+          if (!expanded.delete(settingsKey)) expanded.add(settingsKey);
           repaint();
         },
-        { className: 'mr-btn mr-btn-small mr-btn-quiet', label, write: kind === 'router' },
+        {
+          className: 'mr-btn mr-btn-small mr-btn-quiet',
+          label: tr(`Settings for ${name}`, `${name} 설정`),
+        },
       );
-      node.setAttribute('aria-expanded', String(expanded.has(key)));
-      return node;
-    };
-    if (!blocked)
-      actions.append(
-        expand(
-          'router',
-          tr('Add to router', '라우터에 추가'),
-          tr(`Add ${name} to a router`, `${name} 라우터에 추가`),
-        ),
-      );
-    if (row.model)
-      actions.append(
-        expand('settings', tr('Settings', '설정'), tr(`Settings for ${name}`, `${name} 설정`)),
-      );
+      node.setAttribute('aria-expanded', String(expanded.has(settingsKey)));
+      actions.append(node);
+    }
     actions.append(
       toggle(
         `switch:${row.key}`,
@@ -1513,16 +1407,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
     line.append(select, main, actions);
     item.append(line);
-    if (expanded.has(`router:${row.key}`))
-      item.append(
-        routerChoices(
-          `router-choice:${row.key}`,
-          () => [row],
-          () => expanded.delete(`router:${row.key}`),
-        ),
-      );
-    if (row.model && expanded.has(`settings:${row.key}`))
-      item.append(settings(row, row.model, repaint));
+    if (row.model && expanded.has(settingsKey)) item.append(settings(row, row.model, repaint));
     return item;
   }
   function paintGroup(key: string) {
@@ -1617,18 +1502,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         for (const row of all) selected.delete(row.key);
       }, paintModels);
     };
-    const key = 'bulk-router';
-    let submitted: ModelRow[] = [];
-    const open = button(
-      'bulk:router',
-      tr('Add to router', '라우터에 추가'),
-      () => {
-        if (!expanded.delete(key)) expanded.add(key);
-        paintBulk();
-      },
-      { write: true, disabled: writing > 0 || !usable.length },
-    );
-    open.setAttribute('aria-expanded', String(expanded.has(key)));
     bar.append(
       el('strong', '', tr(`${selected.size} selected`, `${selected.size}개 선택됨`)),
       button('bulk:on', tr('Turn on', '켜기'), () => run(() => turnOn(usable)), {
@@ -1640,7 +1513,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         write: true,
         disabled: writing > 0 || !rows().some((row) => row.model?.enabled),
       }),
-      open,
       button(
         'bulk:clear',
         tr('Clear', '선택 해제'),
@@ -1651,24 +1523,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         { className: 'mr-btn mr-btn-quiet' },
       ),
     );
-    paint(
-      regions.bulk,
-      bar,
-      ...(expanded.has(key)
-        ? [
-            routerChoices(
-              'bulk-choice',
-              () => usable,
-              () => {
-                submitted = rows();
-              },
-              () => {
-                for (const row of submitted) selected.delete(row.key);
-              },
-            ),
-          ]
-        : []),
-    );
+    paint(regions.bulk, bar);
   }
   function problems() {
     return accounts.flatMap((account) => {
@@ -2292,6 +2147,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     });
     return handle;
   }
+  /** Whether the server would plan this entry; anything else is left out before weights and tries. */
+  function callable(entry: Candidate) {
+    const model = models.find((row) => row.id === entry.modelId);
+    return (
+      model?.enabled === true &&
+      accounts.some((account) => account.id === model.accountId && !account.blocked)
+    );
+  }
   function entryRow(router: Router, entry: Candidate, index: number, ordered: boolean) {
     const item = el('li', 'mr-item');
     const line = el('div', 'mr-row mr-entry');
@@ -2304,7 +2167,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const groups = [...new Set(router.candidates.map((row) => row.priority))];
       const rank = el(
         'span',
-        `mr-rank${entry.enabled ? '' : ' mr-rank-off'}`,
+        `mr-rank${callable(entry) ? '' : ' mr-rank-off'}`,
         ranked
           ? String(index + 1)
           : tr(
@@ -2329,7 +2192,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         : '',
     ].filter(Boolean);
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
-    const before = router.candidates.slice(0, index).filter((row) => row.enabled).length;
+    const before = router.candidates.slice(0, index).filter(callable).length;
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
       : !model.enabled
@@ -2339,7 +2202,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
               `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
             )
-          : entry.enabled && ranked && before >= router.maxAttempts
+          : ranked && before >= router.maxAttempts
             ? tr(
                 `Not reached: only ${router.maxAttempts} tries per request`,
                 `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
@@ -2355,11 +2218,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (router.strategy === 'weighted') {
       const share = el('span', 'mr-meta');
       const same = router.candidates.filter(
-        (row) => row.enabled && row.priority === entry.priority,
+        (row) => callable(row) && row.priority === entry.priority,
       );
       const total = same.reduce((sum, row) => sum + row.weight, 0);
       share.textContent =
-        entry.enabled && total ? `${Math.round((entry.weight / total) * 100)}%` : '0%';
+        callable(entry) && total ? `${Math.round((entry.weight / total) * 100)}%` : '0%';
       const weight = field(
         `weight:${entry.modelId}`,
         tr(`Weight of ${name}`, `${name} 가중치`),
@@ -2404,7 +2267,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         () => {
           router.candidates.splice(index, 1);
           const next = router.candidates[index] ?? router.candidates[index - 1];
-          nextFocus = next ? `drop:${next.modelId}` : 'open:picker';
+          nextFocus = next ? `drop:${next.modelId}` : `mode:${router.strategy}`;
           live.textContent = tr(`${name} removed`, `${name} 제거됨`);
           changed();
           paintCard();
@@ -2415,108 +2278,153 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           write: true,
         },
       ),
-      toggle(
-        `use:${entry.modelId}`,
-        tr(`Use ${name} in this router`, `이 라우터에서 ${name} 사용`),
-        entry.enabled,
-        () => {
-          entry.enabled = !entry.enabled;
-          changed();
-          paintCard();
-        },
-      ),
     );
     line.append(actions);
     item.append(line);
     return item;
   }
-  function paintPicker(router: Router) {
-    const words = modelSearch.toLowerCase().split(/\s+/u);
-    // A model that cannot be called is not offered; one that is already ranked stays visible.
+  /** Models that are on but missing from this router. They are only shown; adding stays a choice. */
+  function unranked(router: Router): PanelNode {
+    const box = el('section', 'mr-unranked');
+    const ranked = isRanked(router.strategy);
+    const title = ranked
+      ? tr('On, not ranked in this router', '켜져 있지만 이 라우터 순위에 없음')
+      : tr('On, not in this router', '켜져 있지만 이 라우터에 없음');
+    // A model that cannot be called is named but not offered.
     const usable = (model: RegisteredModel) =>
       accounts.some((account) => account.id === model.accountId && !account.blocked);
     const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
-    const open = waiting.filter((model) => {
-      const account = accounts.find((row) => row.id === model.accountId);
-      const text =
-        `${model.id} ${model.displayName ?? ''} ${account?.provider ?? ''} ${account?.label ?? ''}`.toLowerCase();
-      return usable(model) && words.every((word) => text.includes(word));
-    });
-    paint(
-      regions.picker,
-      ...(open.length
-        ? open.slice(0, 50).map((model) => {
-            const account = accounts.find((row) => row.id === model.accountId);
-            const item = el('li', 'mr-item');
-            const row = el('div', 'mr-row');
-            const main = el('div', 'mr-main');
-            main.append(
-              el('span', 'mr-name', modelName(model.id)),
-              el('span', 'mr-meta', account ? account.provider : model.accountId),
+    const offered = waiting.filter(usable);
+    const refused = waiting.filter((model) => !usable(model));
+    const full = router.candidates.length >= 32;
+    const list = el('ul', 'mr-list');
+    list.setAttribute('aria-label', title);
+    const row = (model: RegisteredModel, next: RegisteredModel | undefined) => {
+      const account = accounts.find((entry) => entry.id === model.accountId);
+      const name = modelName(model.id);
+      const item = el('li', 'mr-item');
+      const line = el('div', 'mr-row mr-offer');
+      const main = el('div', 'mr-main');
+      main.append(
+        el('span', 'mr-offer-name', name),
+        el(
+          'span',
+          'mr-meta',
+          account && account.provider !== account.label
+            ? `${account.provider} · ${account.label}`
+            : (account?.label ?? model.accountId),
+        ),
+      );
+      line.append(
+        main,
+        button(
+          `add:${model.id}`,
+          tr('+ Add', '+ 추가'),
+          () => {
+            addEntry(router, model.id);
+            // With nothing left to add, continue with the new entry, or with the mode if unordered.
+            nextFocus = next
+              ? `add:${next.id}`
+              : ranked
+                ? `drag:${model.id}`
+                : `mode:${router.strategy}`;
+            live.textContent = tr(
+              `${name} added as ${router.candidates.length}`,
+              `${name}: ${router.candidates.length}번째로 추가됨`,
             );
-            row.append(
-              main,
-              button(
-                `add:${model.id}`,
-                tr('Add', '추가'),
-                () => {
-                  const at = open.indexOf(model);
-                  addEntry(router, model.id);
-                  const next = open[at + 1] ?? open[at - 1];
-                  nextFocus = next ? `add:${next.id}` : 'open:picker';
-                  live.textContent = tr(
-                    `${modelName(model.id)} added as ${router.candidates.length}`,
-                    `${modelName(model.id)}: ${router.candidates.length}번째로 추가됨`,
-                  );
-                  changed();
-                  paintCard();
-                },
-                {
-                  className: 'mr-btn mr-btn-small',
-                  label: tr(`Add ${modelName(model.id)}`, `${modelName(model.id)} 추가`),
-                  write: true,
-                  disabled: router.candidates.length >= 32,
-                },
-              ),
-            );
-            item.append(row);
-            return item;
-          })
-        : [
-            el(
-              'li',
-              'mr-empty',
-              models.some((model) => model.enabled)
-                ? modelSearch
-                  ? tr('No models that are on match.', '켜진 모델 중 일치하는 항목이 없습니다.')
-                  : waiting.length
-                    ? tr(
-                        'The other models that are on cannot be added: their accounts cannot be used. See the Models page.',
-                        '켜진 다른 모델은 계정을 사용할 수 없어 추가할 수 없습니다. 모델 페이지를 확인하세요.',
-                      )
-                    : tr(
-                        'Every model that is on is already here.',
-                        '켜진 모델이 모두 추가되어 있습니다.',
-                      )
-                : tr(
-                    'Turn on models on the Models page first.',
-                    '먼저 모델 페이지에서 모델을 켜세요.',
-                  ),
-            ),
-          ]),
-      ...(open.length > 50
-        ? [
-            el(
-              'li',
-              'mr-empty',
-              tr(
-                `${open.length - 50} more. Search to narrow the list.`,
-                `${open.length - 50}개 더 있습니다. 검색으로 좁히세요.`,
-              ),
-            ),
-          ]
-        : []),
-    );
+            changed();
+            paintCard();
+          },
+          {
+            className: 'mr-btn mr-btn-small',
+            label: tr(`Add ${name}`, `${name} 추가`),
+            write: true,
+            disabled: full,
+          },
+        ),
+      );
+      item.append(line);
+      return item;
+    };
+    const rows = () => {
+      const words = modelSearch.toLowerCase().split(/\s+/u);
+      const open = offered.filter((model) => {
+        const account = accounts.find((entry) => entry.id === model.accountId);
+        const text =
+          `${model.id} ${model.displayName ?? ''} ${account?.provider ?? ''} ${account?.label ?? ''}`.toLowerCase();
+        return words.every((word) => text.includes(word));
+      });
+      const note = !models.some((model) => model.enabled)
+        ? tr('Turn on models on the Models page first.', '먼저 모델 페이지에서 모델을 켜세요.')
+        : !waiting.length
+          ? tr('Every model that is on is already here.', '켜진 모델이 모두 추가되어 있습니다.')
+          : !open.length && modelSearch
+            ? tr('No models that are on match.', '켜진 모델 중 일치하는 항목이 없습니다.')
+            : open.length > 50
+              ? tr(
+                  `${open.length - 50} more. Search to narrow the list.`,
+                  `${open.length - 50}개 더 있습니다. 검색으로 좁히세요.`,
+                )
+              : '';
+      return [
+        ...open.slice(0, 50).map((model, at) => row(model, open[at + 1] ?? open[at - 1])),
+        ...(note ? [el('li', 'mr-empty', note)] : []),
+      ];
+    };
+    const head = el('div', 'mr-main');
+    head.append(el('h3', 'mr-group-title', title));
+    if (offered.length)
+      head.append(
+        el(
+          'span',
+          'mr-hint',
+          full
+            ? tr('This router is full (32 models).', '이 라우터가 가득 찼습니다(모델 32개).')
+            : ranked
+              ? tr(
+                  'Not used by this router until you add them. Added models go last.',
+                  '추가하기 전에는 이 라우터에서 사용하지 않습니다. 추가하면 마지막 순위가 됩니다.',
+                )
+              : tr(
+                  'Not used by this router until you add them.',
+                  '추가하기 전에는 이 라우터에서 사용하지 않습니다.',
+                ),
+        ),
+      );
+    box.append(head);
+    if (offered.length > 6 || modelSearch)
+      box.append(
+        field(
+          'picker-search',
+          tr('Search models that are on', '켜진 모델 검색'),
+          modelSearch,
+          (value) => {
+            modelSearch = value.trim();
+            paint(list, ...rows());
+          },
+          { type: 'search', write: false },
+        ),
+      );
+    const items = rows();
+    if (items.length) {
+      list.append(...items);
+      box.append(list);
+    }
+    if (refused.length) {
+      const names = refused.slice(0, 5).map((model) => modelName(model.id));
+      if (refused.length > 5) names.push(`+${refused.length - 5}`);
+      box.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            `Cannot be added: ${names.join(', ')}. Their accounts cannot be used. See the Models page.`,
+            `추가할 수 없음: ${names.join(', ')}. 계정을 사용할 수 없습니다. 모델 페이지를 확인하세요.`,
+          ),
+        ),
+      );
+    }
+    return box;
   }
   function paintTabs() {
     paint(
@@ -2543,7 +2451,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         () => {
           current = newRouter();
           routers.push(current);
-          expanded.add('picker');
           nextFocus = 'router-name';
           changed();
           paintRouting();
@@ -2654,7 +2561,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       );
     const nodes: PanelNode[] = [modes, explain, list];
-    const active = router.candidates.filter((entry) => entry.enabled).length;
+    const active = router.candidates.filter(callable).length;
     if (active > router.maxAttempts) {
       const limit = el('div', 'mr-callout');
       limit.append(
@@ -2671,7 +2578,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           tr('Allow all', '모두 시도하도록 변경'),
           () => {
             router.maxAttempts = 32;
-            nextFocus = 'open:picker';
+            nextFocus = `mode:${router.strategy}`;
             changed();
             paintCard();
           },
@@ -2680,30 +2587,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
       nodes.push(limit);
     }
-    if (env.canWrite)
-      nodes.push(
-        disclosure(
-          'picker',
-          tr('Add models', '모델 추가'),
-          () => {
-            paintPicker(router);
-            return [
-              field(
-                'picker-search',
-                tr('Search models that are on', '켜진 모델 검색'),
-                modelSearch,
-                (value) => {
-                  modelSearch = value.trim();
-                  paintPicker(router);
-                },
-                { type: 'search', write: false },
-              ),
-              regions.picker,
-            ];
-          },
-          paintCard,
-        ),
-      );
+    nodes.push(unranked(router));
     nodes.push(
       disclosure(
         'router-advanced',
