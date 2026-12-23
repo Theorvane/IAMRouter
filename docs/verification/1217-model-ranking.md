@@ -1,0 +1,30 @@
+# Model activation and per-router ranking verification (#1217)
+
+Run against `scripts/self-service-browser-fixture.ts`: a disposable PGlite database, real sessions, CSRF, IAM, encrypted accounts and gateway, with a synthetic upstream. No provider was contacted and no real credential was used. The browser was headless Chromium.
+
+## Journey (built-in console and React workspace)
+
+1. Models: switch on one model, select and bulk-activate two, activate an OpenRouter model (pinned to `groq`), and add another model to a new router.
+2. Routing & Fallback: rank four models in "Fast" by mouse drag, and three in "Smart" with the arrow keys. Save, then reload; both orders are unchanged.
+3. Call `/v1/chat/completions` with each router ID and a proxy token, and read the upstream contacts.
+
+| Router and saved order | All healthy | Failures forced |
+| --- | --- | --- |
+| Fast: qwen3-32b, gpt-oss-120b, gemini-3-flash, llama-3.3-70b | qwen3-32b | qwen3-32b (503), gpt-oss-120b |
+| Smart: gemini-3-pro, qwen3-32b, gemini-3-flash | gemini-3-pro | gemini-3-pro (503), qwen3-32b (503), gemini-3-flash |
+
+Also checked: touch drag at 390 px, no horizontal overflow at 390 and 900 px, Korean, dark theme, a read-only account, and a save conflict between two open consoles that kept the second editor's changes.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Models](../../test/fixtures/1217-model-ranking/models-desktop.png) | ![Fast router](../../test/fixtures/1217-model-ranking/routing-fast-desktop.png) |
+| ![Smart router](../../test/fixtures/1217-model-ranking/routing-smart-desktop.png) | ![Dragging](../../test/fixtures/1217-model-ranking/routing-dragging-desktop.png) |
+| ![Bulk selection and settings](../../test/fixtures/1217-model-ranking/models-bulk-settings-workspace.png) | ![Save conflict](../../test/fixtures/1217-model-ranking/routing-conflict.png) |
+| ![Models, Korean mobile](../../test/fixtures/1217-model-ranking/models-mobile-ko.png) | ![Ranking, Korean mobile](../../test/fixtures/1217-model-ranking/routing-mobile-ko.png) |
+| ![Touch drag](../../test/fixtures/1217-model-ranking/routing-touch-drag-mobile.png) | ![Dark theme](../../test/fixtures/1217-model-ranking/models-dark-workspace.png) |
+
+## Not verified
+
+Listing and chat with real provider accounts, including the live Cloudflare `models/search` response, and discovery from the production network.

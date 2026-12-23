@@ -19,6 +19,7 @@ export const ko: LocaleDictionary = {
   'routing.presets.name': '라우터 이름',
   'routing.settings.enableJev': '이 경로에서 Jev 선택 활성화',
   'models.metadataMissing': '미제공',
+  'models.approvedCatalog': '승인된 설정의 모델',
   'routing.settings.jevTimeout': 'Jev 타임아웃 (ms)',
   'routing.settings.jevFallback': 'Jev 사용 불가 또는 미결정 시',
   'routing.settings.title': '라우팅 및 폴백',

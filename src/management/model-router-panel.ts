@@ -1,0 +1,2578 @@
+import type { DashboardNode } from './builtin-management-dashboard.ts';
+
+/** Browser DTOs for the self-service contract; keep server modules out of browser builds. */
+interface RegisteredModel {
+  id: string;
+  accountId: string;
+  upstreamModelId: string;
+  providerSlug?: string;
+  displayName?: string;
+  basePath: string;
+  enabled: boolean;
+  capabilities: string[];
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  liabilityCeilingUsd: string;
+  timeoutMs: number;
+}
+interface Candidate {
+  modelId: string;
+  priority: number;
+  weight: number;
+  enabled: boolean;
+}
+type Strategy = 'priority' | 'weighted' | 'latency' | 'jev';
+interface Router {
+  id: string;
+  displayName?: string;
+  enabled: boolean;
+  strategy: Strategy;
+  candidates: Candidate[];
+  maxAttempts: number;
+  totalTimeoutMs: number;
+  sharePrompt: boolean;
+}
+interface Account {
+  id: string;
+  kind: string;
+  provider: string;
+  label: string;
+  /** Closed reason code while the account cannot be used at all. */
+  blocked?: string;
+  /** Usable for listing, but calls need an administrator decision first. */
+  notice?: string;
+}
+interface Catalog {
+  state: 'loading' | 'ready' | 'error';
+  models: { id: string; chat: boolean }[];
+  reason?: string;
+}
+interface ModelRow {
+  key: string;
+  account: Account | undefined;
+  accountId: string;
+  upstreamId: string;
+  chat: boolean;
+  model?: RegisteredModel;
+}
+type PanelNode = DashboardNode & {
+  setPointerCapture?(pointerId: number): void;
+  scrollIntoView?(options: { block: 'nearest' }): void;
+  getBoundingClientRect?(): { top: number; bottom: number };
+};
+type PanelEvent = {
+  preventDefault(): void;
+  readonly key?: string;
+  readonly clientY?: number;
+  readonly pointerId?: number;
+  readonly button?: number;
+};
+
+export interface ModelRouterPanelEnv {
+  readonly root: DashboardNode;
+  readonly document: {
+    createElement(tag: string): DashboardNode;
+    readonly activeElement?: DashboardNode | null;
+    readonly documentElement?: { readonly clientHeight?: number };
+  };
+  readonly mode: 'models' | 'routing';
+  readonly canWrite: boolean;
+  /** False where the surrounding console already shows the page title. */
+  readonly heading?: boolean;
+  readonly locale: 'en' | 'ko';
+  readonly providerCatalog?: readonly { readonly kind: string; readonly name: string }[];
+  readonly unauthorized: () => void;
+  readonly copy?: (text: string) => Promise<void>;
+  readonly request: (
+    path: string,
+    init?: { readonly method: 'POST'; readonly body: unknown; readonly signal?: AbortSignal },
+  ) => Promise<{ readonly status: number; readonly ok: boolean; json(): Promise<unknown> }>;
+}
+
+/**
+ * Models and Routing & Fallback for both consoles. Serialized by the built-in browser, so every
+ * runtime dependency must stay inside this function.
+ */
+export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
+  const doc = env.document;
+  const tr = (en: string, ko: string) => (env.locale === 'ko' ? ko : en);
+  const obj = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const str = (value: unknown) => (typeof value === 'string' ? value : '');
+  const lifecycle = new AbortController();
+  let alive = true;
+  let loaded = false;
+  let writing = 0;
+  let models: RegisteredModel[] = [];
+  let accounts: Account[] = [];
+  let routers: Router[] = [];
+  let saved = '[]';
+  let generation = 0;
+  let current: Router | undefined;
+  let conflict = false;
+  const catalogs = new Map<string, Catalog>();
+  const expanded = new Set<string>();
+  const selected = new Map<string, ModelRow>();
+  const pinned = new Set<string>();
+  let search = '';
+  let shown: 'all' | 'on' | 'off' = 'all';
+  let providerFilter = '';
+  let includeOther = false;
+  let modelSearch = '';
+
+  /* ---------- elements, focus and announcements ---------- */
+  const keyed = new Map<string, PanelNode>();
+  const keyOf = new WeakMap<DashboardNode, string>();
+  function el(tag: string, className = '', text = ''): PanelNode {
+    const node = doc.createElement(tag);
+    if (className) node.setAttribute('class', className);
+    if (text) node.textContent = text;
+    return node;
+  }
+  function track(node: PanelNode, key: string) {
+    keyed.set(key, node);
+    keyOf.set(node, key);
+    return node;
+  }
+  function button(
+    key: string,
+    text: string,
+    run: () => void,
+    options: { className?: string; label?: string; write?: boolean; disabled?: boolean } = {},
+  ) {
+    const node = track(el('button', options.className ?? 'mr-btn', text), key);
+    node.type = 'button';
+    node.disabled = options.disabled === true || (options.write === true && !env.canWrite);
+    if (options.label) node.setAttribute('aria-label', options.label);
+    node.addEventListener('click', () => {
+      if (alive && !node.disabled) run();
+    });
+    return node;
+  }
+  function toggle(key: string, label: string, on: boolean, run: () => void, disabled = false) {
+    const node = button(key, '', run, { className: 'mr-switch', label, write: true, disabled });
+    node.setAttribute('role', 'switch');
+    node.setAttribute('aria-checked', String(on));
+    node.append(el('span', 'mr-switch-thumb'));
+    return node;
+  }
+  function field(
+    key: string,
+    label: string,
+    value: string,
+    change: (value: string) => void,
+    options: {
+      type?: string;
+      min?: number;
+      max?: number;
+      hint?: string;
+      write?: boolean;
+      commit?: () => void;
+    } = {},
+  ) {
+    const wrap = el('label', 'mr-field');
+    const input = track(el('input', 'mr-input'), key);
+    input.type = options.type ?? 'text';
+    input.value = value;
+    input.setAttribute('aria-label', label);
+    if (options.min !== undefined) input.setAttribute('min', String(options.min));
+    if (options.max !== undefined) input.setAttribute('max', String(options.max));
+    input.disabled = options.write !== false && !env.canWrite;
+    input.addEventListener('input', () => change(input.value));
+    if (options.commit) input.addEventListener('change', options.commit);
+    wrap.append(el('span', 'mr-field-label', label), input);
+    if (options.hint) wrap.append(el('span', 'mr-hint', options.hint));
+    return wrap;
+  }
+  function choose(
+    key: string,
+    label: string,
+    value: string,
+    options: readonly { value: string; label: string }[],
+    change: (value: string) => void,
+    write = true,
+  ) {
+    const wrap = el('label', 'mr-field');
+    const input = track(el('select', 'mr-input'), key);
+    input.setAttribute('aria-label', label);
+    for (const option of options) {
+      const item = el('option', '', option.label);
+      item.value = option.value;
+      if (option.value === value) item.setAttribute('selected', 'selected');
+      input.append(item);
+    }
+    input.value = value;
+    input.disabled = write && !env.canWrite;
+    input.addEventListener('change', () => change(input.value));
+    wrap.append(el('span', 'mr-field-label', label), input);
+    return wrap;
+  }
+  function checkbox(key: string, label: string, on: boolean, change: (on: boolean) => void) {
+    const wrap = el('label', 'mr-check');
+    const input = track(el('input'), key);
+    input.type = 'checkbox';
+    input.checked = on;
+    input.setAttribute('aria-label', label);
+    input.disabled = !env.canWrite;
+    input.addEventListener('change', () => change(input.checked === true));
+    wrap.append(input);
+    return wrap;
+  }
+  let nextFocus: string | undefined;
+  /** Focus waiting for a control that is disabled while a write is running. */
+  let heldFocus: string | undefined;
+  /** Replaces one region and returns focus to the control that carried it. */
+  function paint(region: PanelNode, ...nodes: PanelNode[]) {
+    const active = doc.activeElement;
+    const key = nextFocus ?? (active ? keyOf.get(active) : undefined);
+    region.replaceChildren(...nodes);
+    if (key !== undefined) heldFocus = undefined;
+    const wanted = key ?? heldFocus;
+    const target = wanted === undefined ? undefined : keyed.get(wanted);
+    if (!target) return;
+    if (target.disabled) heldFocus = wanted;
+    else {
+      heldFocus = undefined;
+      nextFocus = undefined;
+      if (doc.activeElement !== target) target.focus();
+    }
+  }
+  function disclosure(key: string, label: string, content: () => PanelNode[], repaint: () => void) {
+    const wrap = el('div', 'mr-disclosure');
+    const open = expanded.has(key);
+    const head = button(
+      `open:${key}`,
+      label,
+      () => {
+        if (!expanded.delete(key)) expanded.add(key);
+        repaint();
+      },
+      { className: 'mr-disclosure-head' },
+    );
+    head.setAttribute('aria-expanded', String(open));
+    wrap.append(head);
+    if (open) {
+      const body = el('div', 'mr-disclosure-body');
+      body.append(...content());
+      wrap.append(body);
+    }
+    return wrap;
+  }
+  const root = env.root;
+  root.setAttribute('class', 'mr');
+  const noticeRegion = el('div', 'mr-notice');
+  noticeRegion.setAttribute('role', 'status');
+  noticeRegion.setAttribute('aria-live', 'polite');
+  const live = el('div', 'mr-sr');
+  live.setAttribute('aria-live', 'assertive');
+  function notify(text: string, tone: 'ok' | 'bad' | '' = '') {
+    noticeRegion.setAttribute('class', `mr-notice${tone ? ` mr-notice-${tone}` : ''}`);
+    noticeRegion.textContent = text;
+  }
+
+  /* ---------- wording ---------- */
+  function reasonText(code: string): { title: string; fix: string } {
+    const texts: Record<string, [string, string, string, string]> = {
+      discovery_timeout: [
+        'Timed out',
+        'The provider did not answer in time. Retry, or check outbound network access.',
+        '시간 초과',
+        '공급자가 제시간에 응답하지 않았습니다. 다시 시도하거나 서버의 외부 연결을 확인하세요.',
+      ],
+      discovery_dns_failed: [
+        'Address not found',
+        'The provider host name could not be looked up. Check the account address.',
+        '주소를 찾을 수 없음',
+        '공급자 호스트 이름을 찾지 못했습니다. 계정 주소를 확인하세요.',
+      ],
+      discovery_address_blocked: [
+        'Address blocked',
+        'The host points to a private address, which is never contacted.',
+        '차단된 주소',
+        '호스트가 비공개 주소를 가리킵니다. 비공개 주소에는 연결하지 않습니다.',
+      ],
+      discovery_tls_failed: [
+        'Certificate problem',
+        'A secure connection could not be verified.',
+        '인증서 문제',
+        '보안 연결을 확인하지 못했습니다.',
+      ],
+      discovery_connection_failed: [
+        'Cannot connect',
+        'The connection was refused or dropped. Retry, or check outbound network access.',
+        '연결할 수 없음',
+        '연결이 거부되었거나 끊겼습니다. 다시 시도하거나 서버의 외부 연결을 확인하세요.',
+      ],
+      discovery_unauthorized: [
+        'Key rejected',
+        'Replace the key in Providers & Keys.',
+        '키 거부됨',
+        '공급자 및 키에서 키를 교체하세요.',
+      ],
+      discovery_not_found: [
+        'No model list',
+        'This provider has no list at the expected address. Add model IDs by hand below.',
+        '모델 목록 없음',
+        '예상 주소에 목록이 없습니다. 아래에서 모델 ID를 직접 추가하세요.',
+      ],
+      discovery_rate_limited: [
+        'Rate limited',
+        'The provider asked us to slow down. Retry in a minute.',
+        '요청 한도 초과',
+        '공급자가 요청을 제한했습니다. 1분 후 다시 시도하세요.',
+      ],
+      discovery_server_error: [
+        'Provider error',
+        'The provider had a problem. Retry later.',
+        '공급자 오류',
+        '공급자 쪽에 문제가 있습니다. 나중에 다시 시도하세요.',
+      ],
+      discovery_rejected: [
+        'Request refused',
+        'The provider refused the list request. Add model IDs by hand below.',
+        '요청 거절됨',
+        '공급자가 목록 요청을 거절했습니다. 아래에서 모델 ID를 직접 추가하세요.',
+      ],
+      discovery_response_too_large: [
+        'List too large',
+        'Add the model IDs you need by hand below.',
+        '목록이 너무 큼',
+        '필요한 모델 ID를 아래에서 직접 추가하세요.',
+      ],
+      discovery_response_invalid: [
+        'Unreadable list',
+        'The list format is not recognised. Add model IDs by hand below.',
+        '목록을 읽을 수 없음',
+        '알 수 없는 목록 형식입니다. 아래에서 모델 ID를 직접 추가하세요.',
+      ],
+      discovery_credential_unavailable: [
+        'Key cannot be read',
+        'The stored key could not be opened, or it changed while loading. Retry, or save the key again.',
+        '키를 읽을 수 없음',
+        '저장된 키를 열지 못했거나 불러오는 중에 바뀌었습니다. 다시 시도하거나 키를 다시 저장하세요.',
+      ],
+      local_limited: [
+        'Too many requests',
+        'Retry in a minute.',
+        '요청이 너무 많음',
+        '1분 후 다시 시도하세요.',
+      ],
+      account_credential_missing: [
+        'No key',
+        'Add a key in Providers & Keys.',
+        '키 없음',
+        '공급자 및 키에서 키를 추가하세요.',
+      ],
+      account_origin_unsupported: [
+        'Address not supported',
+        'Use the provider’s public HTTPS address on port 443.',
+        '지원하지 않는 주소',
+        '443 포트의 공개 HTTPS 주소를 사용하세요.',
+      ],
+      account_cooldown: [
+        'Paused',
+        'The account is cooling down. Wait, or change it in Providers & Keys.',
+        '일시 중지됨',
+        '계정이 대기 중입니다. 기다리거나 공급자 및 키에서 변경하세요.',
+      ],
+      account_quota_unmeasurable: [
+        'Quota cannot be measured',
+        'Models are listed, but calls are refused. In Providers & Keys, set the quota in requests or tokens, or remove it.',
+        '한도를 측정할 수 없음',
+        '모델은 표시되지만 호출은 거부됩니다. 공급자 및 키에서 한도를 요청 수나 토큰 수로 바꾸거나 제거하세요.',
+      ],
+      account_protocol_unsupported: [
+        'Not supported in routers yet',
+        'This provider needs an adapter that routers do not have.',
+        '라우터에서 아직 지원하지 않음',
+        '이 공급자에 필요한 어댑터가 라우터에 없습니다.',
+      ],
+      account_auth_unsupported: [
+        'Sign-in account',
+        'Routers need an API key. Accounts that sign in through a browser are not supported.',
+        '로그인 방식 계정',
+        '라우터에는 API 키가 필요합니다. 브라우저 로그인 계정은 지원하지 않습니다.',
+      ],
+      account_disabled: [
+        'Account is off',
+        'Turn it on in Providers & Keys.',
+        '계정 꺼짐',
+        '공급자 및 키에서 켜세요.',
+      ],
+      final_provider_required: [
+        'Choose a provider',
+        'OpenRouter models need one provider to run on.',
+        '공급자 선택 필요',
+        'OpenRouter 모델은 실행할 공급자를 하나 지정해야 합니다.',
+      ],
+      management_audit_unavailable: [
+        'Audit log unavailable',
+        'Changes are refused until the audit log can be written. Ask an operator to check the database.',
+        '감사 기록 불가',
+        '감사 기록을 저장할 수 있을 때까지 변경이 거부됩니다. 운영자에게 데이터베이스 확인을 요청하세요.',
+      ],
+    };
+    const text = Object.hasOwn(texts, code) ? texts[code] : undefined;
+    return text
+      ? { title: tr(text[0], text[2]), fix: tr(text[1], text[3]) }
+      : {
+          title: tr('Could not load models', '모델을 불러오지 못함'),
+          fix: tr('Retry in a moment.', '잠시 후 다시 시도하세요.'),
+        };
+  }
+  function failureText(error: unknown): string {
+    const code = error instanceof Error ? error.message : '';
+    if (code.startsWith('reason:')) {
+      const { title, fix } = reasonText(code.slice(7));
+      return `${title}. ${fix}`;
+    }
+    if (code === 'conflict')
+      return tr(
+        'Someone else changed this configuration. Your edits are still here.',
+        '다른 사용자가 설정을 변경했습니다. 편집한 내용은 그대로 있습니다.',
+      );
+    if (code === 'denied')
+      return tr('You do not have permission to do this.', '이 작업을 할 권한이 없습니다.');
+    if (code === 'invalid')
+      return tr(
+        'The server did not accept these values. Check them and try again.',
+        '서버가 이 값을 받아들이지 않았습니다. 확인한 후 다시 시도하세요.',
+      );
+    if (code === 'limited')
+      return tr(
+        'Too many requests. Retry in a minute.',
+        '요청이 너무 많습니다. 1분 후 시도하세요.',
+      );
+    if (code === 'unverified')
+      return tr(
+        'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
+        '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
+      );
+    if (code === 'not-found')
+      return tr(
+        'Not found. It may have been removed; refresh the page.',
+        '찾을 수 없습니다. 삭제되었을 수 있으니 새로고침하세요.',
+      );
+    return tr(
+      'Something went wrong. Refresh and try again.',
+      '문제가 발생했습니다. 새로고침한 후 다시 시도하세요.',
+    );
+  }
+
+  /* ---------- server access ---------- */
+  async function request(path: string, body?: unknown): Promise<unknown> {
+    const response = await env.request(
+      `/management/v1/${path}`,
+      body === undefined ? undefined : { method: 'POST', body, signal: lifecycle.signal },
+    );
+    if (!alive) throw new Error('disposed');
+    if (response.status === 401) {
+      dispose();
+      root.replaceChildren();
+      env.unauthorized();
+      throw new Error('disposed');
+    }
+    if (response.ok) return response.json();
+    // Only reviewed text for closed codes is rendered, never a server or upstream message.
+    const reason = str(obj(await response.json().catch(() => undefined))?.reason);
+    if (/^(?:discovery|account|management)_[a-z_]+$|^final_provider_required$/u.test(reason))
+      throw new Error(`reason:${reason}`);
+    const codes: Record<number, string> = {
+      400: 'invalid',
+      403: 'denied',
+      404: 'not-found',
+      409: 'conflict',
+      429: 'limited',
+    };
+    throw new Error(codes[response.status] ?? 'unavailable');
+  }
+  function parseModels(value: unknown): RegisteredModel[] {
+    const rows = obj(value)?.data;
+    if (!Array.isArray(rows)) throw new Error('unavailable');
+    return rows.map((value) => {
+      const row = obj(value);
+      if (!row || !str(row.id) || !str(row.accountId) || !str(row.upstreamModelId))
+        throw new Error('unavailable');
+      return row as unknown as RegisteredModel;
+    });
+  }
+  const isRanked = (strategy: Strategy) => strategy === 'priority' || strategy === 'jev';
+  function parseRouters(value: unknown): { generation: number; routers: Router[] } {
+    const body = obj(value);
+    if (!body || !Number.isSafeInteger(body.generation) || !Array.isArray(body.routers))
+      throw new Error('unavailable');
+    return {
+      generation: Number(body.generation),
+      routers: body.routers.map((value) => {
+        const row = obj(value);
+        if (!row || !str(row.id) || !Array.isArray(row.candidates)) throw new Error('unavailable');
+        const router = {
+          ...row,
+          candidates: row.candidates.map((value) => {
+            const entry = obj(value);
+            if (!entry || !str(entry.modelId)) throw new Error('unavailable');
+            return {
+              modelId: str(entry.modelId),
+              priority: Number(entry.priority ?? 0),
+              weight: Number(entry.weight ?? 1),
+              enabled: entry.enabled !== false,
+            };
+          }),
+        } as unknown as Router;
+        // Show the order the server really uses: stage first, then model ID within one stage.
+        const position = new Map(router.candidates.map((entry, index) => [entry, index]));
+        router.candidates.sort(
+          (a, b) =>
+            a.priority - b.priority ||
+            (isRanked(router.strategy)
+              ? a.modelId < b.modelId
+                ? -1
+                : 1
+              : (position.get(a) ?? 0) - (position.get(b) ?? 0)),
+        );
+        return router;
+      }),
+    };
+  }
+  /** Rank becomes the stage in ranked modes; other modes keep their groups. */
+  function wire(list: readonly Router[]) {
+    return list.map((router) => ({
+      id: router.id,
+      ...(router.displayName?.trim() ? { displayName: router.displayName.trim() } : {}),
+      enabled: router.enabled,
+      strategy: router.strategy,
+      candidates: router.candidates.map((entry, index) => ({
+        modelId: entry.modelId,
+        priority: isRanked(router.strategy) ? index : entry.priority,
+        weight: entry.weight,
+        ...(entry.enabled ? {} : { enabled: false }),
+      })),
+      maxAttempts: router.maxAttempts,
+      totalTimeoutMs: router.totalTimeoutMs,
+      sharePrompt: router.sharePrompt,
+    }));
+  }
+  function acceptRouters(value: { generation: number; routers: Router[] }) {
+    const previous = current?.id;
+    routers = value.routers;
+    generation = value.generation;
+    saved = JSON.stringify(wire(routers));
+    conflict = false;
+    current = routers.find((router) => router.id === previous) ?? routers[0];
+  }
+  const dirty = () => JSON.stringify(wire(routers)) !== saved;
+  function acceptAccounts(modelData: unknown, accountData: unknown) {
+    const eligibility = obj(modelData)?.accounts;
+    const states = new Map(
+      (Array.isArray(eligibility) ? eligibility : []).map((value) => [
+        str(obj(value)?.accountId),
+        obj(value),
+      ]),
+    );
+    const rows = obj(accountData)?.data;
+    const details = new Map(
+      (Array.isArray(rows) ? rows : []).map((value) => [str(obj(value)?.accountId), obj(value)]),
+    );
+    accounts = [...new Set([...details.keys(), ...states.keys()])].filter(Boolean).map((id) => {
+      const row = details.get(id);
+      const state = states.get(id);
+      const kind = str(row?.providerKind);
+      const name = env.providerCatalog?.find((entry) => entry.kind === kind)?.name ?? '';
+      const label = str(row?.label) || id;
+      const blocked =
+        row?.enabled === false
+          ? 'account_disabled'
+          : state?.eligible === false
+            ? str(state.reason) || 'account_protocol_unsupported'
+            : '';
+      return {
+        id,
+        kind,
+        // Custom accounts are different providers, so each one is its own group.
+        provider: kind === 'custom' || !name ? label : name,
+        label,
+        ...(blocked ? { blocked } : {}),
+        ...(str(state?.notice) ? { notice: str(state?.notice) } : {}),
+      };
+    });
+  }
+  async function readModels() {
+    models = parseModels(await request('registered-models'));
+  }
+  async function readRouters() {
+    return parseRouters(await request('router-models'));
+  }
+  async function pool<T>(items: readonly T[], size: number, run: (item: T) => Promise<void>) {
+    const queue = [...items];
+    await Promise.all(
+      Array.from({ length: Math.min(size, queue.length) }, async () => {
+        for (let item = queue.shift(); item !== undefined && alive; item = queue.shift())
+          await run(item);
+      }),
+    );
+  }
+  /** Runs one user action at a time so readbacks always describe the latest write. */
+  let lane: Promise<void> = Promise.resolve();
+  function act(task: () => Promise<void>, repaint: () => void) {
+    writing++;
+    repaint();
+    lane = lane
+      .then(task)
+      .catch((error: unknown) => {
+        if (alive) notify(failureText(error), 'bad');
+      })
+      .finally(() => {
+        writing--;
+        if (alive) repaint();
+      });
+    return lane;
+  }
+  async function copyId(id: string) {
+    try {
+      if (!env.copy) throw new Error('unavailable');
+      await env.copy(id);
+      notify(tr(`Copied ${id}`, `${id} 복사됨`), 'ok');
+    } catch {
+      notify(tr(`Could not copy. The ID is ${id}`, `복사하지 못했습니다. ID: ${id}`), 'bad');
+    }
+  }
+
+  /* ---------- router edits shared by both screens ---------- */
+  function rankOf(router: Router, modelId: string) {
+    return router.candidates.findIndex((entry) => entry.modelId === modelId) + 1;
+  }
+  const routerName = (router: Router) => router.displayName?.trim() || router.id;
+  function newRouter(): Router {
+    let n = 1;
+    while (
+      routers.some((router) => router.id === `router/custom-${n}`) ||
+      models.some((model) => model.id === `router/custom-${n}`)
+    )
+      n++;
+    return {
+      id: `router/custom-${n}`,
+      displayName: tr(`Router ${n}`, `라우터 ${n}`),
+      enabled: true,
+      strategy: 'priority',
+      candidates: [],
+      maxAttempts: 32,
+      totalTimeoutMs: 60000,
+      sharePrompt: false,
+    };
+  }
+  function addEntry(router: Router, modelId: string) {
+    if (router.candidates.length >= 32 || rankOf(router, modelId)) return false;
+    router.candidates.push({
+      modelId,
+      // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
+      priority: Math.max(0, ...router.candidates.map((entry) => entry.priority)),
+      weight: 1,
+      enabled: true,
+    });
+    return true;
+  }
+  async function saveRouters() {
+    const intended = JSON.stringify(wire(routers));
+    await request('router-models/save', {
+      expectedGeneration: generation,
+      routers: wire(routers),
+    }).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'conflict') conflict = true;
+      throw error;
+    });
+    // Success is reported only for the state another reader would now see.
+    const next = await readRouters().catch(() => {
+      throw new Error('unverified');
+    });
+    if (JSON.stringify(wire(next.routers)) !== intended) throw new Error('unverified');
+    acceptRouters(next);
+  }
+
+  /* ---------- Models screen ---------- */
+  const regions = {
+    summary: el('p', 'mr-sub'),
+    issues: el('div'),
+    toolbar: el('div', 'mr-toolbar'),
+    bulk: el('div'),
+    groups: el('div', 'mr-groups'),
+    empty: el('div'),
+    more: el('div', 'mr-more'),
+    tabs: el('div', 'mr-tabs'),
+    card: el('div'),
+    save: el('div'),
+    picker: el('ul', 'mr-list'),
+  };
+  const groupNodes = new Map<string, PanelNode>();
+  const groupKey = (account: Account | undefined, accountId: string) =>
+    !account ? 'missing' : account.kind === 'custom' ? `custom:${accountId}` : account.kind;
+  function groupsInOrder() {
+    const groups = new Map<string, { name: string; accounts: Account[] }>();
+    for (const account of accounts) {
+      const key = groupKey(account, account.id);
+      const group = groups.get(key) ?? { name: account.provider, accounts: [] };
+      group.accounts.push(account);
+      groups.set(key, group);
+    }
+    if (models.some((model) => !accounts.some((account) => account.id === model.accountId)))
+      groups.set('missing', { name: tr('Removed accounts', '삭제된 계정'), accounts: [] });
+    return [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name));
+  }
+  function rowsOf(key: string): ModelRow[] {
+    const rows: ModelRow[] = [];
+    const seen = new Set<string>();
+    for (const model of models) {
+      const account = accounts.find((entry) => entry.id === model.accountId);
+      if (groupKey(account, model.accountId) !== key) continue;
+      seen.add(`${model.accountId}\n${model.upstreamModelId}`);
+      rows.push({
+        key: `${model.accountId}\n${model.id}`,
+        account,
+        accountId: model.accountId,
+        upstreamId: model.upstreamModelId,
+        chat: true,
+        model,
+      });
+    }
+    for (const account of accounts) {
+      if (groupKey(account, account.id) !== key) continue;
+      for (const { id, chat } of catalogs.get(account.id)?.models ?? [])
+        if (!seen.has(`${account.id}\n${id}`))
+          rows.push({
+            key: `${account.id}\n${newModelId(account.id, id)}`,
+            account,
+            accountId: account.id,
+            upstreamId: id,
+            chat,
+          });
+    }
+    // Rows that were on when the page loaded stay first; switching one never makes it jump.
+    const first = (row: ModelRow) => (pinned.has(`${row.accountId}\n${row.upstreamId}`) ? 0 : 1);
+    return rows.sort(
+      (a, b) =>
+        first(a) - first(b) || a.upstreamId.localeCompare(b.upstreamId, 'en', { numeric: true }),
+    );
+  }
+  function matches(row: ModelRow) {
+    const on = row.model?.enabled === true;
+    if ((shown === 'on' && !on) || (shown === 'off' && on)) return false;
+    if (providerFilter && groupKey(row.account, row.accountId) !== providerFilter) return false;
+    if (!row.chat && !includeOther) return false;
+    const text =
+      `${row.upstreamId} ${row.model?.id ?? ''} ${row.model?.displayName ?? ''} ${row.account?.provider ?? ''} ${row.account?.label ?? ''}`.toLowerCase();
+    return search
+      .toLowerCase()
+      .split(/\s+/u)
+      .every((word) => text.includes(word));
+  }
+  /** Stable alias derived from the binding, so a second activation finds the same model. */
+  function newModelId(accountId: string, upstreamId: string) {
+    return `model/${accountId}/${upstreamId.replace(/^@/u, '')}`.slice(0, 256);
+  }
+  const rowName = (row: ModelRow) => row.model?.displayName ?? row.upstreamId;
+  function definition(row: ModelRow, providerSlug?: string) {
+    return {
+      id: newModelId(row.accountId, row.upstreamId),
+      accountId: row.accountId,
+      upstreamModelId: row.upstreamId,
+      ...(providerSlug ? { providerSlug } : {}),
+    };
+  }
+  async function finalProviders(accountId: string, modelId: string): Promise<string[]> {
+    const data = obj(
+      await request('provider-accounts/discover-models', { accountId, modelId }),
+    )?.data;
+    return (Array.isArray(data) ? data : []).map((value) => str(obj(value)?.id)).filter(Boolean);
+  }
+  /** Returns the IDs that are confirmed on after reading the server state back. */
+  async function turnOn(rows: readonly ModelRow[]): Promise<string[]> {
+    const pending: (ReturnType<typeof definition> | RegisteredModel)[] = [];
+    let skipped = 0;
+    await pool(rows, 4, async (row) => {
+      if (row.model) {
+        if (!row.model.enabled) pending.push(row.model);
+      } else if (row.account?.kind === 'openrouter') {
+        const slug = await finalProviders(row.accountId, row.upstreamId)
+          .then((slugs) => slugs[0])
+          .catch((error: unknown) => {
+            if (rows.length === 1) throw error;
+            return undefined;
+          });
+        if (slug) pending.push(definition(row, slug));
+        else skipped++;
+      } else pending.push(definition(row));
+    });
+    // Each request is atomic; a later failure still leaves a readable, confirmed state.
+    try {
+      for (let start = 0; start < pending.length; start += 128)
+        await request('registered-models/write', {
+          action: 'activate',
+          models: pending.slice(start, start + 128),
+        });
+    } finally {
+      if (alive) await readModels();
+    }
+    const wanted = rows.map((row) => row.model?.id ?? newModelId(row.accountId, row.upstreamId));
+    const on = wanted.filter((id) => models.some((model) => model.id === id && model.enabled));
+    if (on.length + skipped < wanted.length) throw new Error('unverified');
+    if (skipped)
+      notify(
+        tr(
+          `${on.length} on. ${skipped} skipped: OpenRouter lists no provider for them.`,
+          `${on.length}개 켬. ${skipped}개는 OpenRouter에 공급자가 없어 건너뛰었습니다.`,
+        ),
+        'bad',
+      );
+    else if (rows.length === 1 && rows[0]) {
+      const slug = models.find((model) => model.id === on[0])?.providerSlug;
+      const name = rowName(rows[0]);
+      notify(
+        slug
+          ? tr(`${name} is on, running on ${slug}.`, `${name} 켜짐. ${slug}에서 실행됩니다.`)
+          : tr(`${name} is on.`, `${name} 켜짐.`),
+        'ok',
+      );
+    } else notify(tr(`${on.length} models are on.`, `모델 ${on.length}개를 켰습니다.`), 'ok');
+    return on;
+  }
+  async function turnOff(rows: readonly ModelRow[]) {
+    const ids = rows.flatMap((row) => (row.model?.enabled ? [row.model.id] : []));
+    try {
+      for (let start = 0; start < ids.length; start += 128)
+        await request('registered-models/write', {
+          action: 'deactivate',
+          ids: ids.slice(start, start + 128),
+        });
+    } finally {
+      if (alive) await readModels();
+    }
+    if (models.some((model) => ids.includes(model.id) && model.enabled))
+      throw new Error('unverified');
+    const inRouters = routers.filter((router) =>
+      router.candidates.some((entry) => ids.includes(entry.modelId)),
+    ).length;
+    notify(
+      `${
+        ids.length === 1 && rows[0]
+          ? tr(`${rowName(rows[0])} is off.`, `${rowName(rows[0])} 꺼짐.`)
+          : tr(`${ids.length} models are off.`, `모델 ${ids.length}개를 껐습니다.`)
+      }${
+        inRouters
+          ? tr(
+              ` ${inRouters === 1 ? '1 router keeps its place but skips it' : `${inRouters} routers keep their places but skip them`}.`,
+              ` 라우터 ${inRouters}개에서 순위는 유지되지만 건너뜁니다.`,
+            )
+          : ''
+      }`,
+      'ok',
+    );
+  }
+  async function addToRouter(rows: readonly ModelRow[], target: string | undefined) {
+    const ids = await turnOn(rows);
+    acceptRouters(await readRouters());
+    let router = routers.find((entry) => entry.id === target);
+    if (!router) {
+      if (target !== undefined) throw new Error('not-found');
+      router = newRouter();
+      routers.push(router);
+    }
+    const added = ids.filter((id) => router && addEntry(router, id));
+    if (added.length) await saveRouters();
+    const name = routerName(router);
+    const first = added[0] ?? ids[0] ?? '';
+    const rank = rankOf(routers.find((entry) => entry.id === router?.id) ?? router, first);
+    const over = router.candidates.length > router.maxAttempts;
+    notify(
+      `${
+        added.length === 0
+          ? tr(
+              `Already in ${name}, or ${name} is full (32).`,
+              `이미 있거나 ${name}이(가) 가득 찼습니다(32개).`,
+            )
+          : added.length === 1 && isRanked(router.strategy)
+            ? tr(`Added to ${name} as #${rank}.`, `${name}에 ${rank}순위로 추가했습니다.`)
+            : tr(`Added ${added.length} to ${name}.`, `${name}에 ${added.length}개 추가했습니다.`)
+      }${
+        added.length && over
+          ? tr(
+              ` It tries only ${router.maxAttempts} per request; change that in Routing & Fallback.`,
+              ` 요청당 ${router.maxAttempts}개까지만 시도합니다. 라우팅 및 폴백에서 변경하세요.`,
+            )
+          : ''
+      }`,
+      added.length ? 'ok' : 'bad',
+    );
+    selected.clear();
+    expanded.delete('bulk-router');
+  }
+  function routerChoices(key: string, rows: () => readonly ModelRow[], done: () => void) {
+    const box = el('div', 'mr-choices');
+    box.append(el('span', 'mr-hint', tr('Add to:', '추가할 라우터:')));
+    for (const router of routers) {
+      const single = rows().length === 1 ? rows()[0]?.model?.id : undefined;
+      const rank = single ? rankOf(router, single) : 0;
+      box.append(
+        button(
+          `${key}:${router.id}`,
+          rank
+            ? `${routerName(router)} · ${isRanked(router.strategy) ? `#${rank}` : tr('added', '추가됨')}`
+            : routerName(router),
+          () => {
+            done();
+            void act(() => addToRouter(rows(), router.id), paintModels);
+          },
+          { className: 'mr-btn mr-btn-small', write: true, disabled: rank > 0 || writing > 0 },
+        ),
+      );
+    }
+    box.append(
+      button(
+        `${key}:new`,
+        tr('+ New router', '+ 새 라우터'),
+        () => {
+          done();
+          void act(() => addToRouter(rows(), undefined), paintModels);
+        },
+        { className: 'mr-btn mr-btn-small', write: true, disabled: writing > 0 },
+      ),
+    );
+    return box;
+  }
+  const slugOptions = new Map<string, string[]>();
+  function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
+    const draft = structuredClone(model);
+    const box = el('div', 'mr-settings');
+    const id = el('div', 'mr-id');
+    id.append(
+      el('span', 'mr-hint', tr('Model ID for API calls', 'API 호출용 모델 ID')),
+      el('code', 'mr-code', model.id),
+      button(`copy:${row.key}`, tr('Copy', '복사'), () => void copyId(model.id), {
+        className: 'mr-btn mr-btn-small',
+      }),
+    );
+    const grid = el('div', 'mr-grid');
+    const number = (
+      key: 'maxInputTokens' | 'maxOutputTokens' | 'timeoutMs',
+      label: string,
+      max: number,
+    ) =>
+      field(
+        `${key}:${row.key}`,
+        label,
+        String(draft[key]),
+        (value) => {
+          draft[key] = Number(value);
+        },
+        { type: 'number', min: key === 'timeoutMs' ? 500 : 1, max },
+      );
+    grid.append(
+      field(
+        `name:${row.key}`,
+        tr('Display name', '표시 이름'),
+        draft.displayName ?? '',
+        (value) => {
+          if (value.trim()) draft.displayName = value;
+          else delete draft.displayName;
+        },
+      ),
+      number('maxInputTokens', tr('Most input tokens', '최대 입력 토큰'), 262144),
+      number('maxOutputTokens', tr('Most output tokens', '최대 출력 토큰'), 32768),
+      number('timeoutMs', tr('Timeout (ms)', '시간 제한(ms)'), 120000),
+      field(
+        `ceiling:${row.key}`,
+        tr('Cost reserved per attempt (USD)', '시도당 예약 비용(USD)'),
+        draft.liabilityCeilingUsd,
+        (value) => {
+          draft.liabilityCeilingUsd = value.trim();
+        },
+        {
+          hint: tr('A safety limit, not a price.', '가격이 아닌 안전 한도입니다.'),
+        },
+      ),
+    );
+    if (row.account?.kind === 'openrouter') {
+      const options = slugOptions.get(model.id);
+      const known = [
+        ...new Set([...(draft.providerSlug ? [draft.providerSlug] : []), ...(options ?? [])]),
+      ];
+      grid.append(
+        choose(
+          `slug:${row.key}`,
+          tr('Runs on (OpenRouter provider)', '실행 공급자(OpenRouter)'),
+          draft.providerSlug ?? '',
+          known.map((value) => ({ value, label: value })),
+          (value) => {
+            draft.providerSlug = value;
+          },
+        ),
+      );
+      if (!options && env.canWrite && !row.account.blocked) {
+        slugOptions.set(model.id, []);
+        void finalProviders(row.accountId, model.upstreamModelId)
+          .then((slugs) => {
+            slugOptions.set(model.id, slugs);
+            if (alive && JSON.stringify(draft) === JSON.stringify(model)) repaint();
+          })
+          .catch(() => slugOptions.delete(model.id));
+      }
+    }
+    const tools = checkbox(
+      `tools:${row.key}`,
+      tr('Can use tools', '도구 사용 가능'),
+      draft.capabilities.includes('tools'),
+      (on) => {
+        draft.capabilities = on ? ['text', 'tools'] : ['text'];
+      },
+    );
+    tools.append(el('span', '', tr('Can use tools', '도구 사용 가능')));
+    const actions = el('div', 'mr-actions');
+    const confirming = expanded.has(`remove:${row.key}`);
+    actions.append(
+      button(
+        `save:${row.key}`,
+        tr('Save settings', '설정 저장'),
+        () =>
+          void act(async () => {
+            await request('registered-models/write', { action: 'update', model: draft });
+            await readModels();
+            expanded.delete(`settings:${row.key}`);
+            notify(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
+          }, repaint),
+        { className: 'mr-btn mr-btn-primary', write: true, disabled: writing > 0 },
+      ),
+      button(
+        `remove:${row.key}`,
+        confirming ? tr('Confirm: remove this model', '확인: 이 모델 제거') : tr('Remove', '제거'),
+        () => {
+          if (!confirming) {
+            expanded.add(`remove:${row.key}`);
+            repaint();
+            return;
+          }
+          void act(async () => {
+            const users = routers.filter((router) => rankOf(router, model.id));
+            if (users.length) {
+              notify(
+                tr(
+                  `Remove it from ${users.map(routerName).join(', ')} first.`,
+                  `먼저 ${users.map(routerName).join(', ')}에서 제거하세요.`,
+                ),
+                'bad',
+              );
+              return;
+            }
+            await request('registered-models/write', { action: 'delete', id: model.id });
+            await readModels();
+            notify(tr('Model removed.', '모델을 제거했습니다.'), 'ok');
+          }, repaint);
+          expanded.delete(`remove:${row.key}`);
+        },
+        { className: 'mr-btn mr-btn-danger', write: true, disabled: writing > 0 },
+      ),
+    );
+    box.append(id, grid, tools, actions);
+    return box;
+  }
+  function modelRow(row: ModelRow, showAccount: boolean, repaint: () => void) {
+    const item = el('li', 'mr-item');
+    const line = el('div', 'mr-row');
+    const name = rowName(row);
+    const on = row.model?.enabled === true;
+    const blocked = row.account ? row.account.blocked : 'account_disabled';
+    const select = checkbox(
+      `select:${row.key}`,
+      tr(`Select ${name}`, `${name} 선택`),
+      selected.has(row.key),
+      (checked) => {
+        if (checked) selected.set(row.key, row);
+        else selected.delete(row.key);
+        paintBulk();
+      },
+    );
+    const main = el('div', 'mr-main');
+    main.append(el('span', 'mr-name', name));
+    const meta = [
+      ...(row.model?.displayName ? [row.upstreamId] : []),
+      ...(showAccount && row.account ? [row.account.label] : []),
+      ...(row.model?.providerSlug
+        ? [tr(`runs on ${row.model.providerSlug}`, `${row.model.providerSlug}에서 실행`)]
+        : []),
+      ...(row.chat ? [] : [tr('not a chat model', '채팅 모델 아님')]),
+    ];
+    if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
+    const chips = el('span', 'mr-chips');
+    if (row.model) {
+      if (on && (blocked || row.account?.notice))
+        chips.append(
+          el(
+            'span',
+            'mr-chip mr-chip-warn',
+            reasonText(blocked ?? row.account?.notice ?? '').title,
+          ),
+        );
+      for (const router of routers) {
+        const rank = rankOf(router, row.model.id);
+        if (rank)
+          chips.append(
+            el(
+              'span',
+              'mr-chip',
+              isRanked(router.strategy) ? `${routerName(router)} #${rank}` : routerName(router),
+            ),
+          );
+      }
+    }
+    main.append(chips);
+    const actions = el('div', 'mr-row-actions');
+    const expand = (kind: 'router' | 'settings', text: string, label: string) => {
+      const key = `${kind}:${row.key}`;
+      const node = button(
+        `open:${key}`,
+        text,
+        () => {
+          const open = expanded.has(key);
+          expanded.delete(`router:${row.key}`);
+          expanded.delete(`settings:${row.key}`);
+          if (!open) expanded.add(key);
+          repaint();
+        },
+        { className: 'mr-btn mr-btn-small mr-btn-quiet', label, write: kind === 'router' },
+      );
+      node.setAttribute('aria-expanded', String(expanded.has(key)));
+      return node;
+    };
+    if (!blocked)
+      actions.append(
+        expand(
+          'router',
+          tr('Add to router', '라우터에 추가'),
+          tr(`Add ${name} to a router`, `${name} 라우터에 추가`),
+        ),
+      );
+    if (row.model)
+      actions.append(
+        expand('settings', tr('Settings', '설정'), tr(`Settings for ${name}`, `${name} 설정`)),
+      );
+    actions.append(
+      toggle(
+        `switch:${row.key}`,
+        tr(`${name} on`, `${name} 켜기`),
+        on,
+        () => void act(() => (on ? turnOff([row]) : turnOn([row]).then(() => {})), paintModels),
+        writing > 0 || (!on && blocked !== undefined),
+      ),
+    );
+    line.append(select, main, actions);
+    item.append(line);
+    if (expanded.has(`router:${row.key}`))
+      item.append(
+        routerChoices(
+          `router-choice:${row.key}`,
+          () => [row],
+          () => expanded.delete(`router:${row.key}`),
+        ),
+      );
+    if (row.model && expanded.has(`settings:${row.key}`))
+      item.append(settings(row, row.model, repaint));
+    return item;
+  }
+  function paintGroup(key: string) {
+    const region = groupNodes.get(key);
+    const group = groupsInOrder().find(([entry]) => entry === key)?.[1];
+    if (!region || !group) return 0;
+    const every = rowsOf(key).filter((row) => row.chat || includeOther);
+    const rows = every.filter(matches);
+    if (!rows.length) {
+      paint(region);
+      region.setAttribute('class', 'mr-hidden');
+      return 0;
+    }
+    region.setAttribute('class', 'mr-group');
+    const limit = expanded.has(`all:${key}`) ? rows.length : 6;
+    const head = el('div', 'mr-group-head');
+    const chosen = rows.filter((row) => selected.has(row.key)).length;
+    const all = checkbox(
+      `group:${key}`,
+      tr(
+        `Select all ${rows.length} from ${group.name}`,
+        `${group.name} 모델 ${rows.length}개 모두 선택`,
+      ),
+      chosen === rows.length,
+      (checked) => {
+        for (const row of rows)
+          if (checked) selected.set(row.key, row);
+          else selected.delete(row.key);
+        paintGroup(key);
+        paintBulk();
+      },
+    );
+    head.append(
+      all,
+      el('h3', 'mr-group-title', group.name),
+      el(
+        'span',
+        'mr-sub',
+        tr(
+          `${every.filter((row) => row.model?.enabled).length} on of ${every.length}`,
+          `${every.length}개 중 ${every.filter((row) => row.model?.enabled).length}개 켜짐`,
+        ),
+      ),
+    );
+    const list = el('ul', 'mr-list');
+    list.setAttribute('aria-label', group.name);
+    for (const row of rows.slice(0, limit))
+      list.append(modelRow(row, group.accounts.length > 1, () => void paintGroup(key)));
+    const nodes = [head, list];
+    if (rows.length > 6)
+      nodes.push(
+        button(
+          `all:${key}`,
+          limit < rows.length
+            ? tr(`Show all ${rows.length}`, `${rows.length}개 모두 보기`)
+            : tr('Show fewer', '접기'),
+          () => {
+            if (!expanded.delete(`all:${key}`)) expanded.add(`all:${key}`);
+            paintGroup(key);
+          },
+          {
+            className: 'mr-btn mr-btn-quiet mr-show',
+            label:
+              limit < rows.length
+                ? tr(
+                    `Show all ${rows.length} from ${group.name}`,
+                    `${group.name} ${rows.length}개 모두 보기`,
+                  )
+                : tr(`Show fewer from ${group.name}`, `${group.name} 접기`),
+          },
+        ),
+      );
+    paint(region, ...nodes);
+    return rows.length;
+  }
+  function paintBulk() {
+    // Selections follow the latest definitions and never include rows that disappeared.
+    if (!selected.size) {
+      paint(regions.bulk);
+      regions.bulk.setAttribute('class', 'mr-hidden');
+      return;
+    }
+    regions.bulk.setAttribute('class', 'mr-bulk');
+    const rows = () => [...selected.values()];
+    const bar = el('div', 'mr-actions');
+    const usable = rows().filter((row) => row.account && !row.account.blocked);
+    const finish = async (task: Promise<unknown>) => {
+      await task;
+      selected.clear();
+    };
+    const key = 'bulk-router';
+    const open = button(
+      'bulk:router',
+      tr('Add to router', '라우터에 추가'),
+      () => {
+        if (!expanded.delete(key)) expanded.add(key);
+        paintBulk();
+      },
+      { write: true, disabled: writing > 0 || !usable.length },
+    );
+    open.setAttribute('aria-expanded', String(expanded.has(key)));
+    bar.append(
+      el('strong', '', tr(`${selected.size} selected`, `${selected.size}개 선택됨`)),
+      button(
+        'bulk:on',
+        tr('Turn on', '켜기'),
+        () => void act(() => finish(turnOn(usable)), paintModels),
+        {
+          className: 'mr-btn mr-btn-primary',
+          write: true,
+          disabled: writing > 0 || !usable.length,
+        },
+      ),
+      button(
+        'bulk:off',
+        tr('Turn off', '끄기'),
+        () => void act(() => finish(turnOff(rows())), paintModels),
+        { write: true, disabled: writing > 0 || !rows().some((row) => row.model?.enabled) },
+      ),
+      open,
+      button(
+        'bulk:clear',
+        tr('Clear', '선택 해제'),
+        () => {
+          selected.clear();
+          paintModels();
+        },
+        { className: 'mr-btn mr-btn-quiet' },
+      ),
+    );
+    paint(
+      regions.bulk,
+      bar,
+      ...(expanded.has(key)
+        ? [
+            routerChoices(
+              'bulk-choice',
+              () => usable,
+              () => {},
+            ),
+          ]
+        : []),
+    );
+  }
+  function problems() {
+    return accounts.flatMap((account) => {
+      const code = account.blocked ?? catalogs.get(account.id)?.reason ?? account.notice;
+      if (!code) return [];
+      return [
+        {
+          account,
+          code,
+          kind:
+            code === 'account_disabled'
+              ? ('off' as const)
+              : code === 'account_protocol_unsupported' || code === 'account_auth_unsupported'
+                ? ('unsupported' as const)
+                : ('attention' as const),
+        },
+      ];
+    });
+  }
+  function paintIssues() {
+    const list = problems();
+    const attention = list.filter((entry) => entry.kind === 'attention');
+    const unsupported = list.filter((entry) => entry.kind === 'unsupported').length;
+    const off = list.filter((entry) => entry.kind === 'off').length;
+    const failed = list.filter((entry) => catalogs.get(entry.account.id)?.state === 'error');
+    if (!list.length) {
+      paint(regions.issues);
+      regions.issues.setAttribute('class', 'mr-hidden');
+      return;
+    }
+    regions.issues.setAttribute('class', `mr-issues${attention.length ? ' mr-issues-warn' : ''}`);
+    const counts = new Map<string, number>();
+    for (const { code } of attention)
+      counts.set(reasonText(code).title, (counts.get(reasonText(code).title) ?? 0) + 1);
+    const parts = [
+      ...(attention.length
+        ? [
+            tr(
+              `${attention.length} ${attention.length === 1 ? 'account needs' : 'accounts need'} attention`,
+              `계정 ${attention.length}개 확인 필요`,
+            ),
+          ]
+        : []),
+      ...(unsupported ? [tr(`${unsupported} not supported`, `${unsupported}개 미지원`)] : []),
+      ...(off ? [tr(`${off} off`, `${off}개 꺼짐`)] : []),
+    ];
+    const head = el('div', 'mr-issues-head');
+    const text = el('div', 'mr-main');
+    text.append(
+      el('strong', '', parts.join(' · ')),
+      ...(counts.size
+        ? [
+            el(
+              'span',
+              'mr-meta',
+              [...counts].map(([title, count]) => `${title} ${count}`).join(' · '),
+            ),
+          ]
+        : []),
+    );
+    const open = expanded.has('issues');
+    const details = button(
+      'issues:open',
+      open ? tr('Hide details', '세부 정보 숨기기') : tr('Details', '세부 정보'),
+      () => {
+        if (!expanded.delete('issues')) expanded.add('issues');
+        paintIssues();
+      },
+      { className: 'mr-btn mr-btn-small' },
+    );
+    details.setAttribute('aria-expanded', String(open));
+    const actions = el('div', 'mr-actions');
+    actions.append(details);
+    if (failed.length)
+      actions.append(
+        button(
+          'issues:retry',
+          tr('Retry all', '모두 다시 시도'),
+          () =>
+            void loadCatalogs(
+              failed.map((entry) => entry.account),
+              true,
+            ),
+          { className: 'mr-btn mr-btn-small', write: true },
+        ),
+      );
+    head.append(text, actions);
+    const body = el('ul', 'mr-list');
+    if (open)
+      for (const { account, code } of list) {
+        const { title, fix } = reasonText(code);
+        const item = el('li', 'mr-item');
+        const row = el('div', 'mr-row');
+        const main = el('div', 'mr-main');
+        main.append(
+          el(
+            'span',
+            'mr-name',
+            account.provider === account.label
+              ? account.label
+              : `${account.provider} · ${account.label}`,
+          ),
+          el('span', 'mr-meta', `${title}. ${fix}`),
+        );
+        row.append(main);
+        if (catalogs.get(account.id)?.state === 'error')
+          row.append(
+            button(
+              `retry:${account.id}`,
+              tr('Retry', '다시 시도'),
+              () => void loadCatalogs([account], true),
+              {
+                className: 'mr-btn mr-btn-small',
+                label: tr(`Retry ${account.label}`, `${account.label} 다시 시도`),
+                write: true,
+              },
+            ),
+          );
+        item.append(row);
+        body.append(item);
+      }
+    paint(regions.issues, head, ...(open ? [body] : []));
+  }
+  function paintSummary() {
+    const loading = [...catalogs.values()].filter((entry) => entry.state === 'loading').length;
+    const on = models.filter((model) => model.enabled).length;
+    const known = groupsInOrder().reduce(
+      (sum, [key]) => sum + rowsOf(key).filter((row) => row.chat || includeOther).length,
+      0,
+    );
+    regions.summary.textContent = `${tr(`${on} on · ${known} available`, `${on}개 켜짐 · ${known}개 사용 가능`)}${
+      loading
+        ? tr(
+            ` · loading ${catalogs.size - loading} of ${catalogs.size} accounts`,
+            ` · 계정 ${catalogs.size}개 중 ${catalogs.size - loading}개 불러옴`,
+          )
+        : ''
+    }`;
+  }
+  function paintEmpty(visible: number) {
+    const loading = [...catalogs.values()].some((entry) => entry.state === 'loading');
+    if (visible || !loaded) {
+      paint(regions.empty);
+      regions.empty.setAttribute('class', 'mr-hidden');
+      return;
+    }
+    regions.empty.setAttribute('class', 'mr-empty');
+    const filtered = search || shown !== 'all' || providerFilter;
+    regions.empty.replaceChildren(
+      el(
+        'p',
+        '',
+        loading
+          ? tr('Loading models…', '모델 불러오는 중…')
+          : !accounts.length
+            ? tr(
+                'No provider accounts yet. Add one in Providers & Keys.',
+                '공급자 계정이 없습니다. 공급자 및 키에서 추가하세요.',
+              )
+            : filtered
+              ? tr('No models match these filters.', '필터에 맞는 모델이 없습니다.')
+              : tr(
+                  'No models found. Check the accounts above, or add a model ID by hand.',
+                  '모델이 없습니다. 위의 계정을 확인하거나 모델 ID를 직접 추가하세요.',
+                ),
+      ),
+    );
+  }
+  function paintGroups() {
+    let visible = 0;
+    for (const key of groupNodes.keys()) visible += paintGroup(key);
+    paintEmpty(visible);
+  }
+  const manual = { accountId: '', modelId: '', slug: '' };
+  function paintMore() {
+    const usable = accounts.filter((account) => !account.blocked);
+    if (!usable.some((account) => account.id === manual.accountId))
+      manual.accountId = usable[0]?.id ?? '';
+    const openRouter =
+      usable.find((account) => account.id === manual.accountId)?.kind === 'openrouter';
+    const nodes: PanelNode[] = [];
+    if (usable.length && env.canWrite)
+      nodes.push(
+        disclosure(
+          'manual',
+          tr('Add a model ID by hand', '모델 ID 직접 추가'),
+          () => {
+            const grid = el('div', 'mr-grid');
+            grid.append(
+              choose(
+                'manual:account',
+                tr('Account', '계정'),
+                manual.accountId,
+                usable.map((account) => ({
+                  value: account.id,
+                  label:
+                    account.provider === account.label
+                      ? account.label
+                      : `${account.provider} · ${account.label}`,
+                })),
+                (value) => {
+                  manual.accountId = value;
+                  paintMore();
+                },
+              ),
+              field(
+                'manual:model',
+                tr('Model ID at the provider', '공급자의 모델 ID'),
+                manual.modelId,
+                (value) => {
+                  manual.modelId = value;
+                },
+              ),
+            );
+            if (openRouter)
+              grid.append(
+                field(
+                  'manual:slug',
+                  tr('Runs on (OpenRouter provider)', '실행 공급자(OpenRouter)'),
+                  manual.slug,
+                  (value) => {
+                    manual.slug = value;
+                  },
+                  {
+                    hint: tr(
+                      'Leave empty to use the first one OpenRouter lists.',
+                      '비워 두면 OpenRouter 목록의 첫 공급자를 사용합니다.',
+                    ),
+                  },
+                ),
+              );
+            return [
+              grid,
+              button(
+                'manual:add',
+                tr('Turn on model', '모델 켜기'),
+                () => {
+                  const upstreamId = manual.modelId.trim();
+                  const accountId = manual.accountId;
+                  if (!/^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,200}$/u.test(upstreamId)) {
+                    notify(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
+                    return;
+                  }
+                  const account = usable.find((entry) => entry.id === accountId);
+                  const model = models.find(
+                    (entry) =>
+                      entry.accountId === accountId && entry.upstreamModelId === upstreamId,
+                  );
+                  const row: ModelRow = {
+                    key: `${accountId}\n${newModelId(accountId, upstreamId)}`,
+                    account,
+                    accountId,
+                    upstreamId,
+                    chat: true,
+                    ...(model ? { model } : {}),
+                  };
+                  void act(async () => {
+                    if (openRouter && manual.slug.trim() && !model) {
+                      await request('registered-models/write', {
+                        action: 'activate',
+                        models: [definition(row, manual.slug.trim())],
+                      });
+                      await readModels();
+                      notify(tr(`${upstreamId} is on.`, `${upstreamId} 켜짐.`), 'ok');
+                    } else await turnOn([row]);
+                    pinned.add(`${accountId}\n${upstreamId}`);
+                    manual.modelId = '';
+                    manual.slug = '';
+                    paintMore();
+                  }, paintModels);
+                },
+                { className: 'mr-btn mr-btn-primary', write: true },
+              ),
+            ];
+          },
+          paintMore,
+        ),
+      );
+    nodes.push(
+      disclosure(
+        'help',
+        tr('Use these models from an app', '앱에서 이 모델 사용하기'),
+        () => [
+          el(
+            'p',
+            '',
+            tr(
+              'Send a POST to /v1/chat/completions with an IAMRouter token. Set "model" to a router ID to use its ranking, or to one model ID to call only that model.',
+              'IAMRouter 토큰으로 /v1/chat/completions에 POST 요청을 보내세요. "model"에 라우터 ID를 넣으면 순위대로 사용하고, 모델 ID를 넣으면 그 모델만 호출합니다.',
+            ),
+          ),
+          el(
+            'p',
+            'mr-hint',
+            tr(
+              'Streaming and the Responses API are not available for these models yet.',
+              '이 모델들은 아직 스트리밍과 Responses API를 지원하지 않습니다.',
+            ),
+          ),
+        ],
+        paintMore,
+      ),
+    );
+    paint(regions.more, ...nodes);
+  }
+  function paintModels() {
+    if (!alive || !loaded) return;
+    // Refresh the definitions behind the current selection after every readback.
+    for (const [key, row] of [...selected]) {
+      const next = rowsOf(groupKey(row.account, row.accountId)).find((entry) => entry.key === key);
+      if (next) selected.set(key, next);
+      else selected.delete(key);
+    }
+    const order = groupsInOrder().map(([key]) => key);
+    if (order.join('\n') !== [...groupNodes.keys()].join('\n')) {
+      groupNodes.clear();
+      for (const key of order) groupNodes.set(key, el('section', 'mr-group'));
+      regions.groups.replaceChildren(...groupNodes.values());
+    }
+    paintSummary();
+    paintIssues();
+    paintBulk();
+    paintGroups();
+  }
+  async function loadCatalogs(list: readonly Account[], refresh: boolean) {
+    for (const account of list)
+      catalogs.set(account.id, {
+        state: 'loading',
+        models: catalogs.get(account.id)?.models ?? [],
+      });
+    paintSummary();
+    paintIssues();
+    if (!groupNodes.size) paintModels();
+    await pool(list, 6, async (account) => {
+      try {
+        const data = obj(
+          await request('provider-accounts/discover-models', {
+            accountId: account.id,
+            ...(refresh ? { refresh: true } : {}),
+          }),
+        )?.data;
+        if (!Array.isArray(data)) throw new Error('reason:discovery_response_invalid');
+        catalogs.set(account.id, {
+          state: 'ready',
+          models: data.flatMap((value) => {
+            const id = str(obj(value)?.id);
+            return id ? [{ id, chat: obj(value)?.chat !== false }] : [];
+          }),
+        });
+      } catch (error) {
+        if (!alive) return;
+        const code = error instanceof Error ? error.message : '';
+        catalogs.set(account.id, {
+          state: 'error',
+          models: catalogs.get(account.id)?.models ?? [],
+          reason: code.startsWith('reason:')
+            ? code.slice(7)
+            : code === 'limited'
+              ? 'local_limited'
+              : 'unknown',
+        });
+      }
+      // Only this provider is repainted, so a click elsewhere is never lost while loading.
+      paintGroup(groupKey(account, account.id));
+      paintSummary();
+      paintIssues();
+    });
+    if (alive)
+      paintEmpty(
+        [...groupNodes.keys()].reduce((n, key) => n + rowsOf(key).filter(matches).length, 0),
+      );
+  }
+  async function loadModels(refresh: boolean) {
+    const [modelData, routerData, accountData] = await Promise.all([
+      request('registered-models'),
+      request('router-models'),
+      request('provider-accounts'),
+    ]);
+    models = parseModels(modelData);
+    acceptRouters(parseRouters(routerData));
+    acceptAccounts(modelData, accountData);
+    pinned.clear();
+    for (const model of models)
+      if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
+    loaded = true;
+    catalogs.clear();
+    buildToolbar();
+    paintMore();
+    paintModels();
+    if (env.canWrite)
+      await loadCatalogs(
+        accounts.filter((account) => !account.blocked),
+        refresh,
+      );
+  }
+  function buildToolbar() {
+    const find = field(
+      'search',
+      tr('Search models', '모델 검색'),
+      search,
+      (value) => {
+        search = value.trim();
+        paintGroups();
+      },
+      { type: 'search', write: false },
+    );
+    find.setAttribute('class', 'mr-field mr-search');
+    const filters = el('div', 'mr-segments');
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', tr('Show', '표시'));
+    const paintFilters = () =>
+      paint(
+        filters,
+        ...(
+          [
+            ['all', tr('All', '전체')],
+            ['on', tr('On', '켜짐')],
+            ['off', tr('Off', '꺼짐')],
+          ] as const
+        ).map(([value, label]) => {
+          const node = button(
+            `show:${value}`,
+            label,
+            () => {
+              shown = value;
+              paintFilters();
+              paintGroups();
+            },
+            { className: 'mr-segment' },
+          );
+          node.setAttribute('aria-pressed', String(shown === value));
+          return node;
+        }),
+      );
+    paintFilters();
+    const other = el('label', 'mr-check mr-check-text');
+    const box = track(el('input'), 'other');
+    box.type = 'checkbox';
+    box.checked = includeOther;
+    box.addEventListener('change', () => {
+      includeOther = box.checked === true;
+      paintSummary();
+      paintGroups();
+    });
+    other.append(
+      box,
+      el('span', '', tr('Image, audio and embedding models', '이미지·오디오·임베딩 모델')),
+    );
+    regions.toolbar.replaceChildren(
+      find,
+      choose(
+        'provider',
+        tr('Provider', '공급자'),
+        providerFilter,
+        [
+          { value: '', label: tr('All providers', '모든 공급자') },
+          ...groupsInOrder().map(([value, group]) => ({ value, label: group.name })),
+        ],
+        (value) => {
+          providerFilter = value;
+          paintGroups();
+        },
+        false,
+      ),
+      filters,
+      other,
+    );
+  }
+
+  /* ---------- Routing & Fallback screen ---------- */
+  const strategies = (): { value: Strategy; label: string; text: string }[] => [
+    {
+      value: 'priority',
+      label: tr('Priority', '우선순위'),
+      text: tr(
+        'Always tries #1 first. If it is rate limited, times out, or has a server or network error, #2 is tried, and so on. A rejected key or unknown model stops the request.',
+        '항상 1순위부터 시도합니다. 요청 한도, 시간 초과, 서버·네트워크 오류가 나면 2순위로 넘어갑니다. 키가 거부되거나 모델을 찾을 수 없으면 요청을 중단합니다.',
+      ),
+    },
+    {
+      value: 'jev',
+      label: 'Jev',
+      text: tr(
+        'Jev picks a model for each request. Your ranking is the backup order: it is used when the pick fails or Jev is unavailable.',
+        '요청마다 Jev가 모델을 고릅니다. 순위는 예비 순서이며, 고른 모델이 실패하거나 Jev를 사용할 수 없을 때 쓰입니다.',
+      ),
+    },
+    {
+      value: 'weighted',
+      label: tr('Split by weight', '가중치 분배'),
+      text: tr(
+        'Shares requests by weight. The order of this list has no effect.',
+        '가중치에 따라 요청을 나눕니다. 목록 순서는 영향을 주지 않습니다.',
+      ),
+    },
+    {
+      value: 'latency',
+      label: tr('Fastest', '가장 빠른 모델'),
+      text: tr(
+        'Prefers the model that has been answering fastest. The order of this list has no effect.',
+        '최근 가장 빠르게 응답한 모델을 우선합니다. 목록 순서는 영향을 주지 않습니다.',
+      ),
+    },
+  ];
+  const modelName = (id: string) => {
+    const model = models.find((entry) => entry.id === id);
+    return model?.displayName ?? model?.upstreamModelId ?? id;
+  };
+  function changed() {
+    notify('');
+    paintSave();
+  }
+  function move(router: Router, from: number, to: number) {
+    const target = router.candidates[to];
+    const [entry] = router.candidates.slice(from, from + 1);
+    if (!target || !entry || from === to) return;
+    // Groups stay contiguous in modes that do not rank.
+    entry.priority = target.priority;
+    router.candidates.splice(from, 1);
+    router.candidates.splice(to, 0, entry);
+    live.textContent = tr(
+      `${modelName(entry.modelId)} is now ${to + 1} of ${router.candidates.length}`,
+      `${modelName(entry.modelId)}: ${router.candidates.length}개 중 ${to + 1}순위`,
+    );
+    changed();
+    paintCard();
+  }
+  let rowNodes: PanelNode[] = [];
+  function dragHandle(router: Router, index: number) {
+    const entry = router.candidates[index];
+    const name = modelName(entry?.modelId ?? '');
+    const handle = button(`drag:${entry?.modelId}`, '⠿', () => {}, {
+      className: 'mr-handle',
+      label: tr(
+        `Move ${name}, rank ${index + 1}. Drag, or press the up and down arrow keys.`,
+        `${name} 이동, ${index + 1}순위. 끌거나 위·아래 화살표 키를 누르세요.`,
+      ),
+      write: true,
+    });
+    const on = (type: string, run: (event: PanelEvent) => void) =>
+      handle.addEventListener(
+        type,
+        run as unknown as Parameters<DashboardNode['addEventListener']>[1],
+      );
+    on('keydown', (event) => {
+      const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+      if (!step || handle.disabled) return;
+      event.preventDefault();
+      move(router, index, index + step);
+    });
+    let target: number | undefined;
+    const clear = () => {
+      for (const [at, node] of rowNodes.entries())
+        node.setAttribute(
+          'class',
+          at === index && target !== undefined ? 'mr-item mr-dragging' : 'mr-item',
+        );
+    };
+    on('pointerdown', (event) => {
+      if (handle.disabled || (event.button ?? 0) !== 0 || event.pointerId === undefined) return;
+      event.preventDefault();
+      handle.focus();
+      handle.setPointerCapture?.(event.pointerId);
+      target = index;
+      clear();
+    });
+    on('pointermove', (event) => {
+      if (target === undefined || event.clientY === undefined) return;
+      const y = event.clientY;
+      let next = 0;
+      for (const [at, node] of rowNodes.entries()) {
+        const box = node.getBoundingClientRect?.();
+        if (box && at !== index && y > (box.top + box.bottom) / 2) next++;
+      }
+      target = next;
+      clear();
+      const row = rowNodes[next];
+      if (row && next !== index)
+        row.setAttribute('class', `mr-item ${next < index ? 'mr-drop-before' : 'mr-drop-after'}`);
+      // Scroll only at the screen edges, so rows never slide away under a finger mid-list.
+      const height = doc.documentElement?.clientHeight ?? 0;
+      if (height && y > height - 48) rowNodes[next + 1]?.scrollIntoView?.({ block: 'nearest' });
+      else if (height && y < 96) rowNodes[next - 1]?.scrollIntoView?.({ block: 'nearest' });
+    });
+    on('pointerup', () => {
+      const to = target;
+      target = undefined;
+      clear();
+      if (to !== undefined) move(router, index, to);
+    });
+    on('pointercancel', () => {
+      target = undefined;
+      clear();
+    });
+    return handle;
+  }
+  function entryRow(router: Router, entry: Candidate, index: number, ordered: boolean) {
+    const item = el('li', 'mr-item');
+    const line = el('div', 'mr-row mr-entry');
+    const name = modelName(entry.modelId);
+    const model = models.find((row) => row.id === entry.modelId);
+    const account = accounts.find((row) => row.id === model?.accountId);
+    const ranked = isRanked(router.strategy);
+    if (ordered) {
+      const lead = el('div', 'mr-lead');
+      const groups = [...new Set(router.candidates.map((row) => row.priority))];
+      const rank = el(
+        'span',
+        `mr-rank${entry.enabled ? '' : ' mr-rank-off'}`,
+        ranked
+          ? String(index + 1)
+          : tr(
+              `Group ${groups.indexOf(entry.priority) + 1}`,
+              `그룹 ${groups.indexOf(entry.priority) + 1}`,
+            ),
+      );
+      lead.append(dragHandle(router, index), rank);
+      line.append(lead);
+    }
+    const main = el('div', 'mr-main');
+    main.append(el('span', 'mr-name', name));
+    const provider = account
+      ? account.provider === account.label
+        ? account.label
+        : `${account.provider} · ${account.label}`
+      : '';
+    const meta = [
+      provider,
+      model?.providerSlug
+        ? tr(`runs on ${model.providerSlug}`, `${model.providerSlug}에서 실행`)
+        : '',
+    ].filter(Boolean);
+    if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
+    const before = router.candidates.slice(0, index).filter((row) => row.enabled).length;
+    const warning = !model
+      ? tr('Model was removed', '삭제된 모델')
+      : !model.enabled
+        ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
+        : account?.blocked || account?.notice
+          ? tr(
+              `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
+              `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
+            )
+          : entry.enabled && ranked && before >= router.maxAttempts
+            ? tr(
+                `Not reached: only ${router.maxAttempts} tries per request`,
+                `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
+              )
+            : '';
+    if (warning) {
+      const chips = el('span', 'mr-chips');
+      chips.append(el('span', 'mr-chip mr-chip-warn', warning));
+      main.append(chips);
+    }
+    line.append(main);
+    const actions = el('div', 'mr-row-actions');
+    if (router.strategy === 'weighted') {
+      const share = el('span', 'mr-meta');
+      const same = router.candidates.filter(
+        (row) => row.enabled && row.priority === entry.priority,
+      );
+      const total = same.reduce((sum, row) => sum + row.weight, 0);
+      share.textContent =
+        entry.enabled && total ? `${Math.round((entry.weight / total) * 100)}%` : '0%';
+      const weight = field(
+        `weight:${entry.modelId}`,
+        tr(`Weight of ${name}`, `${name} 가중치`),
+        String(entry.weight),
+        (value) => {
+          entry.weight = Number(value);
+          changed();
+        },
+        { type: 'number', min: 1, max: 1000, commit: () => paintCard() },
+      );
+      weight.setAttribute('class', 'mr-field mr-weight');
+      actions.append(share, weight);
+    }
+    if (ordered)
+      for (const [step, glyph, text] of [
+        [-1, '↑', tr(`Move ${name} up`, `${name} 위로`)],
+        [1, '↓', tr(`Move ${name} down`, `${name} 아래로`)],
+      ] as const)
+        actions.append(
+          button(
+            `move${step}:${entry.modelId}`,
+            glyph,
+            () => {
+              // At either end this button becomes disabled; keep focus on the moved entry.
+              const to = index + step;
+              if (to === 0 || to === router.candidates.length - 1)
+                nextFocus = `drag:${entry.modelId}`;
+              move(router, index, to);
+            },
+            {
+              className: 'mr-icon',
+              label: text,
+              write: true,
+              disabled: router.candidates[index + step] === undefined,
+            },
+          ),
+        );
+    actions.append(
+      button(
+        `drop:${entry.modelId}`,
+        '✕',
+        () => {
+          router.candidates.splice(index, 1);
+          const next = router.candidates[index] ?? router.candidates[index - 1];
+          nextFocus = next ? `drop:${next.modelId}` : 'open:picker';
+          live.textContent = tr(`${name} removed`, `${name} 제거됨`);
+          changed();
+          paintCard();
+        },
+        {
+          className: 'mr-icon',
+          label: tr(`Remove ${name} from this router`, `이 라우터에서 ${name} 제거`),
+          write: true,
+        },
+      ),
+      toggle(
+        `use:${entry.modelId}`,
+        tr(`Use ${name} in this router`, `이 라우터에서 ${name} 사용`),
+        entry.enabled,
+        () => {
+          entry.enabled = !entry.enabled;
+          changed();
+          paintCard();
+        },
+      ),
+    );
+    line.append(actions);
+    item.append(line);
+    return item;
+  }
+  function paintPicker(router: Router) {
+    const words = modelSearch.toLowerCase().split(/\s+/u);
+    const open = models.filter((model) => {
+      const account = accounts.find((row) => row.id === model.accountId);
+      const text =
+        `${model.id} ${model.displayName ?? ''} ${account?.provider ?? ''} ${account?.label ?? ''}`.toLowerCase();
+      return (
+        model.enabled && !rankOf(router, model.id) && words.every((word) => text.includes(word))
+      );
+    });
+    paint(
+      regions.picker,
+      ...(open.length
+        ? open.slice(0, 50).map((model) => {
+            const account = accounts.find((row) => row.id === model.accountId);
+            const item = el('li', 'mr-item');
+            const row = el('div', 'mr-row');
+            const main = el('div', 'mr-main');
+            main.append(
+              el('span', 'mr-name', modelName(model.id)),
+              el('span', 'mr-meta', account ? account.provider : model.accountId),
+            );
+            row.append(
+              main,
+              button(
+                `add:${model.id}`,
+                tr('Add', '추가'),
+                () => {
+                  const at = open.indexOf(model);
+                  addEntry(router, model.id);
+                  const next = open[at + 1] ?? open[at - 1];
+                  nextFocus = next ? `add:${next.id}` : 'open:picker';
+                  live.textContent = tr(
+                    `${modelName(model.id)} added as ${router.candidates.length}`,
+                    `${modelName(model.id)}: ${router.candidates.length}번째로 추가됨`,
+                  );
+                  changed();
+                  paintCard();
+                },
+                {
+                  className: 'mr-btn mr-btn-small',
+                  label: tr(`Add ${modelName(model.id)}`, `${modelName(model.id)} 추가`),
+                  write: true,
+                  disabled: router.candidates.length >= 32,
+                },
+              ),
+            );
+            item.append(row);
+            return item;
+          })
+        : [
+            el(
+              'li',
+              'mr-empty',
+              models.some((model) => model.enabled)
+                ? modelSearch
+                  ? tr('No models that are on match.', '켜진 모델 중 일치하는 항목이 없습니다.')
+                  : tr(
+                      'Every model that is on is already here.',
+                      '켜진 모델이 모두 추가되어 있습니다.',
+                    )
+                : tr(
+                    'Turn on models on the Models page first.',
+                    '먼저 모델 페이지에서 모델을 켜세요.',
+                  ),
+            ),
+          ]),
+      ...(open.length > 50
+        ? [
+            el(
+              'li',
+              'mr-empty',
+              tr(
+                `${open.length - 50} more. Search to narrow the list.`,
+                `${open.length - 50}개 더 있습니다. 검색으로 좁히세요.`,
+              ),
+            ),
+          ]
+        : []),
+    );
+  }
+  function paintTabs() {
+    paint(
+      regions.tabs,
+      ...routers.map((router, index) => {
+        const node = button(
+          `tab:${index}`,
+          routerName(router),
+          () => {
+            current = router;
+            modelSearch = '';
+            expanded.delete('delete-router');
+            paintRouting();
+          },
+          { className: 'mr-tab' },
+        );
+        node.setAttribute('aria-pressed', String(router === current));
+        if (!router.enabled) node.append(el('span', 'mr-meta', tr(' off', ' 꺼짐')));
+        return node;
+      }),
+      button(
+        'new-router',
+        tr('+ New router', '+ 새 라우터'),
+        () => {
+          current = newRouter();
+          routers.push(current);
+          expanded.add('picker');
+          nextFocus = 'router-name';
+          changed();
+          paintRouting();
+        },
+        { className: 'mr-tab mr-tab-new', write: true, disabled: routers.length >= 128 },
+      ),
+    );
+  }
+  function paintCard() {
+    const router = current;
+    if (!router) {
+      paint(
+        regions.card,
+        el(
+          'p',
+          'mr-empty',
+          tr(
+            'No routers yet. Create one, then rank the models it should try.',
+            '라우터가 없습니다. 새로 만든 후 시도할 모델의 순위를 정하세요.',
+          ),
+        ),
+      );
+      return;
+    }
+    const card = el('section', 'mr-card');
+    const head = el('div', 'mr-card-head');
+    const name = field(
+      'router-name',
+      tr('Router name', '라우터 이름'),
+      router.displayName ?? '',
+      (value) => {
+        if (value.trim()) router.displayName = value;
+        else delete router.displayName;
+        changed();
+        paintTabs();
+      },
+    );
+    const id = el('div', 'mr-id');
+    id.append(
+      el('span', 'mr-hint', tr('Use as "model" in API calls', 'API 호출의 "model" 값')),
+      el('code', 'mr-code', router.id),
+      button('copy-router', tr('Copy', '복사'), () => void copyId(router.id), {
+        className: 'mr-btn mr-btn-small',
+        label: tr(`Copy ${router.id}`, `${router.id} 복사`),
+      }),
+    );
+    const state = el('div', 'mr-id');
+    state.append(
+      el(
+        'span',
+        'mr-hint',
+        router.enabled ? tr('Router on', '라우터 켜짐') : tr('Router off', '라우터 꺼짐'),
+      ),
+      toggle('router-on', tr('Router on', '라우터 켜기'), router.enabled, () => {
+        router.enabled = !router.enabled;
+        changed();
+        paintRouting();
+      }),
+    );
+    head.append(name, id, state);
+    const modes = el('div', 'mr-segments');
+    modes.setAttribute('role', 'group');
+    modes.setAttribute('aria-label', tr('How to choose a model', '모델 선택 방식'));
+    for (const option of strategies()) {
+      const node = button(
+        `mode:${option.value}`,
+        option.label,
+        () => {
+          // Separate stages would silently turn weights and speed into strict priority.
+          if (isRanked(router.strategy) && !isRanked(option.value))
+            for (const entry of router.candidates) entry.priority = 0;
+          router.strategy = option.value;
+          changed();
+          paintCard();
+        },
+        { className: 'mr-segment', write: true },
+      );
+      node.setAttribute('aria-pressed', String(option.value === router.strategy));
+      modes.append(node);
+    }
+    const ranked = isRanked(router.strategy);
+    const grouped = !ranked && new Set(router.candidates.map((entry) => entry.priority)).size > 1;
+    const explain = el(
+      'p',
+      'mr-explain',
+      grouped
+        ? tr(
+            `${router.strategy === 'weighted' ? 'Shares requests by weight' : 'Prefers the fastest model'} inside group 1. Later groups are used only after every model in the earlier group has failed.`,
+            `그룹 1 안에서 ${router.strategy === 'weighted' ? '가중치에 따라 요청을 나눕니다' : '가장 빠른 모델을 우선합니다'}. 다음 그룹은 앞 그룹의 모델이 모두 실패했을 때만 사용합니다.`,
+          )
+        : (strategies().find((option) => option.value === router.strategy)?.text ?? ''),
+    );
+    const list = el('ol', 'mr-list');
+    list.setAttribute(
+      'aria-label',
+      ranked ? tr('Ranked models', '모델 순위') : tr('Models in this router', '이 라우터의 모델'),
+    );
+    rowNodes = router.candidates.map((entry, index) =>
+      entryRow(router, entry, index, ranked || grouped),
+    );
+    if (rowNodes.length) list.append(...rowNodes);
+    else
+      list.append(
+        el(
+          'li',
+          'mr-empty',
+          tr('Add at least one model below.', '아래에서 모델을 하나 이상 추가하세요.'),
+        ),
+      );
+    const nodes: PanelNode[] = [modes, explain, list];
+    const active = router.candidates.filter((entry) => entry.enabled).length;
+    if (active > router.maxAttempts) {
+      const limit = el('div', 'mr-callout');
+      limit.append(
+        el(
+          'span',
+          '',
+          tr(
+            `This router stops after ${router.maxAttempts} tries, but has ${active} models.`,
+            `이 라우터는 모델이 ${active}개지만 ${router.maxAttempts}번 시도 후 중단합니다.`,
+          ),
+        ),
+        button(
+          'try-all',
+          tr('Allow all', '모두 시도하도록 변경'),
+          () => {
+            router.maxAttempts = 32;
+            nextFocus = 'open:picker';
+            changed();
+            paintCard();
+          },
+          { className: 'mr-btn mr-btn-small', write: true },
+        ),
+      );
+      nodes.push(limit);
+    }
+    if (env.canWrite)
+      nodes.push(
+        disclosure(
+          'picker',
+          tr('Add models', '모델 추가'),
+          () => {
+            paintPicker(router);
+            return [
+              field(
+                'picker-search',
+                tr('Search models that are on', '켜진 모델 검색'),
+                modelSearch,
+                (value) => {
+                  modelSearch = value.trim();
+                  paintPicker(router);
+                },
+                { type: 'search' },
+              ),
+              regions.picker,
+            ];
+          },
+          paintCard,
+        ),
+      );
+    nodes.push(
+      disclosure(
+        'router-advanced',
+        tr('Advanced settings', '고급 설정'),
+        () => {
+          const grid = el('div', 'mr-grid');
+          grid.append(
+            field(
+              'router-id',
+              tr('Router ID', '라우터 ID'),
+              router.id,
+              (value) => {
+                router.id = value.trim();
+                changed();
+              },
+              {
+                hint: tr(
+                  'Apps that use the old ID stop working.',
+                  '이전 ID를 쓰는 앱은 더 이상 동작하지 않습니다.',
+                ),
+              },
+            ),
+            field(
+              'router-attempts',
+              tr('Most tries per request', '요청당 최대 시도'),
+              String(router.maxAttempts),
+              (value) => {
+                router.maxAttempts = Number(value);
+                changed();
+              },
+              { type: 'number', min: 1, max: 32 },
+            ),
+            field(
+              'router-timeout',
+              tr('Total time limit (ms)', '전체 시간 제한(ms)'),
+              String(router.totalTimeoutMs),
+              (value) => {
+                router.totalTimeoutMs = Number(value);
+                changed();
+              },
+              { type: 'number', min: 500, max: 120000 },
+            ),
+          );
+          const nodes: PanelNode[] = [grid];
+          if (router.strategy === 'jev') {
+            const label = tr('Send request text to Jev', '요청 내용을 Jev에 전송');
+            const share = checkbox('router-share', label, router.sharePrompt, (on) => {
+              router.sharePrompt = on;
+              changed();
+            });
+            share.append(el('span', '', label));
+            nodes.push(share);
+          }
+          const confirming = expanded.has('delete-router');
+          nodes.push(
+            button(
+              'delete-router',
+              confirming
+                ? tr('Confirm: delete this router', '확인: 이 라우터 삭제')
+                : tr('Delete router', '라우터 삭제'),
+              () => {
+                if (!confirming) {
+                  expanded.add('delete-router');
+                  paintCard();
+                  return;
+                }
+                expanded.delete('delete-router');
+                routers = routers.filter((entry) => entry !== router);
+                current = routers[0];
+                nextFocus = 'new-router';
+                changed();
+                paintRouting();
+              },
+              { className: 'mr-btn mr-btn-danger', write: true },
+            ),
+          );
+          return nodes;
+        },
+        paintCard,
+      ),
+    );
+    card.append(head, ...nodes);
+    paint(regions.card, card);
+  }
+  /** The first problem that would make the server refuse the whole set. */
+  function invalid(): string {
+    const ids = new Set<string>();
+    for (const router of routers) {
+      const name = routerName(router);
+      if (!router.candidates.length)
+        return tr(
+          `Add a model to ${name} before saving.`,
+          `저장하기 전에 ${name}에 모델을 추가하세요.`,
+        );
+      if (
+        !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(router.id) ||
+        ids.has(router.id) ||
+        models.some((model) => model.id === router.id)
+      )
+        return tr(
+          `${name} needs a unique ID without spaces.`,
+          `${name}에는 공백 없는 고유 ID가 필요합니다.`,
+        );
+      ids.add(router.id);
+      const inside = (value: number, min: number, max: number) =>
+        Number.isSafeInteger(value) && value >= min && value <= max;
+      if (
+        !inside(router.maxAttempts, 1, 32) ||
+        !inside(router.totalTimeoutMs, 500, 120000) ||
+        router.candidates.some((entry) => !inside(entry.weight, 1, 1000))
+      )
+        return tr(
+          `Check the numbers in ${name}: 1–32 tries, 500–120000 ms, weights 1–1000.`,
+          `${name}의 숫자를 확인하세요: 시도 1–32, 시간 500–120000ms, 가중치 1–1000.`,
+        );
+    }
+    return '';
+  }
+  function paintSave() {
+    if (!dirty()) {
+      paint(regions.save);
+      regions.save.setAttribute('class', 'mr-hidden');
+      return;
+    }
+    regions.save.setAttribute('class', 'mr-save');
+    const problem = invalid();
+    paint(
+      regions.save,
+      el('span', 'mr-main', problem || tr('Unsaved changes', '저장하지 않은 변경 사항')),
+      button(
+        'discard',
+        conflict
+          ? tr('Drop my edits and load latest', '편집 취소하고 최신 상태 불러오기')
+          : tr('Discard', '취소'),
+        () =>
+          void act(async () => {
+            acceptRouters(await readRouters());
+            notify('');
+          }, paintRouting),
+        { disabled: writing > 0 },
+      ),
+      button(
+        'save',
+        writing > 0 ? tr('Saving…', '저장 중…') : tr('Save', '저장'),
+        () =>
+          void act(async () => {
+            await saveRouters();
+            notify(
+              tr('Saved. New requests use this order.', '저장했습니다. 새 요청부터 적용됩니다.'),
+              'ok',
+            );
+          }, paintRouting),
+        {
+          className: 'mr-btn mr-btn-primary',
+          write: true,
+          disabled: writing > 0 || Boolean(problem),
+        },
+      ),
+    );
+  }
+  function paintRouting() {
+    if (!alive || !loaded) return;
+    paintTabs();
+    paintCard();
+    paintSave();
+  }
+  async function loadRouting() {
+    const [modelData, routerData, accountData] = await Promise.all([
+      request('registered-models'),
+      request('router-models'),
+      // Labels only; a reader without provider access still sees and edits routers.
+      request('provider-accounts').catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'disposed') throw error;
+        return undefined;
+      }),
+    ]);
+    models = parseModels(modelData);
+    acceptAccounts(modelData, accountData);
+    acceptRouters(parseRouters(routerData));
+    loaded = true;
+    paintRouting();
+  }
+
+  /* ---------- lifecycle ---------- */
+  function dispose() {
+    alive = false;
+    lifecycle.abort();
+  }
+  async function start(refresh: boolean) {
+    notify('');
+    const waiting = env.mode === 'models' ? regions.empty : regions.card;
+    if (!loaded) waiting.replaceChildren(el('p', 'mr-empty', tr('Loading…', '불러오는 중…')));
+    try {
+      await (env.mode === 'models' ? loadModels(refresh) : loadRouting());
+    } catch (error) {
+      if (!alive) return;
+      if (!loaded) waiting.replaceChildren();
+      notify(failureText(error), 'bad');
+    }
+  }
+  const header = el('div', 'mr-header');
+  const titles = el('div', 'mr-main');
+  if (env.heading !== false)
+    titles.append(
+      el(
+        'h2',
+        'mr-title',
+        env.mode === 'models' ? tr('Models', '모델') : tr('Routing & Fallback', '라우팅 및 폴백'),
+      ),
+    );
+  titles.append(
+    env.mode === 'models'
+      ? regions.summary
+      : el(
+          'p',
+          'mr-sub',
+          tr(
+            'Each router has its own ranking of the models you turned on.',
+            '라우터마다 켜 둔 모델의 순위를 따로 정합니다.',
+          ),
+        ),
+  );
+  header.append(
+    titles,
+    button('refresh', tr('Refresh', '새로고침'), () => {
+      if (env.mode === 'routing' && dirty()) {
+        notify(
+          tr('Save or discard your changes first.', '먼저 변경 사항을 저장하거나 취소하세요.'),
+          'bad',
+        );
+        return;
+      }
+      void start(true);
+    }),
+  );
+  const body =
+    env.mode === 'models'
+      ? [regions.issues, regions.toolbar, regions.groups, regions.empty, regions.bulk, regions.more]
+      : [regions.tabs, regions.card, regions.save];
+  root.replaceChildren(
+    header,
+    ...(env.canWrite
+      ? []
+      : [
+          el(
+            'p',
+            'mr-callout',
+            tr('You can view this, but not change it.', '보기만 가능하며 변경할 수 없습니다.'),
+          ),
+        ]),
+    noticeRegion,
+    live,
+    ...body,
+  );
+  void start(false);
+  return { dispose };
+}

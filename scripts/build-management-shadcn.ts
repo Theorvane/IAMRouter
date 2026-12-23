@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
+import { modelRouterPanelStylesheet } from '../src/management/model-router-panel-css.ts';
 
 export interface ShadcnPreviewBanner {
   readonly title: string;
@@ -43,7 +44,7 @@ export async function buildManagementShadcnAssets(
     await execFileAsync(process.execPath, [tailwindCli, '-i', cssIn, '-o', cssOut, '--minify'], {
       cwd: root,
     });
-    const stylesheet = await readFile(cssOut, 'utf8');
+    const stylesheet = (await readFile(cssOut, 'utf8')) + modelRouterPanelStylesheet;
     if (/url\(\s*['"]?https?:|@import\s+url\s*\(/iu.test(stylesheet)) {
       throw new Error('Compiled shadcn stylesheet must not reference external URLs');
     }

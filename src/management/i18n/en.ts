@@ -19,6 +19,7 @@ export const en = {
   'routing.presets.name': 'Router name',
   'routing.settings.enableJev': 'Enable Jev selection for this route',
   'models.metadataMissing': 'Not provided',
+  'models.approvedCatalog': 'Models from approved configuration',
   'routing.settings.jevTimeout': 'Jev timeout (ms)',
   'routing.settings.jevFallback': 'When Jev is unavailable or undecided',
   'routing.settings.title': 'Routing & Fallbacks',

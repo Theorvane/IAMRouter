@@ -415,15 +415,20 @@ function ManagementShadcnShell({
                   routingVisible={isVisible('routing')}
                 />
               ) : view === 'models' ? (
-                <ModelsView
-                  request={sessionRequest}
-                  canEditRouting={canWriteRouting && routingRead}
-                  onEditRoute={(alias) => {
-                    setRoutingAlias(alias);
-                    setView('routing');
-                  }}
-                  onUnauthenticated={handleUnauthenticated}
-                />
+                <details open={!selfServiceEnabled}>
+                  <summary className="cursor-pointer text-sm font-semibold mb-4">
+                    {t('models.approvedCatalog')}
+                  </summary>
+                  <ModelsView
+                    request={sessionRequest}
+                    canEditRouting={canWriteRouting && routingRead}
+                    onEditRoute={(alias) => {
+                      setRoutingAlias(alias);
+                      setView('routing');
+                    }}
+                    onUnauthenticated={handleUnauthenticated}
+                  />
+                </details>
               ) : view === 'routing' ? (
                 <details open={!selfServiceEnabled}>
                   <summary className="cursor-pointer text-sm font-semibold mb-4">

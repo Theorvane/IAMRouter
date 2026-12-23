@@ -42,4 +42,4 @@ Open decisions: whether HTTP 401 and 404 from a first choice should fall back. T
 
 - Steps: discovery and dialects, activation and candidate enablement, shared panel, documentation, browser verification.
 - Risks and rollback: definitions that use `providerSlug`, an upstream ID starting with `@`, or a disabled candidate are not readable by older builds. Remove those entries before rolling back. No migration or grant change is needed.
-- Evidence: red and green runs, a two-router call-order test with a forced first-choice failure, and desktop and mobile screenshots.
+- Evidence: the ranking, activation and dialect tests fail on `f6d01ab0` and pass here; see the [verification record](../verification/1217-model-ranking.md) for the browser journey and screenshots.

@@ -1,5 +1,15 @@
 # Acceptance and Verification Scenarios
 
+## Model activation and per-router ranking (#1217)
+
+- Given 34 accounts, opening Models loads every eligible catalogue in one minute with at most six upstream requests at once, and all twelve live tests remain available.
+- Each discovery failure class has its own reason and one log line without credentials, URLs or upstream text. Reloading reuses results; retry and credential rotation do not.
+- OpenRouter, Google and Cloudflare models list and execute through their own path and header. An OpenRouter model without one final provider is rejected, and a Deny on that provider removes only that model.
+- Bulk activation changes all requested models or none, audits each one and preserves existing bounds.
+- Two routers that rank the same models differently contact upstreams in their own saved order through `/v1/chat/completions`, including after the first choice fails. A switched-off entry or model is never contacted.
+- Models shows one entry per model, and each account problem once. Search, filters, switches, bulk actions, manual IDs and "Add to router" work in both consoles, in English and Korean, at desktop and mobile widths.
+- Rankings can be changed by drag, touch, arrow keys and buttons. Modes that ignore order show no rank. A conflict keeps the edits, and an unverified write is never reported as saved.
+
 ## Self-service models and router models (#1211)
 
 - Reload removes newly ineligible models and routers without eligible candidates from Playground, selects an eligible replacement or disables submission, and exposes account recovery on Models, Routing and Playground. Saved definitions and unavailable existing candidates remain repairable, while adding ineligible candidates is withheld. Contradictory credential metadata for a provider that forbids keyless mode rejects under restricted PostgreSQL roles; genuine supported keyless accounts remain eligible.

@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Self-service OpenRouter, Google and Cloudflare models (#1217)
+
+Registered models can now use OpenRouter, Google AI Studio and Cloudflare Workers AI accounts for nonstream chat through the existing adapters. OpenRouter requests pin one final provider with `provider.only`, and that provider must be allowed by IAM. `/v1/models` and router-as-model chat keep their request and response shapes; model discovery adds these models and omits switched-off router entries. Streaming, Responses and automatic OpenRouter provider selection remain unavailable on this path, so complete compatibility is not claimed.
+
 ## Self-service discovery and router execution (#1211)
 
 Callable management choices now honor current account eligibility while retaining saved repair definitions. Unsupported keyless metadata fails closed; genuine supported keyless accounts remain eligible. External request/response coverage and IAM/accounting controls are unchanged.
