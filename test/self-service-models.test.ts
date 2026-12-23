@@ -34,6 +34,58 @@ import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
+test('credential metadata denies unsupported keyless mode and preserves genuine supported keyless accounts', async () => {
+  const f = await fixture();
+  const roles = process.env.IAMROUTER_MIGRATION_TEST_SOCKET ? await splitRoleFixture(f) : undefined;
+  const reader = createSelfServiceModels({
+    connection: roles?.reader ?? f.connection,
+    wrappingKeyFile: f.keyFile,
+    now: () => 1000,
+  });
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'contradictory',
+      providerKind: 'openai',
+      label: 'OpenAI',
+      origin: 'https://api.openai.com',
+      enabled: true,
+      credential: 'synthetic-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      model: { id: 'saved', accountId: 'contradictory', upstreamModelId: 'upstream' },
+    });
+    await f.db.exec(
+      "UPDATE management_provider_accounts SET credential_configured=false WHERE account_id='contradictory'",
+    );
+    await assert.rejects(
+      reader.requireAccount('contradictory'),
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'account_credential_missing',
+    );
+    assert.equal(
+      (await reader.listAccountEligibility()).find((a) => a.accountId === 'contradictory')
+        ?.eligible,
+      false,
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'keyless',
+      providerKind: 'custom',
+      label: 'Supported keyless',
+      origin: 'https://provider.example.com',
+      enabled: true,
+      keyless: true,
+    });
+    assert.equal((await reader.requireAccount('keyless')).keyless, true);
+    assert.equal((await reader.listModels()).length, 1);
+    assert.equal((await reader.registry()).mappings.length, 0);
+  } finally {
+    await roles?.close();
+    await f.close();
+  }
+});
 test('management audit failure reports a bounded grant-recovery reason without confirming success', async () => {
   const f = await executionFixture();
   try {

@@ -2,6 +2,8 @@
 
 ## Self-service discovery and router execution (#1211)
 
+Callable management choices now honor current account eligibility while retaining saved repair definitions. Unsupported keyless metadata fails closed; genuine supported keyless accounts remain eligible. External request/response coverage and IAM/accounting controls are unchanged.
+
 Registration repair adds management-only account eligibility/reason fields and fixes narrow audit-returning grants. The PostgreSQL owner journey now executes with separate reader, writer and inference roles. External nonstream chat, IAM, limits, audit and usage retain the existing compatible contract; delegated OpenRouter and provider-specific OAuth/session dialects remain excluded from the direct JSON self-service path. These diagnostics do not establish complete protocol compatibility. See the [diagnostic contract](contracts/self-service-registration-diagnostics.md) and `test/self-service-models.test.ts`.
 
 Slice 2 consumes these existing contracts in both management surfaces and publishes a selected-ID external Bearer chat example. Controller tests cover explicit discovery/registration, bounds, independent candidate order/weights, CAS conflicts, denial/session expiry and live fallback trace projection; the disposable browser fixture uses real session/CSRF/IAM/DB/gateway boundaries and a loopback synthetic upstream. This UI does not expand certified protocol coverage or authorize rollout. See [UI plan](plans/1211-model-router-ui.md) and `test/self-service-panel.test.ts`.

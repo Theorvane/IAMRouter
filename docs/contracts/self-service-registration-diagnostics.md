@@ -100,6 +100,8 @@ confirms success or returns private database diagnostics.
 
 ## Intentional restrictions and upgrade behavior
 
+The review follow-up applies account eligibility to callable Playground choices and new router candidates, while retaining saved definitions and existing candidates for repair. Reload reconciles live selection; routers need at least one eligible enabled candidate. Recovery guidance appears on every panel. Contradictory `credential_configured=false` metadata rejects when the catalog forbids keyless operation, without rejecting genuine catalog-supported keyless accounts.
+
 Providers & Keys supports native Anthropic/Google, delegated OpenRouter,
 Cloudflare-specific credentials, OAuth/account sessions and other specialized
 accounts. Creating such an account does not certify the self-service JSON path.

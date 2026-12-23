@@ -196,6 +196,11 @@ export function createSelfServiceModels(
     if (!catalog || !['openai', 'openai_compat'].includes(catalog.protocol))
       throw new SelfServiceError(400, 'account_protocol_unsupported');
     if (
+      row.credential_configured !== true &&
+      (row.credential_configured !== false || !catalog.keylessAllowed)
+    )
+      throw new SelfServiceError(400, 'account_credential_missing');
+    if (
       !['api_key', 'keyless_or_api_key'].includes(catalog.authMechanism) ||
       !['api_key', 'keyless_or_api_key'].includes(String(row.auth_mechanism))
     )

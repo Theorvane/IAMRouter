@@ -59,6 +59,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   let routers: RouterModel[] = [];
   let accounts: { accountId: string; enabled: boolean }[] = [];
   let accountProblems: { accountId: string; reason: string }[] = [];
+  let eligibleAccountIds: Set<string> | undefined;
   let discovered: string[] = [];
   let selectedRouter = '';
   let selectedLive = '';
@@ -429,6 +430,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     });
     const eligibility = obj(modelData)?.accounts;
     accountProblems = [];
+    eligibleAccountIds = undefined;
     if (eligibility !== undefined) {
       if (!Array.isArray(eligibility)) throw new Error('unavailable');
       const eligibleIds = new Set<string>();
@@ -440,6 +442,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         else accountProblems.push({ accountId: str(row.accountId), reason: str(row.reason) });
       }
       accounts = accounts.filter((a) => eligibleIds.has(a.accountId));
+      eligibleAccountIds = eligibleIds;
     }
     models = nextModels;
     routers = nextRouters.routers;
@@ -456,13 +459,23 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       selectedRouter = routers[0]?.id ?? '';
     liveResult = undefined;
   }
+  function callableModels() {
+    return models.filter(
+      (model) => model.enabled && (eligibleAccountIds?.has(model.accountId) ?? true),
+    );
+  }
   function liveChoices() {
+    const callable = callableModels();
     return [
-      ...models
-        .filter((model) => model.enabled)
-        .map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
+      ...callable.map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
       ...routers
-        .filter((router) => router.enabled)
+        .filter(
+          (router) =>
+            router.enabled &&
+            router.candidates.some((candidate) =>
+              callable.some((model) => model.id === candidate.modelId),
+            ),
+        )
         .map((router) => ({ value: router.id, label: router.displayName ?? router.id })),
     ];
   }
@@ -477,13 +490,6 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         ),
       ),
     );
-    for (const problem of accountProblems)
-      box.append(
-        node(
-          'p',
-          `${problem.accountId}: ${reasonMessage(problem.reason) ?? tr('Account unavailable. Check Providers & Keys.', '계정을 사용할 수 없습니다. 공급자 및 키를 확인하세요.')}`,
-        ),
-      );
     box.append(
       select(
         tr('Provider account', '공급자 계정'),
@@ -822,8 +828,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             ),
           ),
         );
-      for (const model of models.filter(
-        (m) => m.enabled && !route.candidates.some((c) => c.modelId === m.id),
+      for (const model of callableModels().filter(
+        (m) => !route.candidates.some((c) => c.modelId === m.id),
       )) {
         box.append(
           button(
@@ -844,7 +850,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       }
       for (const [index, candidate] of route.candidates.entries()) {
         const row = section(
-          `${index + 1}. ${candidate.modelId}${models.some((m) => m.id === candidate.modelId && m.enabled) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
+          `${index + 1}. ${candidate.modelId}${callableModels().some((m) => m.id === candidate.modelId) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
         );
         row.append(
           field(
@@ -1097,6 +1103,24 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       const message = node('p', notice);
       message.setAttribute('role', 'status');
       nodes.push(message);
+    }
+    if (state === 'ready' && accountProblems.length) {
+      for (const problem of accountProblems)
+        nodes.push(
+          node(
+            'p',
+            `${problem.accountId}: ${reasonMessage(problem.reason) ?? tr('Account unavailable.', '계정을 사용할 수 없습니다.')}`,
+          ),
+        );
+      nodes.push(
+        node(
+          'p',
+          tr(
+            'Review Providers & Keys, then reload saved state.',
+            '공급자 및 키를 확인한 후 저장 상태를 새로고침하세요.',
+          ),
+        ),
+      );
     }
     if (state === 'ready')
       nodes.push(
