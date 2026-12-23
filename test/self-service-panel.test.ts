@@ -6,7 +6,12 @@ import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 const flush = async () => {
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWrite = true) {
+function fixture(
+  mode: 'models' | 'routing' | 'playground',
+  status = 200,
+  canWrite = true,
+  locale: 'en' | 'ko' = 'en',
+) {
   const document = {
     activeElement: null as FakeNode | null,
     body: new FakeNode('body'),
@@ -42,12 +47,14 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
   let models: unknown[] = [model, { ...model, id: 'model/two', upstreamModelId: 'two' }];
   let readbackFailure = false;
   let unauthorized = 0;
+  let errorReason: string | undefined;
+  let accountEligibility: unknown;
   const controller = mountSelfServicePanel({
     root,
     document,
     mode,
     canWrite,
-    locale: 'en',
+    locale,
     unauthorized: () => {
       unauthorized++;
     },
@@ -58,6 +65,7 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
           status: status >= 400 ? status : 503,
           ok: false,
           json: async () => {
+            if (errorReason) return { reason: errorReason, message: 'private upstream secret' };
             throw new Error('Private error body must not be read');
           },
         };
@@ -73,7 +81,8 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
         generation++;
         data = { generation, routers };
       } else if (path.endsWith('router-models')) data = { generation, routers };
-      else if (path.endsWith('registered-models')) data = { object: 'list', data: models };
+      else if (path.endsWith('registered-models'))
+        data = { object: 'list', data: models, accounts: accountEligibility };
       else if (path.endsWith('provider-accounts'))
         data = { data: [{ accountId: 'account', providerKind: 'custom', enabled: true }] };
       else if (path.endsWith('playground/test'))
@@ -126,8 +135,67 @@ function fixture(mode: 'models' | 'routing' | 'playground', status = 200, canWri
       routers = next;
     },
     model,
+    setErrorReason: (reason: string) => {
+      errorReason = reason;
+    },
+    setAccountEligibility: (value: unknown) => {
+      accountEligibility = value;
+    },
   };
 }
+test('shared management panel explains unsupported accounts and storage failure without rendering server text', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setErrorReason('account_protocol_unsupported');
+  f.setStatus(400);
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(
+    all(f.root).some((n) => n.textContent?.includes('Choose an OpenAI-compatible account.')),
+  );
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+  f.setStatus(503);
+  f.setErrorReason('management_audit_unavailable');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('SELECT(event_id)')));
+  f.setErrorReason('unknown_private_reason');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('database grants')));
+});
+test('Korean panel renders actionable local messages for missing capability and discovery failure', async () => {
+  const f = fixture('models', 200, true, 'ko');
+  await flush();
+  f.setErrorReason('discovery_rejected');
+  f.setStatus(503);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자가 모델 검색을 거부했습니다.')));
+  f.setErrorReason('unrecognized');
+  f.setStatus(404);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('기능 활성화 및 배포 버전')));
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+});
+test('shared panel removes ineligible accounts from the registration selector and explains recovery', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_protocol_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(
+    all(control(f.root, 'Provider account')).some(
+      (n) => n.tag === 'option' && n.value === 'account',
+    ),
+    false,
+  );
+  assert.equal(f.button('Discover models').disabled, true);
+  assert.equal(f.button('Register model').disabled, true);
+});
 test('discovery requires explicit registration and saves the chosen model bounds', async () => {
   const f = fixture('models');
   await flush();

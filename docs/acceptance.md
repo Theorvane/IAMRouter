@@ -2,6 +2,8 @@
 
 ## Self-service models and router models (#1211)
 
+- Under documented split-role grants, actual audit append, model registration, registry reads, router Save, live Playground and proxy-token chat succeed; missing audit-returning privilege fails closed. Eligible accounts created before migration 021 remain usable. Both consoles exclude native/OAuth/unsupported-origin accounts from registration and show actionable English/Korean allowlisted reasons for account, discovery, missing-capability and storage failures without rendering private server text. See the [diagnostic matrix](contracts/self-service-registration-diagnostics.md).
+
 - Read-only configuration operators can select and inspect every saved router in either console while editing and mutation controls remain disabled. Refreshing Playground reconciles its selected model/router against the enabled choices, clears stale output, and disables live submission when no choices remain. Keyboard focus remains on the equivalent control after rerender or moves to a deliberate successor after candidate/router removal; asynchronous completion does not steal focus from outside the panel.
 
 - Create an encrypted provider account and register at least two model aliases through authenticated, CSRF-protected, IAM-checked management APIs. Enabled records immediately appear in approved choices, management discovery and external discovery without restarts or per-model manifests. Empty DB discovery is empty and invocation safely denies.

@@ -64,11 +64,30 @@ export const routerModelSchema = z.strictObject({
 });
 export type RegisteredModel = z.infer<typeof registeredModelSchema>;
 export type RouterModel = z.infer<typeof routerModelSchema>;
+export type SelfServiceErrorCode =
+  | 'self_service_unavailable'
+  | 'management_audit_unavailable'
+  | 'account_not_found'
+  | 'account_disabled'
+  | 'account_credential_missing'
+  | 'account_protocol_unsupported'
+  | 'account_auth_unsupported'
+  | 'account_origin_unsupported'
+  | 'account_cooldown'
+  | 'discovery_endpoint_unavailable'
+  | 'discovery_credential_unavailable'
+  | 'discovery_rejected'
+  | 'discovery_response_invalid';
 export class SelfServiceError extends Error {
   readonly status: 400 | 404 | 409 | 429 | 503;
-  constructor(status: 400 | 404 | 409 | 429 | 503) {
+  readonly code: SelfServiceErrorCode;
+  constructor(
+    status: 400 | 404 | 409 | 429 | 503,
+    code: SelfServiceErrorCode = 'self_service_unavailable',
+  ) {
     super('Self-service operation unavailable');
     this.status = status;
+    this.code = code;
   }
 }
 const rowSchema = z.record(z.string(), z.unknown());
@@ -150,24 +169,21 @@ export function createSelfServiceModels(
       [],
     );
   }
-  async function account(
+  async function requireAccount(
     accountId: string,
     client: Pick<MigrationTransaction, 'query'> = connection,
   ) {
     const result = await client.query(
-      'SELECT account_id,provider_kind,origin,enabled,credential_ref,credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy FROM management_provider_accounts WHERE account_id=$1',
+      'SELECT account_id,provider_kind,auth_mechanism,origin,enabled,credential_ref,credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy FROM management_provider_accounts WHERE account_id=$1',
       [accountId],
     );
-    if (result.rows.length !== 1) return undefined;
+    if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
     const row = selfServiceRow(result.rows[0]);
-    if (
-      row.enabled !== true ||
-      typeof row.origin !== 'string' ||
-      !isSafePublicHttpsOrigin(row.origin) ||
-      typeof row.credential_ref !== 'string' ||
-      !row.credential_ref
-    )
-      return undefined;
+    if (row.enabled !== true) throw new SelfServiceError(400, 'account_disabled');
+    if (typeof row.origin !== 'string' || !isSafePublicHttpsOrigin(row.origin))
+      throw new SelfServiceError(400, 'account_origin_unsupported');
+    if (typeof row.credential_ref !== 'string' || !row.credential_ref)
+      throw new SelfServiceError(400, 'account_credential_missing');
     // This path speaks OpenAI-compatible JSON only, never native Anthropic/Gemini auth.
     const catalog = getProviderCatalogEntry(String(row.provider_kind));
     const hostname = new URL(row.origin).hostname.replace(/\.+$/u, '');
@@ -176,19 +192,25 @@ export function createSelfServiceModels(
       hostname === 'openrouter.ai' ||
       hostname.endsWith('.openrouter.ai')
     )
-      return undefined;
-    if (!catalog || !['openai', 'openai_compat'].includes(catalog.protocol)) return undefined;
+      throw new SelfServiceError(400, 'account_protocol_unsupported');
+    if (!catalog || !['openai', 'openai_compat'].includes(catalog.protocol))
+      throw new SelfServiceError(400, 'account_protocol_unsupported');
+    if (
+      !['api_key', 'keyless_or_api_key'].includes(catalog.authMechanism) ||
+      !['api_key', 'keyless_or_api_key'].includes(String(row.auth_mechanism))
+    )
+      throw new SelfServiceError(400, 'account_auth_unsupported');
     try {
       capturePublicEndpointTarget({ origin: row.origin, path: '/v1/chat/completions' });
     } catch {
-      return undefined;
+      throw new SelfServiceError(400, 'account_origin_unsupported');
     }
     if (
       row.cooldown_until_ms !== null &&
       row.cooldown_until_ms !== undefined &&
       Number(row.cooldown_until_ms) > now()
     )
-      return undefined;
+      throw new SelfServiceError(400, 'account_cooldown');
     return {
       id: accountId,
       origin: String(row.origin),
@@ -198,6 +220,35 @@ export function createSelfServiceModels(
       quotaLimit: row.quota_limit === null ? null : Number(row.quota_limit),
       quotaResetPolicy: row.quota_reset_policy as string | null,
     };
+  }
+  async function account(
+    accountId: string,
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ) {
+    try {
+      return await requireAccount(accountId, client);
+    } catch (error) {
+      if (error instanceof SelfServiceError && error.status !== 503) return undefined;
+      throw error;
+    }
+  }
+  async function listAccountEligibility() {
+    const result = await connection.query(
+      'SELECT account_id FROM management_provider_accounts ORDER BY account_id',
+      [],
+    );
+    return Promise.all(
+      result.rows.map(async (value) => {
+        const accountId = z.string().parse(selfServiceRow(value).account_id);
+        try {
+          await requireAccount(accountId);
+          return { accountId, eligible: true as const };
+        } catch (error) {
+          if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
+          return { accountId, eligible: false as const, reason: error.code };
+        }
+      }),
+    );
   }
   async function collision(tx: MigrationTransaction, aliases: string[]) {
     if (!aliases.length) return;
@@ -243,8 +294,7 @@ export function createSelfServiceModels(
       const existing = models.find((m) => m.id === modelId);
       if (mutation.action === 'create' && existing) throw new SelfServiceError(409);
       if (mutation.action !== 'create' && !existing) throw new SelfServiceError(404);
-      if ('model' in mutation && !(await account(mutation.model.accountId, tx)))
-        throw new SelfServiceError(400);
+      if ('model' in mutation) await requireAccount(mutation.model.accountId, tx);
       if (mutation.action === 'delete') {
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
       } else {
@@ -346,6 +396,8 @@ export function createSelfServiceModels(
     registry,
     mergeRegistry,
     account,
+    requireAccount,
+    listAccountEligibility,
     audit: (context: ProviderAccountAuditContext, operation: string, outcome: string) =>
       durable.transaction((tx) => audit(tx, context, operation, null, outcome)),
   };

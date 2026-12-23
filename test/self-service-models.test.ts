@@ -34,6 +34,164 @@ import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
+test('management audit failure reports a bounded grant-recovery reason without confirming success', async () => {
+  const f = await executionFixture();
+  try {
+    const session = await managementFixture(f, {
+      models: {
+        ...f.service,
+        audit: async () => {
+          throw new Error('private database diagnostic');
+        },
+      },
+    });
+    const response = await session.get('/management/v1/registered-models');
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { reason: string };
+    assert.equal(body.reason, 'management_audit_unavailable');
+    assert.ok(!JSON.stringify(body).includes('private database diagnostic'));
+    assert.equal(
+      (await f.db.query("SELECT event_id FROM management_auth_audit WHERE outcome='unavailable'"))
+        .rows.length,
+      1,
+    );
+  } finally {
+    await f.close();
+  }
+});
+test('provider accounts created before migration 021 remain usable without key rotation or re-registration', async () => {
+  const f = await fixture(true);
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'existing',
+      providerKind: 'openai',
+      label: 'Existing account',
+      origin: 'https://api.openai.com',
+      enabled: true,
+      credential: 'synthetic-existing-secret',
+    });
+    await applyPostgresMigrations(f.connection, await loadPostgresMigrationSources(), () => 1000);
+    await f.service.writeModel(actor, {
+      action: 'create',
+      model: {
+        id: 'existing-model',
+        accountId: 'existing',
+        upstreamModelId: 'upstream',
+      },
+    });
+    assert.equal((await f.service.registry()).mappings[0]?.alias, 'existing-model');
+  } finally {
+    await f.close();
+  }
+});
+test('management discovery returns bounded actionable reasons for account and upstream failures', async () => {
+  const f = await executionFixture();
+  try {
+    let upstream = { status: 401, body: 'private upstream body' };
+    let address = '8.8.8.8';
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps(() => upstream),
+      resolveHost: async () => [{ address, family: 4 }],
+    });
+    const session = await managementFixture(f, { runtime });
+    for (const [accountId, reason] of [
+      ['missing', 'account_not_found'],
+      ['synthetic', 'discovery_rejected'],
+    ]) {
+      const result = await session.post('/management/v1/provider-accounts/discover-models', {
+        accountId,
+      });
+      const body = (await result.json()) as { reason: string };
+      assert.equal(result.status, accountId === 'missing' ? 404 : 503);
+      assert.equal(body.reason, reason);
+      assert.ok(!JSON.stringify(body).includes('private upstream body'));
+    }
+    for (const body of ['invalid JSON', '{"data":[{"id":"private upstream body"}]}']) {
+      upstream = { status: 200, body };
+      const result = await session.post('/management/v1/provider-accounts/discover-models', {
+        accountId: 'synthetic',
+      });
+      assert.equal(result.status, 503);
+      assert.equal(
+        ((await result.json()) as { reason: string }).reason,
+        'discovery_response_invalid',
+      );
+    }
+    address = '127.0.0.1';
+    const blocked = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+    });
+    assert.equal(blocked.status, 503);
+    assert.equal(
+      ((await blocked.json()) as { reason: string }).reason,
+      'discovery_endpoint_unavailable',
+    );
+    address = '8.8.8.8';
+    upstream = { status: 200, body: '{"data":[{"id":"available"}]}' };
+    const success = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+    });
+    assert.equal(success.status, 200);
+    await f.db.exec('DELETE FROM provider_credential_envelopes');
+    const custody = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+    });
+    assert.equal(custody.status, 503);
+    assert.equal(
+      ((await custody.json()) as { reason: string }).reason,
+      'discovery_credential_unavailable',
+    );
+  } finally {
+    await f.close();
+  }
+});
+test('self-service account diagnostics explain incompatible protocols and origins without exposing custody', async () => {
+  const f = await fixture();
+  try {
+    for (const [accountId, providerKind, origin, code] of [
+      ['native', 'anthropic', 'https://api.anthropic.com', 'account_protocol_unsupported'],
+      ['oauth', 'codex', 'https://chatgpt.com', 'account_auth_unsupported'],
+      ['oauth-override', 'codex', 'https://chatgpt.com', 'account_auth_unsupported'],
+      ['port', 'custom', 'https://provider.example.com:8443', 'account_origin_unsupported'],
+      ['literal', 'custom', 'https://8.8.8.8', 'account_origin_unsupported'],
+      ['dot', 'custom', 'https://provider.example.com.', 'account_origin_unsupported'],
+      ['compatible', 'custom', 'https://provider.example.com', undefined],
+    ] as const) {
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind,
+        origin,
+        label: accountId,
+        enabled: true,
+        credential: 'synthetic-private-secret',
+        ...(accountId === 'oauth-override' ? { authMechanism: 'api_key' as const } : {}),
+      });
+      const write = () =>
+        f.service.writeModel(actor, {
+          action: 'create',
+          model: { id: accountId, accountId, upstreamModelId: 'upstream' },
+        });
+      if (code)
+        await assert.rejects(
+          write,
+          (error: unknown) => error instanceof Error && 'code' in error && error.code === code,
+        );
+      else await write();
+    }
+    const accounts = await f.service.listAccountEligibility();
+    assert.equal(accounts.find((a) => a.accountId === 'compatible')?.eligible, true);
+    assert.equal(
+      accounts.find((a) => a.accountId === 'native')?.reason,
+      'account_protocol_unsupported',
+    );
+    assert.ok(!JSON.stringify(accounts).includes('synthetic-private-secret'));
+    assert.ok(!JSON.stringify(accounts).includes('credentialRef'));
+  } finally {
+    await f.close();
+  }
+});
 async function managementFixture(
   f: Awaited<ReturnType<typeof executionFixture>>,
   options: {
@@ -803,7 +961,7 @@ async function executionFixture() {
     },
   };
 }
-async function fixture() {
+async function fixture(deferSelfServiceMigration = false) {
   const database = await openMigrationTestDatabase();
   const db = {
     exec: database.exec,
@@ -815,7 +973,14 @@ async function fixture() {
     query: (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
     transaction: database.transaction as MigrationConnection['transaction'],
   };
-  await applyPostgresMigrations(connection, await loadPostgresMigrationSources(), () => 1000);
+  const sources = await loadPostgresMigrationSources();
+  await applyPostgresMigrations(
+    connection,
+    deferSelfServiceMigration
+      ? sources.filter((source) => !source.version.startsWith('021'))
+      : sources,
+    () => 1000,
+  );
   await db.exec(
     await readFile(
       new URL('../contracts/sql/encrypted-provider-storage.sql', import.meta.url),
@@ -856,6 +1021,74 @@ async function fixture() {
       await db.close();
       await rm(dir, { recursive: true, force: true });
     },
+  };
+}
+
+async function splitRoleFixture(f: Awaited<ReturnType<typeof fixture>>) {
+  const suffix = randomUUID().replaceAll('-', '');
+  const runtimeRole = `flow_rt_${suffix}`;
+  const writerRole = `flow_wr_${suffix}`;
+  const readerRole = `flow_rd_${suffix}`;
+  const schema = (await f.db.query('SELECT current_schema() AS name')).rows[0] as { name: string };
+  for (const contract of ['management-jev-config', 'live-gateway-authorities'])
+    await f.db.exec(
+      await readFile(new URL(`../contracts/sql/${contract}.sql`, import.meta.url), 'utf8'),
+    );
+  await f.db.exec(
+    (
+      await readFile(
+        new URL('../contracts/sql/lxc125-inference-grants.sql', import.meta.url),
+        'utf8',
+      )
+    )
+      .replaceAll('iamrouter_lxc125_inference', runtimeRole)
+      .replaceAll('SCHEMA public', `SCHEMA ${schema.name}`),
+  );
+  await f.db.exec(`CREATE ROLE ${writerRole} NOLOGIN; CREATE ROLE ${readerRole} NOLOGIN;
+    GRANT USAGE ON SCHEMA ${schema.name} TO ${writerRole},${readerRole};
+    GRANT SELECT ON management_credentials, iam_principals, iam_roles, iam_policies,
+      iam_principal_policies, iam_principal_roles, iam_role_policies, iam_groups,
+      iam_group_members, iam_group_policies, iam_inline_policies,
+      owned_configuration_revisions, owned_configuration_publication TO ${readerRole};
+    GRANT INSERT, SELECT(event_id) ON management_auth_audit TO ${readerRole};
+    GRANT USAGE ON SEQUENCE management_auth_audit_event_id_seq TO ${readerRole};
+    GRANT INSERT, SELECT(event_id) ON owned_configuration_audit TO ${readerRole};
+    GRANT USAGE ON SEQUENCE owned_configuration_audit_event_id_seq TO ${readerRole};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON management_provider_accounts,
+      provider_credential_envelopes TO ${writerRole};
+    GRANT INSERT, SELECT(event_id) ON management_provider_account_audit TO ${writerRole};
+    GRANT USAGE ON SEQUENCE management_provider_account_audit_event_id_seq TO ${writerRole};`);
+  await f.db.exec(
+    (
+      await readFile(
+        new URL('../contracts/sql/self-service-model-grants.sql', import.meta.url),
+        'utf8',
+      )
+    )
+      .replaceAll('iamrouter_self_service_runtime', runtimeRole)
+      .replaceAll('iamrouter_self_service_management', writerRole)
+      .replaceAll('iamrouter_self_service_reader', readerRole),
+  );
+  function connection(role: string) {
+    const transaction: MigrationConnection['transaction'] = (callback) =>
+      f.connection.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${role}`);
+        return callback(tx);
+      });
+    return {
+      transaction,
+      query: (sql: string, params: readonly unknown[]) =>
+        transaction((tx) => tx.query(sql, params)),
+    };
+  }
+  return {
+    reader: connection(readerRole),
+    writer: connection(writerRole),
+    runtime: connection(runtimeRole),
+    close: () =>
+      f.db.exec(
+        `DROP OWNED BY ${writerRole},${readerRole},${runtimeRole}; DROP ROLE ${writerRole}; DROP ROLE ${readerRole}; DROP ROLE ${runtimeRole}`,
+      ),
   };
 }
 
@@ -1018,6 +1251,18 @@ test('empty self-service runtime is deny-only and never loads legacy approval or
 
 test('management registration, atomic router Save, external owned HTTP and live Playground execute encrypted DB models', async () => {
   const f = await fixture();
+  const roles = process.env.IAMROUTER_MIGRATION_TEST_SOCKET ? await splitRoleFixture(f) : undefined;
+  const writer = roles?.writer ?? f.connection;
+  const managementModels = createSelfServiceModels({
+    connection: writer,
+    wrappingKeyFile: f.keyFile,
+    now: () => 1000,
+  });
+  const providerAccounts = createPostgresBuiltinProviderAccountsPort({
+    connection: writer,
+    wrappingKeyFile: f.keyFile,
+    now: () => 1000,
+  });
   const contacts: { path: string; model?: string; authorization?: string }[] = [];
   let failA = false;
   const upstream = createServer(async (req, res) => {
@@ -1097,8 +1342,8 @@ test('management registration, atomic router Save, external owned HTTP and live 
       [principalId, await hashManagementPassword('StrongPass!2026#Model')],
     );
     const runtime = createSelfServiceRuntime({
-      connection: f.connection,
-      models: f.service,
+      connection: writer,
+      models: managementModels,
       wrappingKeyFile: f.keyFile,
       now: () => 1000,
       httpsRequest,
@@ -1106,12 +1351,12 @@ test('management registration, atomic router Save, external owned HTTP and live 
     });
     const origin = 'https://management.example.com';
     const handler = createBuiltinManagementHandler({
-      client: f.connection,
-      connection: f.connection,
+      client: roles?.reader ?? f.connection,
+      connection: roles?.reader ?? f.connection,
       origin,
       now: () => 1000,
-      providerAccounts: f.accounts,
-      selfService: { models: f.service, runtime },
+      providerAccounts,
+      selfService: { models: managementModels, runtime },
     });
     const headers = {
       host: 'management.example.com',
@@ -1191,11 +1436,11 @@ test('management registration, atomic router Save, external owned HTTP and live 
       ((await approved.json()) as { registry: { mappings: unknown[] } }).registry.mappings.length,
       2,
     );
-    const managementModels = await handler(
+    const managementCatalog = await handler(
       new Request(`${origin}/management/v1/models`, { headers: authHeaders }),
     );
-    assert.equal(managementModels.status, 200);
-    assert.equal(((await managementModels.json()) as { data: unknown[] }).data.length, 2);
+    assert.equal(managementCatalog.status, 200);
+    assert.equal(((await managementCatalog.json()) as { data: unknown[] }).data.length, 2);
     const discovered = await post('/management/v1/provider-accounts/discover-models', {
       accountId: 'synthetic',
     });
@@ -1219,7 +1464,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
     });
     assert.equal(save.status, 200, await save.text());
     const gateway = createPostgresOwnedChatHandler({
-      connection: f.connection,
+      connection: roles?.runtime ?? f.connection,
       now: () => 1000,
       newRequestId: (() => {
         let n = 0;
@@ -1236,7 +1481,18 @@ test('management registration, atomic router Save, external owned HTTP and live 
         throw new Error('legacy health used');
       },
       resolveEvidence: async () => undefined,
-      selfServiceRuntime: runtime,
+      selfServiceRuntime: createSelfServiceRuntime({
+        connection: roles?.runtime ?? f.connection,
+        models: createSelfServiceModels({
+          connection: roles?.runtime ?? f.connection,
+          wrappingKeyFile: f.keyFile,
+          now: () => 1000,
+        }),
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        httpsRequest,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      }),
     });
     const tokens = createProxyTokenService({
       store: createPostgresProxyCredentialStore(f.connection),
@@ -1381,6 +1637,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
     await new Promise<void>((resolve, reject) =>
       upstream.close((error) => (error ? reject(error) : resolve())),
     );
+    await roles?.close();
     await f.close();
   }
 });
@@ -1828,6 +2085,15 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
       origin: 'https://provider.example.com',
       enabled: true,
       credential: 'synthetic-private-key',
+    });
+    await f.connection.transaction(async (tx) => {
+      await tx.exec(`SET LOCAL ROLE ${managementRole}`);
+      const service = createSelfServiceModels({
+        connection: { transaction: (callback) => callback(tx), query: tx.query },
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+      });
+      await service.audit(actor, 'registered-models-list', 'allowed');
     });
     for (const role of [runtimeRole, readerRole]) {
       await f.connection.transaction(async (tx) => {

@@ -8,7 +8,7 @@ All paths use the existing built-in management session, fresh active-human IAM a
 
 | Method and path | Body / response | Permission |
 | --- | --- | --- |
-| GET `/management/v1/registered-models` | `{object:"list",data: RegisteredModel[]}` including disabled definitions | `routing:ReadConfiguration` |
+| GET `/management/v1/registered-models` | `{object:"list",data: RegisteredModel[],accounts:[{accountId,eligible,reason?}]}` including disabled definitions and redacted account eligibility | `routing:ReadConfiguration` |
 | POST `/management/v1/registered-models/write` | `{action:"create"|"update",model:RegisteredModel}`, `{action:"set-enabled",id,enabled}`, or `{action:"delete",id}`; returns `{id}`, 201 for create, otherwise 200 | `routing:WriteConfiguration` |
 | GET `/management/v1/registered-models/registry` | `{registry:{version,providers,mappings}}`; only enabled models/accounts; provider credential references omitted | `routing:ReadConfiguration` |
 | POST `/management/v1/routing-configurations/read` | `{view:"approved-registry"}` also includes enabled registered choices alongside disjoint static choices | `routing:ReadConfiguration` |
@@ -19,6 +19,8 @@ All paths use the existing built-in management session, fresh active-human IAM a
 | GET `/management/v1/models` | Public authorized registered models and active router models alongside existing models | Existing management catalog authorization |
 
 Configuration permissions use `routing-configuration:organization`. A session advertises `capabilities.selfServiceModels` and `capabilities.livePlayground` only when wired. The new registry endpoint never returns credential references, API keys or Jev tokens. Configuration mutation success, denial, invalid input, conflict and upstream failure require durable metadata-only audit. The existing provider account API remains the place to create, enable, disable, rotate or delete the encrypted provider account.
+
+Both consoles show server-computed account eligibility and reviewed actionable English/Korean reasons, never raw server/upstream exception text. The direct JSON path requires API-key or supported keyless authentication; native, delegated OpenRouter and OAuth/account-session dialects remain on their existing adapters. Eligible pre-021 accounts need no re-registration. The management writer needs column-level `SELECT(event_id)` for durable audit `INSERT ... RETURNING`, and narrow metadata readers need `auth_mechanism` in addition to the existing columns. See the [diagnostic matrix and deployment prerequisites](../docs/contracts/self-service-registration-diagnostics.md).
 
 `RegisteredModel` is `{id,accountId,upstreamModelId,displayName?,basePath?,enabled?,capabilities?,maxInputTokens?,maxOutputTokens?,liabilityCeilingUsd?,timeoutMs?}`. IDs are 1–256 ASCII identifier characters. `basePath` defaults to `/v1` and contains only slash-separated alphanumeric/underscore/hyphen segments; origin comes exclusively from the existing account. Defaults are enabled, capabilities `["text"]`, 32,768 input tokens, 4,096 output tokens, USD `"1"` per-attempt liability and 30,000 ms. Bounds are input 1–262,144, output 1–32,768, timeout 500–120,000 ms and a positive exact decimal USD ceiling below 1,000 with at most eight fractional digits. Input tokens use the conservative UTF-8 byte size of messages and tool schemas as an upper bound. Tools require explicit `"tools"` capability. Model update replaces the definition; set-enabled preserves it. At most 1,024 models are registered.
 
