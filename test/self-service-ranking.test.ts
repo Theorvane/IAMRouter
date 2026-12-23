@@ -445,3 +445,142 @@ test('activation without a path uses the API path of the provider, so calls reac
     await f.close();
   }
 });
+
+/** Writes rows past the API, as an earlier build of this feature or an import could have. */
+const storeRouters = (f: Fixture, routers: unknown) =>
+  f.connection.query(
+    'UPDATE self_service_router_configuration SET routers=$1::jsonb WHERE singleton=true',
+    [JSON.stringify(routers)],
+  );
+
+test('stored entries with the removed switch never route while off, and a save cleans them', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [model('alpha'), model('beta'), model('gamma')],
+    });
+    const base = { strategy: 'priority', enabled: true, maxAttempts: 4, totalTimeoutMs: 60000 };
+    await storeRouters(f, [
+      {
+        ...base,
+        id: 'router/mixed',
+        candidates: [
+          { modelId: 'alpha', priority: 0, weight: 1, enabled: false },
+          { modelId: 'beta', priority: 1, weight: 1, enabled: true },
+          { modelId: 'gamma', priority: 2, weight: 1 },
+        ],
+      },
+      {
+        ...base,
+        id: 'router/off',
+        candidates: [{ modelId: 'alpha', priority: 0, weight: 1, enabled: false }],
+      },
+    ]);
+    const gateway = await externalGateway(f, () => ({ status: 503, body: '{}' }));
+    // Even when every other entry fails, the switched-off one is not a fallback.
+    assert.deepEqual((await gateway.chat('router/mixed')).calls, ['beta', 'gamma']);
+    const off = await gateway.chat('router/off');
+    assert.equal(off.status, 403);
+    assert.deepEqual(off.calls, []);
+    assert.deepEqual((await gateway.chat('alpha')).calls, ['alpha']);
+    const { generation, routers } = await f.service.listRouters();
+    assert.deepEqual(
+      routers.map((entry) => entry.candidates),
+      [
+        [
+          { modelId: 'beta', priority: 1, weight: 1 },
+          { modelId: 'gamma', priority: 2, weight: 1 },
+        ],
+        [],
+      ],
+    );
+    // An empty router is a stored leftover only; a save still needs at least one model.
+    await assert.rejects(
+      f.service.saveRouters(actor, { expectedGeneration: generation, routers }),
+      { status: 400 },
+    );
+    const repaired = routers.map((entry) =>
+      entry.candidates.length ? entry : { ...entry, candidates: ranked('gamma') },
+    );
+    await f.service.saveRouters(actor, { expectedGeneration: generation, routers: repaired });
+    const stored = await f.connection.query(
+      'SELECT routers::text AS routers FROM self_service_router_configuration',
+      [],
+    );
+    const text = String((stored.rows[0] as { routers: string }).routers);
+    for (const router of JSON.parse(text) as { candidates: object[] }[])
+      for (const candidate of router.candidates) assert.ok(!('enabled' in candidate));
+    const after = await externalGateway(f, ok, { reader: 'user:after' });
+    assert.deepEqual((await after.chat('router/off')).calls, ['gamma']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('an unreadable stored router closes only itself, keeps its ID and can be repaired', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, { action: 'activate', models: [model('alpha')] });
+    const good = { id: 'router/good', strategy: 'priority', candidates: ranked('alpha') };
+    const entry = { modelId: 'alpha', priority: 0, weight: 1 };
+    await storeRouters(f, [
+      good,
+      {
+        ...good,
+        id: 'router/flag',
+        displayName: 'Flag',
+        candidates: [{ ...entry, enabled: 'no' }],
+      },
+      { ...good, id: 'router/mode', strategy: 'random' },
+      { ...good, id: 'router/repeat', candidates: [entry, entry] },
+      { ...good, id: 'router/twice' },
+      { ...good, id: 'router/twice' },
+      { ...good, id: 'has space' },
+      null,
+    ]);
+    const gateway = await externalGateway(f, ok);
+    assert.deepEqual((await gateway.chat('router/good')).calls, ['alpha']);
+    assert.deepEqual((await gateway.chat('alpha')).calls, ['alpha']);
+    const { generation, routers } = await f.service.listRouters();
+    assert.deepEqual(
+      routers.map((router) => [router.id, router.enabled, router.unreadable ?? false]),
+      [
+        ['router/good', true, false],
+        ['router/flag', false, true],
+        ['router/mode', false, true],
+        ['router/repeat', false, true],
+        ['router/twice', false, true],
+        ['router/unreadable-1', false, true],
+        ['router/unreadable-2', false, true],
+        ['router/unreadable-3', false, true],
+      ],
+    );
+    assert.equal(routers[1]?.displayName, 'Flag');
+    for (const router of routers.slice(1)) {
+      const answer = await gateway.chat(router.id);
+      assert.equal(answer.status, 403, router.id);
+      assert.deepEqual(answer.calls, [], router.id);
+    }
+    // The ID stays taken, so no model can start answering calls meant for the router.
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'create',
+        model: { ...model('router/flag'), upstreamModelId: 'alpha' },
+      }),
+      { status: 409 },
+    );
+    await f.service.writeModel(actor, { action: 'activate', models: [model('beta')] });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: generation,
+      routers: [good, { ...good, id: 'router/flag', candidates: ranked('beta') }],
+    });
+    const after = await externalGateway(f, ok, { reader: 'user:after' });
+    assert.deepEqual((await after.chat('router/flag')).calls, ['beta']);
+    assert.ok((await f.service.listRouters()).routers.every((router) => !router.unreadable));
+  } finally {
+    await f.close();
+  }
+});

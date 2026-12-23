@@ -26,6 +26,7 @@
 - Discovery has its own admission window, at most six upstream requests at once, request coalescing, a ten-minute success cache and a one-minute failure cache. The cache key includes a keyed digest of the credential, so rotation invalidates it. "Retry" bypasses the cache.
 - Rank is stored as the existing candidate `priority`. The editor sorts by the real execution order on load and writes `priority = position` for priority and Jev routers. Weighted and latency routers keep their stage, because distinct stages would silently turn them into strict priority. Their list order is stored but documented as unused for selection.
 - Owner decision: Models alone sets whether a model is used; Routing & Fallback alone sets how requests are routed. A router entry therefore has no on/off state, Models cannot add to routers, and activated models are listed under each ranking but never ranked automatically, because that would change live traffic and cost.
+- Stored routers are read with their own rules, not the save schema. An entry stored as off counts as not ranked. An unreadable router is closed and shown for repair instead of being hidden, because hiding it would free its ID and let the next save delete it silently.
 - A new self-contained panel serves both consoles for Models and Routing. `mountSelfServicePanel` stays because the Playground still runs on it. The Playground rebuild (#1218) replaces that use and edits the same file, so the unused Models and Routing modes are removed after both changes land.
 
 Alternatives considered: executing by array index (rejected, it changes saved API routers whose stages differ from array order); a second ranking table (rejected, it duplicates the atomic router document); automatic use of every OpenRouter provider (rejected, the destination could not be authorized before sending).
@@ -36,6 +37,7 @@ Open decisions: whether HTTP 401 and 404 from a first choice should fall back. T
 
 - First red tests: 34 accounts discovered in one minute without affecting live tests; each failure class has its own code; Requesty-size, bare-array and odd-ID catalogues load.
 - Review regressions: the draft, conflict, readback, exclusion, late-response and selection guarantees of #1213, #1214 and #1215 are tested against the new panel. Each test fails when its fix is reverted.
+- Stored-row regressions: old candidate switches (some off, all off) and damaged rows go through a real database and `/v1/chat/completions`, then through a repairing save.
 - Then: dialect paths and headers, denied final provider, credential split, models that are off, order in every strategy, bulk activation atomicity, and the browser flows.
 - Full check: `npm run check`, with the test suite run in parallel shards locally.
 

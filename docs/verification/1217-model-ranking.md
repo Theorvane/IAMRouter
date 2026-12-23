@@ -24,6 +24,15 @@ In both consoles, at 1280 px and at 390 px with touch:
 3. The API call went to the first model. With the first two forced to 503, the calls followed the saved order to the third.
 4. Switching the first model off in Models sent the next call to the second. Routing kept its place and showed "Skipped: model is off".
 
+## Stored routers without usable entries
+
+- Automated, through a real database and `/v1/chat/completions`: old candidate switches with some or all entries off, damaged rows and repeated IDs. Entries stored as off were never called, affected routers returned 403, other routers and models kept working, and a repairing save removed the old field.
+- Browser, both consoles, at 1280 px and at 390 px with touch: an unreadable router was added to the real list response. The screen explained it, and adding a model, turning it on and saving stored a normal router.
+
+| Desktop | Mobile |
+| --- | --- |
+| ![Unreadable router](../../test/fixtures/1217-model-ranking/routing-unreadable-workspace.png) | ![Unreadable router, mobile](../../test/fixtures/1217-model-ranking/routing-unreadable-mobile.png) |
+
 ## Settings, conflicts and provider paths
 
 The synthetic upstream answers chat only at each provider's real path and returns 404 elsewhere. In both consoles:

@@ -1227,7 +1227,7 @@ test('one malformed row in any part of a reload keeps the last valid state', asy
       { ...ranking, enabled: 1 },
       { ...ranking, maxAttempts: 0 },
       { ...ranking, displayName: 9 },
-      { ...ranking, candidates: [] },
+      { ...ranking, unreadable: 'yes' },
       { ...ranking, candidates: [entry, entry] },
       { ...ranking, candidates: [{ ...entry, priority: '0' }] },
       { ...ranking, candidates: [{ ...entry, weight: null }] },
@@ -1306,4 +1306,38 @@ test('a failed account read keeps router labels, while a reader without access s
   const reader = panel('routing', { ...options, canWrite: false });
   await settle();
   assert.deepEqual(reader.names(), ['alpha']);
+});
+
+test('a router without usable stored entries opens, explains itself and is repaired by saving', async () => {
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta')],
+    routers: [
+      router('router/a', ['alpha']),
+      router('router/off', []),
+      router('router/bad', [], { enabled: false, unreadable: true }),
+    ],
+  });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha']);
+  assert.ok(!p.has('Save'));
+  assert.doesNotMatch(p.text(), /could not be read/u);
+  await p.press('router/off');
+  assert.match(p.text(), /Add at least one model below/u);
+  await p.press('Add beta');
+  // The unreadable router blocks saving instead of being dropped silently.
+  assert.match(p.text(), /Add a model to router\/bad before saving/u);
+  assert.equal(p.labelled('Save').disabled, true);
+  await p.press('router/bad');
+  assert.match(p.text(), /saved settings of this router could not be read/u);
+  await p.press('Add alpha');
+  await p.press('Router on');
+  await p.press('Save');
+  const saved = p.writes('router-models/save')[0];
+  assert.deepEqual(
+    [0, 1, 2].map((at) => candidatesOf(saved, at)),
+    [['alpha'], ['beta'], ['alpha']],
+  );
+  assert.ok(!('unreadable' in item(saved, 'routers', 2)));
+  assert.match(p.text(), /Saved/u);
+  assert.doesNotMatch(p.text(), /could not be read/u);
 });

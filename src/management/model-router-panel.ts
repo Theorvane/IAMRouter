@@ -30,6 +30,8 @@ interface Router {
   maxAttempts: number;
   totalTimeoutMs: number;
   sharePrompt: boolean;
+  /** The server could not read the saved row and keeps this router closed until it is saved. */
+  unreadable?: true;
 }
 interface Account {
   id: string;
@@ -625,7 +627,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ['priority', 'weighted', 'latency', 'jev'].includes(str(row.strategy)) &&
         inside(row.maxAttempts, 1, 32) &&
         inside(row.totalTimeoutMs, 500, 120000) &&
-        typeof row.sharePrompt === 'boolean',
+        typeof row.sharePrompt === 'boolean' &&
+        (row.unreadable === undefined || row.unreadable === true),
     );
     return {
       generation: Number(body?.generation),
@@ -636,7 +639,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           (entry) =>
             isId(entry.modelId) && inside(entry.priority, 0, 128) && inside(entry.weight, 1, 1000),
         );
-        if (!candidates.length || candidates.length > 32) throw new Error('unavailable');
+        // A stored router can have lost every entry; it is shown empty so it can be repaired.
+        if (candidates.length > 32) throw new Error('unavailable');
         const router = {
           ...row,
           candidates: candidates.map((entry) => ({
@@ -2561,6 +2565,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       );
     const nodes: PanelNode[] = [modes, explain, list];
+    if (router.unreadable)
+      nodes.unshift(
+        el(
+          'div',
+          'mr-callout',
+          tr(
+            'The saved settings of this router could not be read, so it is off and calls nothing. Add models, turn it on and save, or delete it.',
+            '이 라우터의 저장된 설정을 읽을 수 없어 꺼져 있으며 아무 모델도 호출하지 않습니다. 모델을 추가하고 켠 후 저장하거나 삭제하세요.',
+          ),
+        ),
+      );
     const active = router.candidates.filter(callable).length;
     if (active > router.maxAttempts) {
       const limit = el('div', 'mr-callout');
@@ -2835,7 +2850,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ? []
       : [
           el(
-            'p',
+            'div',
             'mr-callout',
             tr('You can view this, but not change it.', '보기만 가능하며 변경할 수 없습니다.'),
           ),

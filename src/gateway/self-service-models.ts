@@ -51,27 +51,86 @@ export const registeredModelSchema = z.strictObject({
     .default('1'),
   timeoutMs: z.number().int().min(500).max(120000).default(30000),
 });
+const routerCandidateSchema = z.strictObject({
+  modelId: id,
+  priority: z.number().int().min(0).max(128).default(0),
+  weight: z.number().int().min(1).max(1000).default(1),
+});
 export const routerModelSchema = z.strictObject({
   id,
   displayName: displayName.optional(),
   enabled: z.boolean().default(true),
   strategy: z.enum(['priority', 'weighted', 'latency', 'jev']),
-  candidates: z
-    .array(
-      z.strictObject({
-        modelId: id,
-        priority: z.number().int().min(0).max(128).default(0),
-        weight: z.number().int().min(1).max(1000).default(1),
-      }),
-    )
-    .min(1)
-    .max(32),
+  candidates: z.array(routerCandidateSchema).min(1).max(32),
   maxAttempts: z.number().int().min(1).max(32).default(4),
   totalTimeoutMs: z.number().int().min(500).max(120000).default(60000),
   sharePrompt: z.boolean().default(false),
 });
 export type RegisteredModel = z.infer<typeof registeredModelSchema>;
-export type RouterModel = z.infer<typeof routerModelSchema>;
+/** What a read returns. Unlike a Save, a stored router may turn out to have no candidate left. */
+export type RouterModel = z.infer<typeof routerModelSchema> & {
+  /** The stored row could not be read, so the router is closed until it is saved again. */
+  readonly unreadable?: true;
+};
+/** Builds of this feature before its release stored an on/off state on each candidate. */
+const storedRouterSchema = routerModelSchema.extend({
+  candidates: z
+    .array(routerCandidateSchema.extend({ enabled: z.boolean().optional() }))
+    .min(1)
+    .max(32),
+});
+/**
+ * Reads stored routers separately from Save validation, so one old or damaged row cannot make every
+ * model and router unavailable. A candidate stored as off is no longer part of the ranking. A row
+ * that cannot be read becomes a closed router without candidates: its ID stays reserved, nothing
+ * is called through it, and an administrator still sees it and must repair or delete it.
+ */
+function readStoredRouters(value: unknown): RouterModel[] {
+  const rows = z.array(z.unknown()).parse(value);
+  const idOf = (row: unknown) => {
+    const parsed = id.safeParse(rowSchema.safeParse(row).data?.id);
+    return parsed.success ? parsed.data : undefined;
+  };
+  const ids = rows.map(idOf);
+  const taken = new Set(ids);
+  const used = new Set<string>();
+  let next = 1;
+  return rows.map((row, index) => {
+    const own = ids[index];
+    const parsed = storedRouterSchema.safeParse(row);
+    if (
+      parsed.success &&
+      // Two rows with one ID are ambiguous; neither may decide where a request goes.
+      ids.indexOf(own) === ids.lastIndexOf(own) &&
+      new Set(parsed.data.candidates.map((entry) => entry.modelId)).size ===
+        parsed.data.candidates.length
+    )
+      return {
+        ...parsed.data,
+        candidates: parsed.data.candidates.flatMap(({ enabled, ...candidate }) =>
+          enabled === false ? [] : [candidate],
+        ),
+      };
+    let closedId = own;
+    if (closedId === undefined || used.has(closedId)) {
+      while (taken.has(`router/unreadable-${next}`)) next++;
+      closedId = `router/unreadable-${next++}`;
+    }
+    used.add(closedId);
+    const name = displayName.safeParse(rowSchema.safeParse(row).data?.displayName);
+    return {
+      id: closedId,
+      ...(name.success ? { displayName: name.data } : {}),
+      enabled: false,
+      strategy: 'priority',
+      candidates: [],
+      maxAttempts: 4,
+      totalTimeoutMs: 60000,
+      sharePrompt: false,
+      unreadable: true,
+    };
+  });
+}
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'
   | 'management_audit_unavailable'
@@ -194,7 +253,7 @@ export function createSelfServiceModels(
     const row = selfServiceRow(result.rows[0]);
     return {
       generation: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(row.generation),
-      routers: z.array(routerModelSchema).parse(row.routers),
+      routers: readStoredRouters(row.routers),
     };
   }
   async function lock(tx: MigrationTransaction) {

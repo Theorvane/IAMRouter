@@ -9,6 +9,7 @@
 - Two routers that rank the same models differently contact upstreams in their own saved order through `/v1/chat/completions`, including after the first choice fails. A model that is off is never contacted; its place in each saved ranking is unchanged and applies again when it is turned on. A router entry with an `enabled` field is rejected.
 - Models shows one entry per model, and each account problem once. Search, filters, switches, bulk actions and manual IDs work in both consoles, in English and Korean, at desktop and mobile widths.
 - Models has no control that changes a router, and Routing & Fallback has no control that turns a model on or off. A newly activated model is visible under every router's ranking without opening a section, is not used until it is added and saved, and can then be ordered.
+- A stored router with the removed candidate switch, or one that cannot be read, does not affect other routers or models. Entries stored as off never receive a request, an unreadable router denies every call, and an administrator can open, repair and save either one. New writes with the removed field are still rejected.
 - Rankings can be changed by drag, touch, arrow keys and buttons. Modes that ignore order show no rank. A conflict keeps the edits, and an unverified write is never reported as saved.
 
 ## Self-service models and router models (#1211)
