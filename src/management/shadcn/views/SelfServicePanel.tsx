@@ -2,7 +2,10 @@ import { useEffect, useRef } from 'react';
 import { PROVIDER_CATALOG } from '../../../providers/provider-catalog.ts';
 import type { DashboardDocument, DashboardNode } from '../../builtin-management-dashboard.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import { mountSelfServicePanel } from '../../self-service-panel.ts';
+import {
+  type createProviderDiscoverySession,
+  mountSelfServicePanel,
+} from '../../self-service-panel.ts';
 import { createSelfServicePanelRequest } from '../../self-service-request.ts';
 import { useI18n } from '../lib/preferences.tsx';
 
@@ -11,11 +14,13 @@ export function SelfServicePanel({
   request,
   canWrite,
   onUnauthenticated,
+  discoverySession,
 }: {
   readonly mode: 'models' | 'routing' | 'playground';
   readonly request: CatalogRequest;
   readonly canWrite: boolean;
   readonly onUnauthenticated: () => void;
+  readonly discoverySession: ReturnType<typeof createProviderDiscoverySession>;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const { locale } = useI18n();
@@ -29,6 +34,7 @@ export function SelfServicePanel({
       canWrite,
       locale,
       providerCatalog: PROVIDER_CATALOG,
+      discoverySession,
       unauthorized: onUnauthenticated,
       copy: (text) => navigator.clipboard.writeText(text),
       request: createSelfServicePanelRequest(request, abort.signal),
@@ -37,6 +43,6 @@ export function SelfServicePanel({
       abort.abort();
       controller.dispose();
     };
-  }, [mode, request, canWrite, locale, onUnauthenticated]);
+  }, [mode, request, canWrite, locale, onUnauthenticated, discoverySession]);
   return <div ref={root} className="flex flex-col gap-4 mb-6" />;
 }

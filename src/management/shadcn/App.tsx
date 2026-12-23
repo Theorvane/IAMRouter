@@ -11,9 +11,10 @@ import {
   Shield,
   User,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
+import { createProviderDiscoverySession } from '../self-service-panel.ts';
 import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import {
@@ -126,6 +127,9 @@ function ManagementShadcnShell({
   const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
   const [routingAlias, setRoutingAlias] = useState<string>();
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
+  const providerDiscovery = useMemo(() => {
+    return createProviderDiscoverySession(Date.now, currentPrincipalId);
+  }, [currentPrincipalId]);
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
@@ -244,6 +248,7 @@ function ManagementShadcnShell({
   const flatNav = visibleGroups.flatMap((g) => g.items);
 
   const handleUnauthenticated = useCallback(() => {
+    providerDiscovery.clear();
     setUnauthenticated(true);
     csrfRef.current = '';
     setPlaygroundDraft(null);
@@ -263,7 +268,7 @@ function ManagementShadcnShell({
     setJevConfigWritesEnabled(false);
     setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
-  }, []);
+  }, [providerDiscovery]);
 
   if (unauthenticated) {
     return <BoundaryCard kind="unauthenticated" />;
@@ -387,6 +392,7 @@ function ManagementShadcnShell({
                 view === 'routing' ||
                 (view === 'playground' && livePlaygroundEnabled)) ? (
                 <SelfServicePanel
+                  discoverySession={providerDiscovery}
                   mode={view as 'models' | 'routing' | 'playground'}
                   request={sessionRequest}
                   canWrite={routingWrite}

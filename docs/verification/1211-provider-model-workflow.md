@@ -1,6 +1,6 @@
 # Provider model workflow verification
 
-Verified locally on 2026-12-23 for #1211 / THE-224, from main `5d42681b`. The final model layout follows the owner's clarification: one flat list, with provider/account metadata on each row. Repair PR #1214 remains independent; its SQL grants and server diagnostics are not copied into this branch.
+Verified locally on 2026-12-23 for #1211 / THE-224. The final model layout follows the owner's clarification: one flat list, with provider/account metadata on each row. The follow-up reconciles main `ac5d863f33c737f2ea1f662fc252c66cb8f91c3e`, which includes independently reviewed repair PR #1214; its grants, server eligibility and safe diagnostics are preserved.
 
 ## Red and green evidence
 
@@ -8,7 +8,7 @@ Verified locally on 2026-12-23 for #1211 / THE-224, from main `5d42681b`. The fi
 - A second regression failed because the catalog lacked visible cost bounds. The panel now states USD 1 liability per attempt, 32,768 input tokens, 4,096 output tokens and 30 seconds before selection; it distinguishes limits from price estimates and preserves existing definitions.
 - Following the owner's layout clarification, the NVIDIA regression failed because no flat accessible model list existed. It now verifies one list with provider metadata and no provider section headings. A final browser pass confirmed interleaved NVIDIA/custom rows sorted by upstream ID, persisted selections and a saved cross-provider priority router.
 - The first full check caught unused signup URLs in the serialized built-in provider catalog (`management-jev-config.test.ts`, strict endpoint allowlist). Projecting only kind/name/protocol/auth mechanism/API base path fixed that regression; the focused test passes. No endpoint allowlist was weakened.
-- Final `npm run check` passed: 12,238 tests, 12,201 passed, 37 skipped and zero failures, including both TypeScript projects, lint, planning/link/secret checks and pinned OpenRouter schema integrity checks. The serialized built-in script returned HTTP 200 and parsed as JavaScript; legacy workspace and shadcn JS/CSS builds also passed.
+- Initial pre-reconciliation `npm run check` passed: 12,238 tests, 12,201 passed, 37 skipped and zero failures, including both TypeScript projects, lint, planning/link/secret checks and pinned OpenRouter schema integrity checks. The serialized built-in script returned HTTP 200 and parsed as JavaScript; legacy workspace and shadcn JS/CSS builds also passed.
 
 ## Authenticated browser and HTTP flows
 
@@ -35,6 +35,18 @@ Screenshots were visually inspected:
 - [Flat model list with NVIDIA and custom provider metadata](../../test/fixtures/provider-model-workflow-1211/workspace-nvidia-models.png)
 - [Korean dark mobile catalog](../../test/fixtures/provider-model-workflow-1211/builtin-models-ko-mobile.png)
 - [Playground fallback result](../../test/fixtures/provider-model-workflow-1211/playground-fallback.png)
+
+## Reconciled review evidence
+
+- All three P2 findings from the independent `86c0db72` review failed first: stale/missing successful-write readback, serial discovery blocking saved controls/another account, and thirteen-account automatic admission consuming interactive capacity. The reconciled implementation verifies binding/state, publishes validated saved state first, uses two independent abortable workers, caches results by account revision and limits automatic/explicit discovery admission while preserving the twelve-request server cap and adding a tighter eight-discovery subset.
+- A cancellation regression also failed first for the React request bridge; request-specific cancellation now combines with its parent lifecycle. Cache remount/revision invalidation, admission window recovery, safe custody/rate diagnostics, malformed reload retention, read-only access and the repair branch's callable/unavailable candidate cases pass together.
+- Final focused panel/request/security/browser suite: 79 tests passed, zero failures, including the unchanged browser-storage and strict CSP guards. Installed disposable PostgreSQL 17 self-service suite: 44 tests passed, zero skips/failures, including restricted reader/writer/inference role grants and the owner journey. The PostgreSQL fixture uses a new private `/tmp` socket and schema; no existing database is targeted.
+- The first reconciled full check caught the existing prohibition on sessionStorage. That prohibition was preserved: cache/admission coordination stays in memory, and a stricter server discovery subset protects Playground across page reloads. The public HTTP regression failed first when the ninth discovery returned 200 instead of 429; it now confirms eight upstream catalogs, five denied discovery attempts with no additional catalog calls, four successful Playground requests, shared-window exhaustion on the next request and recovery after a minute. The existing App reset source check now recognizes its required discovery-session dependency while retaining all state-reset assertions.
+- Final reconciled `npm run check` passed: 12,258 tests, 12,221 passed, 37 skipped, zero failures; both TypeScript projects, lint, document/link/secret checks and pinned OpenRouter schemas passed. All three management builds passed, including HTTP 200 and JavaScript parsing for the serialized built-in script with the browser-storage ban intact. Hosted CI and independent exact-head re-review remain separate gates recorded on the PR.
+
+The reconciled authenticated browser pass saved the canonical synthetic NVIDIA account again, selected NVIDIA/custom models, saved their router, and returned to Models with exactly the same two upstream catalog contacts (cache hit). With one explicit discovery held, the existing model checkboxes remained enabled; disable/re-enable writes succeeded. Explicit retries displayed the safe provider-rejection reason, then an empty-catalog notice retaining saved models, then normal catalog rows again. A subsequent live Playground test and external Bearer router chat both returned the custom fallback after NVIDIA synthetic HTTP 503; the visible trace named both account IDs. External listing remained 401/401/200 for missing/invalid/authorized Bearer tokens. These are real loopback HTTP calls through the reconciled handlers, not live-provider verification.
+
+On the final server-admission implementation, another authenticated browser pass confirmed flat catalog selection and authoritative disable/re-enable, saved router readback, and successful live fallback after eight discovery admissions and a subsequent HTTP 429. External Bearer model discovery returned 401/401/200 and router-ID chat returned 200 from the fallback provider. The updated screenshot shows the measured two-account 503-to-200 trace. This verifies that discovery exhaustion leaves live testing capacity without browser persistence.
 
 ## Production gaps and limits
 

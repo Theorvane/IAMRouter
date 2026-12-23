@@ -103,18 +103,26 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     resolveEvidence: async () => undefined,
   });
   const active = new Map<string, number>();
-  const managementWindows = new Map<string, { start: number; count: number }>();
-  function admitManagement(principalId: string) {
+  const managementWindows = new Map<
+    string,
+    { start: number; count: number; discoveries: number }
+  >();
+  function admitManagement(principalId: string, discovery = false) {
     const time = now();
     for (const [id, window] of managementWindows) {
       if (time - window.start >= 60000) managementWindows.delete(id);
     }
     const window = managementWindows.get(principalId);
-    if ((window?.count ?? 0) >= 12 || (!window && managementWindows.size >= 1024))
+    if (
+      (window?.count ?? 0) >= 12 ||
+      (discovery && (window?.discoveries ?? 0) >= 8) ||
+      (!window && managementWindows.size >= 1024)
+    )
       throw new SelfServiceError(429);
     managementWindows.set(principalId, {
       start: window?.start ?? time,
       count: (window?.count ?? 0) + 1,
+      discoveries: (window?.discoveries ?? 0) + (discovery ? 1 : 0),
     });
   }
   const identity = createPostgresIdentitySnapshotStore(connection);
@@ -707,8 +715,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   async function discover(accountId: string, basePath = '/v1', externalSignal?: AbortSignal) {
     if (!/^(?:\/[A-Za-z0-9_-]+)*$/u.test(basePath) || basePath.length > 256)
       throw new SelfServiceError(400);
-    const account = await models.account(accountId);
-    if (!account) throw new SelfServiceError(404);
+    const account = await models.requireAccount(accountId);
     const signal = AbortSignal.any([
       AbortSignal.timeout(5000),
       ...(externalSignal ? [externalSignal] : []),
@@ -717,7 +724,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       { origin: account.origin, basePath },
       signal,
       ports.resolveHost,
-    );
+    ).catch(() => {
+      throw new SelfServiceError(503, 'discovery_endpoint_unavailable');
+    });
     const secret = await waitForStreamOperation(
       connection.transaction(async (tx) => {
         await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -731,17 +740,27 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         return waitForStreamOperation(bound(current.credentialRef), signal);
       }),
       signal,
-    );
-    if (!secret) throw new SelfServiceError(503);
+    ).catch(() => {
+      throw new SelfServiceError(503, 'discovery_credential_unavailable');
+    });
+    if (!secret) throw new SelfServiceError(503, 'discovery_credential_unavailable');
     const response = await sendPinnedJson(pin, new Uint8Array(), secret, signal, {
       maxResponseBytes: 1048576,
       onResponseStarted: () => {},
       ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+    }).catch(() => {
+      throw new SelfServiceError(503, 'discovery_endpoint_unavailable');
     });
-    if (response.status !== 200) throw new SelfServiceError(503);
-    const parsed: unknown = JSON.parse(Buffer.from(response.body).toString('utf8'));
+    if (response.status !== 200) throw new SelfServiceError(503, 'discovery_rejected');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(response.body).toString('utf8'));
+    } catch {
+      throw new SelfServiceError(503, 'discovery_response_invalid');
+    }
     const data = (parsed as { data?: unknown })?.data;
-    if (!Array.isArray(data) || data.length > 4096) throw new SelfServiceError(503);
+    if (!Array.isArray(data) || data.length > 4096)
+      throw new SelfServiceError(503, 'discovery_response_invalid');
     return {
       object: 'list',
       data: data.map((entry: unknown) => {
@@ -752,7 +771,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           (!account.keyless && id.includes(secret)) ||
           id.includes(account.credentialRef)
         )
-          throw new SelfServiceError(503);
+          throw new SelfServiceError(503, 'discovery_response_invalid');
         return { id };
       }),
     };
@@ -808,6 +827,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   return {
     listPublishedModels,
     admitManagement,
+    admitDiscovery: (principalId: string) => admitManagement(principalId, true),
     resolveRoute,
     invokeOwned,
     discover,

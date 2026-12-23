@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mountSelfServicePanel } from '../src/management/self-service-panel.ts';
+import {
+  createProviderDiscoverySession,
+  mountSelfServicePanel,
+} from '../src/management/self-service-panel.ts';
 import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
@@ -11,7 +14,18 @@ function fixture(
   mode: 'models' | 'routing' | 'playground',
   status = 200,
   canWrite = true,
+  locale: 'en' | 'ko' = 'en',
   providerKind = 'custom',
+  options: {
+    accounts?: {
+      accountId: string;
+      providerKind: string;
+      enabled: boolean;
+      updatedAtMs?: number;
+    }[];
+    holdDiscovery?: (id: string) => Promise<void>;
+    discoverySession?: ReturnType<typeof createProviderDiscoverySession>;
+  } = {},
 ) {
   const document = {
     activeElement: null as FakeNode | null,
@@ -50,13 +64,17 @@ function fixture(
   let catalog: string[] = ['discovered'];
   let discoveryStatus = 200;
   let unauthorized = 0;
+  let errorReason: string | undefined;
+  let accountEligibility: unknown;
+  let ignoreWrite = false;
   const controller = mountSelfServicePanel({
     root,
     document,
     mode,
     canWrite,
-    locale: 'en',
+    locale,
     providerCatalog: PROVIDER_CATALOG,
+    ...(options.discoverySession ? { discoverySession: options.discoverySession } : {}),
     unauthorized: () => {
       unauthorized++;
     },
@@ -67,22 +85,24 @@ function fixture(
           status: status >= 400 ? status : 503,
           ok: false,
           json: async () => {
+            if (errorReason) return { reason: errorReason, message: 'private upstream secret' };
             throw new Error('Private error body must not be read');
           },
         };
       const body = init?.body as Record<string, unknown> | undefined;
       let data: unknown = {};
       if (path.endsWith('discover-models')) {
+        await options.holdDiscovery?.(String(body?.accountId));
         if (discoveryStatus !== 200)
           return {
             status: discoveryStatus,
             ok: false,
-            json: async () => ({ secret: 'never render' }),
+            json: async () => ({ reason: errorReason, secret: 'never render' }),
           };
         data = { object: 'list', data: catalog.map((id) => ({ id })) };
       } else if (path.endsWith('registered-models/write')) {
-        if (body?.action === 'create') models = [...models, body.model];
-        if (body?.action === 'set-enabled')
+        if (!ignoreWrite && body?.action === 'create') models = [...models, body.model];
+        if (!ignoreWrite && body?.action === 'set-enabled')
           models = models.map((value) => {
             const row = value as typeof model;
             return row.id === body.id ? { ...row, enabled: body.enabled } : row;
@@ -94,9 +114,12 @@ function fixture(
         generation++;
         data = { generation, routers };
       } else if (path.endsWith('router-models')) data = { generation, routers };
-      else if (path.endsWith('registered-models')) data = { object: 'list', data: models };
+      else if (path.endsWith('registered-models'))
+        data = { object: 'list', data: models, accounts: accountEligibility };
       else if (path.endsWith('provider-accounts'))
-        data = { data: [{ accountId: 'account', providerKind, enabled: true }] };
+        data = {
+          data: options.accounts ?? [{ accountId: 'account', providerKind, enabled: true }],
+        };
       else if (path.endsWith('playground/test'))
         data = {
           response: { choices: [{ message: { content: 'Live reply' } }] },
@@ -151,8 +174,133 @@ function fixture(
       catalog = ids;
       discoveryStatus = nextStatus;
     },
+    setErrorReason: (reason: string) => {
+      errorReason = reason;
+    },
+    ignoreWriteReadback: () => {
+      ignoreWrite = true;
+    },
+    setAccountEligibility: (value: unknown) => {
+      accountEligibility = value;
+    },
   };
 }
+test('acknowledged checkbox writes require matching authoritative selection before success', async () => {
+  for (const [id, enabled, bindingChanged] of [
+    ['one', false, false],
+    ['discovered', true, false],
+    ['one', true, true],
+  ] as const) {
+    const f = fixture('models');
+    await flush();
+    f.ignoreWriteReadback();
+    if (bindingChanged) f.setModels([{ ...f.model, accountId: 'another-account' }]);
+    const checkbox = control(f.root, `Enable ${id} on account`);
+    Object.assign(checkbox, { checked: enabled });
+    checkbox.fire('change');
+    await flush();
+    assert.ok(
+      all(f.root).some((node) =>
+        node.textContent?.includes('Write accepted; readback unavailable or changed'),
+      ),
+    );
+    assert.equal(f.calls.filter((call) => call.path.endsWith('/write')).length, 1);
+  }
+});
+test('slow discovery does not block saved model writes or another account catalog', async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const f = fixture('models', 200, true, 'en', 'custom', {
+    accounts: [
+      { accountId: 'account', providerKind: 'custom', enabled: true },
+      { accountId: 'fast', providerKind: 'nvidia', enabled: true },
+    ],
+    holdDiscovery: (id) => (id === 'account' ? held : Promise.resolve()),
+  });
+  try {
+    await flush();
+    assert.ok(
+      f.calls.some(
+        (call) =>
+          call.path.endsWith('discover-models') &&
+          (call.body as { accountId: string }).accountId === 'fast',
+      ),
+    );
+    const checkbox = control(f.root, 'Enable one on account');
+    assert.equal(checkbox.disabled, false);
+    Object.assign(checkbox, { checked: false });
+    checkbox.fire('change');
+    await flush();
+    assert.ok(f.calls.some((call) => call.path.endsWith('/write')));
+  } finally {
+    release();
+    await flush();
+    f.controller.dispose();
+  }
+});
+test('automatic discovery leaves interactive admission capacity for thirteen accounts', async () => {
+  const f = fixture('models', 200, true, 'en', 'custom', {
+    accounts: Array.from({ length: 13 }, (_, index) => ({
+      accountId: `account-${index}`,
+      providerKind: 'custom',
+      enabled: true,
+    })),
+  });
+  await flush();
+  assert.equal(f.calls.filter((call) => call.path.endsWith('discover-models')).length, 6);
+  assert.ok(all(f.root).some((node) => node.textContent?.includes('deferred')));
+});
+test('session discovery cache deduplicates remounts and invalidates on account revision', async () => {
+  const discoverySession = createProviderDiscoverySession();
+  const one = fixture('models', 200, true, 'en', 'custom', { discoverySession });
+  await flush();
+  one.controller.dispose();
+  const two = fixture('models', 200, true, 'en', 'custom', { discoverySession });
+  await flush();
+  assert.equal(two.calls.filter((call) => call.path.endsWith('discover-models')).length, 0);
+  assert.ok(
+    all(two.root).some((node) => node.attributes['aria-label'] === 'Enable discovered on account'),
+  );
+  two.controller.dispose();
+  const three = fixture('models', 200, true, 'en', 'custom', {
+    discoverySession,
+    accounts: [{ accountId: 'account', providerKind: 'custom', enabled: true, updatedAtMs: 2 }],
+  });
+  await flush();
+  assert.equal(three.calls.filter((call) => call.path.endsWith('discover-models')).length, 1);
+});
+test('session admission reserves interactive capacity and recovers after one minute', async () => {
+  let time = 0;
+  const session = createProviderDiscoverySession(() => time, 'principal');
+  const signal = new AbortController().signal;
+  for (let index = 0; index < 6; index++)
+    await session.discover(String(index), true, signal, async () => ['model']);
+  await assert.rejects(
+    session.discover('next', true, signal, async () => ['model']),
+    /deferred/,
+  );
+  await session.discover('manual', false, signal, async () => ['model']);
+  time = 60001;
+  assert.deepEqual(await session.discover('next', true, signal, async () => ['model']), ['model']);
+});
+test('automatic catalog errors preserve safe custody and throttling diagnostics', async () => {
+  for (const [reason, status, expected] of [
+    ['discovery_credential_unavailable', 503, 'key custody'],
+    ['unknown', 429, 'Rate limit reached'],
+  ] as const) {
+    const f = fixture('models');
+    f.setErrorReason(reason);
+    f.setCatalog([], status);
+    await flush();
+    assert.ok(all(f.root).some((node) => node.textContent?.includes(expected)));
+    assert.equal(
+      all(f.root).some((node) => node.textContent?.includes('never render')),
+      false,
+    );
+  }
+});
 test('Models discovers accounts automatically and persists catalog checkbox selection', async () => {
   const f = fixture('models');
   await flush();
@@ -179,7 +327,7 @@ test('Models discovers accounts automatically and persists catalog checkbox sele
   );
 });
 test('NVIDIA catalog loads with its adapter path and existing checkboxes preserve bounds', async () => {
-  const f = fixture('models', 200, true, 'nvidia');
+  const f = fixture('models', 200, true, 'en', 'nvidia');
   await flush();
   const list = all(f.root).find(
     (node) => node.tag === 'ul' && node.attributes['aria-label'] === 'Available models',
@@ -237,8 +385,8 @@ test('failed discovery is distinct from empty catalogs and retry retains existin
 test('read-only and unsupported adapter accounts do not trigger discovery writes', async () => {
   for (const f of [
     fixture('models', 200, false),
-    fixture('models', 200, true, 'anthropic'),
-    fixture('models', 200, true, 'codex'),
+    fixture('models', 200, true, 'en', 'anthropic'),
+    fixture('models', 200, true, 'en', 'codex'),
   ]) {
     await flush();
     assert.equal(
@@ -246,6 +394,59 @@ test('read-only and unsupported adapter accounts do not trigger discovery writes
       false,
     );
   }
+});
+test('shared management panel explains unsupported accounts and storage failure without rendering server text', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setErrorReason('account_protocol_unsupported');
+  f.setStatus(400);
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(
+    all(f.root).some((n) => n.textContent?.includes('Choose an OpenAI-compatible account.')),
+  );
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+  f.setStatus(503);
+  f.setErrorReason('management_audit_unavailable');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('SELECT(event_id)')));
+  f.setErrorReason('unknown_private_reason');
+  f.button('Discover models').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('database grants')));
+});
+test('Korean panel renders actionable local messages for missing capability and discovery failure', async () => {
+  const f = fixture('models', 200, true, 'ko');
+  await flush();
+  f.setErrorReason('discovery_rejected');
+  f.setStatus(503);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자가 모델 검색을 거부했습니다.')));
+  f.setErrorReason('unrecognized');
+  f.setStatus(404);
+  f.button('모델 검색').click();
+  await flush();
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('기능 활성화 및 배포 버전')));
+  assert.ok(!all(f.root).some((n) => n.textContent?.includes('private upstream secret')));
+});
+test('shared panel removes ineligible accounts from the registration selector and explains recovery', async () => {
+  const f = fixture('models');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_protocol_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(
+    all(control(f.root, 'Provider account')).some(
+      (n) => n.tag === 'option' && n.value === 'account',
+    ),
+    false,
+  );
+  assert.equal(f.button('Discover models').disabled, true);
+  assert.equal(f.button('Register model').disabled, true);
 });
 test('discovery requires explicit registration and saves the chosen model bounds', async () => {
   const f = fixture('models');
@@ -418,6 +619,109 @@ const control = (root: FakeNode, label: string) => {
   assert.ok(node, label);
   return node;
 };
+test('reload excludes ineligible callable targets, retains repair definitions and exposes recovery', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setRouters([savedRouter('router/all')]);
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
+  assert.equal(f.button('Run live test').disabled, true);
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
+  f.setAccountEligibility([{ accountId: 'account', eligible: true }]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(f.button('Run live test').disabled, false);
+  assert.ok(all(f.root).some((n) => n.tag === 'option' && n.value === 'router/all'));
+  const routing = fixture('routing');
+  await flush();
+  routing.setRouters([savedRouter('router/saved')]);
+  routing.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  routing.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(routing.root, 'Router model ID').value, 'router/saved');
+  assert.ok(
+    !all(routing.root).some((n) => n.tag === 'button' && n.textContent === 'Add model/one'),
+  );
+  assert.ok(all(routing.root).some((n) => n.textContent?.includes('model/two')));
+  const models = fixture('models');
+  await flush();
+  models.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  models.button('Reload saved state').click();
+  await flush();
+  assert.ok(models.button('Edit model/one'));
+});
+test('reload selects an eligible replacement and retains routers with an eligible candidate', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setModels([f.model, { ...f.model, id: 'model/two', accountId: 'usable' }]);
+  f.setRouters([
+    {
+      ...savedRouter('router/blocked'),
+      candidates: [{ modelId: 'model/one', priority: 0, weight: 1 }],
+    },
+    {
+      ...savedRouter('router/mixed'),
+      candidates: [
+        { modelId: 'model/one', priority: 0, weight: 1 },
+        { modelId: 'model/two', priority: 1, weight: 1 },
+      ],
+    },
+  ]);
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
+    { accountId: 'usable', eligible: true },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  assert.deepEqual(
+    all(f.root)
+      .filter((n) => n.tag === 'option')
+      .map((n) => n.value),
+    ['model/two', 'router/mixed'],
+  );
+});
+test('Korean Playground shows account recovery when eligibility removes callable choices', async () => {
+  const f = fixture('playground', 200, true, 'ko');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
+  ]);
+  f.button('저장 상태 새로고침').click();
+  await flush();
+  assert.equal(f.button('실시간 테스트 실행').disabled, true);
+  assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자 및 키를 확인한 후')));
+});
+test('malformed reload diagnostics preserve prior eligibility exclusions and recovery guidance', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  for (const malformed of [
+    { malformed: true },
+    [{}],
+    [{ accountId: 'account', eligible: true }, null],
+  ]) {
+    f.setAccountEligibility(malformed);
+    f.button('Reload saved state').click();
+    await flush();
+    assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
+    f.input('Live model or router', 'model/one');
+    assert.equal(f.button('Run live test').disabled, true);
+    assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
+  }
+});
 test('read-only operators can navigate all saved routers without enabling edits or writes', async () => {
   const f = fixture('routing', 200, false);
   await flush();

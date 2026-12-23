@@ -101,17 +101,37 @@ await accounts.write(
 const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, now: Date.now });
 const contacts: { path: string; model: string; status: number }[] = [];
 let failPrimary = false;
+let catalogMode = 'normal';
+const heldCatalogs = new Set<() => void>();
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const body = raw ? (JSON.parse(raw) as { model?: string }) : {};
-  const status = failPrimary && body.model === 'upstream-a' ? 503 : 200;
+  if (
+    req.url === '/v1/models' &&
+    catalogMode === 'slow' &&
+    req.headers['x-fixture-provider'] === 'provider.example.com'
+  ) {
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        heldCatalogs.delete(finish);
+        resolve();
+      };
+      heldCatalogs.add(finish);
+      res.once('close', finish);
+    });
+  }
+  const status =
+    (req.url === '/v1/models' && catalogMode === 'error') ||
+    (failPrimary && body.model === 'upstream-a')
+      ? 503
+      : 200;
   contacts.push({ path: req.url ?? '', model: body.model ?? '', status });
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(
     JSON.stringify(
       req.url === '/v1/models'
-        ? { data: [{ id: 'upstream-a' }, { id: 'upstream-b' }] }
+        ? { data: catalogMode === 'empty' ? [] : [{ id: 'upstream-a' }, { id: 'upstream-b' }] }
         : status === 503
           ? { error: 'synthetic failure' }
           : {
@@ -148,6 +168,7 @@ const runtime = createSelfServiceRuntime({
     return httpRequest(
       {
         ...options,
+        headers: { ...options.headers, 'x-fixture-provider': String(options.servername) },
         protocol: 'http:',
         hostname: '127.0.0.1',
         port: upstreamAddress.port,
@@ -229,7 +250,7 @@ const bundle = await build({
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';
-import {mountSelfServicePanel} from './src/management/self-service-panel.ts';
+import {createProviderDiscoverySession,mountSelfServicePanel} from './src/management/self-service-panel.ts';
 import {PROVIDER_CATALOG} from './src/providers/provider-catalog.ts';
 import {createI18n} from './src/management/i18n/index.ts';
 const params=new URLSearchParams(location.search); const locale=params.get('locale')==='ko'?'ko':'en';
@@ -237,9 +258,10 @@ const request=(path,init={})=>{const headers=new Headers(init.headers);headers.s
 if(params.get('surface')==='builtin') {
  document.documentElement.dataset.theme=params.get('theme')||'light';
  request('/management/auth/session').then(r=>r.json()).then(session=>{
- const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body)}:{})});
+ const discoverySession=createProviderDiscoverySession(Date.now,session.principalId);
+ const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body),signal:init.signal}:{})});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n:createI18n({initialLocale:locale}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountSelfServicePanel({root,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountSelfServicePanel({root,document,mode,canWrite,locale,discoverySession,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);
@@ -280,6 +302,17 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/fixture/failure' && req.method === 'POST') {
       failPrimary = true;
       reply({ failPrimary });
+      return;
+    }
+    if (url.pathname === '/fixture/catalog' && req.method === 'POST') {
+      const mode = url.searchParams.get('mode');
+      if (!mode || !['normal', 'empty', 'error', 'slow'].includes(mode)) {
+        reply({ error: 'invalid mode' }, 400);
+        return;
+      }
+      catalogMode = mode;
+      if (mode !== 'slow') for (const finish of heldCatalogs) finish();
+      reply({ catalogMode });
       return;
     }
     if (url.pathname === '/fixture/evidence') {

@@ -2,6 +2,11 @@
 
 ## Self-service models and router models (#1211)
 
+- Reload removes newly ineligible models and routers without eligible candidates from Playground, selects an eligible replacement or disables submission, and exposes account recovery on Models, Routing and Playground. Saved definitions and unavailable existing candidates remain repairable, while adding ineligible candidates is withheld. Contradictory credential metadata for a provider that forbids keyless mode rejects under restricted PostgreSQL roles; genuine supported keyless accounts remain eligible.
+- After a known account exclusion, malformed replacement diagnostics (including an invalid array, invalid row or partially valid array) preserve the prior empty callable choices, disabled submission and recovery guidance. A failed refresh never clears the last validated eligibility filter.
+
+- Under documented split-role grants, actual audit append, model registration, registry reads, router Save, live Playground and proxy-token chat succeed; missing audit-returning privilege fails closed. Eligible accounts created before migration 021 remain usable. Both consoles exclude native/OAuth/unsupported-origin accounts from registration and show actionable English/Korean allowlisted reasons for account, discovery, missing-capability and storage failures without rendering private server text. See the [diagnostic matrix](contracts/self-service-registration-diagnostics.md).
+
 - Read-only configuration operators can select and inspect every saved router in either console while editing and mutation controls remain disabled. Refreshing Playground reconciles its selected model/router against the enabled choices, clears stale output, and disables live submission when no choices remain. Keyboard focus remains on the equivalent control after rerender or moves to a deliberate successor after candidate/router removal; asynchronous completion does not steal focus from outside the panel.
 
 - Create an encrypted provider account and register at least two model aliases through authenticated, CSRF-protected, IAM-checked management APIs. Enabled records immediately appear in approved choices, management discovery and external discovery without restarts or per-model manifests. Empty DB discovery is empty and invocation safely denies.
@@ -2631,6 +2636,10 @@ Supervised owned-chat acceptance additionally denies unpinned/mixed workloads, o
 - See [contract](../contracts/encrypted-provider-storage.md) and [plan](plans/1160-encrypted-provider-storage.md).
 
 ## Automatic provider model catalogs (#1211)
+
+- Existing saved model controls remain usable while another provider catalog is slow; independent catalogs complete with bounded concurrency, and disposed/reloaded panels abort obsolete discovery.
+- Stale/missing or rebound checkbox-write readback never announces success or retries a write automatically.
+- Repeated navigation reuses revision-bound catalogs; automatic admission defers excess accounts while preserving interactive Playground capacity. The server limits discovery to eight within the unchanged twelve-request principal window, preserving four Playground admissions across page reloads; throttling and allowlisted custody/endpoint diagnostics remain distinct. Ineligible existing registrations remain available for repair without becoming callable candidates.
 
 - After saving or enabling a supported direct account, opening Models automatically discovers its catalog, including NVIDIA NIM. No routine upstream ID or runtime-bound entry is needed to enable a discovered model.
 - Check and uncheck catalog models, reload, and verify persisted enablement; preserve explicit existing IDs and bounds and registrations missing from current upstream discovery.

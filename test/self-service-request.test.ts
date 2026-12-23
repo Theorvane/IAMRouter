@@ -3,6 +3,24 @@ import { test } from 'node:test';
 import type { CatalogRequestInit } from '../src/management/catalog-client.ts';
 import { createSelfServicePanelRequest } from '../src/management/self-service-request.ts';
 
+test('catalog cancellation is combined with the enclosing React lifecycle', async () => {
+  const panel = new AbortController();
+  const catalog = new AbortController();
+  let seen: AbortSignal | undefined;
+  const request = createSelfServicePanelRequest(async (_path, init) => {
+    seen = init.signal ?? undefined;
+    return Response.json({});
+  }, panel.signal);
+  await request('/management/v1/provider-accounts/discover-models', {
+    method: 'POST',
+    body: { accountId: 'account' },
+    signal: catalog.signal,
+  });
+  catalog.abort();
+  assert.equal(seen?.aborted, true);
+  assert.equal(panel.signal.aborted, false);
+});
+
 test('React self-service reads and mutations carry private headers without acquiring credentials', async () => {
   const abort = new AbortController();
   const seen: { path: string; init: CatalogRequestInit }[] = [];

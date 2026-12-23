@@ -266,8 +266,9 @@ function redirect(location: string): Response {
   });
 }
 
-function error(status: number): Response {
+function error(status: number, reason?: SelfServiceError['code']): Response {
   return response(status, {
+    ...(reason ? { reason } : {}),
     error:
       status === 400
         ? 'invalid_request'
@@ -1720,7 +1721,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             let data: unknown;
             let status = 200;
             if (domain === 'registered-models-list')
-              data = { object: 'list', data: await service.models.listModels() };
+              data = {
+                object: 'list',
+                data: await service.models.listModels(),
+                accounts: await service.models.listAccountEligibility(),
+              };
             else if (domain === 'registered-models-registry') {
               const { providers, ...registry } = await service.models.registry();
               data = {
@@ -1760,7 +1765,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 await audit('allowed', principalId, policy.policyVersions);
                 data = await service.models.saveRouters(context, body);
               } else if (domain === 'provider-models-discover') {
-                service.runtime.admitManagement(principalId);
+                service.runtime.admitDiscovery(principalId);
                 if (
                   Object.keys(body).some((key) => !['accountId', 'basePath'].includes(key)) ||
                   typeof body.accountId !== 'string' ||
@@ -1817,25 +1822,42 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             return commit(response(status, data));
           } catch (failure) {
             const status = failure instanceof SelfServiceError ? failure.status : 503;
-            await service.models.audit(
-              context,
-              domain,
-              status === 409
-                ? 'conflict'
-                : status === 404
-                  ? 'not_found'
-                  : status === 400
-                    ? 'invalid'
-                    : status === 429
-                      ? 'denied'
-                      : 'unavailable',
+            try {
+              await service.models.audit(
+                context,
+                domain,
+                status === 409
+                  ? 'conflict'
+                  : status === 404
+                    ? 'not_found'
+                    : status === 400
+                      ? 'invalid'
+                      : status === 429
+                        ? 'denied'
+                        : 'unavailable',
+              );
+              await audit(
+                status === 429 ? 'throttled' : status === 400 ? 'denied' : 'unavailable',
+                principalId,
+                policy.policyVersions,
+              );
+            } catch {
+              // Failure reporting never turns an unaudited operation into success.
+              try {
+                await audit('unavailable', principalId, policy.policyVersions);
+              } catch {
+                /* Preserve the outer boundary's best-effort authentication audit. */
+              }
+              return commit(error(503, 'management_audit_unavailable'));
+            }
+            return commit(
+              error(
+                status,
+                failure instanceof SelfServiceError && failure.code !== 'self_service_unavailable'
+                  ? failure.code
+                  : undefined,
+              ),
             );
-            await audit(
-              status === 429 ? 'throttled' : status === 400 ? 'denied' : 'unavailable',
-              principalId,
-              policy.policyVersions,
-            );
-            return commit(error(status));
           }
         }
         if (domain === 'account-sessions-list') {

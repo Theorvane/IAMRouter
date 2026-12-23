@@ -25,6 +25,64 @@ interface RouterModel {
   sharePrompt: boolean;
 }
 
+/** Browser-session admission only; the server remains the authoritative limiter. */
+export function createProviderDiscoverySession(now: () => number = Date.now, scope = '') {
+  let calls: number[] = [];
+  let limitedUntil = 0;
+  let generation = 0;
+  const cache = new Map<string, { ids: string[]; at: number }>();
+  const pending = new Map<string, { signal: AbortSignal; result: Promise<string[]> }>();
+  return {
+    scope,
+    clear() {
+      generation++;
+      cache.clear();
+      pending.clear();
+      calls = [];
+      limitedUntil = 0;
+    },
+    async discover(
+      key: string,
+      automatic: boolean,
+      signal: AbortSignal,
+      task: () => Promise<string[]>,
+    ) {
+      if (signal.aborted) throw new Error('disposed');
+      const time = now();
+      const saved = cache.get(key);
+      if (automatic && saved && time - saved.at < 300000) return [...saved.ids];
+      const active = pending.get(key);
+      if (active && !active.signal.aborted) return active.result;
+      calls = calls.filter((at) => time - at < 60000);
+      if (time < limitedUntil) throw new Error('limited');
+      // At most six automatic / eight total discoveries per rolling minute,
+      // preserving at least four slots of the shared twelve-slot server window.
+      if (calls.length >= (automatic ? 6 : 8)) throw new Error('deferred');
+      calls.push(time);
+      const epoch = generation;
+      const result = task()
+        .then((ids) => {
+          if (signal.aborted || generation !== epoch) throw new Error('disposed');
+          if (cache.size >= 64) {
+            const first = cache.keys().next().value;
+            if (first !== undefined) cache.delete(first);
+          }
+          cache.set(key, { ids: [...ids], at: now() });
+          return ids;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof Error && error.message === 'limited') limitedUntil = now() + 60000;
+          throw error;
+        })
+        .finally(() => {
+          if (pending.get(key)?.result === result) pending.delete(key);
+        });
+      pending.set(key, { signal, result });
+      return result;
+    },
+  };
+}
+
 export interface SelfServicePanelEnv {
   readonly root: DashboardNode;
   readonly document: {
@@ -35,6 +93,7 @@ export interface SelfServicePanelEnv {
   readonly mode: 'models' | 'routing' | 'playground';
   readonly canWrite: boolean;
   readonly locale: 'en' | 'ko';
+  readonly discoverySession?: ReturnType<typeof createProviderDiscoverySession>;
   readonly providerCatalog?: readonly {
     kind: string;
     name: string;
@@ -46,7 +105,7 @@ export interface SelfServicePanelEnv {
   readonly copy?: (text: string) => Promise<void>;
   readonly request: (
     path: string,
-    init?: { readonly method: 'POST'; readonly body: unknown },
+    init?: { readonly method: 'POST'; readonly body: unknown; readonly signal?: AbortSignal },
   ) => Promise<{
     readonly status: number;
     readonly ok: boolean;
@@ -58,6 +117,9 @@ export interface SelfServicePanelEnv {
 export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   env.root.setAttribute('class', 'dash-form flex flex-col gap-4 mb-6');
   let alive = true;
+  const lifecycle = new AbortController();
+  const discoverySession = env.discoverySession ?? createProviderDiscoverySession();
+  let catalogAbort = new AbortController();
   let busy = false;
   let state: 'loading' | 'ready' | 'denied' | 'unavailable' = 'loading';
   let notice = '';
@@ -70,9 +132,16 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     label: string;
     basePath: string;
     supported: boolean;
+    fingerprint: string;
   }[] = [];
+  let catalogAccounts: typeof accounts = [];
+  let accountProblems: { accountId: string; reason: string }[] = [];
+  let eligibleAccountIds: Set<string> | undefined;
   let discovered: string[] = [];
-  const catalogs = new Map<string, { ids: string[]; error: boolean }>();
+  const catalogs = new Map<
+    string,
+    { ids: string[]; error: boolean; message?: string; loading?: boolean }
+  >();
   let selectedRouter = '';
   let selectedLive = '';
   let prompt = '';
@@ -199,12 +268,65 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     el.append(node('h2', title, 'dash-card-title text-lg font-semibold'));
     return el;
   }
-  async function request(path: string, body?: unknown) {
+  function reasonMessage(code: string): string | undefined {
+    const messages: Record<string, string> = {
+      management_audit_unavailable: tr(
+        'Management audit could not be saved. Ask an operator to check audit INSERT, SELECT(event_id), sequence grants and durable storage. Reload saved state before retrying.',
+        '관리 감사 기록을 저장하지 못했습니다. 운영자에게 감사 INSERT, SELECT(event_id), 시퀀스 권한 및 영구 저장소 확인을 요청하세요. 다시 시도하기 전에 저장 상태를 새로고침하세요.',
+      ),
+      account_not_found: tr(
+        'Provider account no longer exists. Reload Providers & Keys.',
+        '공급자 계정이 없습니다. 공급자 및 키를 새로고침하세요.',
+      ),
+      account_disabled: tr(
+        'Enable this account in Providers & Keys before registering a model.',
+        '모델 등록 전에 공급자 및 키에서 계정을 활성화하세요.',
+      ),
+      account_credential_missing: tr(
+        'Configure this account credential in Providers & Keys.',
+        '공급자 및 키에서 계정 인증 정보를 설정하세요.',
+      ),
+      account_protocol_unsupported: tr(
+        'Choose an OpenAI-compatible account. Native protocols and OpenRouter use their existing adapters.',
+        'OpenAI 호환 계정을 선택하세요. 네이티브 프로토콜과 OpenRouter는 기존 어댑터를 사용합니다.',
+      ),
+      account_auth_unsupported: tr(
+        'Choose an API-key or supported keyless account. OAuth and account-session connections require their existing adapters.',
+        'API 키 또는 지원되는 키 없는 계정을 선택하세요. OAuth 및 계정 세션 연결은 기존 어댑터가 필요합니다.',
+      ),
+      account_origin_unsupported: tr(
+        'Use a public HTTPS hostname on port 443, without an IP literal or trailing dot. Update the account origin in Providers & Keys.',
+        '공개 HTTPS 호스트 이름과 443 포트를 사용하세요. IP 주소나 끝의 점은 지원하지 않습니다. 공급자 및 키에서 원본 주소를 수정하세요.',
+      ),
+      account_cooldown: tr(
+        'Account cooldown is active. Wait or update it in Providers & Keys.',
+        '계정 대기 시간이 적용 중입니다. 기다리거나 공급자 및 키에서 수정하세요.',
+      ),
+      discovery_endpoint_unavailable: tr(
+        'Discovery could not reach a permitted public HTTPS endpoint. Check DNS, TLS and the API base path; private destinations are blocked.',
+        '검색이 허용된 공개 HTTPS 엔드포인트에 연결하지 못했습니다. DNS, TLS 및 API 기본 경로를 확인하세요. 비공개 주소는 차단됩니다.',
+      ),
+      discovery_credential_unavailable: tr(
+        'Discovery could not read the encrypted credential. Ask an operator to check key custody and database grants.',
+        '검색이 암호화된 인증 정보를 읽지 못했습니다. 운영자에게 키 보관 설정과 데이터베이스 권한 확인을 요청하세요.',
+      ),
+      discovery_rejected: tr(
+        'Provider rejected model discovery. Check the credential and API base path, or register a known model ID manually.',
+        '공급자가 모델 검색을 거부했습니다. 인증 정보와 API 기본 경로를 확인하거나 알려진 모델 ID를 직접 등록하세요.',
+      ),
+      discovery_response_invalid: tr(
+        'Provider returned an unsupported model list. Register a known model ID manually.',
+        '공급자가 지원하지 않는 모델 목록을 반환했습니다. 알려진 모델 ID를 직접 등록하세요.',
+      ),
+    };
+    return Object.hasOwn(messages, code) ? messages[code] : undefined;
+  }
+  async function request(path: string, body?: unknown, signal = lifecycle.signal) {
     const response = await env.request(
       `/management/v1/${path}`,
-      body === undefined ? undefined : { method: 'POST', body },
+      body === undefined ? undefined : { method: 'POST', body, signal },
     );
-    if (!alive) throw new Error('disposed');
+    if (!alive || signal.aborted) throw new Error('disposed');
     if (response.status === 401) {
       alive = false;
       env.root.replaceChildren();
@@ -212,10 +334,18 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       throw new Error('session');
     }
     if (!response.ok) {
+      // Render only our reviewed messages, never upstream/server exception text.
+      try {
+        const reason = str(obj(await response.json())?.reason);
+        if (reasonMessage(reason)) throw new Error(`reason:${reason}`);
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('reason:')) throw error;
+      }
       if (response.status === 403) throw new Error('denied');
       if (response.status === 409) throw new Error('conflict');
       if (response.status === 400) throw new Error('invalid');
       if (response.status === 429) throw new Error('limited');
+      if (response.status === 404) throw new Error('not-found');
       throw new Error('unavailable');
     }
     if (path === 'registered-models/write' || path === 'router-models/save') acceptedWrite = true;
@@ -223,13 +353,23 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   }
   function failure(error: unknown) {
     const code = error instanceof Error ? error.message : '';
+    const reason = code.startsWith('reason:') ? reasonMessage(code.slice(7)) : undefined;
+    if (reason) return reason;
+    if (code === 'not-found')
+      return tr(
+        'Self-service endpoint not found. Ask an operator to enable the capability and check the deployed version, then reload.',
+        '등록 모델 엔드포인트가 없습니다. 운영자에게 기능 활성화 및 배포 버전 확인을 요청한 후 새로고침하세요.',
+      );
     return code === 'conflict'
       ? tr(
           'Configuration changed. Your draft is retained; reload and reapply it.',
           '설정이 변경되었습니다. 초안을 유지합니다. 새로고침 후 다시 적용하세요.',
         )
       : code === 'denied'
-        ? tr('Permission denied.', '권한이 없습니다.')
+        ? tr(
+            'Permission denied or session verification failed. Reload and check IAM permissions before retrying.',
+            '권한이 없거나 세션 검증에 실패했습니다. 새로고침하고 IAM 권한을 확인한 후 다시 시도하세요.',
+          )
         : code === 'invalid'
           ? tr(
               'Check the model, candidates and bounds. The server rejected this change.',
@@ -241,8 +381,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
                 '요청 한도에 도달했습니다. 나중에 다시 시도하세요.',
               )
             : tr(
-                'Operation unavailable. No success was confirmed.',
-                '작업을 사용할 수 없습니다. 성공이 확인되지 않았습니다.',
+                'Operation failed. Ask an operator to check self-service database grants, audit storage and key custody. Reload saved state before retrying.',
+                '작업에 실패했습니다. 운영자에게 등록 모델 데이터베이스 권한, 감사 저장소 및 키 보관 설정 확인을 요청하세요. 다시 시도하기 전에 저장 상태를 새로고침하세요.',
               );
   }
   async function run(task: () => Promise<void>) {
@@ -353,28 +493,73 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   async function readModels() {
     models = parseModels(await request('registered-models'));
   }
-  async function discoverAccount(accountId: string) {
+  async function fetchCatalog(
+    accountId: string,
+    basePath: string,
+    automatic: boolean,
+    signal: AbortSignal,
+  ) {
+    const account = accounts.find((account) => account.accountId === accountId);
+    return discoverySession.discover(
+      `${accountId}:${basePath}:${account?.fingerprint ?? ''}`,
+      automatic,
+      signal,
+      async () => {
+        const result = obj(
+          await request('provider-accounts/discover-models', { accountId, basePath }, signal),
+        );
+        if (
+          !Array.isArray(result?.data) ||
+          result.data.length > 4096 ||
+          !result.data.every((value) => str(obj(value)?.id))
+        )
+          throw new Error('unavailable');
+        return [...new Set(result.data.map((value) => str(obj(value)?.id)))];
+      },
+    );
+  }
+  async function discoverAccount(
+    accountId: string,
+    automatic = true,
+    signal = catalogAbort.signal,
+  ) {
+    if (!alive || signal.aborted) return;
+    catalogs.set(accountId, { ids: [], error: false, loading: true });
+    render();
     try {
       const account = accounts.find((account) => account.accountId === accountId);
-      const result = obj(
-        await request('provider-accounts/discover-models', {
-          accountId,
-          basePath: account?.basePath ?? '/v1',
-        }),
-      );
-      if (
-        !Array.isArray(result?.data) ||
-        result.data.length > 4096 ||
-        !result.data.every((value) => str(obj(value)?.id))
-      )
-        throw new Error('unavailable');
-      catalogs.set(accountId, {
-        ids: [...new Set(result.data.map((value) => str(obj(value)?.id)))],
-        error: false,
-      });
+      const ids = await fetchCatalog(accountId, account?.basePath ?? '/v1', automatic, signal);
+      if (alive && !signal.aborted) catalogs.set(accountId, { ids, error: false });
     } catch (error) {
-      if (!alive) throw error;
-      catalogs.set(accountId, { ids: [], error: true });
+      if (!alive || signal.aborted) return;
+      catalogs.set(accountId, {
+        ids: [],
+        error: true,
+        message:
+          error instanceof Error && error.message === 'deferred'
+            ? tr(
+                'Automatic discovery deferred to preserve live testing capacity. Retry after a minute or reload later.',
+                '실시간 테스트 한도를 남기기 위해 자동 검색을 연기했습니다. 1분 후 다시 시도하거나 나중에 새로고침하세요.',
+              )
+            : failure(error),
+      });
+    }
+    if (alive && !signal.aborted) render();
+  }
+  function startCatalogs() {
+    catalogAbort.abort();
+    catalogAbort = new AbortController();
+    const signal = catalogAbort.signal;
+    const queue = accounts.filter((account) => account.enabled && account.supported);
+    const workerCount = Math.min(2, queue.length);
+    for (let index = 0; index < workerCount; index++) {
+      void (async () => {
+        while (alive && !signal.aborted) {
+          const account = queue.shift();
+          if (!account) return;
+          await discoverAccount(account.accountId, true, signal);
+        }
+      })();
     }
   }
   async function load() {
@@ -387,7 +572,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     const nextRouters = parseRouters(routerData);
     const accountRows = obj(accountData)?.data;
     if (!Array.isArray(accountRows)) throw new Error('unavailable');
-    accounts = accountRows.map((a) => {
+    let nextAccounts = accountRows.map((a) => {
       const row = obj(a);
       if (!row || !str(row.accountId) || typeof row.enabled !== 'boolean')
         throw new Error('unavailable');
@@ -398,6 +583,18 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         enabled: row.enabled,
         label: `${provider?.name || str(row.providerKind) || str(row.accountId)}${str(row.label) && str(row.label) !== provider?.name ? ` · ${str(row.label)}` : ''} (${str(row.accountId)})`,
         basePath: provider?.apiBasePath ?? '/v1',
+        fingerprint: JSON.stringify([
+          row.accountId,
+          row.providerKind,
+          row.origin,
+          row.authMechanism,
+          row.enabled,
+          row.updatedAtMs,
+          row.credentialUpdatedAtMs,
+          row.credentialKeyVersion,
+          row.credentialConfigured,
+          row.cooldownUntilMs,
+        ]),
         supported:
           !env.providerCatalog ||
           (!!provider &&
@@ -407,6 +604,27 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             !provider.apiBasePath.includes('{')),
       };
     });
+    const nextCatalogAccounts = nextAccounts;
+    const eligibility = obj(modelData)?.accounts;
+    const nextAccountProblems: { accountId: string; reason: string }[] = [];
+    let nextEligibleAccountIds: Set<string> | undefined;
+    if (eligibility !== undefined) {
+      if (!Array.isArray(eligibility)) throw new Error('unavailable');
+      const eligibleIds = new Set<string>();
+      for (const value of eligibility) {
+        const row = obj(value);
+        if (!row || !str(row.accountId) || typeof row.eligible !== 'boolean')
+          throw new Error('unavailable');
+        if (row.eligible) eligibleIds.add(str(row.accountId));
+        else nextAccountProblems.push({ accountId: str(row.accountId), reason: str(row.reason) });
+      }
+      nextAccounts = nextAccounts.filter((a) => eligibleIds.has(a.accountId));
+      nextEligibleAccountIds = eligibleIds;
+    }
+    accounts = nextAccounts;
+    catalogAccounts = nextCatalogAccounts;
+    accountProblems = nextAccountProblems;
+    eligibleAccountIds = nextEligibleAccountIds;
     models = nextModels;
     routers = nextRouters.routers;
     generation = nextRouters.generation;
@@ -416,24 +634,35 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     dirty = false;
     state = 'ready';
     catalogs.clear();
-    if (env.mode === 'models' && env.canWrite) {
-      for (const account of accounts.filter((account) => account.enabled && account.supported))
-        await discoverAccount(account.accountId);
-    }
     const choices = liveChoices();
     if (!choices.some((choice) => choice.value === selectedLive))
       selectedLive = choices[0]?.value ?? '';
     if (!routers.some((router) => router.id === selectedRouter))
       selectedRouter = routers[0]?.id ?? '';
     liveResult = undefined;
+    // Saved definitions become interactive before any upstream request completes.
+    if (env.mode === 'models' && env.canWrite)
+      queueMicrotask(() => {
+        if (alive) startCatalogs();
+      });
+  }
+  function callableModels() {
+    return models.filter(
+      (model) => model.enabled && (eligibleAccountIds?.has(model.accountId) ?? true),
+    );
   }
   function liveChoices() {
+    const callable = callableModels();
     return [
-      ...models
-        .filter((model) => model.enabled)
-        .map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
+      ...callable.map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
       ...routers
-        .filter((router) => router.enabled)
+        .filter(
+          (router) =>
+            router.enabled &&
+            router.candidates.some((candidate) =>
+              callable.some((model) => model.id === candidate.modelId),
+            ),
+        )
         .map((router) => ({ value: router.id, label: router.displayName ?? router.id })),
     ];
   }
@@ -457,7 +686,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         ),
       ),
     );
-    if (!accounts.length)
+    if (!catalogAccounts.length)
       catalogBox.append(
         node(
           'p',
@@ -472,10 +701,11 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     discoveryStatus.append(
       node('summary', tr('Provider discovery status and retry', '공급자 검색 상태 및 재시도')),
     );
-    for (const account of accounts) {
+    for (const account of catalogAccounts) {
       const group = node('div', '', 'flex flex-col gap-2 text-sm');
       group.append(node('p', account.label, 'font-medium'));
       const catalog = catalogs.get(account.accountId);
+      const eligible = eligibleAccountIds?.has(account.accountId) ?? true;
       if (catalog?.error || catalog?.ids.length === 0) discoveryStatus.setAttribute('open', '');
       const existing = models.filter((model) => model.accountId === account.accountId);
       const ids = [
@@ -489,35 +719,43 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
                 'Account disabled. Enable it in Providers & Keys to discover available models.',
                 '계정이 비활성화되었습니다. 공급자 및 키에서 활성화하면 모델을 검색합니다.',
               )
-            : !account.supported
-              ? tr(
-                  'This account uses a separate adapter. Automatic direct model discovery is unavailable here.',
-                  '이 계정은 별도 어댑터를 사용합니다. 여기서는 자동 직접 모델 검색을 사용할 수 없습니다.',
-                )
-              : catalog?.error
+            : !eligible
+              ? (reasonMessage(
+                  accountProblems.find((problem) => problem.accountId === account.accountId)
+                    ?.reason ?? '',
+                ) ?? tr('Account unavailable.', '계정을 사용할 수 없습니다.'))
+              : !account.supported
                 ? tr(
-                    'Discovery unavailable for this account. Retry, check the account credentials and supported adapter, or manage existing models below.',
-                    '이 계정의 모델 검색을 사용할 수 없습니다. 다시 시도하거나 자격 증명과 지원 어댑터를 확인하고 아래에서 기존 모델을 관리하세요.',
+                    'This account uses a separate adapter. Automatic direct model discovery is unavailable here.',
+                    '이 계정은 별도 어댑터를 사용합니다. 여기서는 자동 직접 모델 검색을 사용할 수 없습니다.',
                   )
-                : !catalog
-                  ? tr(
-                      'Discovery requires configuration write permission.',
-                      '모델 검색에는 설정 쓰기 권한이 필요합니다.',
-                    )
-                  : !catalog.ids.length
-                    ? tr(
-                        'The provider returned an empty catalog. Existing registrations are retained.',
-                        '공급자가 빈 목록을 반환했습니다. 기존 등록은 유지됩니다.',
-                      )
-                    : tr('Choose enabled models.', '활성화할 모델을 선택하세요.'),
+                : catalog?.error
+                  ? `${tr(
+                      'Discovery unavailable for this account. Retry, check the account credentials and supported adapter, or manage existing models below.',
+                      '이 계정의 모델 검색을 사용할 수 없습니다. 다시 시도하거나 자격 증명과 지원 어댑터를 확인하고 아래에서 기존 모델을 관리하세요.',
+                    )} ${catalog.message ?? ''}`
+                  : catalog?.loading
+                    ? tr('Discovering available models…', '사용 가능한 모델 검색 중…')
+                    : !catalog
+                      ? tr(
+                          'Discovery requires configuration write permission.',
+                          '모델 검색에는 설정 쓰기 권한이 필요합니다.',
+                        )
+                      : !catalog.ids.length
+                        ? tr(
+                            'The provider returned an empty catalog. Existing registrations are retained.',
+                            '공급자가 빈 목록을 반환했습니다. 기존 등록은 유지됩니다.',
+                          )
+                        : tr('Choose enabled models.', '활성화할 모델을 선택하세요.'),
         ),
       );
-      if (account.enabled && account.supported)
+      if (account.enabled && account.supported && eligible)
         group.append(
           button(
             `${tr('Retry discovery', '모델 검색 재시도')} ${account.accountId}`,
-            () => void run(() => discoverAccount(account.accountId)),
+            () => void discoverAccount(account.accountId, false),
             true,
+            catalog?.loading === true,
           ),
         );
       for (const upstreamId of ids) {
@@ -533,6 +771,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
               registration?.enabled ?? false,
               (enabled) =>
                 void run(async () => {
+                  const intendedId = registration?.id ?? `model/${account.accountId}/${upstreamId}`;
                   if (registration) {
                     await request('registered-models/write', {
                       action: 'set-enabled',
@@ -556,6 +795,16 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
                     });
                   }
                   await readModels();
+                  if (
+                    !models.some(
+                      (model) =>
+                        model.id === intendedId &&
+                        model.accountId === account.accountId &&
+                        model.upstreamModelId === upstreamId &&
+                        model.enabled === enabled,
+                    )
+                  )
+                    throw new Error('conflict');
                   notice = tr(
                     'Model selection saved and read back.',
                     '모델 선택을 저장하고 다시 읽었습니다.',
@@ -608,25 +857,19 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         tr('Discover models', '모델 검색'),
         () =>
           void run(async () => {
-            const result = obj(
-              await request('provider-accounts/discover-models', {
-                accountId: draft.accountId,
-                basePath: draft.basePath,
-              }),
+            discovered = await fetchCatalog(
+              draft.accountId,
+              draft.basePath,
+              false,
+              lifecycle.signal,
             );
-            if (
-              !Array.isArray(result?.data) ||
-              result.data.length > 4096 ||
-              !result.data.every((v) => str(obj(v)?.id))
-            )
-              throw new Error('unavailable');
-            discovered = result.data.map((v) => str(obj(v)?.id));
             notice = tr(
               'Discovery complete. Choose a model and explicitly register it.',
               '검색이 완료되었습니다. 모델을 선택하고 명시적으로 등록하세요.',
             );
           }),
         true,
+        !draft.accountId,
       ),
     );
     if (discovered.length)
@@ -716,6 +959,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             notice = tr('Model saved and read back.', '모델을 저장하고 다시 읽었습니다.');
           }),
         true,
+        !draft.accountId,
       ),
       button(tr('New model', '새 모델'), () => {
         draft = defaults();
@@ -928,8 +1172,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
             ),
           ),
         );
-      for (const model of models.filter(
-        (m) => m.enabled && !route.candidates.some((c) => c.modelId === m.id),
+      for (const model of callableModels().filter(
+        (m) => !route.candidates.some((c) => c.modelId === m.id),
       )) {
         box.append(
           button(
@@ -950,7 +1194,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       }
       for (const [index, candidate] of route.candidates.entries()) {
         const row = section(
-          `${index + 1}. ${candidate.modelId}${models.some((m) => m.id === candidate.modelId && m.enabled) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
+          `${index + 1}. ${candidate.modelId}${callableModels().some((m) => m.id === candidate.modelId) ? '' : tr(' (unavailable)', ' (사용 불가)')}`,
         );
         row.append(
           field(
@@ -1204,6 +1448,24 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       message.setAttribute('role', 'status');
       nodes.push(message);
     }
+    if (state === 'ready' && accountProblems.length) {
+      for (const problem of accountProblems)
+        nodes.push(
+          node(
+            'p',
+            `${problem.accountId}: ${reasonMessage(problem.reason) ?? tr('Account unavailable.', '계정을 사용할 수 없습니다.')}`,
+          ),
+        );
+      nodes.push(
+        node(
+          'p',
+          tr(
+            'Review Providers & Keys, then reload saved state.',
+            '공급자 및 키를 확인한 후 저장 상태를 새로고침하세요.',
+          ),
+        ),
+      );
+    }
     if (state === 'ready')
       nodes.push(
         env.mode === 'models'
@@ -1261,6 +1523,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   return {
     dispose() {
       alive = false;
+      lifecycle.abort();
+      catalogAbort.abort();
       env.root.replaceChildren();
     },
   };

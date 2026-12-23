@@ -31,3 +31,12 @@
 - Add catalog selection to Models, retain advanced management and independent router controls, update contract and acceptance documentation.
 - Review bounded defaults and ID collisions; never overwrite an existing registration while enabling a discovered entry.
 - Open a separate workflow PR with red/green and browser/API evidence, then document the result in English in THE-224.
+
+## Review reconciliation
+
+- Integrate main after repair #1214 without dropping server eligibility, safe diagnostics, staged reload validation, unavailable saved definitions, callable candidate filtering or selected-ID reconciliation.
+- P2 readback: test stale existing enablement and a missing new record after an acknowledged write; verify the intended ID, account/upstream binding and enabled state before announcing success. Mismatches retain the accepted-write warning and never retry automatically.
+- P2 slow catalogs: publish validated saved state before discovery, use independent bounded catalog tasks and retain interactive disablement while another provider is pending. Test independent account completion and disposal/cancellation.
+- P2 shared admission: coordinate discovery across panel mounts using a session-scoped cache and bounded automatic request budget, reserve capacity for Playground, and surface deferred/rate-limited states distinctly. Test thirteen accounts, repeated mounting, retry admission and safe invalidation after account metadata changes. Preserve the existing server limiter and allowlisted errors.
+- Rerun combined repair/workflow regressions, full check, browser builds and authenticated provider catalog/Playground/external fallback flows on the reconciled head; update English review evidence on the PR and THE-224.
+- Preserve the existing browser-storage ban. Browser coordination stays in memory; a stricter server discovery subset (eight of the existing twelve per-principal management admissions) reserves four Playground slots across page reloads. A failing public management HTTP regression must demonstrate the ninth discovery is denied without upstream contact while four Playground requests still succeed, with reset after the existing minute window.
