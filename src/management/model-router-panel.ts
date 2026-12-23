@@ -135,6 +135,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let generation = 0;
   let current: Router | undefined;
   let conflict = false;
+  /** Rankings came from an older server; none may be saved until a compatible reload succeeds. */
+  let oldServer = false;
   const catalogs = new Map<string, Catalog>();
   const expanded = new Set<string>();
   const selected = new Map<string, ModelRow>();
@@ -646,7 +648,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         );
         // Servers before this format had a switch on each entry. Saving without it would turn
         // switched-off models back on, so nothing from such a server is shown or saved.
-        if (candidates.some((entry) => 'enabled' in entry)) throw new Error('old-server');
+        if (candidates.some((entry) => 'enabled' in entry)) {
+          oldServer = true;
+          throw new Error('old-server');
+        }
         // A stored router can have lost every entry; it is shown empty so it can be repaired.
         if (candidates.length > 32) throw new Error('unavailable');
         const router = {
@@ -695,6 +700,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     generation = value.generation;
     saved = JSON.stringify(wire(routers));
     conflict = false;
+    oldServer = false;
     current = routers.find((router) => router.id === previous) ?? routers[0];
   }
   const dirty = () => JSON.stringify(wire(routers)) !== saved;
@@ -886,6 +892,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     });
   }
   async function saveRouters() {
+    if (oldServer) throw new Error('old-server');
     const intended = JSON.stringify(wire(routers));
     await request('router-models/save', {
       expectedGeneration: generation,
@@ -2730,7 +2737,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       return;
     }
     regions.save.setAttribute('class', 'mr-save');
-    const problem = invalid();
+    const problem = oldServer
+      ? tr(
+          'Update the server and refresh before saving.',
+          '저장하기 전에 서버를 업데이트하고 새로고침하세요.',
+        )
+      : invalid();
     paint(
       regions.save,
       el('span', 'mr-main', problem || tr('Unsaved changes', '저장하지 않은 변경 사항')),
@@ -2790,6 +2802,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       acceptModels(nextModels);
       // Edits made while this was loading stay; saving them still checks the generation.
       if (!loaded || !dirty()) acceptRouters(nextRouters);
+      oldServer = false;
       loaded = true;
       paintRouting();
     });
@@ -2838,7 +2851,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   header.append(
     titles,
     button('refresh', tr('Refresh', '새로고침'), () => {
-      if (env.mode === 'routing' && dirty()) {
+      // An older server blocks saving, so a refresh must stay possible; it keeps the edits.
+      if (env.mode === 'routing' && dirty() && !oldServer) {
         notify(
           tr('Save or discard your changes first.', '먼저 변경 사항을 저장하거나 취소하세요.'),
           'bad',

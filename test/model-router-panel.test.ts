@@ -1327,6 +1327,65 @@ test('rankings from an older server with switched-off entries are refused, not r
   }
 });
 
+test('no ranking is saved after an older server was seen, until a compatible reload', async () => {
+  const start = async (when: 'load' | 'refresh' | 'readback') => {
+    let old = when === 'load';
+    const p = panel('routing', {
+      models: [registered('alpha'), registered('beta')],
+      routers: [router('router/a', ['alpha', 'beta'])],
+      intercept: (path) => {
+        if (path === 'router-models/save' && when === 'readback') old = true;
+        if (path !== 'router-models' || !old) return undefined;
+        const row = router('router/a', ['alpha', 'beta']);
+        Object.assign((row.candidates as object[])[0] as object, { enabled: false });
+        return { status: 200, body: { generation: 4, routers: [row] } };
+      },
+    });
+    await settle();
+    return {
+      p,
+      saves: () => p.writes('router-models/save').length,
+      update: () => (old = false),
+      downgrade: () => (old = true),
+    };
+  };
+  const first = await start('load');
+  assert.ok(!first.p.has('Save'));
+  assert.equal(first.saves(), 0);
+
+  for (const when of ['refresh', 'readback'] as const) {
+    const { p, saves, update, downgrade } = await start(when);
+    if (when === 'refresh') {
+      downgrade();
+      await p.press('Refresh');
+      assert.match(p.text(), /server runs an older version/u);
+    }
+    await p.press('Move beta up');
+    if (when === 'readback') await p.press('Save');
+    const sent = when === 'readback' ? 1 : 0;
+    assert.equal(saves(), sent, when);
+    // The draft stays, the reason is shown, and even a click that still arrives sends nothing.
+    assert.deepEqual(p.names(), ['beta', 'alpha'], when);
+    assert.match(p.text(), /Update the server and refresh before saving/u, when);
+    assert.equal(p.labelled('Save').disabled, true, when);
+    p.labelled('Save').disabled = false;
+    await p.press('Save');
+    assert.equal(saves(), sent, when);
+    // Another old answer changes nothing; a compatible one releases the draft for saving.
+    await p.press('Refresh');
+    assert.equal(p.labelled('Save').disabled, true, when);
+    update();
+    await p.press('Refresh');
+    assert.deepEqual(p.names(), ['beta', 'alpha'], when);
+    assert.equal(p.labelled('Save').disabled, false, when);
+    if (when === 'refresh') {
+      await p.press('Save');
+      assert.equal(saves(), 1);
+      assert.match(p.text(), /Saved/u);
+    }
+  }
+});
+
 test('a router without usable stored entries opens, explains itself and is repaired by saving', async () => {
   const p = panel('routing', {
     models: [registered('alpha'), registered('beta')],
