@@ -551,6 +551,20 @@ test('Enter sends, Shift+Enter and Korean composition do not', async () => {
   assert.equal(f.sent.length, 1);
 });
 
+test('an empty conversation names its target, and sending returns focus to the message', async () => {
+  const f = fixture();
+  await flush();
+  f.choose('two');
+  assert.match(f.text(), /You are talking to two\./u);
+  f.get('input').focused = false;
+  await f.say('Hi');
+  assert.equal(f.get('input').focused, true);
+  const pasted = { clipboardData: { files: [file('log.txt', 'line')] } };
+  f.get('input').fire('paste', pasted);
+  await flush();
+  assert.ok(f.find('remove-file:0'));
+});
+
 test('text files are inlined as labelled blocks and every rejection is named', async () => {
   const f = fixture();
   await flush();

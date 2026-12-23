@@ -790,6 +790,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     session.draft.input = '';
     files = [];
     void run(conversation);
+    input.focus();
   }
   function retry() {
     const conversation = active();
@@ -1310,7 +1311,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
             { class: 'pg-state' },
             icon('chat'),
             say('h3', 'pg-state-title', t('playground.empty.title')),
-            say('p', 'pg-muted', t('playground.empty.body')),
+            say('p', 'pg-muted', t('playground.empty.body', { target: target()?.label ?? '' })),
           )
         : undefined;
     const top = thread.scrollTop;
@@ -1719,7 +1720,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     notices = [];
     save();
     closePicker();
-    renderComposer();
+    renderMain();
   }
   function renderOptions() {
     if (!picker || !pickerList) return;

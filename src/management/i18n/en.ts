@@ -1708,7 +1708,7 @@ export const en = {
   'playground.transcript': 'Conversation',
   'playground.empty.title': 'Send a message to start',
   'playground.empty.body':
-    'Talk to a router or a single model. Each answer shows which provider and model served it, and what was tried first.',
+    'You are talking to {{target}}. Each answer shows which provider and model served it, and what was tried first.',
   'playground.input': 'Message',
   'playground.inputPlaceholder': 'Write a message. Enter sends, Shift+Enter adds a line.',
   'playground.attach': 'Attach text files',

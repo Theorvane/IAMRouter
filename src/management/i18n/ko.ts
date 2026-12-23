@@ -1684,7 +1684,7 @@ export const ko: LocaleDictionary = {
   'playground.transcript': '대화 내용',
   'playground.empty.title': '메시지를 보내 시작하세요',
   'playground.empty.body':
-    '라우터나 개별 모델과 대화해 보세요. 답변마다 어떤 공급자와 모델이 응답했는지, 먼저 무엇을 시도했는지 보여 줍니다.',
+    '현재 대상은 {{target}}입니다. 답변마다 어떤 공급자와 모델이 응답했는지, 먼저 무엇을 시도했는지 보여 줍니다.',
   'playground.input': '메시지',
   'playground.inputPlaceholder': '메시지를 입력하세요. Enter로 전송, Shift+Enter로 줄바꿈합니다.',
   'playground.attach': '텍스트 파일 첨부',
