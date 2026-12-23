@@ -149,7 +149,7 @@ test('management discovery returns bounded actionable reasons for account and up
     const session = await managementFixture(f, { runtime });
     for (const [accountId, reason] of [
       ['missing', 'account_not_found'],
-      ['synthetic', 'discovery_rejected'],
+      ['synthetic', 'discovery_unauthorized'],
     ]) {
       const result = await session.post('/management/v1/provider-accounts/discover-models', {
         accountId,
@@ -163,6 +163,7 @@ test('management discovery returns bounded actionable reasons for account and up
       upstream = { status: 200, body };
       const result = await session.post('/management/v1/provider-accounts/discover-models', {
         accountId: 'synthetic',
+        refresh: true,
       });
       assert.equal(result.status, 503);
       assert.equal(
@@ -173,21 +174,24 @@ test('management discovery returns bounded actionable reasons for account and up
     address = '127.0.0.1';
     const blocked = await session.post('/management/v1/provider-accounts/discover-models', {
       accountId: 'synthetic',
+      refresh: true,
     });
     assert.equal(blocked.status, 503);
     assert.equal(
       ((await blocked.json()) as { reason: string }).reason,
-      'discovery_endpoint_unavailable',
+      'discovery_address_blocked',
     );
     address = '8.8.8.8';
     upstream = { status: 200, body: '{"data":[{"id":"available"}]}' };
     const success = await session.post('/management/v1/provider-accounts/discover-models', {
       accountId: 'synthetic',
+      refresh: true,
     });
     assert.equal(success.status, 200);
     await f.db.exec('DELETE FROM provider_credential_envelopes');
     const custody = await session.post('/management/v1/provider-accounts/discover-models', {
       accountId: 'synthetic',
+      refresh: true,
     });
     assert.equal(custody.status, 503);
     assert.equal(
@@ -379,7 +383,7 @@ test('review P1 discovery binds rotated/disabled accounts to the pinned origin a
       try {
         await assert.rejects(
           Promise.race([
-            runtime.discover('synthetic', '/v1', AbortSignal.timeout(20)),
+            runtime.discover('synthetic', { signal: AbortSignal.timeout(20) }),
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => reject(new Error('watchdog')), 300);
             }),
@@ -684,7 +688,7 @@ test('review P2 management mutations audit once, audit denials accurately, and l
   }
 });
 
-test('discovery admissions reserve four shared Playground requests across browser reloads', async () => {
+test('catalogue loading never consumes the shared live-test allowance', async () => {
   const f = await executionFixture();
   let catalogCalls = 0;
   try {
@@ -711,10 +715,10 @@ test('discovery admissions reserve four shared Playground requests across browse
             accountId: 'synthetic',
           })
         ).status,
-        index < 8 ? 200 : 429,
+        200,
       );
-    assert.equal(catalogCalls, 8);
-    for (let index = 0; index < 4; index++)
+    assert.equal(catalogCalls, 1);
+    for (let index = 0; index < 12; index++)
       assert.equal(
         (
           await session.post('/management/v1/playground/test', {
@@ -769,7 +773,7 @@ test('review P2 management audit records invalid input, upstream failure, rate l
       "SELECT outcome FROM self_service_management_audit WHERE operation='playground-test' ORDER BY event_id DESC LIMIT 1",
     );
     assert.deepEqual(events.rows, [{ outcome: 'unavailable' }]);
-    for (let n = 0; n < 10; n++) runtime.admitManagement('user:admin');
+    for (let n = 0; n < 240; n++) runtime.admitDiscovery('user:admin');
     assert.equal(
       (
         await session.post('/management/v1/provider-accounts/discover-models', {
@@ -1870,7 +1874,7 @@ test('upstream discovery rejects private/mixed DNS, redirects, oversized bodies,
     }
     for (const [name, response] of [
       ['redirect', { status: 302, body: '' }],
-      ['oversize', { status: 200, body: 'x'.repeat(1048577) }],
+      ['oversize', { status: 200, body: 'x'.repeat(8 * 1024 * 1024 + 1) }],
       [
         'credential',
         { status: 200, body: JSON.stringify({ data: [{ id: 'synthetic-provider-secret' }] }) },
@@ -1880,10 +1884,10 @@ test('upstream discovery rejects private/mixed DNS, redirects, oversized bodies,
     ] as const) {
       await t.test(name, async () => {
         const runtime = f.runtime({ httpsRequest: syntheticHttps(() => response) });
-        await assert.rejects(runtime.discover('synthetic', '/v1', AbortSignal.timeout(20)));
+        await assert.rejects(runtime.discover('synthetic', { signal: AbortSignal.timeout(200) }));
       });
     }
-    await assert.rejects(f.runtime().discover('synthetic', '/../private'));
+    await assert.rejects(f.runtime().discover('synthetic', { basePath: '/../private' }));
   } finally {
     await f.close();
   }

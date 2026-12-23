@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
+import { UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
+import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
@@ -21,7 +23,13 @@ const displayName = z
 export const registeredModelSchema = z.strictObject({
   id,
   accountId: id,
-  upstreamModelId: id,
+  upstreamModelId: z.string().regex(UPSTREAM_MODEL_ID),
+  /** OpenRouter only: the single final inference provider this model may reach (ADR 0009). */
+  providerSlug: z
+    .string()
+    .max(128)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u)
+    .optional(),
   displayName: displayName.optional(),
   basePath: z
     .string()
@@ -54,6 +62,8 @@ export const routerModelSchema = z.strictObject({
         modelId: id,
         priority: z.number().int().min(0).max(128).default(0),
         weight: z.number().int().min(1).max(1000).default(1),
+        /** Stored only when false, so routers without a switched-off entry keep their form. */
+        enabled: z.boolean().optional(),
       }),
     )
     .min(1)
@@ -74,7 +84,18 @@ export type SelfServiceErrorCode =
   | 'account_auth_unsupported'
   | 'account_origin_unsupported'
   | 'account_cooldown'
+  | 'final_provider_required'
   | 'discovery_endpoint_unavailable'
+  | 'discovery_timeout'
+  | 'discovery_dns_failed'
+  | 'discovery_address_blocked'
+  | 'discovery_tls_failed'
+  | 'discovery_connection_failed'
+  | 'discovery_unauthorized'
+  | 'discovery_not_found'
+  | 'discovery_rate_limited'
+  | 'discovery_server_error'
+  | 'discovery_response_too_large'
   | 'discovery_credential_unavailable'
   | 'discovery_rejected'
   | 'discovery_response_invalid';
@@ -97,6 +118,12 @@ const writeSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('update'), model: registeredModelSchema }),
   z.strictObject({ action: z.literal('set-enabled'), id, enabled: z.boolean() }),
   z.strictObject({ action: z.literal('delete'), id }),
+  /** Registers new models and switches on existing ones; existing definitions keep their bounds. */
+  z.strictObject({
+    action: z.literal('activate'),
+    models: z.array(registeredModelSchema).min(1).max(256),
+  }),
+  z.strictObject({ action: z.literal('deactivate'), ids: z.array(id).min(1).max(256) }),
 ]);
 const saveSchema = z.strictObject({
   expectedGeneration: z
@@ -114,6 +141,10 @@ export interface SelfServiceModelPorts {
 }
 
 /** Explicit self-service records, separate from attested owned configuration revisions. */
+/** Provider-side units that no request or token count can bound; a limit in them fails closed. */
+export function isUnmeasurableQuota(unit: unknown): boolean {
+  return unit === 'CREDITS' || unit === 'NEURONS_DAY';
+}
 export function createSelfServiceModels(
   ports: Omit<SelfServiceModelPorts, 'connection'> & {
     readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
@@ -184,26 +215,27 @@ export function createSelfServiceModels(
       throw new SelfServiceError(400, 'account_origin_unsupported');
     if (typeof row.credential_ref !== 'string' || !row.credential_ref)
       throw new SelfServiceError(400, 'account_credential_missing');
-    // This path speaks OpenAI-compatible JSON only, never native Anthropic/Gemini auth.
-    const catalog = getProviderCatalogEntry(String(row.provider_kind));
+    const providerKind = String(row.provider_kind);
+    const catalog = getProviderCatalogEntry(providerKind);
+    const dialect = selfServiceDialect(providerKind);
     const hostname = new URL(row.origin).hostname.replace(/\.+$/u, '');
     if (
-      row.provider_kind === 'openrouter' ||
-      hostname === 'openrouter.ai' ||
-      hostname.endsWith('.openrouter.ai')
+      !catalog ||
+      !dialect ||
+      // A custom account can never bypass the final-provider boundary of the OpenRouter adapter.
+      (dialect !== 'openrouter' &&
+        (hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai')))
     )
       throw new SelfServiceError(400, 'account_protocol_unsupported');
-    if (!catalog || !['openai', 'openai_compat'].includes(catalog.protocol))
-      throw new SelfServiceError(400, 'account_protocol_unsupported');
+    // These adapters speak to one fixed host only.
+    if (dialect !== 'openai' && row.origin !== catalog.defaultOrigin)
+      throw new SelfServiceError(400, 'account_origin_unsupported');
     if (
       row.credential_configured !== true &&
       (row.credential_configured !== false || !catalog.keylessAllowed)
     )
       throw new SelfServiceError(400, 'account_credential_missing');
-    if (
-      !['api_key', 'keyless_or_api_key'].includes(catalog.authMechanism) ||
-      !['api_key', 'keyless_or_api_key'].includes(String(row.auth_mechanism))
-    )
+    if (!supportsStaticCredential(dialect, catalog.authMechanism, String(row.auth_mechanism)))
       throw new SelfServiceError(400, 'account_auth_unsupported');
     try {
       capturePublicEndpointTarget({ origin: row.origin, path: '/v1/chat/completions' });
@@ -218,6 +250,9 @@ export function createSelfServiceModels(
       throw new SelfServiceError(400, 'account_cooldown');
     return {
       id: accountId,
+      providerKind,
+      dialect,
+      defaultBasePath: dialect === 'openai' ? catalog.apiBasePath : '/v1',
       origin: String(row.origin),
       credentialRef: row.credential_ref,
       keyless: row.credential_configured === false,
@@ -246,8 +281,15 @@ export function createSelfServiceModels(
       result.rows.map(async (value) => {
         const accountId = z.string().parse(selfServiceRow(value).account_id);
         try {
-          await requireAccount(accountId);
-          return { accountId, eligible: true as const };
+          const found = await requireAccount(accountId);
+          return {
+            accountId,
+            eligible: true as const,
+            // Calls stay refused until the administrator sets a limit that can be enforced.
+            ...(found.quotaLimit !== null && isUnmeasurableQuota(found.quotaUnit)
+              ? { notice: 'account_quota_unmeasurable' as const }
+              : {}),
+          };
         } catch (error) {
           if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
           return { accountId, eligible: false as const, reason: error.code };
@@ -281,10 +323,66 @@ export function createSelfServiceModels(
     )
       throw new SelfServiceError(409);
   }
+  function requireFinalProvider(model: RegisteredModel, account: { readonly dialect: string }) {
+    if ((account.dialect === 'openrouter') !== (model.providerSlug !== undefined))
+      throw new SelfServiceError(400, 'final_provider_required');
+  }
+  async function putModel(tx: MigrationTransaction, model: RegisteredModel) {
+    await tx.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(model_id) DO UPDATE SET account_id=EXCLUDED.account_id,definition=EXCLUDED.definition,updated_at_ms=EXCLUDED.updated_at_ms',
+      [model.id, model.accountId, JSON.stringify(model), now()],
+    );
+  }
+  /** All or nothing: one invalid account, collision or binding leaves every model unchanged. */
+  async function activate(context: ProviderAccountAuditContext, requested: RegisteredModel[]) {
+    const ids = requested.map((model) => model.id);
+    if (new Set(ids).size !== ids.length) throw new SelfServiceError(400);
+    return durable.transaction(async (tx) => {
+      await lock(tx);
+      await collision(tx, ids);
+      const { routers } = await listRouters(tx);
+      if (routers.some((router) => ids.includes(router.id))) throw new SelfServiceError(409);
+      const existing = new Map((await listModels(tx)).map((model) => [model.id, model]));
+      if (existing.size + ids.filter((modelId) => !existing.has(modelId)).length > 1024)
+        throw new SelfServiceError(409);
+      const accounts = new Map<string, Awaited<ReturnType<typeof requireAccount>>>();
+      for (const model of requested) {
+        const saved = existing.get(model.id);
+        if (
+          saved &&
+          (saved.accountId !== model.accountId || saved.upstreamModelId !== model.upstreamModelId)
+        )
+          throw new SelfServiceError(409);
+        const next = { ...(saved ?? model), enabled: true };
+        const account = accounts.get(next.accountId) ?? (await requireAccount(next.accountId, tx));
+        accounts.set(next.accountId, account);
+        requireFinalProvider(next, account);
+        await putModel(tx, next);
+        await audit(tx, context, 'model:activate', next.id, 'allowed');
+      }
+      return { ids };
+    });
+  }
+  async function deactivate(context: ProviderAccountAuditContext, ids: string[]) {
+    if (new Set(ids).size !== ids.length) throw new SelfServiceError(400);
+    return durable.transaction(async (tx) => {
+      await lock(tx);
+      const existing = new Map((await listModels(tx)).map((model) => [model.id, model]));
+      for (const modelId of ids) {
+        const model = existing.get(modelId);
+        if (!model) throw new SelfServiceError(404);
+        await putModel(tx, { ...model, enabled: false });
+        await audit(tx, context, 'model:deactivate', modelId, 'allowed');
+      }
+      return { ids };
+    });
+  }
   async function writeModel(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = writeSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const mutation = parsed.data;
+    if (mutation.action === 'activate') return activate(context, mutation.models);
+    if (mutation.action === 'deactivate') return deactivate(context, mutation.ids);
     const modelId = 'model' in mutation ? mutation.model.id : mutation.id;
     return durable.transaction(async (tx) => {
       await lock(tx);
@@ -299,7 +397,8 @@ export function createSelfServiceModels(
       const existing = models.find((m) => m.id === modelId);
       if (mutation.action === 'create' && existing) throw new SelfServiceError(409);
       if (mutation.action !== 'create' && !existing) throw new SelfServiceError(404);
-      if ('model' in mutation) await requireAccount(mutation.model.accountId, tx);
+      if ('model' in mutation)
+        requireFinalProvider(mutation.model, await requireAccount(mutation.model.accountId, tx));
       if (mutation.action === 'delete') {
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
       } else {
@@ -307,10 +406,7 @@ export function createSelfServiceModels(
           'model' in mutation
             ? mutation.model
             : registeredModelSchema.parse({ ...existing, enabled: mutation.enabled });
-        await tx.query(
-          'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(model_id) DO UPDATE SET account_id=EXCLUDED.account_id,definition=EXCLUDED.definition,updated_at_ms=EXCLUDED.updated_at_ms',
-          [model.id, model.accountId, JSON.stringify(model), now()],
-        );
+        await putModel(tx, model);
       }
       await audit(tx, context, `model:${mutation.action}`, modelId, 'allowed');
       return { id: modelId };
@@ -319,7 +415,13 @@ export function createSelfServiceModels(
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
-    const { routers, expectedGeneration } = parsed.data;
+    const { expectedGeneration } = parsed.data;
+    const routers = parsed.data.routers.map((router) => ({
+      ...router,
+      candidates: router.candidates.map(({ enabled, ...candidate }) =>
+        enabled === false ? { ...candidate, enabled } : candidate,
+      ),
+    }));
     return durable.transaction(async (tx) => {
       await lock(tx);
       if ((await listRouters(tx)).generation !== expectedGeneration)
@@ -357,7 +459,8 @@ export function createSelfServiceModels(
     for (const model of models) {
       if (!model.enabled) continue;
       const provider = await account(model.accountId, client);
-      if (!provider) continue;
+      // Attested route editing understands direct OpenAI-compatible destinations only.
+      if (provider?.dialect !== 'openai') continue;
       providers.set(provider.id, {
         id: provider.id,
         origin: provider.origin,
