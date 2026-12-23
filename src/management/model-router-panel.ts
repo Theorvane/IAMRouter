@@ -37,6 +37,8 @@ interface Account {
   kind: string;
   provider: string;
   label: string;
+  /** Shown when the network blocks the account, so an operator knows what to allow. */
+  host?: string;
   /** Closed reason code while the account cannot be used at all. */
   blocked?: string;
   /** Usable for listing, but calls need an administrator decision first. */
@@ -273,13 +275,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
 
   /* ---------- wording ---------- */
-  function reasonText(code: string): { title: string; fix: string } {
+  function reasonText(
+    code: string,
+    host = tr('the provider', '공급자'),
+  ): { title: string; fix: string } {
     const texts: Record<string, [string, string, string, string]> = {
       discovery_timeout: [
-        'Timed out',
-        'The provider did not answer in time. Retry, or check outbound network access.',
-        '시간 초과',
-        '공급자가 제시간에 응답하지 않았습니다. 다시 시도하거나 서버의 외부 연결을 확인하세요.',
+        'Cannot reach provider: timed out',
+        'This server could not reach {host}. Outbound access to it may need to be allowed.',
+        '공급자에 연결할 수 없음: 시간 초과',
+        '서버가 {host}에 연결하지 못했습니다. 외부 접속 허용이 필요할 수 있습니다.',
       ],
       discovery_dns_failed: [
         'Address not found',
@@ -300,10 +305,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         '보안 연결을 확인하지 못했습니다.',
       ],
       discovery_connection_failed: [
-        'Cannot connect',
-        'The connection was refused or dropped. Retry, or check outbound network access.',
-        '연결할 수 없음',
-        '연결이 거부되었거나 끊겼습니다. 다시 시도하거나 서버의 외부 연결을 확인하세요.',
+        'Cannot reach provider: connection failed',
+        'This server could not reach {host}. Outbound access to it may need to be allowed.',
+        '공급자에 연결할 수 없음: 연결 실패',
+        '서버가 {host}에 연결하지 못했습니다. 외부 접속 허용이 필요할 수 있습니다.',
       ],
       discovery_unauthorized: [
         'Key rejected',
@@ -416,7 +421,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
     const text = Object.hasOwn(texts, code) ? texts[code] : undefined;
     return text
-      ? { title: tr(text[0], text[2]), fix: tr(text[1], text[3]) }
+      ? { title: tr(text[0], text[2]), fix: tr(text[1], text[3]).replace('{host}', host) }
       : {
           title: tr('Could not load models', '모델을 불러오지 못함'),
           fix: tr('Retry in a moment.', '잠시 후 다시 시도하세요.'),
@@ -581,6 +586,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const kind = str(row?.providerKind);
       const name = env.providerCatalog?.find((entry) => entry.kind === kind)?.name ?? '';
       const label = str(row?.label) || id;
+      const host = str(row?.origin).replace(/^https:\/\//u, '');
       const blocked =
         row?.enabled === false
           ? 'account_disabled'
@@ -593,6 +599,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         // Custom accounts are different providers, so each one is its own group.
         provider: kind === 'custom' || !name ? label : name,
         label,
+        ...(host ? { host } : {}),
         ...(blocked ? { blocked } : {}),
         ...(str(state?.notice) ? { notice: str(state?.notice) } : {}),
       };
@@ -1408,7 +1415,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const body = el('ul', 'mr-list');
     if (open)
       for (const { account, code } of list) {
-        const { title, fix } = reasonText(code);
+        const { title, fix } = reasonText(code, account.host);
         const item = el('li', 'mr-item');
         const row = el('div', 'mr-row');
         const main = el('div', 'mr-main');

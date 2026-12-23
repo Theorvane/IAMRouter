@@ -250,7 +250,7 @@ test('34 accounts list once each, and problems collapse into one short summary',
   assert.equal(discovered.length, 32);
   assert.equal(new Set(discovered).size, 32);
   assert.match(p.text(), /4 accounts need attention · 1 not supported · 1 off/u);
-  assert.match(p.text(), /Timed out 2/u);
+  assert.match(p.text(), /Cannot reach provider: timed out 2/u);
   assert.match(p.text(), /Key rejected 1/u);
   assert.match(p.text(), /0 on · 29 available/u);
   assert.ok(!p.text().includes('private upstream detail'));
@@ -270,6 +270,41 @@ test('34 accounts list once each, and problems collapse into one short summary',
     ],
   );
   assert.match(p.text(), /1 account needs attention/u);
+});
+
+test('an unreachable provider names the host to allow, unlike a bad key or unsupported provider', async () => {
+  const accounts = ['slow', 'reset', 'key', 'native'].map((accountId) => ({
+    accountId,
+    providerKind: 'custom',
+    label: accountId,
+    origin: `https://${accountId}.example.com`,
+    enabled: true,
+  }));
+  const reasons: Record<string, string> = {
+    slow: 'discovery_timeout',
+    reset: 'discovery_connection_failed',
+    key: 'discovery_unauthorized',
+  };
+  const p = panel('models', {
+    accounts,
+    eligibility: accounts.map(({ accountId }) =>
+      accountId === 'native'
+        ? { accountId, eligible: false, reason: 'account_protocol_unsupported' }
+        : { accountId, eligible: true },
+    ),
+    discover: ({ accountId }) => ({ status: 503, body: { reason: reasons[String(accountId)] } }),
+  });
+  await settle();
+  assert.match(p.text(), /Cannot reach provider: timed out 1/u);
+  assert.match(p.text(), /Cannot reach provider: connection failed 1/u);
+  await p.press('Details');
+  const line = (host: string) =>
+    `This server could not reach ${host}. Outbound access to it may need to be allowed.`;
+  assert.ok(p.text().includes(line('slow.example.com')));
+  assert.ok(p.text().includes(line('reset.example.com')));
+  assert.equal(p.text().split('Outbound access').length - 1, 2);
+  assert.match(p.text(), /Key rejected\. Replace the key/u);
+  assert.match(p.text(), /Not supported in routers yet/u);
 });
 
 test('switching, searching, filtering and bulk activation use confirmed state', async () => {
