@@ -54,5 +54,13 @@ test('the Playground accepts a 256 KiB conversation and nothing larger', async (
   const path = '/management/v1/playground/test';
   assert.deepEqual(await send(path, 262144), { status: 200, handled: 262144 });
   assert.deepEqual(await send(path, 262145), { status: 403, handled: 0 });
-  assert.equal((await send('/management/v1/registered-models/write', 32769)).status, 403);
+  assert.equal((await send('/management/v1/provider-accounts/discover-models', 32769)).status, 403);
+});
+
+test('model and router writes accept 256 KiB, so a bulk change of 256 models fits', async () => {
+  for (const name of ['registered-models/write', 'router-models/save']) {
+    const path = `/management/v1/${name}`;
+    assert.deepEqual(await send(path, 262144), { status: 200, handled: 262144 }, name);
+    assert.deepEqual(await send(path, 262145), { status: 403, handled: 0 }, name);
+  }
 });

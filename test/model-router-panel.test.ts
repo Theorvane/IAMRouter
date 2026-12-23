@@ -1386,6 +1386,67 @@ test('no ranking is saved after an older server was seen, until a compatible rel
   }
 });
 
+test('a finished save does not take focus back from outside the panel', async () => {
+  let release: (() => void) | undefined;
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta')],
+    routers: [router('router/a', ['alpha', 'beta'])],
+    intercept: (path) =>
+      path === 'router-models/save'
+        ? new Promise<Reply>((resolve) => {
+            release = () => resolve({ status: 409, body: {} });
+          })
+        : undefined,
+  });
+  await settle();
+  await p.press('Move beta up');
+  await p.press('Save');
+  const outside = p.doc.createElement('input');
+  outside.focus();
+  release?.();
+  await settle();
+  assert.equal(p.doc.activeElement, outside);
+});
+
+test('a queued refresh that meets an older server disables Save at once', async () => {
+  let loads = 0;
+  let old = true;
+  let release: (() => void) | undefined;
+  let hold = false;
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta')],
+    routers: [router('router/a', ['alpha', 'beta'])],
+    intercept: (path) => {
+      if (path !== 'router-models') return undefined;
+      const row = router('router/a', ['alpha', 'beta']);
+      const entry = (row.candidates as object[])[0] as object;
+      if (loads++ && old) Object.assign(entry, { enabled: false });
+      const reply = { status: 200, body: { generation: 4, routers: [row] } };
+      if (!hold) return reply;
+      hold = false;
+      return new Promise<Reply>((resolve) => {
+        release = () => resolve(reply);
+      });
+    },
+  });
+  await settle();
+  await p.press('Refresh');
+  await p.press('Move beta up');
+  assert.equal(p.labelled('Save').disabled, true);
+  old = false;
+  hold = true;
+  await p.press('Refresh');
+  await p.press('Refresh');
+  old = true;
+  release?.();
+  await settle();
+  assert.match(p.text(), /server runs an older version/u);
+  assert.equal(p.labelled('Save').disabled, true);
+  assert.match(p.text(), /Update the server and refresh before saving/u);
+  assert.deepEqual(p.names(), ['beta', 'alpha']);
+  assert.equal(p.writes('router-models/save').length, 0);
+});
+
 test('a router without usable stored entries opens, explains itself and is repaired by saving', async () => {
   const p = panel('routing', {
     models: [registered('alpha'), registered('beta')],

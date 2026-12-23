@@ -18,7 +18,7 @@ const modelDetailPattern = /^\/management\/v1\/models\/[^/?#]{1,768}$/u;
 const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/registered-models', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/registered-models/registry', { method: 'GET', maxBytes: 0 }],
-  ['/management/v1/registered-models/write', { method: 'POST', maxBytes: 32768 }],
+  ['/management/v1/registered-models/write', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/router-models', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/router-models/save', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/provider-accounts/discover-models', { method: 'POST', maxBytes: 32768 }],
