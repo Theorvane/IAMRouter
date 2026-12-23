@@ -40,3 +40,9 @@
 - P2 shared admission: coordinate discovery across panel mounts using a session-scoped cache and bounded automatic request budget, reserve capacity for Playground, and surface deferred/rate-limited states distinctly. Test thirteen accounts, repeated mounting, retry admission and safe invalidation after account metadata changes. Preserve the existing server limiter and allowlisted errors.
 - Rerun combined repair/workflow regressions, full check, browser builds and authenticated provider catalog/Playground/external fallback flows on the reconciled head; update English review evidence on the PR and THE-224.
 - Preserve the existing browser-storage ban. Browser coordination stays in memory; a stricter server discovery subset (eight of the existing twelve per-principal management admissions) reserves four Playground slots across page reloads. A failing public management HTTP regression must demonstrate the ninth discovery is denied without upstream contact while four Playground requests still succeed, with reset after the existing minute window.
+
+## Second review follow-up
+
+- Reproduce a pending catalog completing while Advanced model management is expanded and an input is focused; retain native disclosure state, draft values and usable keyboard focus across background renders and Edit/New actions.
+- Reproduce a discovery 401 while a second request is held and a third account is queued; abort active catalog and panel lifecycles immediately, invalidate session discovery state, notify session rejection once and suppress all late responses/queued work.
+- Run focused regressions before implementation, then combined UI/security tests, full checks, management builds and local browser checks on both consoles. Keep prior P2 fixes, server admission and #1214 eligibility/diagnostics intact; add an additive commit and request exact-head re-review without merging.

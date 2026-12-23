@@ -44,7 +44,7 @@ function fixture(
     }
   }
   const root = new FocusNode('div');
-  const calls: { path: string; body: unknown }[] = [];
+  const calls: { path: string; body: unknown; signal: AbortSignal | undefined }[] = [];
   let routers: unknown[] = [];
   let generation = 3;
   const model = {
@@ -79,7 +79,7 @@ function fixture(
       unauthorized++;
     },
     request: async (path, init) => {
-      calls.push({ path, body: structuredClone(init?.body) });
+      calls.push({ path, body: structuredClone(init?.body), signal: init?.signal });
       if (status >= 400 || (readbackFailure && !init))
         return {
           status: status >= 400 ? status : 503,
@@ -185,6 +185,84 @@ function fixture(
     },
   };
 }
+test('background discovery retains expanded advanced editor, draft and keyboard focus', async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const f = fixture('models', 200, true, 'en', 'custom', { holdDiscovery: () => held });
+  const advanced = () => {
+    const details = all(f.root).find(
+      (node) =>
+        node.tag === 'details' &&
+        node.children.some(
+          (child) =>
+            child instanceof FakeNode &&
+            child.tag === 'summary' &&
+            child.textContent === 'Advanced model management',
+        ),
+    );
+    assert.ok(details);
+    return details;
+  };
+  try {
+    await flush();
+    Object.assign(advanced(), { open: true });
+    advanced().setAttribute('open', '');
+    f.input('Model ID', 'draft/retained');
+    control(f.root, 'Model ID').focus();
+    release();
+    await flush();
+    assert.notEqual(advanced().getAttribute('open'), null);
+    assert.equal(f.document.activeElement, control(f.root, 'Model ID'));
+    assert.equal(control(f.root, 'Model ID').value, 'draft/retained');
+    f.button('New model').click();
+    assert.notEqual(advanced().getAttribute('open'), null);
+    f.button('Edit model/one').click();
+    assert.notEqual(advanced().getAttribute('open'), null);
+  } finally {
+    release();
+    f.controller.dispose();
+  }
+});
+test('session rejection aborts active discovery immediately and suppresses late work', async () => {
+  let releaseFirst = () => {};
+  let releaseSecond = () => {};
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const second = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  const f = fixture('models', 200, true, 'en', 'custom', {
+    accounts: ['account', 'second', 'queued'].map((accountId) => ({
+      accountId,
+      providerKind: 'custom',
+      enabled: true,
+    })),
+    holdDiscovery: (id) => (id === 'account' ? first : second),
+  });
+  try {
+    f.setCatalog([], 401);
+    await flush();
+    const active = f.calls.filter((call) => call.path.endsWith('discover-models'));
+    assert.equal(active.length, 2);
+    releaseFirst();
+    await flush();
+    assert.equal(f.unauthorized(), 1);
+    assert.ok(active.every((call) => call.signal?.aborted));
+    assert.equal(f.root.children.length, 0);
+    f.setCatalog(['late-model'], 200);
+    releaseSecond();
+    await flush();
+    assert.equal(f.root.children.length, 0);
+    assert.equal(f.calls.filter((call) => call.path.endsWith('discover-models')).length, 2);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    f.controller.dispose();
+  }
+});
 test('acknowledged checkbox writes require matching authoritative selection before success', async () => {
   for (const [id, enabled, bindingChanged] of [
     ['one', false, false],

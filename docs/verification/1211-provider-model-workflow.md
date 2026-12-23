@@ -48,7 +48,15 @@ The reconciled authenticated browser pass saved the canonical synthetic NVIDIA a
 
 On the final server-admission implementation, another authenticated browser pass confirmed flat catalog selection and authoritative disable/re-enable, saved router readback, and successful live fallback after eight discovery admissions and a subsequent HTTP 429. External Bearer model discovery returned 401/401/200 and router-ID chat returned 200 from the fallback provider. The updated screenshot shows the measured two-account 503-to-200 trace. This verifies that discovery exhaustion leaves live testing capacity without browser persistence.
 
-## Production gaps and limits
+## Second review follow-up: advanced editor and session expiry
+
+- The P2/P3 regressions failed first: a held catalog response recreated a closed advanced editor, and a discovery 401 left the other active AbortSignal un-aborted. The shared panel now captures native disclosure state before replacing nodes and aborts both controllers plus session discovery coordination at the 401 boundary.
+- Focused regressions verify retained draft ID and input focus after completion, retained expansion through New/Edit, immediate cancellation of both workers, one unauthorized notification, no third queued request and no late-panel revival after a successful delayed response.
+- Actual React and built-in browser checks held a successful management catalog HTTP response in the disposable bridge, focused Model ID, released the response and observed `advancedOpen=true`, unchanged draft value, focus on Model ID, and no loading/error state. React New/Edit actions also retained the expanded editor. The response hold is a development-only timing control after real management processing; it is not a change to production upstream timeouts.
+- The built-in expiry check held another catalog response, performed a real authenticated logout (200), then reloaded saved state. The actual registered-model/router/account reads returned 401; the held discovery HTTP request was canceled and the fixture recorded its disconnect, with held response count dropping from one to zero. The panel had zero advanced editors/model fields before and after releasing delayed work. The isolated built-in session callback intentionally does not perform outer disposal, so this confirms cancellation at the panel boundary.
+- Full `npm run check` passed 12,260 tests: 12,223 passed, 37 skipped, zero failures. Focused panel/request/phase1/Jev checks passed 47/47; the expanded UI/security/browser suite passed 81/81, and all three management builds passed. Both TypeScript projects and the final timing-fixture lint/type checks also passed. Backend behavior is unchanged from the previous 44/44 installed PostgreSQL verification.
+
+## Production verification boundary
 
 No production host, database, account, key, proxy token or deployment was changed. Live NVIDIA DNS/TLS, credential validity, catalog contents, inference response shape and billing are not verified by a synthetic transport. Deployed Authelia/SSO and reverse-proxy behavior, corrected #1214 role grants, browser assets and production restart/rollout remain separate verification steps after review and merge.
 

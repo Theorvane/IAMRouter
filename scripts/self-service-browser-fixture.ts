@@ -100,9 +100,11 @@ await accounts.write(
 );
 const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, now: Date.now });
 const contacts: { path: string; model: string; status: number }[] = [];
+const browserAborts: string[] = [];
 let failPrimary = false;
 let catalogMode = 'normal';
 const heldCatalogs = new Set<() => void>();
+const heldCatalogResponses = new Set<() => void>();
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
@@ -306,17 +308,25 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/fixture/catalog' && req.method === 'POST') {
       const mode = url.searchParams.get('mode');
-      if (!mode || !['normal', 'empty', 'error', 'slow'].includes(mode)) {
+      if (!mode || !['normal', 'empty', 'error', 'slow', 'hold-response'].includes(mode)) {
         reply({ error: 'invalid mode' }, 400);
         return;
       }
       catalogMode = mode;
       if (mode !== 'slow') for (const finish of heldCatalogs) finish();
+      if (mode !== 'hold-response') for (const finish of heldCatalogResponses) finish();
       reply({ catalogMode });
       return;
     }
     if (url.pathname === '/fixture/evidence') {
-      reply({ models: await models.listModels(), routers: await models.listRouters(), contacts });
+      reply({
+        models: await models.listModels(),
+        routers: await models.listRouters(),
+        contacts,
+        browserAborts,
+        heldCatalogs: heldCatalogs.size,
+        heldCatalogResponses: heldCatalogResponses.size,
+      });
       return;
     }
     let body = '';
@@ -335,7 +345,15 @@ const server = createServer(async (req, res) => {
       incoming.set('sec-fetch-mode', 'same-origin');
       incoming.set('sec-fetch-dest', 'empty');
     }
+    const browserAbort = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        browserAborts.push(url.pathname);
+        browserAbort.abort();
+      }
+    });
     const request = new Request(`${origin}${url.pathname}`, {
+      signal: browserAbort.signal,
       method: req.method ?? 'GET',
       headers: incoming,
       ...(body ? { body } : {}),
@@ -343,6 +361,21 @@ const server = createServer(async (req, res) => {
     const response = url.pathname.startsWith('/v1/')
       ? await gateway(request)
       : await management(request);
+    if (
+      url.pathname === '/management/v1/provider-accounts/discover-models' &&
+      catalogMode === 'hold-response' &&
+      response.ok
+    ) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          heldCatalogResponses.delete(finish);
+          resolve();
+        };
+        heldCatalogResponses.add(finish);
+        res.once('close', finish);
+      });
+    }
+    if (res.destroyed) return;
     // The surrounding legacy editor is available in deployed composition; enable its navigation in this isolated self-service fixture.
     if (url.pathname === '/management/auth/session' && response.ok) {
       const session = (await response.json()) as { capabilities: Record<string, unknown> };

@@ -2638,6 +2638,7 @@ Supervised owned-chat acceptance additionally denies unpinned/mixed workloads, o
 ## Automatic provider model catalogs (#1211)
 
 - Existing saved model controls remain usable while another provider catalog is slow; independent catalogs complete with bounded concurrency, and disposed/reloaded panels abort obsolete discovery.
+- Expanded advanced model editing, draft values and usable keyboard focus survive background discovery completion and Edit/New actions. On a management 401, all active discovery signals abort immediately, queued accounts stop and late responses leave the expired panel empty.
 - Stale/missing or rebound checkbox-write readback never announces success or retries a write automatically.
 - Repeated navigation reuses revision-bound catalogs; automatic admission defers excess accounts while preserving interactive Playground capacity. The server limits discovery to eight within the unchanged twelve-request principal window, preserving four Playground admissions across page reloads; throttling and allowlisted custody/endpoint diagnostics remain distinct. Ineligible existing registrations remain available for repair without becoming callable candidates.
 

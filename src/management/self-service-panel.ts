@@ -150,6 +150,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   let editing = false;
   let dirty = false;
   let acceptedWrite = false;
+  let advancedDetails: (DashboardNode & { readonly open?: boolean }) | undefined;
+  let advancedOpen = false;
   let dirtyStatus: DashboardNode | undefined;
   const defaults = (): RegisteredModel => ({
     id: '',
@@ -329,6 +331,9 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     if (!alive || signal.aborted) throw new Error('disposed');
     if (response.status === 401) {
       alive = false;
+      lifecycle.abort();
+      catalogAbort.abort();
+      discoverySession.clear();
       env.root.replaceChildren();
       env.unauthorized();
       throw new Error('session');
@@ -1022,6 +1027,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       box.append(row);
     }
     const advanced = node('details');
+    if (advancedOpen) advanced.setAttribute('open', '');
+    advancedDetails = advanced;
     advanced.append(node('summary', tr('Advanced model management', '고급 모델 관리')), box);
     const container = node('div', '', 'flex flex-col gap-4');
     container.append(catalogBox, advanced);
@@ -1436,6 +1443,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
   }
   function render() {
     if (!alive) return;
+    if (advancedDetails?.open !== undefined) advancedOpen = advancedDetails.open;
     const focus = focusedControl() ?? pendingFocus;
     const active = env.document.activeElement;
     const restoreFocus =
