@@ -203,7 +203,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   async function loadDefinitions() {
     const all = await models.listModels();
-    const configuration = await models.listRouters();
+    const stored = await models.listRouters();
+    // A generated repair ID is for administrators only, so it can never hide a callable alias.
+    const configuration = {
+      ...stored,
+      routers: stored.routers.filter((router) => !router.repairId),
+    };
     const loaded = new Map<string, ReturnType<SelfServiceModels['account']>>();
     return {
       all,

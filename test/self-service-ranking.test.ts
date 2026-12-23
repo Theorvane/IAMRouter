@@ -87,6 +87,15 @@ async function externalGateway(
       );
       return { status: response.status, text: await response.text(), calls: [...calls] };
     },
+    async models() {
+      const response = await handler(
+        new Request('https://gateway.example.com/v1/models', {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      const body = (await response.json()) as { data?: { id: string }[] };
+      return { status: response.status, ids: body.data?.map((entry) => entry.id).sort() };
+    },
   };
 }
 const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModelId: id });
@@ -519,6 +528,58 @@ test('stored entries with the removed switch never route while off, and a save c
   }
 });
 
+test('a repair ID never takes over a registered model, a router or another alias', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [model('alpha'), model('router/unreadable-1')],
+    });
+    const good = { id: 'router/unreadable-2', strategy: 'priority', candidates: ranked('alpha') };
+    const broken: [string, unknown[]][] = [
+      ['null', [null]],
+      ['no fields', [{}]],
+      ['a number', [5]],
+      ['an invalid ID', [{ ...good, id: 'has space' }]],
+      ['a repeated ID', [{ id: 'router/dup' }, { id: 'router/dup' }]],
+    ];
+    for (const [label, rows] of broken) {
+      await storeRouters(f, [good, ...rows]);
+      const gateway = await externalGateway(f, ok, {
+        reader: `user:${label.replaceAll(' ', '-')}`,
+      });
+      for (const [name, upstream] of [
+        ['router/unreadable-1', 'router/unreadable-1'],
+        ['router/unreadable-2', 'alpha'],
+      ] as const)
+        assert.deepEqual((await gateway.chat(name)).calls, [upstream], `${label}: ${name}`);
+      const { generation, routers } = await f.service.listRouters();
+      assert.equal(routers.at(-1)?.id, 'router/unreadable-3', label);
+      assert.deepEqual((await gateway.chat('router/unreadable-3')).calls, [], label);
+      // The administrator can save the repaired router under the ID that was shown.
+      await f.service.saveRouters(actor, {
+        expectedGeneration: generation,
+        routers: [good, { ...good, id: 'router/unreadable-3' }],
+      });
+      assert.deepEqual((await gateway.chat('router/unreadable-3')).calls, ['alpha'], label);
+    }
+    // An alias owned by the catalog keeps its own path and does not break the model list.
+    await storeRouters(f, [good, null]);
+    await f.connection.query(
+      "INSERT INTO catalog_models(alias,created_at_seconds,enabled) VALUES('router/unreadable-3',1,true)",
+      [],
+    );
+    const listed = await (await externalGateway(f, ok, { reader: 'user:list' })).models();
+    assert.deepEqual(listed, {
+      status: 200,
+      ids: ['alpha', 'router/unreadable-1', 'router/unreadable-2'],
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 test('an unreadable stored router closes only itself, keeps its ID and can be repaired', async () => {
   const f = await selfServiceFixture();
   try {
@@ -561,7 +622,8 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
     assert.equal(routers[1]?.displayName, 'Flag');
     for (const router of routers.slice(1)) {
       const answer = await gateway.chat(router.id);
-      assert.equal(answer.status, 403, router.id);
+      // A generated repair ID is not a model name at all; a kept ID stays reserved and closed.
+      assert.equal(answer.status, router.repairId ? 404 : 403, router.id);
       assert.deepEqual(answer.calls, [], router.id);
     }
     // The ID stays taken, so no model can start answering calls meant for the router.

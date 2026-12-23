@@ -1308,6 +1308,25 @@ test('a failed account read keeps router labels, while a reader without access s
   assert.deepEqual(reader.names(), ['alpha']);
 });
 
+test('rankings from an older server with switched-off entries are refused, not reactivated', async () => {
+  for (const enabled of [false, true]) {
+    const old = router('router/a', ['alpha', 'beta']);
+    const entries = old.candidates as Record<string, unknown>[];
+    Object.assign(entries[0] as object, { enabled });
+    for (const screen of ['routing', 'models'] as const) {
+      const p = panel(screen, {
+        models: [registered('alpha'), registered('beta')],
+        routers: [old],
+      });
+      await settle();
+      assert.match(p.text(), /server runs an older version/u, `${screen} ${enabled}`);
+      assert.ok(!p.has('Save'));
+      assert.ok(!p.has('Move beta up'));
+      assert.equal(p.writes('router-models/save').length, 0);
+    }
+  }
+});
+
 test('a router without usable stored entries opens, explains itself and is repaired by saving', async () => {
   const p = panel('routing', {
     models: [registered('alpha'), registered('beta')],

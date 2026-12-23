@@ -497,6 +497,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
         '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
       );
+    if (code === 'old-server')
+      return tr(
+        'The server runs an older version than this page, and its rankings cannot be edited safely here. Nothing was changed. Update the server, then refresh.',
+        '서버가 이 화면보다 이전 버전이라 여기에서 순위를 안전하게 편집할 수 없습니다. 변경된 내용은 없습니다. 서버를 업데이트한 후 새로고침하세요.',
+      );
     if (code === 'model-conflict')
       return tr(
         'Someone else changed the same settings. Compare the values, then keep yours or discard them.',
@@ -639,6 +644,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           (entry) =>
             isId(entry.modelId) && inside(entry.priority, 0, 128) && inside(entry.weight, 1, 1000),
         );
+        // Servers before this format had a switch on each entry. Saving without it would turn
+        // switched-off models back on, so nothing from such a server is shown or saved.
+        if (candidates.some((entry) => 'enabled' in entry)) throw new Error('old-server');
         // A stored router can have lost every entry; it is shown empty so it can be repaired.
         if (candidates.length > 32) throw new Error('unavailable');
         const router = {

@@ -71,6 +71,8 @@ export type RegisteredModel = z.infer<typeof registeredModelSchema>;
 export type RouterModel = z.infer<typeof routerModelSchema> & {
   /** The stored row could not be read, so the router is closed until it is saved again. */
   readonly unreadable?: true;
+  /** The row had no ID of its own. This one exists only to show and repair it, never to call it. */
+  readonly repairId?: true;
 };
 /** Builds of this feature before its release stored an on/off state on each candidate. */
 const storedRouterSchema = routerModelSchema.extend({
@@ -85,14 +87,14 @@ const storedRouterSchema = routerModelSchema.extend({
  * that cannot be read becomes a closed router without candidates: its ID stays reserved, nothing
  * is called through it, and an administrator still sees it and must repair or delete it.
  */
-function readStoredRouters(value: unknown): RouterModel[] {
+function readStoredRouters(value: unknown, modelIds: readonly string[]): RouterModel[] {
   const rows = z.array(z.unknown()).parse(value);
   const idOf = (row: unknown) => {
     const parsed = id.safeParse(rowSchema.safeParse(row).data?.id);
     return parsed.success ? parsed.data : undefined;
   };
   const ids = rows.map(idOf);
-  const taken = new Set(ids);
+  const taken = new Set<string | undefined>([...ids, ...modelIds]);
   const used = new Set<string>();
   let next = 1;
   return rows.map((row, index) => {
@@ -112,7 +114,8 @@ function readStoredRouters(value: unknown): RouterModel[] {
         ),
       };
     let closedId = own;
-    if (closedId === undefined || used.has(closedId)) {
+    const repairId = closedId === undefined || used.has(closedId);
+    if (closedId === undefined || repairId) {
       while (taken.has(`router/unreadable-${next}`)) next++;
       closedId = `router/unreadable-${next++}`;
     }
@@ -128,6 +131,7 @@ function readStoredRouters(value: unknown): RouterModel[] {
       totalTimeoutMs: 60000,
       sharePrompt: false,
       unreadable: true,
+      ...(repairId ? { repairId } : {}),
     };
   });
 }
@@ -246,14 +250,14 @@ export function createSelfServiceModels(
   }
   async function listRouters(client: Pick<MigrationTransaction, 'query'> = connection) {
     const result = await client.query(
-      'SELECT generation::text,routers FROM self_service_router_configuration WHERE singleton=true',
+      'SELECT generation::text,routers,ARRAY(SELECT model_id FROM self_service_registered_models) AS model_ids FROM self_service_router_configuration WHERE singleton=true',
       [],
     );
     if (result.rows.length !== 1) throw new SelfServiceError(503);
     const row = selfServiceRow(result.rows[0]);
     return {
       generation: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(row.generation),
-      routers: readStoredRouters(row.routers),
+      routers: readStoredRouters(row.routers, z.array(z.string()).parse(row.model_ids)),
     };
   }
   async function lock(tx: MigrationTransaction) {
