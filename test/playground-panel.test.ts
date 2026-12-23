@@ -152,7 +152,14 @@ function fixture(
       const status = settings.status?.[name] ?? 200;
       if (status !== 200) return reply(status, { error: 'private server detail' });
       if (name === 'registered-models')
-        return reply(200, { data: settings.models, accounts: settings.accounts });
+        return reply(200, {
+          data: settings.models,
+          accounts:
+            settings.accounts ??
+            [
+              ...new Set(settings.models.map((row) => (row as { accountId: string }).accountId)),
+            ].map((accountId) => ({ accountId, eligible: true })),
+        });
       if (name === 'router-models') return reply(200, { generation: 1, routers: settings.routers });
       const ids =
         settings.callable ??
@@ -595,6 +602,146 @@ test('text files are inlined as labelled blocks and every rejection is named', a
   assert.equal(f.sent[1]?.body.messages.at(-1)?.content.match(/f\d\.txt:/gu)?.length, 4);
 });
 
+const held = (name: string, content: string, size = content.length) => {
+  let finish = () => {};
+  const read = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  return {
+    finish: async () => {
+      finish();
+      await flush();
+    },
+    file: {
+      name,
+      type: 'text/plain',
+      size,
+      arrayBuffer: async () => {
+        await read;
+        return new TextEncoder().encode(content).buffer;
+      },
+    },
+  };
+};
+const drop = (f: ReturnType<typeof fixture>, ...files: unknown[]) =>
+  f.get('drop').fire('drop', { dataTransfer: { files } });
+
+test('a slow file stays with the conversation it was added to', async () => {
+  const f = fixture();
+  await flush();
+  f.choose('one');
+  await f.say('First conversation');
+  const first = f.session.conversations[0]?.id ?? '';
+  const slow = held('private.txt', 'PRIVATE FILE');
+  drop(f, slow.file);
+  await flush();
+  f.type('input', 'About the file');
+  f.click('send');
+  await flush();
+  assert.equal(f.sent.length, 1, 'a file still being read is never left out silently');
+  assert.match(f.text(), /still being read/u);
+  f.click('new-chat');
+  f.choose('two');
+  assert.equal(f.get('input').value, '');
+  await slow.finish();
+  assert.equal(f.find('remove-file:0'), undefined);
+  await f.say('Unrelated');
+  assert.equal(f.sent.at(-1)?.body.model, 'two');
+  assert.doesNotMatch(JSON.stringify(f.sent), /PRIVATE FILE/u);
+  f.click(`open:${first}`);
+  assert.equal(f.get('input').value, 'About the file');
+  assert.ok(f.find('remove-file:0'));
+  f.click('send');
+  await flush();
+  assert.equal(f.sent.at(-1)?.body.model, 'one');
+  assert.match(JSON.stringify(f.sent.at(-1)), /PRIVATE FILE/u);
+});
+
+test('a slow file is discarded with its conversation', async () => {
+  for (const remove of ['clear', 'delete', 'remove-file', 'sign-out']) {
+    const f = fixture();
+    await flush();
+    await f.say('First');
+    const id = f.session.conversations[0]?.id ?? '';
+    const slow = held('private.txt', 'PRIVATE FILE');
+    drop(f, slow.file);
+    await flush();
+    const key = { clear: 'clear', delete: `delete:${id}`, 'remove-file': 'remove-file:0' }[remove];
+    if (key) f.click(key);
+    else f.session.clear();
+    if (key && remove !== 'remove-file') f.click(key);
+    await slow.finish();
+    if (!key) f.choose('one');
+    await f.say('Next');
+    assert.equal(f.sent.length, 2, remove);
+    assert.doesNotMatch(JSON.stringify(f.sent), /PRIVATE FILE/u, remove);
+  }
+});
+
+test('a file that fails while another conversation is open is reported on return', async () => {
+  const f = fixture();
+  await flush();
+  await f.say('First');
+  const id = f.session.conversations[0]?.id ?? '';
+  const slow = held('blank.txt', ' ', 1);
+  drop(f, slow.file);
+  f.click('new-chat');
+  await slow.finish();
+  assert.doesNotMatch(f.text(), /blank\.txt/u);
+  f.click(`open:${id}`);
+  assert.match(f.text(), /blank\.txt: the file is empty/u);
+  assert.equal(f.find('remove-file:0'), undefined);
+});
+
+test('an unsent new chat keeps its own draft while another conversation is open', async () => {
+  const f = fixture();
+  await flush();
+  await f.say('First');
+  const id = f.session.conversations[0]?.id ?? '';
+  f.click('new-chat');
+  f.type('input', 'Unsent');
+  drop(f, file('draft.txt', 'draft body'));
+  await flush();
+  f.click(`open:${id}`);
+  assert.equal(f.get('input').value, '');
+  assert.equal(f.find('remove-file:0'), undefined);
+  f.click('new-chat');
+  assert.equal(f.get('input').value, 'Unsent');
+  assert.ok(f.find('remove-file:0'));
+});
+
+test('file limits also hold for files that are still being read', async () => {
+  const count = fixture();
+  await flush();
+  const six = Array.from({ length: 6 }, (_, i) => held(`f${i}.txt`, String(i)));
+  for (const item of six) drop(count, item.file);
+  await flush();
+  assert.match(count.text(), /Up to 5 files/u);
+  for (const item of six) await item.finish();
+  await count.say('Send');
+  assert.equal(count.sent[0]?.body.messages[0]?.content.match(/f\d\.txt:/gu)?.length, 5);
+
+  const bytes = fixture({ models: [model('one', { maxInputTokens: 262144 })] });
+  await flush();
+  const two = ['a.txt', 'b.txt'].map((name) => held(name, name.repeat(24000), 120000));
+  for (const item of two) drop(bytes, item.file);
+  await flush();
+  assert.match(bytes.text(), /b\.txt: attached files can total at most 200 KB/u);
+  for (const item of two) await item.finish();
+  await bytes.say('Send');
+  const sent = bytes.sent[0]?.body.messages[0]?.content ?? '';
+  assert.ok(sent.includes('a.txt:') && !sent.includes('b.txt:'));
+
+  // A failed read gives its place back.
+  const freed = fixture();
+  await flush();
+  drop(freed, file('bad.txt', new Uint8Array([0xff])), ...six.slice(0, 4).map((x) => x.file));
+  await flush();
+  drop(freed, file('last.txt', 'x'));
+  await flush();
+  assert.ok(freed.find('remove-file:4'));
+});
+
 test('no activated model leads to the Models page', async () => {
   for (const options of [
     { models: [] },
@@ -647,6 +794,95 @@ test('a router whose only candidates are switched off is not offered', async () 
   f.click('target');
   assert.equal(f.find('target:r/off'), undefined);
   assert.ok(f.find('target:r/on'));
+});
+
+const refresh = async (f: ReturnType<typeof fixture>) => {
+  f.next(503, { error: { code: 'route_unavailable' } });
+  await f.say('Reload the lists');
+};
+const offered = (f: ReturnType<typeof fixture>) => {
+  f.click('target');
+  const ids = f
+    .nodes()
+    .map((node) => node.attributes['data-key'] ?? '')
+    .filter((key) => key.startsWith('target:'));
+  f.click('target');
+  return ids;
+};
+
+test('malformed account diagnostics never bring back an excluded model', async () => {
+  const excluded = [
+    { accountId: 'account', eligible: false, reason: 'account_disabled' },
+    { accountId: 'other', eligible: true },
+  ];
+  const models = [model('one'), model('two', { accountId: 'other' })];
+  const routers = [router('r/blocked', ['one'])];
+  for (const malformed of [
+    [{ accountId: 'account', eligible: 'false' }, excluded[1]],
+    [excluded[1], null],
+    [{ eligible: true }, excluded[1]],
+    { rows: excluded },
+    null,
+  ]) {
+    const f = fixture({ models, routers, accounts: excluded });
+    await flush();
+    assert.deepEqual(offered(f), ['target:two']);
+    f.settings.accounts = malformed;
+    // `null` stands for an absent field, which the fixture would otherwise fill in.
+    if (malformed === null) f.settings.accounts = false;
+    await refresh(f);
+    assert.deepEqual(offered(f), ['target:two'], JSON.stringify(malformed));
+    assert.match(f.text(), /Could not refresh the list/u);
+    assert.doesNotMatch(f.text(), /playground\.\w/u, 'every label is translated');
+    f.settings.accounts = excluded;
+    f.click('reload-targets');
+    await flush();
+    assert.doesNotMatch(f.text(), /Could not refresh the list/u);
+
+    const first = fixture({ models, accounts: malformed ?? false });
+    await flush();
+    assert.equal(first.find('send'), undefined);
+    assert.match(first.text(), /Could not load models and routers/u);
+    first.settings.accounts = excluded;
+    first.click('state-action');
+    await flush();
+    assert.deepEqual(offered(first), ['target:two']);
+  }
+  const unlisted = fixture({ models, accounts: [excluded[1]] });
+  await flush();
+  assert.deepEqual(offered(unlisted), ['target:two']);
+});
+
+test('a failed or malformed callable list never widens the choices', async () => {
+  const f = fixture({ callable: ['two'] });
+  await flush();
+  assert.deepEqual(offered(f), ['target:two']);
+  f.settings.status = { models: 503 };
+  await refresh(f);
+  assert.deepEqual(offered(f), ['target:two']);
+  assert.match(f.text(), /Could not refresh the list/u);
+  f.settings.status = {};
+  f.click('reload-targets');
+  await flush();
+  assert.doesNotMatch(f.text(), /Could not refresh the list/u);
+  assert.deepEqual(offered(f), ['target:two']);
+
+  const first = fixture({ callable: ['two'], status: { models: 503 } });
+  await flush();
+  assert.equal(first.find('send'), undefined);
+  assert.match(first.text(), /Could not load models and routers/u);
+  first.settings.status = {};
+  first.click('state-action');
+  await flush();
+  assert.deepEqual(offered(first), ['target:two']);
+
+  const denied = fixture({ status: { models: 403 } });
+  await flush();
+  assert.match(denied.text(), /You do not have access/u);
+
+  const malformed = fixture({ callable: [1 as unknown as string] });
+  await flush();
+  assert.match(malformed.text(), /Could not load models and routers/u);
 });
 
 test('permission, disabled and unavailable states each explain what to do', async () => {

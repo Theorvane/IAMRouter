@@ -1853,6 +1853,11 @@ export const en = {
   'playground.file.empty': '{{name}}: the file is empty.',
   'playground.file.size': '{{name}}: attached files can total at most 200 KB.',
   'playground.file.count': 'Up to {{limit}} files can be attached.',
+  'playground.file.pending': 'Reading…',
+  'playground.file.reading':
+    'A file is still being read. Send again when it is ready, or remove it.',
+  'playground.notice.stale':
+    'Could not refresh the list of models and routers. The choices from the last successful check are still shown.',
   'nav.playground.label': 'Playground',
   'nav.playground.subtitle':
     'Chat with a router or a model and see which provider and model really answered.',

@@ -1825,6 +1825,11 @@ export const ko: LocaleDictionary = {
   'playground.file.empty': '{{name}}: 빈 파일입니다.',
   'playground.file.size': '{{name}}: 첨부 파일은 모두 합쳐 200KB까지 가능합니다.',
   'playground.file.count': '파일은 최대 {{limit}}개까지 첨부할 수 있습니다.',
+  'playground.file.pending': '읽는 중…',
+  'playground.file.reading':
+    '파일을 아직 읽고 있습니다. 다 읽은 뒤 다시 보내거나 파일을 제거하세요.',
+  'playground.notice.stale':
+    '모델과 라우터 목록을 새로 고치지 못했습니다. 마지막으로 확인된 선택지를 계속 표시합니다.',
   'nav.playground.label': '플레이그라운드',
   'nav.playground.subtitle':
     '라우터나 모델과 대화하고 실제로 어떤 공급자와 모델이 응답했는지 확인합니다.',

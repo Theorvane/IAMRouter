@@ -27,7 +27,12 @@ Every row passed in both consoles at 1440×900 unless noted.
 | No activated models | The page links to Models |
 | Read-only role (workspace) | Names the missing permission and shows no Send button |
 | Attachments, rename, delete, leaving and returning (workspace) | A Markdown file was sent, an image was refused by name, and the conversation survived navigation |
+| Model list refresh fails or returns malformed eligibility (desktop and mobile) | The verified choices stayed, with an error and a retry; the retry recovered |
+| Six overlapping file drops with slow reads (desktop and mobile) | Five were accepted and the sixth refused; sending waited for the reads |
+| New chat while files are being read (desktop and mobile) | The new chat stayed empty and sent no file; the draft and its five files were waiting in the first conversation |
 | Mobile, 390×844 | Korean built-in console and dark workspace: no horizontal overflow; both side panes open as overlays |
+
+The last three rows were checked on 2026-12-24 after the review of #1220. The failed lists, one failed request and the slow file reads were injected in the page.
 
 There were no script or content security policy errors. The only console entries were the expected HTTP 502 of the error case and the fixture's missing favicon.
 
@@ -47,3 +52,5 @@ Real providers, Jev decisions in the browser, screen readers, Safari and Firefox
 ![Korean mobile fallback](../../../test/fixtures/1218-playground-chat/console-mobile-ko-fallback.png)
 ![Korean mobile settings](../../../test/fixtures/1218-playground-chat/console-mobile-ko-settings.png)
 ![Dark mobile workspace](../../../test/fixtures/1218-playground-chat/workspace-mobile-dark.png)
+![Failed model list refresh](../../../test/fixtures/1218-playground-chat/console-refresh-failed.png)
+![Files being read on mobile](../../../test/fixtures/1218-playground-chat/workspace-mobile-files-reading.png)

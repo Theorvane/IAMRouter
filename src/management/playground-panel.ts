@@ -47,22 +47,41 @@ export interface PlaygroundTrace {
   }[];
   readonly jev?: { readonly outcome?: string; readonly choice?: string };
 }
-export interface PlaygroundConversation {
-  readonly id: string;
-  title: string;
+export interface PlaygroundFile {
+  readonly name: string;
+  readonly bytes: number;
+  /** Missing while the file is still being read; its place and size already count. */
+  text?: string;
+  /** Why it could not be read; it is taken off the list once its owner has seen this. */
+  problem?: 'empty' | 'unreadable';
+}
+/** What has not been sent yet. The unstarted chat and every conversation own one each. */
+export interface PlaygroundDraft {
   target: string;
   systemPrompt: string;
+  input: string;
+  files: PlaygroundFile[];
+}
+export interface PlaygroundConversation extends PlaygroundDraft {
+  readonly id: string;
+  title: string;
   turns: PlaygroundTurn[];
 }
 
 /** Conversations live in memory only and belong to one signed-in principal. */
 export function createPlaygroundSession(scope = '') {
   let next = 0;
+  const blank = (target = '', systemPrompt = ''): PlaygroundDraft => ({
+    target,
+    systemPrompt,
+    input: '',
+    files: [],
+  });
   const session = {
     scope,
     conversations: [] as PlaygroundConversation[],
     activeId: '',
-    draft: { target: '', systemPrompt: '', input: '' },
+    draft: blank(),
     active() {
       return session.conversations.find((item) => item.id === session.activeId);
     },
@@ -71,13 +90,20 @@ export function createPlaygroundSession(scope = '') {
       const conversation: PlaygroundConversation = {
         id: `c${++next}`,
         title: title.replace(/\s+/gu, ' ').trim().slice(0, 40).trim(),
-        target: session.draft.target,
-        systemPrompt: session.draft.systemPrompt,
+        ...blank(session.draft.target, session.draft.systemPrompt),
         turns: [],
       };
+      session.draft = blank(conversation.target);
       session.conversations = [conversation, ...session.conversations].slice(0, 50);
       session.activeId = conversation.id;
       return conversation;
+    },
+    /** Leaves the open conversation. An unsent new chat is kept; otherwise it starts blank. */
+    leave(target: string, systemPrompt = '') {
+      session.activeId = '';
+      const { input, files, systemPrompt: prompt } = session.draft;
+      if (!input.trim() && !files.length && !prompt.trim())
+        session.draft = blank(target, systemPrompt);
     },
     remove(id: string) {
       session.conversations = session.conversations.filter((item) => item.id !== id);
@@ -86,7 +112,7 @@ export function createPlaygroundSession(scope = '') {
     clear() {
       session.conversations = [];
       session.activeId = '';
-      session.draft = { target: '', systemPrompt: '', input: '' };
+      session.draft = blank();
     },
   };
   return session;
@@ -446,8 +472,9 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   let alive = true;
   let state: State = !env.enabled ? 'off' : env.canSend ? 'loading' : 'readonly';
   let targets: Target[] = [];
-  let files: { name: string; text: string; bytes: number }[] = [];
   let notices: Notice[] = [];
+  /** The last reload failed, so the choices are the last ones that were verified. */
+  let stale = false;
   let running:
     | { conversation: PlaygroundConversation; abort: AbortController; startedAt: number }
     | undefined;
@@ -631,34 +658,24 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         env.request('/management/v1/models'),
       ]);
       if (!alive || id !== loadId) return;
-      const statuses = [modelReply.status, routerReply.status];
-      if ([...statuses, callableReply.status].includes(401)) return expire();
-      if (!modelReply.ok || !routerReply.ok) {
-        if (quiet) return;
-        state = statuses.includes(403) ? 'denied' : 'unavailable';
-        return renderAll();
-      }
-      const models = (await modelReply.json()) as {
-        data: Model[];
-        accounts?: { accountId: string; eligible: boolean }[];
-      };
-      const routers = (await routerReply.json()) as { routers: Router[] };
-      // Without this list every active target stays selectable; the server still decides.
-      const callable = callableReply.ok
-        ? new Set(
-            ((await callableReply.json()) as { data: { id: string }[] }).data.map((row) => row.id),
-          )
-        : undefined;
+      const replies = [modelReply, routerReply, callableReply];
+      if (replies.some((reply) => reply.status === 401)) return expire();
+      if (replies.some((reply) => !reply.ok))
+        return loadFailed(
+          quiet,
+          replies.some((reply) => reply.status === 403),
+        );
+      // Everything is checked before anything is shown: a list that cannot be read must
+      // never bring back a model that eligibility or IAM had excluded.
+      const models = readModels(await modelReply.json());
+      const routers = readRouters(await routerReply.json());
+      const callable = readCallable(await callableReply.json());
       if (!alive || id !== loadId) return;
-      const enabled = models.data.filter((row) => row.enabled);
-      const eligible = enabled.filter(
-        (row) =>
-          models.accounts?.find((account) => account.accountId === row.accountId)?.eligible !==
-          false,
-      );
-      const usable = eligible.filter((row) => !callable || callable.has(row.id));
-      const routes = routers.routers
-        .filter((row) => row.enabled && (!callable || callable.has(row.id)))
+      const enabled = models.rows.filter((row) => row.enabled);
+      const eligible = enabled.filter((row) => models.accounts.has(row.accountId));
+      const usable = eligible.filter((row) => callable.has(row.id));
+      const routes = routers
+        .filter((row) => row.enabled && callable.has(row.id))
         .map((row): Target => {
           const candidates = row.candidates
             .filter((candidate) => candidate.enabled !== false)
@@ -692,12 +709,75 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           : !eligible.length
             ? 'no-accounts'
             : 'no-access';
+      if (stale) announce('');
+      stale = false;
       settleTarget();
     } catch {
-      if (!alive || id !== loadId || quiet) return;
-      state = 'unavailable';
+      if (!alive || id !== loadId) return;
+      return loadFailed(quiet, false);
     }
     renderAll();
+  }
+  /** A failed refresh keeps the last verified choices; a failed first load offers none. */
+  function loadFailed(quiet: boolean, denied: boolean) {
+    if (quiet && !denied) {
+      stale = true;
+      announce(t('playground.notice.stale'));
+      return renderComposer();
+    }
+    state = denied ? 'denied' : 'unavailable';
+    renderAll();
+  }
+  function rowsOf(value: unknown, valid: (row: Record<string, unknown>) => boolean) {
+    if (
+      !Array.isArray(value) ||
+      !value.every((row) => typeof row === 'object' && row !== null && valid(row))
+    )
+      throw new Error('unavailable');
+    return value as unknown[];
+  }
+  const texts = (row: Record<string, unknown>, ...keys: string[]) =>
+    keys.every((key) => typeof row[key] === 'string');
+  const labelled = (row: Record<string, unknown>) =>
+    row.displayName === undefined || typeof row.displayName === 'string';
+  function readModels(value: unknown) {
+    const body = value as { data?: unknown; accounts?: unknown };
+    const rows = rowsOf(
+      body.data,
+      (row) =>
+        texts(row, 'id', 'accountId', 'upstreamModelId') &&
+        labelled(row) &&
+        typeof row.enabled === 'boolean' &&
+        typeof row.maxInputTokens === 'number' &&
+        typeof row.maxOutputTokens === 'number',
+    ) as Model[];
+    const accounts = rowsOf(
+      body.accounts,
+      (row) => texts(row, 'accountId') && typeof row.eligible === 'boolean',
+    ) as { accountId: string; eligible: boolean }[];
+    return {
+      rows,
+      accounts: new Set(accounts.filter((row) => row.eligible).map((row) => row.accountId)),
+    };
+  }
+  function readRouters(value: unknown) {
+    return rowsOf(
+      (value as { routers?: unknown }).routers,
+      (row) =>
+        texts(row, 'id', 'strategy') &&
+        labelled(row) &&
+        typeof row.enabled === 'boolean' &&
+        !!rowsOf(
+          row.candidates,
+          (candidate) =>
+            texts(candidate, 'modelId') &&
+            (candidate.enabled === undefined || typeof candidate.enabled === 'boolean'),
+        ),
+    ) as Router[];
+  }
+  function readCallable(value: unknown) {
+    const rows = rowsOf((value as { data?: unknown }).data, (row) => texts(row, 'id'));
+    return new Set((rows as { id: string }[]).map((row) => row.id));
   }
   /** A saved target can disappear; say so instead of quietly calling a different model. */
   function settleTarget() {
@@ -770,13 +850,19 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
 
   function send() {
     if (running || state !== 'ready') return;
+    const { files } = settingsOwner();
     const text = input.value.trim();
     if (!text && !files.length) return;
+    if (files.some((item) => item.text === undefined)) {
+      notices = files.some(pending) ? [{ key: 'playground.file.reading' }] : [];
+      reportFiles();
+      return renderComposer();
+    }
     const turn: PlaygroundTurn = {
       role: 'user',
       text,
       ...(files.length
-        ? { files: files.map(({ name, text: body }) => ({ name, text: body })) }
+        ? { files: files.map(({ name, text: body }) => ({ name, text: body ?? '' })) }
         : {}),
     };
     const refusal = problem(buildRequest([...(active()?.turns ?? []), turn]));
@@ -787,8 +873,8 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const conversation = active() ?? session.start(text || (files[0]?.name ?? ''));
     conversation.turns.push(turn);
     input.value = '';
-    session.draft.input = '';
-    files = [];
+    conversation.input = '';
+    conversation.files = [];
     void run(conversation);
     input.focus();
   }
@@ -1016,61 +1102,82 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     return t(`playground.skip.${names[reason ?? ''] ?? 'other'}`);
   }
 
-  async function addFiles(list: ArrayLike<PanelFile> | null | undefined) {
+  function addFiles(list: ArrayLike<PanelFile> | null | undefined) {
     const incoming = Array.from(list ?? []);
     if (!incoming.length || state !== 'ready') return;
+    // The files belong to the conversation that is open now, whatever is open once they are read.
+    const owner = settingsOwner();
     const rejected: Notice[] = [];
     for (const item of incoming) {
       const name = item.name.replace(/\s+/gu, ' ').slice(0, 120) || 'file.txt';
-      const reject = (key: string) =>
-        rejected.push({ key: `playground.file.${key}`, vars: { name, limit: maxFiles } });
       const extension = name.split('.').at(-1)?.toLowerCase() ?? '';
       if (
         !['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'log'].includes(extension) &&
         !item.type.startsWith('text/')
       ) {
-        reject('type');
+        rejected.push({ key: 'playground.file.type', vars: { name } });
         continue;
       }
-      if (files.length >= maxFiles) {
+      if (owner.files.length >= maxFiles) {
         rejected.push({ key: 'playground.file.count', vars: { limit: maxFiles } });
         break;
       }
-      if (files.reduce((sum, row) => sum + row.bytes, 0) + item.size > maxFileBytes) {
-        reject('size');
+      if (owner.files.reduce((sum, row) => sum + row.bytes, 0) + item.size > maxFileBytes) {
+        rejected.push({ key: 'playground.file.size', vars: { name } });
         continue;
       }
-      try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(await item.arrayBuffer());
-        if (text.includes('\u0000')) throw new Error('binary');
-        if (!alive) return;
-        if (text.trim()) files.push({ name, text, bytes: item.size });
-        else reject('empty');
-      } catch {
-        reject('unreadable');
-      }
+      // Its place is taken before the read starts, so overlapping drops share one limit.
+      const entry: PlaygroundFile = { name, bytes: item.size };
+      owner.files.push(entry);
+      void readFile(owner, entry, item);
     }
-    if (!alive) return;
     notices = rejected;
     renderComposer();
+  }
+  async function readFile(owner: PlaygroundDraft, entry: PlaygroundFile, item: PanelFile) {
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await item.arrayBuffer());
+      if (text.includes('\u0000')) throw new Error('binary');
+      if (text.trim()) entry.text = text;
+      else entry.problem = 'empty';
+    } catch {
+      entry.problem = 'unreadable';
+    }
+    // Another conversation is open, or the file was removed: nothing on screen changes.
+    if (!alive || owner !== settingsOwner() || !owner.files.includes(entry)) return;
+    if (!owner.files.some(pending))
+      notices = notices.filter((notice) => notice.key !== 'playground.file.reading');
+    reportFiles();
+    renderComposer();
+  }
+  function pending(item: PlaygroundFile) {
+    return item.text === undefined && !item.problem;
+  }
+  /** Moves unreadable files of the open conversation from its list to a message. */
+  function reportFiles() {
+    const owner = settingsOwner();
+    for (const { name, problem: reason } of owner.files)
+      if (reason) notices = [...notices, { key: `playground.file.${reason}`, vars: { name } }];
+    owner.files = owner.files.filter((item) => !item.problem);
   }
 
   function selectConversation(id: string) {
     stop();
     session.activeId = id;
-    if (!id) session.draft.target = target()?.id ?? session.draft.target;
+    input.value = settingsOwner().input;
     confirming = '';
     renaming = '';
     notices = [];
+    reportFiles();
     pane = '';
     picker = undefined;
     settleTarget();
     renderAll(true);
   }
   function newChat() {
-    const previous = settingsOwner().target;
-    session.draft.systemPrompt = '';
-    session.draft.target = previous;
+    const conversation = active();
+    if (conversation) session.leave(conversation.target);
+    else session.draft.systemPrompt = '';
     selectConversation('');
     input.focus();
   }
@@ -1084,8 +1191,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       confirming = '';
       return renderSide();
     }
-    session.draft.target = conversation.target;
-    session.draft.systemPrompt = keepSettings ? conversation.systemPrompt : '';
+    session.leave(conversation.target, keepSettings ? conversation.systemPrompt : '');
     selectConversation('');
   }
   function confirm(key: string, action: () => void, render: () => void) {
@@ -1627,19 +1733,36 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     input.setAttribute('placeholder', t('playground.inputPlaceholder'));
     input.setAttribute('aria-label', t('playground.input'));
     picked.setAttribute('aria-label', t('playground.attach'));
-    fill(noticeBox, ...notices.map((notice) => say('p', 'pg-note', t(notice.key, notice.vars))));
+    const owner = settingsOwner();
+    fill(
+      noticeBox,
+      ...notices.map((notice) => say('p', 'pg-note', t(notice.key, notice.vars))),
+      ...(stale
+        ? [
+            say('p', 'pg-note', t('playground.notice.stale')),
+            button('reload-targets', t('playground.action.retryLoad'), () => void load(true), {
+              icon: 'retry',
+              kind: 'outline',
+            }),
+          ]
+        : []),
+    );
     fill(
       fileBox,
-      ...files.map((item, index) =>
+      ...owner.files.map((item, index) =>
         el(
           'span',
           { class: 'pg-file' },
           say('span', '', item.name),
+          item.text === undefined
+            ? say('span', 'pg-muted', t('playground.file.pending'))
+            : undefined,
           button(
             `remove-file:${index}`,
             t('playground.removeFile', { name: item.name }),
             () => {
-              files.splice(index, 1);
+              owner.files = owner.files.filter((row) => row !== item);
+              notices = notices.filter((notice) => notice.key !== 'playground.file.reading');
               renderComposer();
             },
             { icon: 'close', iconOnly: true },
@@ -1976,7 +2099,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   }
 
   input.addEventListener('input', () => {
-    session.draft.input = input.value;
+    settingsOwner().input = input.value;
   });
   input.addEventListener('keydown', (event) => {
     // Enter during Hangul composition confirms a syllable; it must not send.
@@ -1988,12 +2111,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   input.addEventListener('paste', (event) => {
     if (!event.clipboardData?.files?.length) return;
     event.preventDefault();
-    void addFiles(event.clipboardData.files);
+    addFiles(event.clipboardData.files);
   });
   picked.addEventListener('change', () => {
     const chosen = Array.from(picked.files ?? []);
     picked.value = '';
-    void addFiles(chosen);
+    addFiles(chosen);
   });
   box.addEventListener('dragover', (event) => {
     event.preventDefault();
@@ -2003,7 +2126,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   box.addEventListener('drop', (event) => {
     event.preventDefault();
     box.removeAttribute('data-drag');
-    void addFiles(event.dataTransfer?.files);
+    addFiles(event.dataTransfer?.files);
   });
   backdrop.addEventListener('click', () => togglePane(''));
   // Regions are listened to, not the root: the root outlives this panel.
@@ -2036,7 +2159,8 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   env.root.removeAttribute('data-composer');
   env.root.replaceChildren(frame);
   restore();
-  input.value = session.draft.input;
+  input.value = settingsOwner().input;
+  reportFiles();
   void load();
   return {
     /** Repaints labels after a locale change without losing drafts or a running request. */

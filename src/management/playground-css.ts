@@ -279,6 +279,7 @@ textarea.pg-field { resize: vertical; }
 .pg-composer:empty { display: none; }
 .pg-notices:not(:empty) { margin-bottom: 8px; padding: 8px 12px; border-radius: 6px; background-color: var(--ds-danger-soft); }
 .pg-notices .pg-note { color: var(--ds-danger); }
+.pg-notices .pg-btn { margin-top: 6px; }
 .pg-box { padding: 8px; border: 1px solid var(--ds-line-strong); border-radius: 12px; background-color: var(--ds-surface); }
 .pg-box:focus-within { border-color: var(--ds-brand); }
 .pg-box[data-drag] { border-style: dashed; border-color: var(--ds-brand); background-color: var(--ds-brand-soft); }
@@ -303,6 +304,7 @@ textarea.pg-field { resize: vertical; }
 .pg-file {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   max-width: 100%;
   padding-left: 8px;
   border-radius: 6px;

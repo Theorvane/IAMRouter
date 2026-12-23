@@ -17,7 +17,8 @@
 
 - `src/management/playground-panel.ts` exports three self-contained functions: `createPlaygroundSession` (in-memory conversations), `parsePlaygroundMarkdown` (text to a small block tree, never HTML) and `mountPlaygroundPanel` (DOM through injected ports). The built-in console serializes them into `/management.js`; the workspace imports them through a thin `PlaygroundView`. One implementation keeps both consoles identical.
 - `src/management/playground-css.ts` holds one stylesheet written against the shared `--ds-*` tokens. The built-in stylesheet includes it, and the workspace build appends it.
-- Targets come from `registered-models` and `router-models`, narrowed by account eligibility and by the IAM-filtered `/management/v1/models` list. The server still decides each request.
+- Targets come from `registered-models` and `router-models`, narrowed by account eligibility and by the IAM-filtered `/management/v1/models` list. All lists are validated before any target is shown; a list that cannot be read never widens the choices. The server still decides each request.
+- The unstarted chat and every conversation each own their unsent message and attachments. A file takes its place in its owner before it is read, so a late read cannot move to another conversation or bypass the limits.
 - Alternatives considered: separate React and built-in implementations, rejected because they would drift; streaming, deferred because the self-service contract is nonstream and the management socket bridge buffers behind a commit guard.
 - Open decisions and dependencies: whether to add streaming and an audited transcript store later. Neither is assumed here.
 - Updated documents: PRD, architecture, acceptance, `contracts/self-service-models.md`, `docs/openrouter-compatibility.md`.
@@ -26,6 +27,7 @@
 
 - First red tests: a failed Playground request must return its attempts and reasons; a 40 KiB conversation must reach the model limit check instead of the transport limit.
 - Found in the browser and fixed with red tests first: Enter reopened a rename, a rename ended by a click swallowed that click, and a non-ASCII separator broke without a charset.
+- Found in review and fixed with red tests first: malformed eligibility or a failed callable list widened the targets; a pending file read moved to the next conversation; overlapping reads bypassed the file limits.
 - Panel tests: target choice, multi-turn history, answer metadata, fallback sequence, stop, retry, clear, conversations, settings, attachments, Markdown safety, every empty/permission/error state, both locales, and 401 cleanup.
 - Smallest implementation: extend the existing Playground response; add the panel; remove the old UI.
 - Full check: `npm run check`, then the disposable browser fixture at desktop and mobile widths.
