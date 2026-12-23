@@ -65,6 +65,8 @@ import {
 import { createPostgresAuditHistoryAccess } from './postgres-sso-audit-history.ts';
 import { createPostgresUsageHistoryAccess } from './postgres-sso-usage-history.ts';
 import { createPostgresTokenManagementService } from './postgres-token-management-service.ts';
+import type { SelfServiceModels } from './self-service-models.ts';
+import type { SelfServiceRuntime } from './self-service-runtime.ts';
 import {
   InvalidTokenManagementInput,
   InvalidTokenManagementLifetime,
@@ -79,6 +81,10 @@ export interface BuiltinManagementActor {
 }
 
 export interface BuiltinManagementWritePorts {
+  readonly selfService?: {
+    readonly models: SelfServiceModels;
+    readonly runtime: SelfServiceRuntime;
+  };
   /** Separate operator-provisioned writer role; never the read-only runtime role. */
   readonly tokenWrites?: { readonly connection: MigrationConnection };
   /** Separate writer role plus the trusted approved-registry loader. */
@@ -228,7 +234,15 @@ export function createBuiltinManagementOperations(
     ? createOwnedConfigurationExecutor({
         connection: createDurableAuditConnection(ports.connection, ['owned_configuration_audit']),
         now: ports.now,
-        loadRegistry: ports.routingWrites?.loadRegistry ?? unavailableRegistry,
+        loadRegistry: ports.selfService
+          ? async (tx) =>
+              ports.selfService?.models.mergeRegistry(
+                ports.routingWrites
+                  ? await ports.routingWrites.loadRegistry(tx)
+                  : { version: 'self-service-v1', providers: [], mappings: [] },
+                tx,
+              )
+          : (ports.routingWrites?.loadRegistry ?? unavailableRegistry),
       })
     : undefined;
   const configurationWriter = ports.routingWrites
@@ -569,7 +583,9 @@ export function createBuiltinManagementOperations(
       usage: usage !== undefined,
       audit: history !== undefined,
       routingConfiguration: configurationReader !== undefined,
-      approvedRegistry: configurationReader !== undefined && ports.routingWrites !== undefined,
+      approvedRegistry:
+        configurationReader !== undefined &&
+        (ports.routingWrites !== undefined || ports.selfService !== undefined),
       tokenWrites: tokens !== undefined,
       routingWrites: configurationWriter !== undefined,
       providerAccounts: ports.providerAccounts !== undefined,

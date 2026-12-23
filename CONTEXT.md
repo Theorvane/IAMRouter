@@ -182,3 +182,12 @@ A predefined routing template that administrators can inspect and use to create 
 
 **Custom router**:
 An independently named routing configuration with a stable client model ID, an approved model group and an editable selection and fallback policy.
+
+**Registered Model**:
+A self-service model name bound to an administrator-controlled provider account, an upstream model and explicit execution bounds.
+
+**Router Model**:
+A callable model name that selects among registered models according to an administrator's routing strategy and fallback stages.
+
+**Unverified Liability**:
+A reserved upper bound for an inference attempt whose actual provider billing has not been independently confirmed.

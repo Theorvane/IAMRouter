@@ -39,6 +39,8 @@ import type { ManagementHealthPort } from './management-readback.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresBuiltinProviderAccountsPort } from './postgres-builtin-provider-accounts.ts';
 import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
+import { createSelfServiceModels } from './self-service-models.ts';
+import { createSelfServiceRuntime } from './self-service-runtime.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly runtimeModelCatalog?: RuntimeModelCatalog;
@@ -213,6 +215,32 @@ export async function startBuiltinManagementRuntime(
     ...(ports.bootstrapSignup ? { bootstrapSignup: ports.bootstrapSignup } : {}),
     ...(ports.sso !== undefined ? { sso: ports.sso } : {}),
     ...(providerAccountsPort ? { providerAccounts: providerAccountsPort } : {}),
+    ...(providerWriter && providerWrappingKeyFile
+      ? {
+          selfService: (() => {
+            const models = createSelfServiceModels({
+              connection: providerWriter,
+              wrappingKeyFile: providerWrappingKeyFile,
+              now: ports.now,
+              ...(ports.routingWrites
+                ? { loadStaticRegistry: ports.routingWrites.loadRegistry }
+                : {}),
+            });
+            return {
+              models,
+              runtime: createSelfServiceRuntime({
+                connection: providerWriter,
+                models,
+                wrappingKeyFile: providerWrappingKeyFile,
+                now: ports.now,
+                ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
+                ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
+                ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
+              }),
+            };
+          })(),
+        }
+      : {}),
     ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
     ...(jevConfigPort ? { jevConfig: jevConfigPort } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),

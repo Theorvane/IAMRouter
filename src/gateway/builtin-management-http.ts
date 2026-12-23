@@ -44,6 +44,7 @@ import { createManagementReadback, type ManagementHealthPort } from './managemen
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
 import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
+import { SelfServiceError } from './self-service-models.ts';
 
 export type { BuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 
@@ -76,6 +77,13 @@ const unconfiguredBootstrapMethods = Object.freeze({
   sso: Object.freeze({ enabled: false }),
 });
 type DomainRoute =
+  | 'registered-models-list'
+  | 'registered-models-write'
+  | 'registered-models-registry'
+  | 'router-models-list'
+  | 'router-models-save'
+  | 'provider-models-discover'
+  | 'playground-test'
   | 'health'
   | 'reservations'
   | 'overview'
@@ -115,6 +123,13 @@ type DomainRoute =
   | 'account-sessions-list'
   | 'account-sessions-revoke';
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
+  '/management/v1/registered-models': 'registered-models-list',
+  '/management/v1/registered-models/write': 'registered-models-write',
+  '/management/v1/registered-models/registry': 'registered-models-registry',
+  '/management/v1/router-models': 'router-models-list',
+  '/management/v1/router-models/save': 'router-models-save',
+  '/management/v1/provider-accounts/discover-models': 'provider-models-discover',
+  '/management/v1/playground/test': 'playground-test',
   '/management/v1/health': 'health',
   '/management/v1/reservations': 'reservations',
   '/management/v1/overview': 'overview',
@@ -405,6 +420,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.tokenWrites ? { tokenWrites: ports.tokenWrites } : {}),
     ...(ports.routingWrites ? { routingWrites: ports.routingWrites } : {}),
     ...(ports.providerAccounts ? { providerAccounts: ports.providerAccounts } : {}),
+    ...(ports.selfService ? { selfService: ports.selfService } : {}),
     ...(ports.iamWrites ? { iamWrites: ports.iamWrites } : {}),
     ...(ports.jevChoice ? { jevChoice: ports.jevChoice } : {}),
     ...(ports.jevConfig ? { jevConfig: ports.jevConfig } : {}),
@@ -1228,6 +1244,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         domain === 'model-detail' ? 'models' : domain ? 'session' : routes[url.pathname];
       if (!route) return error(404);
       if (
+        ((domain?.startsWith('registered-models-') ||
+          domain?.startsWith('router-models-') ||
+          domain === 'provider-models-discover' ||
+          domain === 'playground-test') &&
+          !ports.selfService) ||
         (domain === 'usage' && !operations.wired('usage')) ||
         (domain === 'audit' && !operations.wired('audit')) ||
         (domain === 'overview' && !operations.wired('overview')) ||
@@ -1284,6 +1305,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'token-list' &&
           domain !== 'model-detail' &&
           domain !== 'provider-accounts-list' &&
+          domain !== 'registered-models-list' &&
+          domain !== 'registered-models-registry' &&
+          domain !== 'router-models-list' &&
           domain !== 'providers-catalog' &&
           domain !== 'iam-users-list' &&
           domain !== 'iam-groups-list' &&
@@ -1605,8 +1629,19 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         } catch {
           alias = undefined;
         }
+        const selfServiceModel =
+          alias === undefined
+            ? undefined
+            : (
+                await ports.selfService?.runtime.listPublishedModels({
+                  id: principalId,
+                  active: true,
+                  statements: policy.statements,
+                })
+              )?.find((model) => model.alias === alias);
         const model =
-          alias !== undefined && alias.length <= 256 && catalogAlias.test(alias)
+          selfServiceModel ??
+          (alias !== undefined && alias.length <= 256 && catalogAlias.test(alias)
             ? ports.runtimeModelCatalog
               ? await ports.runtimeModelCatalog.findPublishedModel(alias, {
                   id: principalId,
@@ -1614,7 +1649,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   statements: policy.statements,
                 })
               : await catalog.findPublishedModel(alias)
-            : undefined;
+            : undefined);
         const visible =
           model?.enabled === true &&
           model.routes.some(
@@ -1659,6 +1694,150 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           statements: policy.statements,
           policyVersions: policy.policyVersions,
         };
+        if (
+          domain.startsWith('registered-models-') ||
+          domain.startsWith('router-models-') ||
+          domain === 'provider-models-discover' ||
+          domain === 'playground-test'
+        ) {
+          const service = ports.selfService;
+          if (!service) return commit(error(404));
+          const context = {
+            actorId: principalId,
+            requestId,
+            policyVersions: policy.policyVersions,
+          };
+          const read =
+            domain === 'registered-models-list' ||
+            domain === 'registered-models-registry' ||
+            domain === 'router-models-list';
+          try {
+            if (!operations.authorizeProviderAccounts(actor, read ? 'list' : 'write')) {
+              await service.models.audit(context, domain, 'denied');
+              await audit('denied', principalId, policy.policyVersions);
+              return commit(error(403));
+            }
+            let data: unknown;
+            let status = 200;
+            if (domain === 'registered-models-list')
+              data = { object: 'list', data: await service.models.listModels() };
+            else if (domain === 'registered-models-registry') {
+              const { providers, ...registry } = await service.models.registry();
+              data = {
+                registry: {
+                  ...registry,
+                  providers: providers.map(({ credentialRef: _secret, ...provider }) => provider),
+                },
+              };
+            } else if (domain === 'router-models-list') data = await service.models.listRouters();
+            else {
+              let body: Record<string, unknown>;
+              try {
+                body = await json(request, domain === 'router-models-save' ? 262144 : 32768);
+              } catch {
+                throw new SelfServiceError(400);
+              }
+              if (sessions.get(found.key) !== found.session || !alive(found.session))
+                return error(401);
+              if (domain === 'registered-models-write') {
+                await audit('allowed', principalId, policy.policyVersions);
+                data = await service.models.writeModel(context, body);
+                status = body.action === 'create' ? 201 : 200;
+              } else if (domain === 'router-models-save') {
+                if (
+                  evaluate({
+                    principalActive: true,
+                    principalId,
+                    statements: actor.statements,
+                    action: 'routing:PublishConfiguration',
+                    resource: 'routing-configuration:organization',
+                  }).effect !== 'Allow'
+                ) {
+                  await service.models.audit(context, domain, 'denied');
+                  await audit('denied', principalId, policy.policyVersions);
+                  return commit(error(403));
+                }
+                await audit('allowed', principalId, policy.policyVersions);
+                data = await service.models.saveRouters(context, body);
+              } else if (domain === 'provider-models-discover') {
+                service.runtime.admitManagement(principalId);
+                if (
+                  Object.keys(body).some((key) => !['accountId', 'basePath'].includes(key)) ||
+                  typeof body.accountId !== 'string' ||
+                  (body.basePath !== undefined && typeof body.basePath !== 'string')
+                )
+                  throw new SelfServiceError(400);
+                data = await service.runtime.discover(
+                  body.accountId,
+                  body.basePath as string | undefined,
+                  request.signal,
+                );
+              } else {
+                service.runtime.admitManagement(principalId);
+                const result = await service.runtime.playground(
+                  {
+                    id: principalId,
+                    active: true,
+                    statements: actor.statements,
+                    policyVersions: actor.policyVersions,
+                    credentialId: 'management-session',
+                  },
+                  body,
+                  request.signal,
+                  requestId,
+                );
+                status = result.status;
+                data = result.body;
+              }
+            }
+            if (domain !== 'registered-models-write' && domain !== 'router-models-save') {
+              await service.models.audit(
+                context,
+                domain,
+                status < 400
+                  ? 'allowed'
+                  : status === 400
+                    ? 'invalid'
+                    : status === 403 || status === 429
+                      ? 'denied'
+                      : 'unavailable',
+              );
+              await audit(
+                status < 400
+                  ? 'allowed'
+                  : status === 429
+                    ? 'throttled'
+                    : status === 403 || status === 400
+                      ? 'denied'
+                      : 'unavailable',
+                principalId,
+                policy.policyVersions,
+              );
+            }
+            return commit(response(status, data));
+          } catch (failure) {
+            const status = failure instanceof SelfServiceError ? failure.status : 503;
+            await service.models.audit(
+              context,
+              domain,
+              status === 409
+                ? 'conflict'
+                : status === 404
+                  ? 'not_found'
+                  : status === 400
+                    ? 'invalid'
+                    : status === 429
+                      ? 'denied'
+                      : 'unavailable',
+            );
+            await audit(
+              status === 429 ? 'throttled' : status === 400 ? 'denied' : 'unavailable',
+              principalId,
+              policy.policyVersions,
+            );
+            return commit(error(status));
+          }
+        }
         if (domain === 'account-sessions-list') {
           sweep();
           const activeList = [...sessions.entries()]
@@ -2463,6 +2642,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               authMethod: found.session.authMethod,
               capabilities: {
                 ...operations.capabilities,
+                ...(ports.selfService ? { selfServiceModels: true, livePlayground: true } : {}),
                 jevChoice: jevSession?.active ?? operations.capabilities.jevChoice,
               },
               ...(routingRead && jevSession?.metadata ? { jevChoice: jevSession.metadata } : {}),
@@ -2482,13 +2662,29 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           : {}),
       };
       if (operation === 'models') {
-        const models = ports.runtimeModelCatalog
-          ? await ports.runtimeModelCatalog.listPublishedModels({
-              id: principalId,
-              active: true,
-              statements: policy.statements,
-            })
-          : await catalog.listPublishedModels();
+        const selfServiceModels =
+          (await ports.selfService?.runtime.listPublishedModels({
+            id: principalId,
+            active: true,
+            statements: policy.statements,
+          })) ?? [];
+        const baseModels = await (async () => {
+          try {
+            return ports.runtimeModelCatalog
+              ? await ports.runtimeModelCatalog.listPublishedModels({
+                  id: principalId,
+                  active: true,
+                  statements: policy.statements,
+                })
+              : await catalog.listPublishedModels();
+          } catch (error) {
+            if (!selfServiceModels.length) throw error;
+            return [];
+          }
+        })();
+        const models = [...baseModels, ...selfServiceModels];
+        if (new Set(models.map((model) => model.alias)).size !== models.length)
+          return commit(error(503));
         data = {
           object: 'list',
           data: models

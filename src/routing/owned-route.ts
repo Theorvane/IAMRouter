@@ -11,6 +11,7 @@ import {
   DirectProviderFailure,
   invokeManagedRoute,
   type JevManagedRouteResult,
+  type ManagedAttemptAdmission,
   type ManagedRouteAuditEvent,
 } from './invoke-jev-managed-route.ts';
 import {
@@ -97,6 +98,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
   readonly ports: {
+    /** Optional atomic local admission before an attempt receives an accounting identity. */
+    readonly beforeAttempt?: (candidate: RouteCandidate) => Promise<ManagedAttemptAdmission>;
     /** Atomic all-attempt budget admission, not a boolean check. Undefined denies admission. */
     readonly reserve: (request: {
       readonly requestId: string;
@@ -420,9 +423,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           writeAudit: ports.writeAudit,
           writeUsage: ports.writeUsage,
           ...(ports.now ? { now: ports.now } : {}),
-          ...(input.targetStateStore
+          ...(input.targetStateStore || ports.beforeAttempt
             ? {
-                beforeAttempt: (candidate) => {
+                beforeAttempt: async (candidate) => {
                   const owned = ownedById.get(candidate.id);
                   const stateKey = owned?.stateKey ?? candidate.id;
                   const admission = input.targetStateStore?.acquireProbe(stateKey, nowFn());
@@ -430,7 +433,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
                     if (admission?.allowed && admission.halfOpenProbe) {
                       activeProbeStateKey = stateKey;
                     }
-                    return { allowed: true };
+                    const local = ports.beforeAttempt
+                      ? await ports.beforeAttempt(candidate)
+                      : { allowed: true as const };
+                    if (!local.allowed && admission?.allowed && admission.halfOpenProbe) {
+                      input.targetStateStore?.releaseProbe(stateKey, nowFn());
+                      activeProbeStateKey = undefined;
+                    }
+                    return local;
                   }
                   return {
                     allowed: false,

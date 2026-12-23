@@ -121,7 +121,7 @@ export type ManagedAttemptAdmission =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'cooldown' | 'circuit-open';
+      readonly reason: 'cooldown' | 'circuit-open' | 'quota';
       readonly untilMs?: number;
     };
 
@@ -131,7 +131,9 @@ export interface JevManagedRoutePorts<T> extends UsageHandoff {
   readonly writeAudit: (event: ManagedRouteAuditEvent) => Promise<void>;
   readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
   readonly fetchJev?: JevFetcher;
-  readonly beforeAttempt?: (candidate: RouteCandidate) => ManagedAttemptAdmission;
+  readonly beforeAttempt?: (
+    candidate: RouteCandidate,
+  ) => ManagedAttemptAdmission | Promise<ManagedAttemptAdmission>;
   readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
 }
 
@@ -273,9 +275,9 @@ export async function invokeManagedRoute<T>(
   ];
   let earlierAttemptPossiblyBilled = false;
   let executedAttemptNumber = 0;
-  let lastSkipReason: 'cooldown' | 'circuit-open' | undefined;
+  let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | undefined;
   for (const [index, candidate] of attempts.entries()) {
-    const admission = input.ports.beforeAttempt?.(candidate);
+    const admission = await input.ports.beforeAttempt?.(candidate);
     if (admission && !admission.allowed) {
       lastSkipReason = admission.reason;
       input.ports.onAttemptOutcome?.({
@@ -451,7 +453,11 @@ export async function invokeManagedRoute<T>(
     };
   }
   const skippedStatus =
-    lastSkipReason === 'cooldown' ? 429 : lastSkipReason === 'circuit-open' ? 503 : undefined;
+    lastSkipReason === 'cooldown' || lastSkipReason === 'quota'
+      ? 429
+      : lastSkipReason === 'circuit-open'
+        ? 503
+        : undefined;
   return {
     status: 'failed',
     reason: 'provider-failed',

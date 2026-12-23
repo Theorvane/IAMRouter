@@ -11,6 +11,8 @@ import { canonical } from './owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import type { PostgresOwnedChatHandlerPorts } from './postgres-owned-chat-handler.ts';
 import { createPostgresOwnedModelCatalog } from './postgres-owned-model-catalog.ts';
+import { createSelfServiceModels } from './self-service-models.ts';
+import { createSelfServiceRuntime } from './self-service-runtime.ts';
 
 const reference = z
   .string()
@@ -29,6 +31,7 @@ const schema = z
       credentialRef: reference,
     }),
     providerCredentialRefs: z.array(reference).max(1024),
+    selfServiceModels: z.boolean().optional(),
   })
   .refine(
     (value) =>
@@ -136,6 +139,21 @@ export async function createPostgresLiveGatewayBindings(
       resolveSecret: async (ref: string) => (allowed.has(ref) ? resolveEncrypted(ref) : undefined),
       loadJevChoice,
       runtimeModelCatalog,
+      ...(config.selfServiceModels === true
+        ? {
+            selfServiceRuntime: createSelfServiceRuntime({
+              connection,
+              wrappingKeyFile: config.wrappingKeyFile,
+              now,
+              models: createSelfServiceModels({
+                connection,
+                wrappingKeyFile: config.wrappingKeyFile,
+                now,
+              }),
+              loadJevChoice,
+            }),
+          }
+        : {}),
     };
   } catch {
     bindingBytes?.fill(0);

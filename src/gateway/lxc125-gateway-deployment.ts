@@ -31,7 +31,7 @@ import { createPostgresOwnedModelCatalog } from './postgres-owned-model-catalog.
 
 const unavailable = () => new Error('LXC 125 gateway unavailable');
 
-async function validateInferenceRole(connection: PostgresConnection) {
+async function validateInferenceRole(connection: PostgresConnection, selfServiceModels = false) {
   const { rows } = await connection.query(
     `SELECT
     current_user = 'iamrouter_lxc125_inference'
@@ -54,9 +54,10 @@ async function validateInferenceRole(connection: PostgresConnection) {
               ('attempt_id','started_at_ms','handed_off','allow_fallback','debit','evidence'))))
         OR (c.relname NOT IN ('usage_records','routing_reservations','routing_reservation_attempts',
           'live_gateway_settlement_resolutions','gateway_audit_events','live_gateway_authority_audit')
+          AND NOT ($1::boolean AND c.relname='self_service_attempt_liabilities')
           AND has_any_column_privilege(current_user,c.oid,'INSERT'))))
     AS permitted FROM pg_roles r WHERE r.rolname=current_user`,
-    [],
+    [selfServiceModels],
   );
   if (rows.length !== 1 || !z.object({ permitted: z.literal(true) }).safeParse(rows[0]).success)
     throw unavailable();
@@ -211,7 +212,7 @@ export function createDatabaseOwnedGatewayPorts(options: {
         };
         try {
           owned = await open();
-          await validateInferenceRole(owned);
+          await validateInferenceRole(owned, config.databaseBindings.selfServiceModels === true);
           connection = owned;
           await health.collect(abort.signal);
           running = health.run(abort.signal).catch(() => {

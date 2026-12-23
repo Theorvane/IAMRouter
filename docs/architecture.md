@@ -1,5 +1,9 @@
 # Architecture Draft
 
+## Explicit self-service execution boundary (#1211)
+
+Additive migration 021 stores registered model definitions, one CAS-protected router-model configuration, durable management metadata audit and unverified per-attempt liability. Existing encrypted provider account/envelope custody remains the only key source. The self-service runtime is explicitly composed beside the existing attested runtime, sharing the common HTTP parser, authentication, owned strategy coordinator, gateway audit, usage ledger and configured principal reservations. Neither path falls through to the other on an alias collision or failed authority. DB-backed approved choices and runtime model discovery refresh without per-model deployment artifacts. Public HTTPS DNS pinning and strict body/deadline bounds protect discovery and inference; the live management Playground calls the same self-service execution pipeline. See [ADR 0017](adr/0017-self-service-execution-boundary.md) and [contract](../contracts/self-service-models.md) for the owner-approved unverified-settlement boundary and one-time service opt-in.
+
 ## Router preset catalog (#1209)
 
 Built-in routers are immutable management templates over the existing source-bound owned-route contract, not implicit runtime model registrations. Shared workspace helpers instantiate approved candidates; the serialized built-in dashboard maintains the same mapping without external imports. Optional private names leave aliases and dual-ID IAM unchanged. Empty owned selections allow removal of the last custom router and remain deny-only. Atomic Save, immutable revisions, audit, CSRF and CAS are reused. See [ADR 0016](adr/0016-router-presets-as-templates.md) and [contract](../contracts/routing-settings.md).

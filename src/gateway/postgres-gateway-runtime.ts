@@ -120,6 +120,9 @@ export async function startPostgresDatabaseOwnedRoutingGateway(
             resolveSecret: bindings.resolveSecret,
             loadJevChoice: bindings.loadJevChoice,
             runtimeModelCatalog: ports.runtimeModelCatalog ?? bindings.runtimeModelCatalog,
+            ...(bindings.selfServiceRuntime
+              ? { selfServiceRuntime: bindings.selfServiceRuntime }
+              : {}),
             ...(ports.fetcher === undefined ? {} : { fetcher: ports.fetcher }),
             ...(ports.jevEnvironment === undefined ? {} : { jevEnvironment: ports.jevEnvironment }),
             ...(ports.jevTimeoutMs === undefined ? {} : { jevTimeoutMs: ports.jevTimeoutMs }),
@@ -180,6 +183,7 @@ async function buildOwnedRoutingServer(
       bindingKey: ports.bindingKey,
       resolveSecret: ports.resolveSecret,
       resolveEvidence: ports.resolveEvidence,
+      ...(ports.selfServiceRuntime ? { selfServiceRuntime: ports.selfServiceRuntime } : {}),
       ...(ports.encryptedProviderStorage === undefined
         ? {}
         : { encryptedProviderStorage: ports.encryptedProviderStorage }),
@@ -303,6 +307,7 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       loadJevChoice,
       targetStateStore,
       traceStore,
+      selfServiceRuntime,
     } = ports;
     snapshot = {
       host,
@@ -323,6 +328,7 @@ export async function startValidatedPostgresOwnedRoutingGateway(
       ...(loadJevChoice === undefined ? {} : { loadJevChoice }),
       ...(targetStateStore === undefined ? {} : { targetStateStore }),
       ...(traceStore === undefined ? {} : { traceStore }),
+      ...(selfServiceRuntime === undefined ? {} : { selfServiceRuntime }),
     };
   } catch {
     if (connection) {

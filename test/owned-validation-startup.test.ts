@@ -122,7 +122,7 @@ for (const failure of ['missing', 'checksum', 'extra', 'target', 'absent-target'
         "UPDATE schema_migrations SET checksum = repeat('a', 64) WHERE version = '020'",
       );
     if (failure === 'extra')
-      await f.db.exec("INSERT INTO schema_migrations VALUES ('021', repeat('a', 64), 1000)");
+      await f.db.exec("INSERT INTO schema_migrations VALUES ('999', repeat('a', 64), 1000)");
     if (failure === 'target') f.setTarget([{ system: '999', oid: 42 }]);
     if (failure === 'absent-target') f.setTarget([]);
     await assert.rejects(prepareValidatedOwnedGatewayConnection(f.options), unavailable);
