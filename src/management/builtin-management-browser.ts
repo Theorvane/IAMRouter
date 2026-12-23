@@ -5,6 +5,11 @@ import { mountManagementDashboard } from './builtin-management-dashboard.ts';
 import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
 import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
 import { mountModelRouterPanel } from './model-router-panel.ts';
+import {
+  createPlaygroundSession,
+  mountPlaygroundPanel,
+  parsePlaygroundMarkdown,
+} from './playground-panel.ts';
 import { createProviderDiscoverySession, mountSelfServicePanel } from './self-service-panel.ts';
 import { THEME_STORAGE_KEY } from './theme/index.ts';
 
@@ -25,6 +30,9 @@ const script = `(function () {
   const mountSelfServicePanel = ${mountSelfServicePanel.toString()};
   const mountModelRouterPanel = ${mountModelRouterPanel.toString()};
   const createProviderDiscoverySession = ${createProviderDiscoverySession.toString()};
+  const createPlaygroundSession = ${createPlaygroundSession.toString()};
+  const parsePlaygroundMarkdown = ${parsePlaygroundMarkdown.toString()};
+  const mountPlaygroundPanel = ${mountPlaygroundPanel.toString()};
 
   function normalizeLocale(val) {
     if (typeof val !== 'string') return undefined;
@@ -645,7 +653,19 @@ const script = `(function () {
 
   let providerDiscovery = createProviderDiscoverySession();
   let providerDiscoveryPrincipal = '';
+  let playgroundSession = createPlaygroundSession();
   const dashboard = mountManagementDashboard({
+    mountPlayground: function (root, options) {
+      return mountPlaygroundPanel({ root: root, document: document,
+        session: playgroundSession, parseMarkdown: parsePlaygroundMarkdown,
+        canSend: options.canSend, enabled: options.enabled, navigate: options.navigate, canOpen: options.canOpen,
+        t: function (key, vars) { return i18n.t(key, key, vars); },
+        now: function () { return Date.now(); },
+        storage: { get: safeStorageGet, set: safeStorageSet },
+        request: dashboardRequest,
+        copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
+        unauthorized: function () { playgroundSession.clear(); void refresh().catch(showUnavailable); } });
+    },
     mountSelfService: function (root, mode, canWrite) {
       return (mode === 'playground' ? mountSelfServicePanel : mountModelRouterPanel)({ root: root, heading: false, document: document, mode: mode, canWrite: canWrite,
         providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
@@ -694,6 +714,7 @@ const script = `(function () {
     csrf = '';
     sessionActiveState = false;
     dashboard.close();
+    playgroundSession.clear();
     clearSessionStatus();
     sessionView.classList.add('is-hidden');
     loginStage.classList.remove('is-hidden');
@@ -718,6 +739,7 @@ const script = `(function () {
       providerDiscovery.clear();
       providerDiscoveryPrincipal = String(session.principalId);
       providerDiscovery = createProviderDiscoverySession(Date.now, providerDiscoveryPrincipal);
+      playgroundSession = createPlaygroundSession(providerDiscoveryPrincipal);
     }
     csrf = session.csrf;
 

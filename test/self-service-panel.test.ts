@@ -11,7 +11,7 @@ const flush = async () => {
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 function fixture(
-  mode: 'models' | 'routing' | 'playground',
+  mode: 'models' | 'routing',
   status = 200,
   canWrite = true,
   locale: 'en' | 'ko' = 'en',
@@ -728,21 +728,6 @@ test('each router saves explicit registered candidates through CAS and reads bac
     false,
   );
 });
-test('live Playground sends real chat and displays selected target and fallback trace', async () => {
-  const f = fixture('playground');
-  await flush();
-  f.input('Live model or router', 'model/one');
-  f.input('Prompt', 'Synthetic prompt');
-  f.button('Run live test').click();
-  await flush();
-  assert.deepEqual(f.calls.find((call) => call.path.endsWith('playground/test'))?.body, {
-    model: 'model/one',
-    messages: [{ role: 'user', content: 'Synthetic prompt' }],
-    max_tokens: 128,
-  });
-  assert.ok(all(f.root).some((node) => node.textContent?.includes('Live reply')));
-  assert.ok(all(f.root).some((node) => node.textContent?.includes('503')));
-});
 test('denial never renders untrusted response bodies and 401 clears session', async () => {
   for (const status of [401, 403, 503]) {
     const f = fixture('models', status);
@@ -847,23 +832,7 @@ const control = (root: FakeNode, label: string) => {
   assert.ok(node, label);
   return node;
 };
-test('reload excludes ineligible callable targets, retains repair definitions and exposes recovery', async () => {
-  const f = fixture('playground');
-  await flush();
-  f.setRouters([savedRouter('router/all')]);
-  f.setAccountEligibility([
-    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
-  ]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
-  assert.equal(f.button('Run live test').disabled, true);
-  assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
-  f.setAccountEligibility([{ accountId: 'account', eligible: true }]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(f.button('Run live test').disabled, false);
-  assert.ok(all(f.root).some((n) => n.tag === 'option' && n.value === 'router/all'));
+test('reload retains repair definitions for ineligible accounts and exposes recovery', async () => {
   const routing = fixture('routing');
   await flush();
   routing.setRouters([savedRouter('router/saved')]);
@@ -886,51 +855,20 @@ test('reload excludes ineligible callable targets, retains repair definitions an
   await flush();
   assert.ok(models.button('Edit model/one'));
 });
-test('reload selects an eligible replacement and retains routers with an eligible candidate', async () => {
-  const f = fixture('playground');
-  await flush();
-  f.setModels([f.model, { ...f.model, id: 'model/two', accountId: 'usable' }]);
-  f.setRouters([
-    {
-      ...savedRouter('router/blocked'),
-      candidates: [{ modelId: 'model/one', priority: 0, weight: 1 }],
-    },
-    {
-      ...savedRouter('router/mixed'),
-      candidates: [
-        { modelId: 'model/one', priority: 0, weight: 1 },
-        { modelId: 'model/two', priority: 1, weight: 1 },
-      ],
-    },
-  ]);
-  f.setAccountEligibility([
-    { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
-    { accountId: 'usable', eligible: true },
-  ]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
-  assert.deepEqual(
-    all(f.root)
-      .filter((n) => n.tag === 'option')
-      .map((n) => n.value),
-    ['model/two', 'router/mixed'],
-  );
-});
-test('Korean Playground shows account recovery when eligibility removes callable choices', async () => {
-  const f = fixture('playground', 200, true, 'ko');
+test('Korean panel shows account recovery when eligibility removes callable models', async () => {
+  const f = fixture('routing', 200, true, 'ko');
   await flush();
   f.setAccountEligibility([
     { accountId: 'account', eligible: false, reason: 'account_credential_missing' },
   ]);
   f.button('저장 상태 새로고침').click();
   await flush();
-  assert.equal(f.button('실시간 테스트 실행').disabled, true);
   assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자 및 키를 확인한 후')));
 });
 test('malformed reload diagnostics preserve prior eligibility exclusions and recovery guidance', async () => {
-  const f = fixture('playground');
+  const f = fixture('routing');
   await flush();
+  f.setRouters([savedRouter('router/saved')]);
   f.setAccountEligibility([
     { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
   ]);
@@ -944,9 +882,7 @@ test('malformed reload diagnostics preserve prior eligibility exclusions and rec
     f.setAccountEligibility(malformed);
     f.button('Reload saved state').click();
     await flush();
-    assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
-    f.input('Live model or router', 'model/one');
-    assert.equal(f.button('Run live test').disabled, true);
+    assert.ok(!all(f.root).some((n) => n.tag === 'button' && n.textContent === 'Add model/one'));
     assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
   }
 });
@@ -968,51 +904,16 @@ test('read-only operators can navigate all saved routers without enabling edits 
     false,
   );
 });
-test('reload replaces removed/disabled live choices, clears old output, and prevents empty submission', async () => {
-  const f = fixture('playground');
+test('the API example never names a model that cannot be called', async () => {
+  const f = fixture('models');
   await flush();
-  f.input('Prompt', 'Synthetic prompt');
-  f.button('Run live test').click();
-  await flush();
-  f.setModels([
-    { ...f.model, enabled: false },
-    { ...f.model, id: 'model/two' },
-  ]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
-  assert.equal(
-    all(f.root).some((node) => node.textContent?.includes('Live reply')),
-    false,
-  );
-  f.button('Run live test').click();
-  await flush();
-  const liveRequest = f.calls.filter((c) => c.path.endsWith('playground/test')).at(-1);
-  assert.ok(liveRequest);
-  assert.equal((liveRequest.body as { model: string }).model, 'model/two');
-  f.setRouters([savedRouter('router/available')]);
-  f.button('Reload saved state').click();
-  await flush();
-  f.input('Live model or router', 'router/available');
-  f.setRouters([{ ...savedRouter('router/available'), enabled: false }]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
+  const example = () =>
+    all(f.root).find((n) => n.tag === 'pre' && n.textContent?.includes('curl'))?.textContent ?? '';
+  assert.match(example(), /"model":"model\/one"/u);
   f.setModels([{ ...f.model, enabled: false }]);
-  f.setRouters([]);
   f.button('Reload saved state').click();
   await flush();
-  assert.equal(control(f.root, 'Live model or router').value, '');
-  assert.equal(f.button('Run live test').disabled, true);
-  assert.ok(
-    all(f.root).some(
-      (node) => node.tag === 'pre' && node.textContent?.includes('"model":"model/id"'),
-    ),
-  );
-  const count = f.calls.length;
-  f.button('Run live test').click();
-  await flush();
-  assert.equal(f.calls.length, count);
+  assert.match(example(), /"model":"model\/id"/u);
 });
 test('keyboard focus survives strategy/router changes, candidate operations and asynchronous save', async () => {
   const f = fixture('routing');
@@ -1044,19 +945,13 @@ test('keyboard focus survives strategy/router changes, candidate operations and 
   f.button('Remove router router/priority').click();
   assert.equal(f.document.activeElement, f.button('Add custom router'));
 });
-test('reload retains a valid live ID and asynchronous completion does not steal outside focus', async () => {
-  const f = fixture('playground');
+test('asynchronous completion does not steal outside focus', async () => {
+  const f = fixture('routing');
   await flush();
-  f.input('Live model or router', 'model/two');
   f.button('Reload saved state').focus();
   f.button('Reload saved state').click();
   const outside = f.document.createElement('button');
   outside.focus();
   await flush();
-  assert.equal(control(f.root, 'Live model or router').value, 'model/two');
   assert.equal(f.document.activeElement, outside);
-  f.setModels([f.model]);
-  f.button('Reload saved state').click();
-  await flush();
-  assert.equal(control(f.root, 'Live model or router').value, 'model/one');
 });

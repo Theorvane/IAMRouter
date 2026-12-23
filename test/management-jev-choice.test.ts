@@ -33,7 +33,7 @@ import {
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
-import { createI18n, en, ko } from '../src/management/i18n/index.ts';
+import { createI18n } from '../src/management/i18n/index.ts';
 import { executeRoutingDryRun } from '../src/routing/dry-run.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
@@ -844,7 +844,7 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
   }
 });
 
-test('built-in dashboard and shadcn Routing/Playground views reflect live capabilities.jevChoice in en and ko', async () => {
+test('built-in dashboard and shadcn Routing views reflect live capabilities.jevChoice in en and ko', async () => {
   const ssrBuild = await esbuild({
     stdin: {
       resolveDir: process.cwd(),
@@ -854,7 +854,6 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
         import { renderToStaticMarkup } from 'react-dom/server';
         import { PreferencesProvider } from './src/management/shadcn/lib/preferences.tsx';
         import { RoutingView } from './src/management/shadcn/views/RoutingView.tsx';
-        import { PlaygroundView } from './src/management/shadcn/views/PlaygroundView.tsx';
         const noopRequest = async () => new Response('{}', { status: 200 });
         export function renderShadcn(locale: 'en' | 'ko', jevChoice: boolean) {
           const routingHtml = renderToStaticMarkup(
@@ -869,19 +868,7 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
               }),
             ),
           );
-          const playgroundHtml = renderToStaticMarkup(
-            React.createElement(
-              PreferencesProvider,
-              { initialLocale: locale },
-              React.createElement(PlaygroundView, {
-                request: noopRequest,
-                jevChoiceEnabled: jevChoice,
-                ...(jevChoice ? { jevChoiceOrigin: 'https://jev.sanhouse.kr' } : {}),
-                onUnauthenticated: () => {},
-              }),
-            ),
-          );
-          return { routingHtml, playgroundHtml };
+          return { routingHtml };
         }
       `,
     },
@@ -894,10 +881,7 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
   const ssrCode = ssrBuild.outputFiles[0]?.text ?? '';
   const modObj: {
     exports: {
-      renderShadcn?: (
-        locale: 'en' | 'ko',
-        jevChoice: boolean,
-      ) => { routingHtml: string; playgroundHtml: string };
+      renderShadcn?: (locale: 'en' | 'ko', jevChoice: boolean) => { routingHtml: string };
     };
   } = { exports: {} };
   const fn = new Function('exports', 'module', 'require', 'process', 'Buffer', ssrCode);
@@ -1007,30 +991,12 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
         );
       }
 
-      // Built-in dashboard Playground defaults Jev mode to 'live' when jevChoice is configured (P3-2)
-      const navPlayground = all(root).find((node) => node.attributes['data-view'] === 'playground');
-      assert.ok(navPlayground, `expected Playground nav button in ${locale}`);
-      navPlayground.click();
-      await flush();
-      const jevSelect = all(root).find(
-        (node) => node.attributes['data-field'] === 'playground-jev-mode',
-      );
-      assert.ok(jevSelect, `expected playground-jev-mode select in ${locale}`);
-      assert.equal(jevSelect.value, jevChoice ? 'live' : 'ok');
-
-      const { routingHtml, playgroundHtml } = renderShadcn(locale, jevChoice);
+      const { routingHtml } = renderShadcn(locale, jevChoice);
       if (jevChoice) {
         assert.ok(
           routingHtml.includes(locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨'),
           `expected active Jev badge in shadcn RoutingView (${locale})`,
         );
-        assert.ok(
-          playgroundHtml.includes(
-            locale === 'en' ? 'Jev Choice · Configured' : 'Jev Choice · 설정됨',
-          ),
-          `expected active Jev badge in shadcn PlaygroundView (${locale})`,
-        );
-        assert.ok(playgroundHtml.includes('value="live"'));
       } else {
         assert.ok(
           routingHtml.includes(
@@ -1038,19 +1004,12 @@ test('built-in dashboard and shadcn Routing/Playground views reflect live capabi
           ),
           `expected disabled Jev badge in shadcn RoutingView (${locale})`,
         );
-        assert.ok(
-          playgroundHtml.includes(
-            locale === 'en' ? 'Jev Choice · Disabled' : 'Jev Choice · 비활성화됨',
-          ),
-          `expected disabled Jev badge in shadcn PlaygroundView (${locale})`,
-        );
-        assert.equal(playgroundHtml.includes('value="live"'), false);
       }
     }
   }
 });
 
-test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency/rate caps, sanitized top-level jev, abort propagation, and Playground wording', async () => {
+test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency/rate caps, sanitized top-level jev, and abort propagation', async () => {
   // P2-3: executeRoutingDryRun returns sanitized trace.jev on top-level result.jev
   const injectedDecision = {
     outcome: 'selected' as const,
@@ -1104,10 +1063,6 @@ test('P2-2/P2-3/P3 review regressions: draftRoute sharePrompt guard, concurrency
   assert.equal(dryRes.jev?.margin, 0.84);
   assert.equal(dryRes.jev?.choice, 'oa-primary');
   assert.equal(Object.hasOwn(dryRes.jev ?? {}, 'extraLeakedField'), false);
-
-  // P3-4: Playground wording clarifies LLM provider calls rather than claiming zero upstream calls
-  assert.match(en['playground.scenarioDesc'], /Zero LLM provider calls or billing/u);
-  assert.match(ko['playground.scenarioDesc'], /LLM 공급자 호출이나 과금이 발생하지 않습니다/u);
 
   // P3-3: Client abort signal propagates into live Jev fetcher immediately
   const dir = await mkdtemp(join(tmpdir(), 'iamrouter-jev-reg2-'));

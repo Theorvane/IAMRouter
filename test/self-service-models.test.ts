@@ -1895,7 +1895,7 @@ test('429, 5xx, timeout and Jev errors fall back through the shared real executi
         assert.equal(result.status, 200, JSON.stringify(result.body));
         const telemetry = result.body as {
           selectedModel: string;
-          trace: { attempts: { status: string }[]; jev?: { outcome: string } };
+          trace: { attempts: readonly { status: string }[]; jev?: { outcome: string } };
         };
         assert.equal(telemetry.selectedModel, failure === 'jev-error' ? 'a' : 'b');
         if (failure === 'jev-error') assert.equal(telemetry.trace.jev?.outcome, 'error');

@@ -10,6 +10,10 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   const root = new FakeNode('div');
   const mounted: string[] = [];
   const disposed: string[] = [];
+  const chats: { canSend: boolean; enabled: boolean; canOpenIam: boolean }[] = [];
+  let refreshed = 0;
+  let locale: 'en' | 'ko' = 'en';
+  let changeLocale: () => void = () => {};
   const dashboard = mountManagementDashboard({
     root,
     document: {
@@ -33,6 +37,32 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
           disposed.push(mode);
         },
       };
+    },
+    mountPlayground: (node, options) => {
+      chats.push({
+        canSend: options.canSend,
+        enabled: options.enabled,
+        canOpenIam: options.canOpen('iam'),
+      });
+      node.textContent = 'chat';
+      return {
+        refresh: () => {
+          refreshed++;
+        },
+        dispose: () => {
+          disposed.push('playground');
+        },
+      };
+    },
+    i18n: {
+      getLocale: () => locale,
+      setLocale: () => {},
+      t: (_key, fallback) => fallback,
+      translateErrorCode: () => undefined,
+      subscribe: (listener) => {
+        changeLocale = () => listener(locale);
+        return () => {};
+      },
     },
     now: () => 0,
     unauthorized: () => {},
@@ -83,17 +113,32 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   const playground = all(root).find((node) => node.attributes['data-view'] === 'playground');
   assert.ok(playground);
   playground.click();
-  assert.ok(
-    all(root).some(
-      (node) => node.textContent === 'Run live inference or inspect separate dry-run simulations.',
-    ),
+  assert.deepEqual(chats, [{ canSend: true, enabled: true, canOpenIam: false }]);
+  const chat = all(root).find((node) => node.textContent === 'chat');
+  // Background loads and locale changes repaint the page around the chat, never the chat itself.
+  playground.click();
+  locale = 'ko';
+  changeLocale();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    all(root).find((node) => node.textContent === 'chat'),
+    chat,
   );
-  dashboard.close();
+  assert.equal(chats.length, 1);
+  assert.equal(refreshed, 1);
+  routing.click();
   assert.deepEqual(disposed, ['models', 'routing', 'playground']);
+  playground.click();
+  dashboard.close();
+  assert.deepEqual(disposed, ['models', 'routing', 'playground', 'routing', 'playground']);
   dashboard.open({
     ...session,
     capabilities: { ...session.capabilities, selfServiceModels: false },
   });
-  assert.deepEqual(mounted, ['models', 'routing', 'playground']);
+  assert.deepEqual(mounted, ['models', 'routing', 'routing']);
+  all(root)
+    .find((node) => node.attributes['data-view'] === 'playground')
+    ?.click();
+  assert.equal(chats.at(-1)?.enabled, false);
   dashboard.close();
 });

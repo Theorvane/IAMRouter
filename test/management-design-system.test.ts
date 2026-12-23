@@ -243,12 +243,15 @@ test('review 6404480614: swatches, selects and dark-mode contrast stay readable'
     assert.match(source, /bg-destructive text-destructive-foreground/u);
   }
 
-  for (const name of ['PlaygroundView.tsx', 'SettingsView.tsx']) {
+  for (const name of ['SettingsView.tsx']) {
     const source = await view(name);
     assert.match(source, /<PageHeader\b/u, `${name} must use PageHeader`);
     assert.doesNotMatch(source, /<h1\b/u, `${name} must not hand-roll its h1`);
   }
-  assert.doesNotMatch(await view('PlaygroundView.tsx'), /#2457c5/iu);
+  assert.doesNotMatch(
+    await readFile(new URL('../playground-css.ts', shadcn), 'utf8'),
+    /#[0-9a-f]{3,8}\b/iu,
+  );
 
   const sub = /\.v4-pubbar-sub\s*\{[^}]*color:\s*([^;]+);/u.exec(managementStylesheet);
   assert.ok(sub, '.v4-pubbar-sub must declare a colour');

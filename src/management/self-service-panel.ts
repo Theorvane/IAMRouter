@@ -90,7 +90,7 @@ export interface SelfServicePanelEnv {
     readonly activeElement?: DashboardNode | null;
     readonly body?: DashboardNode;
   };
-  readonly mode: 'models' | 'routing' | 'playground';
+  readonly mode: 'models' | 'routing';
   readonly canWrite: boolean;
   readonly locale: 'en' | 'ko';
   readonly discoverySession?: ReturnType<typeof createProviderDiscoverySession>;
@@ -143,10 +143,6 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     { ids: string[]; error: boolean; message?: string; loading?: boolean }
   >();
   let selectedRouter = '';
-  let selectedLive = '';
-  let prompt = '';
-  let outputTokens = 128;
-  let liveResult: Record<string, unknown> | undefined;
   let editing = false;
   let dirty = false;
   let acceptedWrite = false;
@@ -721,12 +717,8 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     dirty = false;
     state = 'ready';
     catalogs.clear();
-    const choices = liveChoices();
-    if (!choices.some((choice) => choice.value === selectedLive))
-      selectedLive = choices[0]?.value ?? '';
     if (!routers.some((router) => router.id === selectedRouter))
       selectedRouter = routers[0]?.id ?? '';
-    liveResult = undefined;
     // Saved definitions become interactive before any upstream request completes.
     if (env.mode === 'models' && env.canWrite)
       queueMicrotask(() => {
@@ -737,21 +729,6 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     return models.filter(
       (model) => model.enabled && (eligibleAccountIds?.has(model.accountId) ?? true),
     );
-  }
-  function liveChoices() {
-    const callable = callableModels();
-    return [
-      ...callable.map((model) => ({ value: model.id, label: model.displayName ?? model.id })),
-      ...routers
-        .filter(
-          (router) =>
-            router.enabled &&
-            router.candidates.some((candidate) =>
-              callable.some((model) => model.id === candidate.modelId),
-            ),
-        )
-        .map((router) => ({ value: router.id, label: router.displayName ?? router.id })),
-    ];
   }
   function renderModels() {
     const catalogBox = section(tr('Available models', '사용 가능한 모델'));
@@ -1437,109 +1414,13 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     );
     return box;
   }
-  function renderLive() {
-    const box = section(tr('Live inference', '실시간 추론'));
-    box.append(
-      node(
-        'p',
-        tr(
-          'This sends a real request and may incur provider charges. Dry-run simulation remains separate below. Missing billed usage remains unverified.',
-          '실제 요청을 전송하므로 공급자 비용이 발생할 수 있습니다. 아래의 모의 실행과 구분됩니다. 청구 사용량이 없으면 미검증 상태로 남습니다.',
-        ),
-      ),
-      select(
-        tr('Live model or router', '실시간 모델 또는 라우터'),
-        selectedLive,
-        liveChoices(),
-        (v) => {
-          selectedLive = v;
-          liveResult = undefined;
-          render();
-        },
-      ),
-      field(tr('Prompt', '프롬프트'), prompt, (v) => {
-        prompt = v;
-      }),
-      field(
-        tr('Live maximum output tokens', '실시간 최대 출력 토큰'),
-        outputTokens,
-        (v) => {
-          outputTokens = Number(v);
-        },
-        'number',
-        1,
-        32768,
-      ),
-      button(
-        tr('Run live test', '실시간 테스트 실행'),
-        () =>
-          void run(async () => {
-            liveResult = undefined;
-            if (!liveChoices().some((choice) => choice.value === selectedLive) || !prompt.trim())
-              throw new Error('invalid');
-            const result = obj(
-              await request('playground/test', {
-                model: selectedLive,
-                messages: [{ role: 'user', content: prompt }],
-                max_tokens: outputTokens,
-              }),
-            );
-            if (!result || !obj(result.response) || !obj(result.trace))
-              throw new Error('unavailable');
-            liveResult = result;
-          }),
-        true,
-        !liveChoices().some((choice) => choice.value === selectedLive),
-      ),
-    );
-    if (liveResult) {
-      const response = obj(liveResult.response);
-      const choices = response?.choices;
-      const content = Array.isArray(choices) ? obj(obj(choices[0])?.message)?.content : undefined;
-      box.append(
-        node(
-          'p',
-          `${tr('Selected model', '선택 모델')}: ${str(liveResult.selectedModel)} · ${tr('Provider', '공급자')}: ${str(liveResult.selectedProvider)} · ${String(liveResult.totalLatencyMs)} ms · ${tr('Billing unverified', '청구 미검증')}`,
-        ),
-        node(
-          'pre',
-          typeof content === 'string' ? content : JSON.stringify(response?.choices ?? [], null, 2),
-          'dash-pre whitespace-pre-wrap break-words',
-        ),
-      );
-      const attempts = obj(liveResult.trace)?.attempts;
-      box.append(node('h3', tr('Fallback trace', '폴백 추적')));
-      if (Array.isArray(attempts))
-        for (const value of attempts.slice(0, 32)) {
-          const attempt = obj(value);
-          if (!attempt) continue;
-          box.append(
-            node(
-              'p',
-              [
-                str(attempt.candidateId),
-                str(attempt.providerId),
-                str(attempt.status),
-                typeof attempt.httpStatus === 'number' ? String(attempt.httpStatus) : '',
-                str(attempt.fallbackReason),
-                str(attempt.errorClass),
-                `${Number(attempt.latencyMs) || 0} ms`,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-            ),
-          );
-        }
-    }
-    return box;
-  }
   function guidance() {
     const externalBase = 'https://llm.sanhouse.kr/v1';
     const box = section(tr('External API access', '외부 API 접근'));
     const id =
       env.mode === 'routing'
         ? selectedRouter || routers[0]?.id || 'router/priority'
-        : selectedLive || liveChoices()[0]?.value || 'model/id';
+        : callableModels()[0]?.id || 'model/id';
     const example = `curl '${externalBase}/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${JSON.stringify({ model: id, messages: [{ role: 'user', content: 'Hello' }], stream: false }).replaceAll("'", "'\\''")}'`;
     box.append(
       node(
@@ -1610,14 +1491,7 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
       );
     }
     if (state === 'ready')
-      nodes.push(
-        env.mode === 'models'
-          ? renderModels()
-          : env.mode === 'routing'
-            ? renderRouters()
-            : renderLive(),
-        guidance(),
-      );
+      nodes.push(env.mode === 'models' ? renderModels() : renderRouters(), guidance());
     else
       nodes.push(
         node(

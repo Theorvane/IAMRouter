@@ -34,7 +34,6 @@ import { NativeSelect } from '../ds/select.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { BoundaryCard } from './BoundaryCard.tsx';
 import { JevSettingsPanel } from './JevSettingsPanel.tsx';
-import type { PlaygroundDraftRoute } from './PlaygroundView.tsx';
 
 export type { JevConfigPayload, JevTestResultPayload } from './JevSettingsPanel.tsx';
 export interface RoutingViewProps {
@@ -50,7 +49,6 @@ export interface RoutingViewProps {
     readonly active: boolean;
     readonly origin: string | null;
   }) => void;
-  readonly onOpenPlayground?: (draftRoute: PlaygroundDraftRoute) => void;
   readonly onUnauthenticated: () => void;
 }
 const targetKey = (target: {
@@ -930,15 +928,6 @@ export function RoutingView(props: RoutingViewProps) {
                       1000,
                     )}
                   </div>
-                  {props.onOpenPlayground ? (
-                    <Button
-                      variant="ghost"
-                      className="self-start"
-                      onClick={() => props.onOpenPlayground?.(route)}
-                    >
-                      {t('routing.settings.preview')}
-                    </Button>
-                  ) : null}
                 </CardContent>
               </Card>
             </div>

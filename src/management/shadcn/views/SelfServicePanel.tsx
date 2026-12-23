@@ -17,7 +17,7 @@ export function SelfServicePanel({
   onUnauthenticated,
   discoverySession,
 }: {
-  readonly mode: 'models' | 'routing' | 'playground';
+  readonly mode: 'models' | 'routing';
   readonly request: CatalogRequest;
   readonly canWrite: boolean;
   readonly onUnauthenticated: () => void;

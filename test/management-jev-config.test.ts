@@ -1057,7 +1057,7 @@ test('createBuiltinManagementServer supports GET, PUT, DELETE /management/v1/rou
   }
 });
 
-test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 100% en/ko i18n parity', async () => {
+test('built-in dashboard Jev config UI, strict CSP, and 100% en/ko i18n parity', async () => {
   // 1. 100% en/ko key parity & zero literal external URLs in dictionaries
   const enKeys = Object.keys(en).sort();
   const koKeys = Object.keys(ko).sort();
@@ -1073,7 +1073,6 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
     'routing.jevConfig.saveBtn',
     'routing.jevConfig.testBtn',
     'routing.jevConfig.resetBtn',
-    'playground.configureJev',
   ] as const) {
     assert.ok(key in en, `missing en key: ${key}`);
     assert.ok(key in ko, `missing ko key: ${key}`);
@@ -1107,7 +1106,7 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
   assert.doesNotMatch(jsSource, /\.style\b|setAttribute\('style'|eval\(|document\.write/u);
   assert.ok(Buffer.byteLength(jsSource) < 1024 * 1024);
 
-  // 3. Built-in dashboard renders Jev config controls & Playground quick link
+  // 3. Built-in dashboard renders Jev config controls
   const root = new FakeNode('div');
   const calls: { path: string; method: string; body?: unknown }[] = [];
   let jevState = {
@@ -1256,29 +1255,9 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(calls.some((c) => c.path === '/management/v1/routing/jev' && c.method === 'DELETE'));
 
-  // Playground view renders quick link to jump to Routing Jev config
-  const playgroundNav = all(root).find((n) => n.attributes['data-view'] === 'playground');
-  assert.ok(playgroundNav);
-  playgroundNav.click();
-  await new Promise((r) => setTimeout(r, 20));
-  const configureJevBtn = all(root).find(
-    (n) => n.attributes['data-action'] === 'playground-configure-jev',
-  );
-  assert.ok(configureJevBtn, 'Playground must render quick Configure Jev button');
-  configureJevBtn.click();
-  await new Promise((r) => setTimeout(r, 20));
-  assert.ok(
-    all(root).find((n) => n.attributes['data-panel'] === 'jev-config'),
-    'Clicking Configure Jev from Playground navigates to Jev config panel',
-  );
-
-  // 4. shadcn RoutingView, PlaygroundView, and App wiring + neutral theme & zero hex colors
+  // 4. shadcn RoutingView and App wiring + neutral theme & zero hex colors
   const routingTsx = await readFile(
     resolve(process.cwd(), 'src/management/shadcn/views/JevSettingsPanel.tsx'),
-    'utf8',
-  );
-  const playgroundTsx = await readFile(
-    resolve(process.cwd(), 'src/management/shadcn/views/PlaygroundView.tsx'),
     'utf8',
   );
   const appTsx = await readFile(resolve(process.cwd(), 'src/management/shadcn/App.tsx'), 'utf8');
@@ -1289,13 +1268,10 @@ test('built-in dashboard Jev config UI, Playground quick link, strict CSP, and 1
   assert.match(routingTsx, /data-panel="jev-config"/u);
   assert.match(routingTsx, /addEventListener\('pagehide'/u);
   assert.match(routingTsx, /canWriteJev/u);
-  assert.match(playgroundTsx, /onConfigureJev/u);
-  assert.match(playgroundTsx, /playground\.configureJev/u);
   assert.match(appTsx, /method !== 'POST' && method !== 'PUT' && method !== 'DELETE'/u);
   assert.match(appTsx, /canWriteJev=\{routingWrite\}/u);
   assert.match(appTsx, /jevConfigWritable=\{jevConfigWritesEnabled\}/u);
   assert.doesNotMatch(routingTsx, /-\[#[0-9a-f]{3,8}\]/iu);
-  assert.doesNotMatch(playgroundTsx, /-\[#[0-9a-f]{3,8}\]/iu);
 });
 
 test('review 6409500229 P1-1: prevents stored Bearer token exfiltration on cross-origin test or PUT origin swap', async () => {

@@ -1,0 +1,840 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { en, ko } from '../src/management/i18n/index.ts';
+import { playgroundStylesheet } from '../src/management/playground-css.ts';
+import {
+  createPlaygroundSession,
+  mountPlaygroundPanel,
+  type PlaygroundBlock,
+  parsePlaygroundMarkdown,
+} from '../src/management/playground-panel.ts';
+import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
+
+const flush = async () => {
+  for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+const model = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  accountId: 'account',
+  upstreamModelId: `upstream-${id}`,
+  enabled: true,
+  capabilities: ['text'],
+  basePath: '/v1',
+  maxInputTokens: 32768,
+  maxOutputTokens: 4096,
+  liabilityCeilingUsd: '1',
+  timeoutMs: 30000,
+  ...extra,
+});
+const router = (id: string, modelIds: string[], extra: Record<string, unknown> = {}) => ({
+  id,
+  strategy: 'priority',
+  enabled: true,
+  sharePrompt: false,
+  maxAttempts: 4,
+  totalTimeoutMs: 60000,
+  candidates: modelIds.map((modelId, priority) => ({ modelId, priority, weight: 1 })),
+  ...extra,
+});
+const attempt = (candidateId: string, extra: Record<string, unknown> = {}) => ({
+  attemptNumber: 1,
+  stage: 0,
+  candidateId,
+  providerId: 'account',
+  upstreamModelId: `upstream-${candidateId}`,
+  status: 'succeeded',
+  latencyMs: 10,
+  possiblyBilled: true,
+  contentDelivered: true,
+  ...extra,
+});
+function answer(content: string, extra: Record<string, unknown> = {}) {
+  return {
+    response: {
+      choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 },
+    },
+    trace: { requestId: 'req-1', strategy: 'priority', excluded: [], attempts: [attempt('one')] },
+    selectedModel: 'one',
+    selectedProvider: 'account',
+    totalLatencyMs: 812,
+    billingStatus: 'unverified',
+    ...extra,
+  };
+}
+interface Sent {
+  readonly body: { model: string; messages: { role: string; content: string }[] } & Record<
+    string,
+    unknown
+  >;
+  readonly signal: AbortSignal | undefined;
+}
+function fixture(
+  options: {
+    models?: unknown[];
+    routers?: unknown[];
+    accounts?: unknown;
+    callable?: string[] | null;
+    status?: Record<string, number>;
+    canSend?: boolean;
+    enabled?: boolean;
+    locale?: 'en' | 'ko';
+    storage?: Map<string, string>;
+    session?: ReturnType<typeof createPlaygroundSession>;
+    canOpen?: (view: string) => boolean;
+    mount?: typeof mountPlaygroundPanel;
+    parseMarkdown?: typeof parsePlaygroundMarkdown;
+  } = {},
+) {
+  const root = new FakeNode('div');
+  const sent: Sent[] = [];
+  const calls: string[] = [];
+  const copied: string[] = [];
+  const visited: string[] = [];
+  const storage = options.storage ?? new Map<string, string>();
+  const replies: (() => Promise<{ status: number; body: unknown }>)[] = [];
+  const settings = { models: [model('one'), model('two')], routers: [], ...options };
+  let locale = options.locale ?? 'en';
+  let time = 1000;
+  let unauthorized = 0;
+  const missing: string[] = [];
+  const reply = (status: number, body: unknown) => ({
+    status,
+    ok: status < 400,
+    json: async () => body,
+  });
+  const session = options.session ?? createPlaygroundSession();
+  const controller = (options.mount ?? mountPlaygroundPanel)({
+    root,
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    session,
+    parseMarkdown: options.parseMarkdown ?? parsePlaygroundMarkdown,
+    canSend: options.canSend ?? true,
+    enabled: options.enabled ?? true,
+    now: () => time,
+    t: (key, vars) => {
+      const text = (locale === 'ko' ? ko : en)[key as keyof typeof en] as string | undefined;
+      if (text === undefined) missing.push(key);
+      return (text ?? key).replace(/\{\{(\w+)\}\}/gu, (_, name: string) =>
+        String(vars?.[name] ?? ''),
+      );
+    },
+    storage: {
+      get: (key) => storage.get(key) ?? null,
+      set: (key, value) => storage.set(key, value),
+    },
+    copy: async (text) => {
+      copied.push(text);
+    },
+    navigate: (view) => visited.push(view),
+    canOpen: options.canOpen ?? (() => true),
+    unauthorized: () => {
+      unauthorized++;
+    },
+    request: async (path, init) => {
+      calls.push(path);
+      if (path.endsWith('/playground/test')) {
+        sent.push({ body: structuredClone(init?.body) as Sent['body'], signal: init?.signal });
+        const next = replies.shift();
+        const aborted = new Promise<never>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+        const result = await Promise.race([
+          next ? next() : Promise.resolve({ status: 200, body: answer(`Reply ${sent.length}`) }),
+          aborted,
+        ]);
+        return reply(result.status, result.body);
+      }
+      const name = path.split('/').at(-1) ?? '';
+      const status = settings.status?.[name] ?? 200;
+      if (status !== 200) return reply(status, { error: 'private server detail' });
+      if (name === 'registered-models')
+        return reply(200, { data: settings.models, accounts: settings.accounts });
+      if (name === 'router-models') return reply(200, { generation: 1, routers: settings.routers });
+      const ids =
+        settings.callable ??
+        [...settings.models, ...settings.routers].map((row) => (row as { id: string }).id);
+      return reply(200, { data: ids.map((id) => ({ id })) });
+    },
+  });
+  const nodes = () => all(root);
+  const text = () =>
+    nodes()
+      .flatMap((node) => [
+        node.textContent ?? '',
+        ...node.children.filter((child): child is string => typeof child === 'string'),
+      ])
+      .filter(Boolean)
+      .join('\n');
+  const find = (key: string) => nodes().find((node) => node.attributes['data-key'] === key);
+  const get = (key: string) => {
+    const node = find(key);
+    assert.ok(node, `Missing control ${key}. Page:\n${text()}`);
+    return node;
+  };
+  const type = (key: string, value: string) => {
+    const node = get(key);
+    node.value = value;
+    node.fire('input');
+  };
+  return {
+    root,
+    sent,
+    calls,
+    copied,
+    visited,
+    storage,
+    session,
+    controller,
+    settings,
+    missing,
+    nodes,
+    text,
+    find,
+    get,
+    type,
+    click: (key: string) => get(key).click(),
+    choose: (id: string) => {
+      get('target').click();
+      get(`target:${id}`).click();
+    },
+    say: async (value: string) => {
+      type('input', value);
+      get('send').click();
+      await flush();
+    },
+    next: (status: number, body: unknown) => {
+      replies.push(async () => ({ status, body }));
+    },
+    hold: () => {
+      let release: (body: unknown) => void = () => {};
+      const held = new Promise<unknown>((resolve) => {
+        release = resolve;
+      });
+      replies.push(async () => ({ status: 200, body: await held }));
+      return (body: unknown) => release(body);
+    },
+    setLocale: (next: 'en' | 'ko') => {
+      locale = next;
+      controller.refresh();
+    },
+    advance: (ms: number) => {
+      time += ms;
+    },
+    unauthorized: () => unauthorized,
+    history: (index = -1) => sent.at(index)?.body.messages.map((m) => [m.role, m.content]),
+  };
+}
+const file = (name: string, content: string | Uint8Array, type = '') => ({
+  name,
+  type,
+  size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength,
+  arrayBuffer: async () => {
+    const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+    return bytes.slice().buffer;
+  },
+});
+
+test('a model answer shows who served it, latency and reported tokens', async () => {
+  const f = fixture();
+  await flush();
+  f.choose('two');
+  f.next(200, answer('Hello **there**', { trace: { attempts: [attempt('two')], excluded: [] } }));
+  await f.say('Hi');
+  assert.equal(f.sent[0]?.body.model, 'two');
+  assert.deepEqual(f.history(), [['user', 'Hi']]);
+  assert.deepEqual(Object.keys(f.sent[0]?.body ?? {}).sort(), ['messages', 'model']);
+  const page = f.text();
+  for (const part of ['upstream-two', 'account', '812 ms', '12 tokens (5 in, 7 out)'])
+    assert.ok(page.includes(part), part);
+  assert.ok(f.nodes().some((n) => n.tag === 'strong' && n.textContent === 'there'));
+  assert.equal(f.get('input').value, '');
+});
+
+test('missing token usage is stated, never shown as zero', async () => {
+  const f = fixture();
+  await flush();
+  const body = answer('Hi');
+  f.next(200, { ...body, response: { choices: body.response.choices } });
+  await f.say('Hi');
+  assert.match(f.text(), /Tokens not reported/u);
+  assert.doesNotMatch(f.text(), /0 tokens/u);
+});
+
+test('a router answer lists every attempt with the reason for the failure', async () => {
+  const f = fixture({ routers: [router('router/priority', ['one', 'two'])] });
+  await flush();
+  f.choose('router/priority');
+  f.next(
+    200,
+    answer('From the backup', {
+      selectedModel: 'two',
+      trace: {
+        strategy: 'priority',
+        excluded: [
+          {
+            candidateId: 'three',
+            providerId: 'other',
+            upstreamModelId: 'x',
+            stage: 0,
+            reason: 'cooldown',
+          },
+        ],
+        attempts: [
+          attempt('one', { status: 'failed', httpStatus: 503, errorClass: 'server-error' }),
+          attempt('two', { attemptNumber: 2, latencyMs: 40 }),
+        ],
+      },
+    }),
+  );
+  await f.say('Hi');
+  assert.equal(f.sent[0]?.body.model, 'router/priority');
+  const page = f.text();
+  assert.match(page, /1 fallback/u);
+  assert.match(page, /The provider had a server error \(HTTP 503\)/u);
+  assert.match(page, /upstream-one/u);
+  assert.match(page, /Cooling down after recent failures/u);
+  assert.equal(f.get('details:1').attributes['aria-expanded'], 'true');
+  f.click('details:1');
+  assert.equal(f.get('details:1').attributes['aria-expanded'], 'false');
+});
+
+test('follow-up messages replay the conversation without failed turns', async () => {
+  const f = fixture();
+  await flush();
+  f.type('system', 'Be brief');
+  await f.say('First');
+  f.next(502, { error: { code: 'upstream_failed' }, trace: { attempts: [], excluded: [] } });
+  await f.say('Second');
+  await f.say('Third');
+  assert.deepEqual(f.history(), [
+    ['system', 'Be brief'],
+    ['user', 'First'],
+    ['assistant', 'Reply 1'],
+    ['user', 'Second'],
+    ['user', 'Third'],
+  ]);
+});
+
+test('a failed request explains each attempt and can be retried on another target', async () => {
+  const f = fixture();
+  await flush();
+  f.next(502, {
+    error: { code: 'upstream_failed', message: 'private server detail' },
+    trace: {
+      attempts: [attempt('one', { status: 'failed', httpStatus: 401, errorClass: 'client-error' })],
+      excluded: [],
+    },
+  });
+  await f.say('Hi');
+  assert.match(f.text(), /No provider could answer/u);
+  assert.match(f.text(), /The provider rejected the API key \(HTTP 401\)/u);
+  assert.doesNotMatch(f.text(), /private server detail/u);
+  f.click('error-action');
+  assert.deepEqual(f.visited, ['providers']);
+  f.choose('two');
+  f.click('retry');
+  await flush();
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.sent[1]?.body.model, 'two');
+  assert.deepEqual(f.history(), [['user', 'Hi']]);
+  assert.doesNotMatch(f.text(), /No provider could answer/u);
+  assert.match(f.text(), /Reply 2/u);
+});
+
+test('each request failure names a next step in plain language', async () => {
+  const cases: [number, unknown, RegExp][] = [
+    [400, { error: { code: 'invalid_request' } }, /request was not accepted/iu],
+    [403, { error: { code: 'forbidden' } }, /IAM policy does not allow/u],
+    [404, { error: { code: 'unknown_model' } }, /no longer active/u],
+    [429, { error: 'try_later' }, /Too many requests/u],
+    [503, { error: { code: 'route_unavailable' } }, /temporarily unavailable/u],
+  ];
+  for (const [status, body, expected] of cases) {
+    const f = fixture();
+    await flush();
+    f.next(status, body);
+    await f.say('Hi');
+    assert.match(f.text(), expected, String(status));
+    assert.ok(f.find('retry'), String(status));
+    f.controller.dispose();
+  }
+});
+
+test('Stop aborts the request, keeps the question and offers a retry', async () => {
+  const f = fixture();
+  await flush();
+  const release = f.hold();
+  f.type('input', 'Slow question');
+  f.click('send');
+  await flush();
+  assert.equal(f.find('send'), undefined);
+  assert.match(f.text(), /Waiting for one/u);
+  f.get('input').fire('keydown', { key: 'Enter' });
+  assert.equal(f.sent.length, 1);
+  f.click('stop');
+  await flush();
+  assert.equal(f.sent[0]?.signal?.aborted, true);
+  release(answer('Too late'));
+  await flush();
+  assert.match(f.text(), /Slow question/u);
+  assert.match(f.text(), /Stopped/u);
+  assert.doesNotMatch(f.text(), /Too late/u);
+  f.click('retry');
+  await flush();
+  assert.deepEqual(f.history(), [['user', 'Slow question']]);
+  assert.match(f.text(), /Reply 2/u);
+});
+
+test('Clear removes the conversation after a confirmation', async () => {
+  const f = fixture();
+  await flush();
+  await f.say('Remove me');
+  f.click('clear');
+  assert.match(f.text(), /Remove me/u);
+  f.click('clear');
+  assert.doesNotMatch(f.text(), /Remove me/u);
+  assert.equal(f.session.conversations.length, 0);
+  await f.say('Fresh');
+  assert.deepEqual(f.history(), [['user', 'Fresh']]);
+});
+
+test('conversations keep their own target and system prompt', async () => {
+  const f = fixture();
+  await flush();
+  f.type('system', 'First rules');
+  await f.say(`${'A long opening question that keeps going '.repeat(3)}\nsecond line`);
+  const first = f.session.conversations[0];
+  assert.ok(first);
+  assert.equal(first.title.length, 40);
+  f.click('new-chat');
+  assert.match(f.text(), /Send a message to start/u);
+  f.choose('two');
+  f.type('system', 'Second rules');
+  await f.say('Another');
+  assert.equal(f.session.conversations.length, 2);
+  f.click(`open:${first.id}`);
+  assert.equal(f.get('system').value, 'First rules');
+  await f.say('Back again');
+  assert.equal(f.sent.at(-1)?.body.model, 'one');
+  assert.equal(f.history()?.length, 4);
+
+  f.click(`rename:${first.id}`);
+  f.type(`title:${first.id}`, 'Renamed');
+  f.get(`title:${first.id}`).fire('keydown', { key: 'Enter' });
+  await f.say('Again');
+  assert.equal(first.title, 'Renamed');
+  f.click(`delete:${first.id}`);
+  assert.equal(f.session.conversations.length, 2);
+  f.click(`delete:${first.id}`);
+  assert.equal(f.session.conversations.length, 1);
+  assert.match(f.text(), /Send a message to start/u);
+});
+
+test('finishing a rename never reopens it or swallows the click that ended it', async () => {
+  const f = fixture();
+  await flush();
+  await f.say('First');
+  const id = f.session.conversations[0]?.id ?? '';
+  f.click(`rename:${id}`);
+  f.type(`title:${id}`, 'By key');
+  let prevented = false;
+  f.get(`title:${id}`).fire('keydown', {
+    key: 'Enter',
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  // Focus moves to the rename button, which the same key press would otherwise activate.
+  assert.equal(prevented, true);
+  f.click(`rename:${id}`);
+  f.type(`title:${id}`, 'By click');
+  const elsewhere = f.get('collapse-conversations');
+  f.get(`title:${id}`).fire('blur');
+  assert.equal(f.session.conversations[0]?.title, 'By click');
+  assert.equal(f.get('collapse-conversations'), elsewhere);
+  elsewhere.click();
+  assert.equal(f.root.attributes['data-conversations'], 'closed');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(f.find(`title:${id}`), undefined);
+});
+
+test('the stylesheet is plain ASCII, so it renders the same without a charset', () => {
+  assert.ok([...playgroundStylesheet].every((char) => char.charCodeAt(0) < 128));
+});
+
+test('leaving a running conversation stops it instead of answering in another one', async () => {
+  const f = fixture();
+  await flush();
+  const release = f.hold();
+  f.type('input', 'Slow');
+  f.click('send');
+  await flush();
+  f.click('new-chat');
+  release(answer('Late answer'));
+  await flush();
+  assert.equal(f.sent[0]?.signal?.aborted, true);
+  assert.doesNotMatch(f.text(), /Late answer/u);
+  const slow = f.session.conversations[0];
+  assert.equal(slow?.turns.at(-1)?.kind, 'stopped');
+});
+
+test('sampling values are sent only when switched on, and are remembered', async () => {
+  const storage = new Map<string, string>();
+  const f = fixture({ storage });
+  await flush();
+  f.click('sampling:temperature:switch');
+  f.type('sampling:temperature', '0.3');
+  f.click('sampling:topP:switch');
+  f.type('sampling:topP', '0.5');
+  f.click('sampling:topP:switch');
+  f.click('sampling:maxTokens:switch');
+  f.type('sampling:maxTokens', '64');
+  await f.say('Hi');
+  assert.equal(f.sent[0]?.body.temperature, 0.3);
+  assert.equal(f.sent[0]?.body.max_tokens, 64);
+  assert.equal('top_p' in (f.sent[0]?.body ?? {}), false);
+  f.type('system', 'Private rules');
+  f.choose('two');
+  f.controller.dispose();
+  const again = fixture({ storage });
+  await flush();
+  await again.say('Hi');
+  assert.equal(again.sent[0]?.body.model, 'two');
+  assert.equal(again.sent[0]?.body.temperature, 0.3);
+  assert.doesNotMatch(JSON.stringify([...storage]), /Private rules|Hi|Reply/u);
+});
+
+test('model limits are explained before a request is sent', async () => {
+  const f = fixture({
+    models: [model('one', { maxInputTokens: 700, maxOutputTokens: 100 }), model('two')],
+    routers: [router('router/all', ['one', 'two'])],
+  });
+  await flush();
+  f.choose('one');
+  f.type('input', 'x'.repeat(400));
+  f.click('send');
+  await flush();
+  assert.equal(f.sent.length, 0);
+  assert.match(f.text(), /too long for one/u);
+  assert.equal(f.get('input').value.length, 400);
+  f.choose('router/all');
+  await f.say('x'.repeat(400));
+  assert.equal(f.sent.length, 1);
+  f.click('new-chat');
+  f.choose('one');
+  f.click('sampling:maxTokens:switch');
+  f.type('sampling:maxTokens', '101');
+  await f.say('Hi');
+  assert.equal(f.sent.length, 1);
+  assert.match(f.text(), /at most 100 output tokens/u);
+});
+
+test('Enter sends, Shift+Enter and Korean composition do not', async () => {
+  const f = fixture();
+  await flush();
+  f.type('input', '안녕');
+  f.get('input').fire('keydown', { key: 'Enter', isComposing: true });
+  f.get('input').fire('keydown', { key: 'Enter', keyCode: 229 });
+  f.get('input').fire('keydown', { key: 'Enter', shiftKey: true });
+  await flush();
+  assert.equal(f.sent.length, 0);
+  f.get('input').fire('keydown', { key: 'Enter' });
+  await flush();
+  assert.equal(f.sent.length, 1);
+  f.type('input', '   ');
+  f.click('send');
+  await flush();
+  assert.equal(f.sent.length, 1);
+});
+
+test('text files are inlined as labelled blocks and every rejection is named', async () => {
+  const f = fixture();
+  await flush();
+  const picker = f.get('file');
+  Object.assign(picker, {
+    files: [
+      file('notes.md', '# Title\n```\ncode\n```\n'),
+      file('photo.png', 'x', 'image/png'),
+      file('broken.txt', new Uint8Array([0xff, 0xfe, 0x00])),
+    ],
+  });
+  picker.fire('change');
+  await flush();
+  assert.match(f.text(), /notes\.md/u);
+  assert.match(f.text(), /photo\.png: only text files/u);
+  assert.match(f.text(), /broken\.txt: could not be read as text/u);
+  await f.say('Summarize');
+  assert.equal(
+    f.sent[0]?.body.messages[0]?.content,
+    'Summarize\n\nnotes.md:\n````markdown\n# Title\n```\ncode\n```\n````',
+  );
+  const dropped = Array.from({ length: 6 }, (_, i) => file(`f${i}.txt`, 'x'));
+  f.get('drop').fire('drop', { dataTransfer: { files: dropped } });
+  await flush();
+  assert.match(f.text(), /Up to 5 files/u);
+  f.click('remove-file:0');
+  await f.say('');
+  assert.equal(f.sent[1]?.body.messages.at(-1)?.content.match(/f\d\.txt:/gu)?.length, 4);
+});
+
+test('no activated model leads to the Models page', async () => {
+  for (const options of [
+    { models: [] },
+    { models: [model('one', { enabled: false })], routers: [router('r', ['one'])] },
+  ]) {
+    const f = fixture(options);
+    await flush();
+    assert.match(f.text(), /No activated models/u);
+    assert.equal(f.find('input'), undefined);
+    f.click('state-action');
+    assert.deepEqual(f.visited, ['models']);
+  }
+});
+
+test('account problems and IAM limits are distinguished from an empty list', async () => {
+  const blocked = fixture({
+    accounts: [{ accountId: 'account', eligible: false, reason: 'account_disabled' }],
+  });
+  await flush();
+  assert.match(blocked.text(), /provider account needs attention/u);
+  blocked.click('state-action');
+  assert.deepEqual(blocked.visited, ['providers']);
+
+  const denied = fixture({ callable: [] });
+  await flush();
+  assert.match(denied.text(), /IAM policy does not allow you to call/u);
+  denied.click('state-action');
+  assert.deepEqual(denied.visited, ['iam']);
+
+  const closed = fixture({ callable: [], canOpen: (view) => view !== 'iam' });
+  await flush();
+  assert.equal(closed.find('state-action'), undefined);
+
+  const partial = fixture({ callable: ['two'], routers: [router('r', ['one'])] });
+  await flush();
+  partial.click('target');
+  assert.equal(partial.find('target:one'), undefined);
+  assert.equal(partial.find('target:r'), undefined);
+  assert.ok(partial.find('target:two'));
+});
+
+test('a router whose only candidates are switched off is not offered', async () => {
+  const f = fixture({
+    routers: [
+      { ...router('r/off', ['one']), candidates: [{ modelId: 'one', enabled: false }] },
+      router('r/on', ['one']),
+    ],
+  });
+  await flush();
+  f.click('target');
+  assert.equal(f.find('target:r/off'), undefined);
+  assert.ok(f.find('target:r/on'));
+});
+
+test('permission, disabled and unavailable states each explain what to do', async () => {
+  const readOnly = fixture({ canSend: false });
+  await flush();
+  assert.match(readOnly.text(), /routing:WriteConfiguration/u);
+  assert.equal(readOnly.find('send'), undefined);
+
+  const off = fixture({ enabled: false });
+  await flush();
+  assert.match(off.text(), /not enabled on this server/u);
+  assert.deepEqual(off.calls, []);
+
+  const denied = fixture({ status: { 'registered-models': 403 } });
+  await flush();
+  assert.match(denied.text(), /You do not have access/u);
+
+  const down = fixture({ status: { 'router-models': 503 } });
+  await flush();
+  assert.match(down.text(), /Could not load/u);
+  assert.doesNotMatch(down.text(), /private server detail/u);
+  down.settings.status = {};
+  down.click('state-action');
+  await flush();
+  assert.ok(down.find('send'));
+});
+
+test('an expired session clears the page and stops', async () => {
+  const f = fixture();
+  await flush();
+  f.next(401, { error: 'unauthorized' });
+  await f.say('Hi');
+  assert.equal(f.unauthorized(), 1);
+  assert.equal(f.root.children.length, 0);
+});
+
+test('a target that disappears is replaced after a reload', async () => {
+  const f = fixture();
+  await flush();
+  f.settings.models = [model('two')];
+  f.next(404, { error: { code: 'unknown_model' } });
+  await f.say('Hi');
+  f.click('retry');
+  await flush();
+  assert.equal(f.sent.at(-1)?.body.model, 'two');
+});
+
+test('the target list filters by name and works from the keyboard', async () => {
+  const f = fixture({
+    models: [model('alpha'), model('beta', { displayName: 'Beta Large' })],
+    routers: [router('router/fast', ['alpha'], { strategy: 'latency' })],
+  });
+  await flush();
+  f.click('target');
+  f.type('target-search', 'large');
+  assert.equal(f.find('target:alpha'), undefined);
+  assert.ok(f.find('target:beta'));
+  f.type('target-search', 'nothing');
+  assert.match(f.text(), /No match/u);
+  f.type('target-search', '');
+  f.get('target-search').fire('keydown', { key: 'ArrowDown' });
+  f.get('target-search').fire('keydown', { key: 'Enter' });
+  assert.equal(f.find('target-search'), undefined);
+  await f.say('Hi');
+  assert.equal(f.sent[0]?.body.model, 'alpha');
+  f.click('target');
+  f.get('target-search').fire('keydown', { key: 'Escape' });
+  assert.equal(f.find('target-search'), undefined);
+});
+
+test('conversations survive leaving the page, and a running request is stopped', async () => {
+  const session = createPlaygroundSession();
+  const first = fixture({ session });
+  await flush();
+  await first.say('Keep me');
+  first.hold();
+  first.type('input', 'Interrupted');
+  first.click('send');
+  await flush();
+  first.controller.dispose();
+  await flush();
+  assert.equal(first.sent.at(-1)?.signal?.aborted, true);
+  const second = fixture({ session });
+  await flush();
+  assert.match(second.text(), /Keep me/u);
+  assert.match(second.text(), /Stopped/u);
+  session.clear();
+  const third = fixture({ session });
+  await flush();
+  assert.doesNotMatch(third.text(), /Keep me/u);
+});
+
+test('answers copy as text and note truncation, refusal, reasoning and empty output', async () => {
+  const f = fixture();
+  await flush();
+  const respond = (message: Record<string, unknown>, finish = 'stop') => ({
+    ...answer(''),
+    response: { choices: [{ message, finish_reason: finish }] },
+  });
+  f.next(200, respond({ content: 'Partial **text**', reasoning: 'My thinking' }, 'length'));
+  await f.say('One');
+  assert.match(f.text(), /output limit/u);
+  assert.match(f.text(), /My thinking/u);
+  f.click('copy:1');
+  await flush();
+  assert.deepEqual(f.copied, ['Partial **text**']);
+  f.next(200, respond({ content: null, refusal: 'I cannot help' }));
+  await f.say('Two');
+  assert.match(f.text(), /I cannot help/u);
+  f.next(200, respond({ content: null }));
+  await f.say('Three');
+  assert.match(f.text(), /returned no text/u);
+});
+
+test('Korean and English cover every state and switch without losing a draft', async () => {
+  const f = fixture({ locale: 'ko' });
+  await flush();
+  f.type('input', '초안');
+  assert.match(f.text(), /메시지를 보내/u);
+  f.setLocale('en');
+  assert.match(f.text(), /Send a message to start/u);
+  assert.equal(f.get('input').value, '초안');
+  f.setLocale('ko');
+  f.next(502, {
+    error: { code: 'upstream_failed' },
+    trace: {
+      attempts: [attempt('one', { status: 'failed', httpStatus: 429, errorClass: 'rate-limit' })],
+      excluded: [],
+    },
+  });
+  await f.say('안녕');
+  assert.match(f.text(), /HTTP 429/u);
+  assert.deepEqual(f.missing, []);
+  const keys = Object.keys(en).filter((key) => key.startsWith('playground.'));
+  assert.ok(keys.length > 40);
+  for (const key of keys as (keyof typeof en)[]) assert.ok(ko[key], key);
+});
+
+test('the panel runs from its own source text, as the built-in console serves it', async () => {
+  // A reference to anything outside a function would throw here and break /management.js.
+  const alone = <T>(source: T): T => new Function(`'use strict'; return (${source});`)() as T;
+  const f = fixture({
+    mount: alone(mountPlaygroundPanel),
+    parseMarkdown: alone(parsePlaygroundMarkdown),
+    session: alone(createPlaygroundSession)(),
+    routers: [router('router/all', ['one', 'two'])],
+  });
+  await flush();
+  f.next(200, answer('| A | B |\n| - | - |\n| 1 | 2 |\n\n- one\n  - [two](https://example.com)'));
+  await f.say('Hi');
+  assert.ok(f.nodes().some((node) => node.tag === 'table'));
+  assert.ok(f.nodes().some((node) => node.attributes.href === 'https://example.com'));
+  f.next(502, { error: { code: 'upstream_failed' }, trace: { attempts: [], excluded: [] } });
+  await f.say('Again');
+  assert.match(f.text(), /No provider could answer/u);
+});
+
+test('Markdown becomes a plain tree: no HTML, no unsafe links', () => {
+  const blocks = parsePlaygroundMarkdown(
+    [
+      '# Title',
+      '',
+      'Text with `code`, **bold**, *soft* and [site](https://example.com/a).',
+      '[bad](javascript:alert(1)) <img src=x onerror=alert(1)>',
+      '',
+      '- one',
+      '  - nested',
+      '- two',
+      '',
+      '3. three',
+      '4. four',
+      '',
+      '> quoted',
+      '',
+      '| A | B |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+      '```ts',
+      'const a = "**not bold**";',
+      '```',
+      '---',
+      '```',
+      'unclosed',
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    blocks.map((block: PlaygroundBlock) => block.type),
+    ['heading', 'paragraph', 'list', 'list', 'quote', 'table', 'code', 'rule', 'code'],
+  );
+  const json = JSON.stringify(blocks);
+  assert.ok(json.includes('{"type":"link","text":"site","href":"https://example.com/a"}'));
+  assert.equal(json.match(/"type":"link"/gu)?.length, 1);
+  assert.ok(json.includes('<img src=x onerror=alert(1)>'));
+  assert.ok(json.includes('"start":3'));
+  assert.ok(json.includes('const a = \\"**not bold**\\";'));
+});
+
+test('hostile Markdown stays fast', () => {
+  const started = performance.now();
+  for (const text of ['*', '`', '**', '[', '[a](', '| ', '> ', '- ', '#'])
+    parsePlaygroundMarkdown(text.repeat(Math.floor(200000 / text.length)));
+  parsePlaygroundMarkdown('```\n'.repeat(20000));
+  assert.ok(performance.now() - started < 3000);
+});

@@ -29,7 +29,7 @@ const flush = async () => {
   for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
-test('built-in settings loads selected routes without revisions and explicitly saves before Dry-Run Playground', async () => {
+test('built-in settings loads selected routes without revisions and explicitly saves them', async () => {
   const root = new FakeNode('div');
   const calls: { path: string; body: unknown }[] = [];
   let resetCalled = false;
@@ -407,32 +407,19 @@ test('built-in settings loads selected routes without revisions and explicitly s
   const savedRoutes = savedConfig?.routes as { strategy: string }[];
   assert.equal(savedRoutes?.[0]?.strategy, 'weighted');
 
-  // 3. Navigate to Playground, run dry-run, verify waterfall & trace rendering (and NO FreeLLMAPI import UI)
-  const playgroundNav = all(root).find((n) => n.attributes['data-view'] === 'playground');
-  assert.ok(playgroundNav, 'Playground nav button must exist');
-  playgroundNav.click();
-  await flush();
-  byText(root, 'button', 'Run dry-run plan').click();
-  await flush();
-  const fullText = textOf(root);
-  assert.match(fullText, /Step-by-step routing plan & trace waterfall/);
-  assert.match(fullText, /HTTP 429 · failover \(rate-limit\)/);
-  assert.match(fullText, /HTTP 200 · OK/);
-  assert.match(fullText, /Jev Choice: low-confidence/);
-  assert.match(fullText, /live-tr-1/);
-  assert.equal(/freellmapi/i.test(fullText), false, 'Must not include FreeLLMAPI import UI');
+  assert.doesNotMatch(textOf(root), /freellmapi/i, 'Must not include FreeLLMAPI import UI');
 });
 
-test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and Test / Dry-Run Playground with zero FreeLLMAPI import UI', async () => {
+test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and chat Playground with zero FreeLLMAPI import UI', async () => {
   const assets = await buildManagementShadcnAssets(process.cwd());
   assert.ok(assets.javascript.includes('routing.settings.title'));
   assert.ok(assets.javascript.includes('/management/v1/routing-configurations/'));
   assert.ok(assets.javascript.includes('expectedGeneration'));
-  assert.match(assets.javascript, /Test \/ Dry-Run Playground/);
+  assert.match(assets.javascript, /Send a message to start/);
+  assert.match(assets.stylesheet, /\.pg-thread/);
   assert.match(assets.javascript, /Cooldown & Circuit Breaker Status/);
-  assert.match(assets.javascript, /\/management\/v1\/routing\/dry-run/);
+  assert.match(assets.javascript, /\/management\/v1\/playground\/test/);
   assert.ok(assets.javascript.includes('routing.settings.jevFallback'));
-  assert.match(assets.javascript, /\/management\/v1\/routing\/traces/);
   assert.doesNotMatch(assets.javascript, /freellmapi/i);
   assert.doesNotMatch(assets.javascript, /sessionStorage|process\.env|['"]node:/);
   assert.doesNotMatch(
@@ -441,44 +428,25 @@ test('shadcn workspace bundle includes v4 Routes & Fallback Chains editor and Te
   );
   // Localized Korean Routes & Playground labels are bundled without external fetches
   assert.match(assets.javascript, /라우트 및 폴백 체인/);
-  assert.match(assets.javascript, /테스트 \/ 드라이런 플레이그라운드/);
+  assert.match(assets.javascript, /메시지를 보내 시작하세요/);
 });
 
-test('review regression (P2 #5): shadcn PlaygroundView avoids inline styles for strict CSP, renders activeTrace, aborts loadContext on unmount without selectedAlias dependency, and App resets full state on 401', async () => {
-  const playgroundSrc = await readFile(
-    new URL('../src/management/shadcn/views/PlaygroundView.tsx', import.meta.url),
-    'utf8',
-  );
-  const appSrc = await readFile(
-    new URL('../src/management/shadcn/App.tsx', import.meta.url),
-    'utf8',
-  );
-
-  // Strict CSP: zero inline React style={{ ... }} props in PlaygroundView
-  assert.doesNotMatch(playgroundSrc, /style\s*=\s*\{\{/);
-  assert.match(playgroundSrc, /<svg[\s\S]*viewBox="0 0 100/);
-
-  // Waterfall renders activeTrace (selected live trace OR dry-run trace), not hardcoded result.trace
-  assert.match(playgroundSrc, /activeTrace\.attempts\.map/);
-  assert.match(playgroundSrc, /activeTrace\.totalDurationMs/);
-  assert.doesNotMatch(playgroundSrc, /result\.trace\.attempts/);
-
-  // loadContext does not re-trigger on selectedAlias and aborts on unmount
-  assert.doesNotMatch(playgroundSrc, /\[request,\s*onUnauthenticated,\s*selectedAlias\]/);
-  assert.match(playgroundSrc, /controller\.abort\(\)/);
-
-  // App.tsx handleUnauthenticated resets csrfRef, playgroundDraft, canWriteRouting, and canWriteIam
-  const unauthMatch = appSrc.match(
-    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[providerDiscovery\]\);/,
+test('the chat Playground respects strict CSP and is cleared when the session ends', async () => {
+  const read = (path: string) =>
+    readFile(new URL(`../src/management/${path}`, import.meta.url), 'utf8');
+  for (const path of ['playground-panel.ts', 'shadcn/views/PlaygroundView.tsx'])
+    assert.doesNotMatch(await read(path), /innerHTML|\.style\b|style=|'style'/u, path);
+  const unauthMatch = (await read('shadcn/App.tsx')).match(
+    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[providerDiscovery, playgroundSession\]\);/,
   );
   assert.ok(unauthMatch, 'handleUnauthenticated callback must exist');
   assert.match(unauthMatch[0], /csrfRef\.current\s*=\s*''/);
-  assert.match(unauthMatch[0], /setPlaygroundDraft\(null\)/);
+  assert.match(unauthMatch[0], /playgroundSession\.clear\(\)/);
   assert.match(unauthMatch[0], /setCanWriteRouting\(false\)/);
   assert.match(unauthMatch[0], /setCanWriteIam\(false\)/);
 });
 
-test('built-in v4 Routing & Playground views localize into Korean and switch live with i18n controller', async () => {
+test('built-in v4 Routing view localizes into Korean and switches live with i18n controller', async () => {
   const root = new FakeNode('div');
   const i18n = createI18n({ initialLocale: 'ko' });
   const okJson = (payload: unknown) => ({
@@ -590,23 +558,8 @@ test('built-in v4 Routing & Playground views localize into Korean and switch liv
   assert.doesNotMatch(koRouting, /리비전 조회|게시 검토/);
   assert.match(koRouting, /플레이그라운드/);
 
-  // Navigate to Playground in Korean
-  const playNav = all(root).find((n) => n.attributes['data-view'] === 'playground');
-  assert.ok(playNav, 'Playground nav item should exist');
-  playNav.click();
-  await flush();
-
-  const koPlayground = textOf(root);
-  assert.match(koPlayground, /드라이런 시나리오/);
-  assert.match(koPlayground, /드라이런 계획 실행/);
-  assert.match(koPlayground, /단계별 라우팅 계획 및 트레이스 워터폴/);
-
-  // Switch live to English and verify immediate re-render on Playground
   i18n.setLocale('en');
-  const enPlayground = textOf(root);
-  assert.match(enPlayground, /Dry-run scenario/);
-  assert.match(enPlayground, /Run dry-run plan/);
-  assert.match(enPlayground, /Step-by-step routing plan & trace waterfall/);
+  assert.match(textOf(root), /Routing & Fallback/);
 
   dash.close();
 });
