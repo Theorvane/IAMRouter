@@ -3,6 +3,7 @@
 ## Self-service models and router models (#1211)
 
 - Reload removes newly ineligible models and routers without eligible candidates from Playground, selects an eligible replacement or disables submission, and exposes account recovery on Models, Routing and Playground. Saved definitions and unavailable existing candidates remain repairable, while adding ineligible candidates is withheld. Contradictory credential metadata for a provider that forbids keyless mode rejects under restricted PostgreSQL roles; genuine supported keyless accounts remain eligible.
+- After a known account exclusion, malformed replacement diagnostics (including an invalid array, invalid row or partially valid array) preserve the prior empty callable choices, disabled submission and recovery guidance. A failed refresh never clears the last validated eligibility filter.
 
 - Under documented split-role grants, actual audit append, model registration, registry reads, router Save, live Playground and proxy-token chat succeed; missing audit-returning privilege fails closed. Eligible accounts created before migration 021 remain usable. Both consoles exclude native/OAuth/unsupported-origin accounts from registration and show actionable English/Korean allowlisted reasons for account, discovery, missing-capability and storage failures without rendering private server text. See the [diagnostic matrix](contracts/self-service-registration-diagnostics.md).
 

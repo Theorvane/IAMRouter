@@ -448,6 +448,28 @@ test('Korean Playground shows account recovery when eligibility removes callable
   assert.equal(f.button('실시간 테스트 실행').disabled, true);
   assert.ok(all(f.root).some((n) => n.textContent?.includes('공급자 및 키를 확인한 후')));
 });
+test('malformed reload diagnostics preserve prior eligibility exclusions and recovery guidance', async () => {
+  const f = fixture('playground');
+  await flush();
+  f.setAccountEligibility([
+    { accountId: 'account', eligible: false, reason: 'account_auth_unsupported' },
+  ]);
+  f.button('Reload saved state').click();
+  await flush();
+  for (const malformed of [
+    { malformed: true },
+    [{}],
+    [{ accountId: 'account', eligible: true }, null],
+  ]) {
+    f.setAccountEligibility(malformed);
+    f.button('Reload saved state').click();
+    await flush();
+    assert.equal(all(f.root).filter((n) => n.tag === 'option').length, 0);
+    f.input('Live model or router', 'model/one');
+    assert.equal(f.button('Run live test').disabled, true);
+    assert.ok(all(f.root).some((n) => n.textContent?.includes('OAuth and account-session')));
+  }
+});
 test('read-only operators can navigate all saved routers without enabling edits or writes', async () => {
   const f = fixture('routing', 200, false);
   await flush();

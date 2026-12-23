@@ -422,15 +422,15 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
     const nextRouters = parseRouters(routerData);
     const accountRows = obj(accountData)?.data;
     if (!Array.isArray(accountRows)) throw new Error('unavailable');
-    accounts = accountRows.map((a) => {
+    let nextAccounts = accountRows.map((a) => {
       const row = obj(a);
       if (!row || !str(row.accountId) || typeof row.enabled !== 'boolean')
         throw new Error('unavailable');
       return { accountId: str(row.accountId), enabled: row.enabled };
     });
     const eligibility = obj(modelData)?.accounts;
-    accountProblems = [];
-    eligibleAccountIds = undefined;
+    const nextAccountProblems: { accountId: string; reason: string }[] = [];
+    let nextEligibleAccountIds: Set<string> | undefined;
     if (eligibility !== undefined) {
       if (!Array.isArray(eligibility)) throw new Error('unavailable');
       const eligibleIds = new Set<string>();
@@ -439,11 +439,14 @@ export function mountSelfServicePanel(env: SelfServicePanelEnv) {
         if (!row || !str(row.accountId) || typeof row.eligible !== 'boolean')
           throw new Error('unavailable');
         if (row.eligible) eligibleIds.add(str(row.accountId));
-        else accountProblems.push({ accountId: str(row.accountId), reason: str(row.reason) });
+        else nextAccountProblems.push({ accountId: str(row.accountId), reason: str(row.reason) });
       }
-      accounts = accounts.filter((a) => eligibleIds.has(a.accountId));
-      eligibleAccountIds = eligibleIds;
+      nextAccounts = nextAccounts.filter((a) => eligibleIds.has(a.accountId));
+      nextEligibleAccountIds = eligibleIds;
     }
+    accounts = nextAccounts;
+    accountProblems = nextAccountProblems;
+    eligibleAccountIds = nextEligibleAccountIds;
     models = nextModels;
     routers = nextRouters.routers;
     generation = nextRouters.generation;
