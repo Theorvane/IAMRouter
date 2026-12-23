@@ -174,6 +174,12 @@ const catalogues: Record<string, unknown> = {
     result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { name: 'Text Generation' } }],
   },
 };
+/** Chat answers only at the path each provider really uses, so a wrong saved path is visible. */
+const chatPaths: Record<string, string> = {
+  'api.groq.com': '/openai/v1/chat/completions',
+  'openrouter.ai': '/api/v1/chat/completions',
+  'api.cloudflare.com': '/client/v4/accounts/cf-account-0001/ai/v1/chat/completions',
+};
 const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, now: Date.now });
 const contacts: { path: string; host: string; model: string; status: number }[] = [];
 const failing = new Set<string>();
@@ -197,6 +203,12 @@ const upstream = createServer(async (req, res) => {
     contacts.push({ path: req.url ?? '', host, model: '', status: catalogue ? 200 : 401 });
     res.writeHead(catalogue ? 200 : 401, { 'content-type': 'application/json' });
     res.end(JSON.stringify(listed ?? { error: 'synthetic expired key' }));
+    return;
+  }
+  if (req.method === 'POST' && !google && req.url !== (chatPaths[host] ?? '/v1/chat/completions')) {
+    contacts.push({ path: req.url ?? '', host, model: body.model ?? '', status: 404 });
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'synthetic unknown path' }));
     return;
   }
   if (

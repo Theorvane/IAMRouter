@@ -15,6 +15,14 @@ Run against `scripts/self-service-browser-fixture.ts`: a disposable PGlite datab
 
 Also checked: touch drag at 390 px, no horizontal overflow at 390 and 900 px, Korean, dark theme, a read-only account, and a save conflict between two open consoles that kept the second editor's changes.
 
+## Settings, conflicts and provider paths
+
+The synthetic upstream answers chat only at each provider's real path and returns 404 elsewhere. In both consoles:
+
+1. A Groq model switched on from the list was saved with `/openai/v1`, and both routers called `/openai/v1/chat/completions` with status 200.
+2. A settings draft with an active backward text selection survived a full refresh with value, focus, range and direction unchanged.
+3. A second console (390 px, touch) saved a different output limit and switched the model off. Saving the draft was blocked and showed both values. After "Keep my values" it was saved, and the model stayed off.
+
 ## Screenshots
 
 | | |
@@ -23,6 +31,7 @@ Also checked: touch drag at 390 px, no horizontal overflow at 390 and 900 px, Ko
 | ![Smart router](../../test/fixtures/1217-model-ranking/routing-smart-desktop.png) | ![Dragging](../../test/fixtures/1217-model-ranking/routing-dragging-desktop.png) |
 | ![Bulk selection and settings](../../test/fixtures/1217-model-ranking/models-bulk-settings-workspace.png) | ![Save conflict](../../test/fixtures/1217-model-ranking/routing-conflict.png) |
 | ![Models, Korean mobile](../../test/fixtures/1217-model-ranking/models-mobile-ko.png) | ![Ranking, Korean mobile](../../test/fixtures/1217-model-ranking/routing-mobile-ko.png) |
+| ![Settings conflict](../../test/fixtures/1217-model-ranking/settings-conflict-workspace.png) | ![Settings, mobile](../../test/fixtures/1217-model-ranking/settings-mobile.png) |
 | ![Touch drag](../../test/fixtures/1217-model-ranking/routing-touch-drag-mobile.png) | ![Dark theme](../../test/fixtures/1217-model-ranking/models-dark-workspace.png) |
 
 ## Not verified

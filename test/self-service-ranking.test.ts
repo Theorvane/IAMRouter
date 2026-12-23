@@ -417,3 +417,35 @@ test('bulk activation is atomic, audited, repeatable and keeps existing bounds',
     await f.close();
   }
 });
+
+test('activation without a path uses the API path of the provider, so calls reach it', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'groq',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+      credential: 'synthetic-groq-credential',
+    });
+    assert.deepEqual(await f.service.listAccountEligibility(), [
+      { accountId: 'groq', eligible: true, basePath: '/openai/v1' },
+    ]);
+    await f.service.writeModel(actor, { action: 'activate', models: [model('alpha', 'groq')] });
+    await f.service.writeModel(actor, { action: 'create', model: model('beta', 'groq') });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      model: { ...model('gamma', 'groq'), basePath: '/custom/v2' },
+    });
+    const gateway = await externalGateway(f, ok);
+    for (const [id, path] of [
+      ['alpha', '/openai/v1/chat/completions'],
+      ['beta', '/openai/v1/chat/completions'],
+      ['gamma', '/custom/v2/chat/completions'],
+    ] as const) {
+      assert.equal((await gateway.chat(id)).status, 200);
+      assert.equal(gateway.wire[0]?.path, path);
+    }
+  } finally {
+    await f.close();
+  }
+});

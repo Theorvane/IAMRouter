@@ -43,6 +43,18 @@ interface Account {
   blocked?: string;
   /** Usable for listing, but calls need an administrator decision first. */
   notice?: string;
+  /** API path of OpenAI-compatible accounts; other protocols have no configurable path. */
+  basePath?: string;
+}
+/** Unsaved settings of one model, kept outside rendering so a redraw never loses them. */
+interface SettingsDraft {
+  /** Part of the control keys: a new draft never inherits focus or selection of an old one. */
+  version: number;
+  /** The saved record these edits were last compared with. */
+  base: RegisteredModel;
+  draft: RegisteredModel;
+  /** Fields that were changed both here and in the saved record. */
+  conflicts: Set<string>;
 }
 interface Catalog {
   state: 'loading' | 'ready' | 'error';
@@ -61,6 +73,10 @@ type PanelNode = DashboardNode & {
   setPointerCapture?(pointerId: number): void;
   scrollIntoView?(options: { block: 'nearest' }): void;
   getBoundingClientRect?(): { top: number; bottom: number };
+  readonly selectionStart?: number | null;
+  readonly selectionEnd?: number | null;
+  readonly selectionDirection?: string | null;
+  setSelectionRange?(start: number, end: number, direction?: string): void;
 };
 type PanelEvent = {
   preventDefault(): void;
@@ -227,8 +243,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let heldFocus: string | undefined;
   /** Replaces one region and returns focus to the control that carried it. */
   function paint(region: PanelNode, ...nodes: PanelNode[]) {
-    const active = doc.activeElement;
-    const key = nextFocus ?? (active ? keyOf.get(active) : undefined);
+    const active = doc.activeElement as PanelNode | null | undefined;
+    const activeKey = active ? keyOf.get(active) : undefined;
+    const key = nextFocus ?? activeKey;
+    // Read before the field leaves the page; only text fields report a position.
+    const start = active?.selectionStart ?? undefined;
+    const end = active?.selectionEnd ?? undefined;
+    const direction = active?.selectionDirection ?? undefined;
     region.replaceChildren(...nodes);
     if (key !== undefined) heldFocus = undefined;
     const wanted = key ?? heldFocus;
@@ -239,6 +260,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       heldFocus = undefined;
       nextFocus = undefined;
       if (doc.activeElement !== target) target.focus();
+      if (
+        target !== active &&
+        wanted === activeKey &&
+        target.value === active?.value &&
+        start !== undefined &&
+        end !== undefined
+      )
+        target.setSelectionRange?.(start, end, direction);
     }
   }
   function disclosure(key: string, label: string, content: () => PanelNode[], repaint: () => void) {
@@ -455,6 +484,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
         '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
       );
+    if (code === 'model-conflict')
+      return tr(
+        'Someone else changed the same settings. Compare the values, then keep yours or discard them.',
+        '다른 사용자가 같은 설정을 변경했습니다. 값을 비교한 후 내 값을 유지하거나 취소하세요.',
+      );
+    if (code === 'model-removed')
+      return tr(
+        'This model was removed by someone else. Nothing was saved.',
+        '다른 사용자가 이 모델을 제거했습니다. 저장한 내용이 없습니다.',
+      );
     if (code === 'not-found')
       return tr(
         'Not found. It may have been removed; refresh the page.',
@@ -467,10 +506,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
 
   /* ---------- server access ---------- */
-  async function request(path: string, body?: unknown): Promise<unknown> {
+  async function request(
+    path: string,
+    body?: unknown,
+    signal: AbortSignal = lifecycle.signal,
+  ): Promise<unknown> {
     const response = await env.request(
       `/management/v1/${path}`,
-      body === undefined ? undefined : { method: 'POST', body, signal: lifecycle.signal },
+      body === undefined ? undefined : { method: 'POST', body, signal },
     );
     if (!alive) throw new Error('disposed');
     if (response.status === 401) {
@@ -568,31 +611,43 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     current = routers.find((router) => router.id === previous) ?? routers[0];
   }
   const dirty = () => JSON.stringify(wire(routers)) !== saved;
-  function acceptAccounts(modelData: unknown, accountData: unknown) {
-    const eligibility = obj(modelData)?.accounts;
-    const states = new Map(
-      (Array.isArray(eligibility) ? eligibility : []).map((value) => [
-        str(obj(value)?.accountId),
-        obj(value),
-      ]),
-    );
-    const rows = obj(accountData)?.data;
-    const details = new Map(
-      (Array.isArray(rows) ? rows : []).map((value) => [str(obj(value)?.accountId), obj(value)]),
-    );
-    accounts = [...new Set([...details.keys(), ...states.keys()])].filter(Boolean).map((id) => {
+  /** Throws on any malformed row, so callers can stage it before replacing valid state. */
+  function parseAccounts(modelData: unknown, accountData: unknown): Account[] {
+    const byId = (value: unknown) => {
+      if (!Array.isArray(value)) throw new Error('unavailable');
+      return new Map(
+        value.map((entry): [string, Record<string, unknown>] => {
+          const row = obj(entry);
+          if (!row || !str(row.accountId)) throw new Error('unavailable');
+          return [str(row.accountId), row];
+        }),
+      );
+    };
+    const states = byId(obj(modelData)?.accounts);
+    for (const state of states.values())
+      if (
+        typeof state.eligible !== 'boolean' ||
+        (state.basePath !== undefined && typeof state.basePath !== 'string')
+      )
+        throw new Error('unavailable');
+    const details =
+      accountData === undefined
+        ? new Map<string, Record<string, unknown>>()
+        : byId(obj(accountData)?.data);
+    return [...new Set([...details.keys(), ...states.keys()])].map((id) => {
       const row = details.get(id);
       const state = states.get(id);
       const kind = str(row?.providerKind);
       const name = env.providerCatalog?.find((entry) => entry.kind === kind)?.name ?? '';
       const label = str(row?.label) || id;
       const host = str(row?.origin).replace(/^https:\/\//u, '');
+      // Only an explicit server decision makes an account usable.
       const blocked =
         row?.enabled === false
           ? 'account_disabled'
-          : state?.eligible === false
-            ? str(state.reason) || 'account_protocol_unsupported'
-            : '';
+          : state?.eligible === true
+            ? ''
+            : str(state?.reason) || 'unknown';
       return {
         id,
         kind,
@@ -602,11 +657,71 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ...(host ? { host } : {}),
         ...(blocked ? { blocked } : {}),
         ...(str(state?.notice) ? { notice: str(state?.notice) } : {}),
+        ...(typeof state?.basePath === 'string' ? { basePath: state.basePath } : {}),
       };
     });
   }
+  const drafts = new Map<string, SettingsDraft>();
+  let draftVersion = 0;
+  const fieldsOf = (...list: RegisteredModel[]) =>
+    [...new Set(list.flatMap((model) => Object.keys(model)))] as (keyof RegisteredModel)[];
+  const same = (a: unknown, b: unknown) =>
+    JSON.stringify(Array.isArray(a) ? [...a].sort() : a) ===
+    JSON.stringify(Array.isArray(b) ? [...b].sort() : b);
+  function draftOf(model: RegisteredModel): SettingsDraft {
+    let entry = drafts.get(model.id);
+    if (!entry) {
+      entry = {
+        version: ++draftVersion,
+        base: structuredClone(model),
+        draft: structuredClone(model),
+        conflicts: new Set(),
+      };
+      drafts.set(model.id, entry);
+    }
+    return entry;
+  }
+  /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
+  function acceptModels(next: RegisteredModel[]) {
+    models = next;
+    for (const [id, entry] of [...drafts]) {
+      const found = next.find((model) => model.id === id);
+      if (!found) {
+        drafts.delete(id);
+        continue;
+      }
+      const { base, draft, conflicts } = entry;
+      for (const key of fieldsOf(base, draft, found)) {
+        if (same(draft[key], base[key]) || same(draft[key], found[key])) {
+          conflicts.delete(key);
+          if (found[key] === undefined) Reflect.deleteProperty(draft, key);
+          else Reflect.set(draft, key, structuredClone(found[key]));
+        } else if (!same(found[key], base[key])) conflicts.add(key);
+      }
+      if (
+        found.accountId !== base.accountId &&
+        expanded.delete(`settings:${base.accountId}\n${id}`)
+      )
+        expanded.add(`settings:${found.accountId}\n${id}`);
+      entry.base = structuredClone(found);
+    }
+  }
   async function readModels() {
-    models = parseModels(await request('registered-models'));
+    acceptModels(parseModels(await request('registered-models')));
+  }
+  /** Writes in order, then reads the saved state back even when a later write failed. */
+  async function writeModels(bodies: readonly unknown[]) {
+    let failure: unknown;
+    try {
+      for (const body of bodies) await request('registered-models/write', body);
+    } catch (error) {
+      failure = error;
+    }
+    if (alive)
+      await readModels().catch(() => {
+        throw failure ?? new Error('unverified');
+      });
+    if (failure) throw failure;
   }
   async function readRouters() {
     return parseRouters(await request('router-models'));
@@ -784,6 +899,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       accountId: row.accountId,
       upstreamModelId: row.upstreamId,
       ...(providerSlug ? { providerSlug } : {}),
+      ...(row.account?.basePath === undefined ? {} : { basePath: row.account.basePath }),
     };
   }
   async function finalProviders(accountId: string, modelId: string): Promise<string[]> {
@@ -793,36 +909,50 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return (Array.isArray(data) ? data : []).map((value) => str(obj(value)?.id)).filter(Boolean);
   }
   /** Returns the IDs that are confirmed on after reading the server state back. */
-  async function turnOn(rows: readonly ModelRow[]): Promise<string[]> {
+  async function turnOn(rows: readonly ModelRow[], providerSlug = ''): Promise<string[]> {
     const pending: (ReturnType<typeof definition> | RegisteredModel)[] = [];
+    /** What the readback must show; an existing definition keeps its own path and provider. */
+    const wanted: { id: string; [field: string]: unknown }[] = [];
     let skipped = 0;
     await pool(rows, 4, async (row) => {
       if (row.model) {
+        const { id, accountId, upstreamModelId } = row.model;
+        wanted.push({ id, accountId, upstreamModelId });
         if (!row.model.enabled) pending.push(row.model);
-      } else if (row.account?.kind === 'openrouter') {
-        const slug = await finalProviders(row.accountId, row.upstreamId)
-          .then((slugs) => slugs[0])
+        return;
+      }
+      let slug = providerSlug;
+      if (row.account?.kind === 'openrouter' && !slug) {
+        slug = await finalProviders(row.accountId, row.upstreamId)
+          .then((slugs) => slugs[0] ?? '')
           .catch((error: unknown) => {
             if (rows.length === 1) throw error;
-            return undefined;
+            return '';
           });
-        if (slug) pending.push(definition(row, slug));
-        else skipped++;
-      } else pending.push(definition(row));
+        if (!slug) {
+          skipped++;
+          return;
+        }
+      }
+      const model = definition(row, slug);
+      wanted.push({ ...model, providerSlug: slug || undefined });
+      pending.push(model);
     });
     // Each request is atomic; a later failure still leaves a readable, confirmed state.
-    try {
-      for (let start = 0; start < pending.length; start += 128)
-        await request('registered-models/write', {
-          action: 'activate',
-          models: pending.slice(start, start + 128),
-        });
-    } finally {
-      if (alive) await readModels();
-    }
-    const wanted = rows.map((row) => row.model?.id ?? newModelId(row.accountId, row.upstreamId));
-    const on = wanted.filter((id) => models.some((model) => model.id === id && model.enabled));
-    if (on.length + skipped < wanted.length) throw new Error('unverified');
+    const batches: unknown[] = [];
+    for (let start = 0; start < pending.length; start += 128)
+      batches.push({ action: 'activate', models: pending.slice(start, start + 128) });
+    await writeModels(batches);
+    const on = wanted.flatMap((want) =>
+      models.some(
+        (model) =>
+          model.enabled &&
+          Object.entries(want).every(([key, value]) => same(Reflect.get(model, key), value)),
+      )
+        ? [want.id]
+        : [],
+    );
+    if (on.length < wanted.length) throw new Error('unverified');
     if (skipped)
       notify(
         tr(
@@ -844,17 +974,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return on;
   }
   async function turnOff(rows: readonly ModelRow[]) {
-    const ids = rows.flatMap((row) => (row.model?.enabled ? [row.model.id] : []));
-    try {
-      for (let start = 0; start < ids.length; start += 128)
-        await request('registered-models/write', {
-          action: 'deactivate',
-          ids: ids.slice(start, start + 128),
-        });
-    } finally {
-      if (alive) await readModels();
-    }
-    if (models.some((model) => ids.includes(model.id) && model.enabled))
+    const targets = rows.flatMap((row) => (row.model?.enabled ? [row.model] : []));
+    const ids = targets.map((model) => model.id);
+    const batches: unknown[] = [];
+    for (let start = 0; start < ids.length; start += 128)
+      batches.push({ action: 'deactivate', ids: ids.slice(start, start + 128) });
+    await writeModels(batches);
+    if (
+      !targets.every((target) =>
+        models.some(
+          (model) =>
+            model.id === target.id &&
+            model.accountId === target.accountId &&
+            model.upstreamModelId === target.upstreamModelId &&
+            !model.enabled,
+        ),
+      )
+    )
       throw new Error('unverified');
     const inRouters = routers.filter((router) =>
       router.candidates.some((entry) => ids.includes(entry.modelId)),
@@ -947,8 +1083,37 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return box;
   }
   const slugOptions = new Map<string, string[]>();
+  async function saveSettings(id: string) {
+    // Compare with the record as it is now, not as it was when the form was opened.
+    await readModels();
+    const entry = drafts.get(id);
+    if (!entry) throw new Error('model-removed');
+    if (entry.conflicts.size) throw new Error('model-conflict');
+    const intended = structuredClone(entry.draft);
+    if (intended.displayName) intended.displayName = intended.displayName.trim();
+    await writeModels([{ action: 'update', model: intended }]);
+    const found = models.find((model) => model.id === id);
+    if (!found || !fieldsOf(found, intended).every((key) => same(found[key], intended[key])))
+      throw new Error('unverified');
+    drafts.delete(id);
+    expanded.delete(`settings:${found.accountId}\n${id}`);
+    notify(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
+  }
   function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
-    const draft = structuredClone(model);
+    const entry = draftOf(model);
+    const { draft, base, conflicts } = entry;
+    const formKey = `${entry.version}:${row.key}`;
+    const labels: Record<string, string> = {
+      displayName: tr('Display name', '표시 이름'),
+      maxInputTokens: tr('Most input tokens', '최대 입력 토큰'),
+      maxOutputTokens: tr('Most output tokens', '최대 출력 토큰'),
+      timeoutMs: tr('Timeout (ms)', '시간 제한(ms)'),
+      liabilityCeilingUsd: tr('Cost reserved per attempt (USD)', '시도당 예약 비용(USD)'),
+      basePath: tr('API path', 'API 경로'),
+      providerSlug: tr('Runs on (OpenRouter provider)', '실행 공급자(OpenRouter)'),
+      capabilities: tr('Can use tools', '도구 사용 가능'),
+    };
+    const labelOf = (key: string) => labels[key] ?? key;
     const box = el('div', 'mr-settings');
     const id = el('div', 'mr-id');
     id.append(
@@ -959,36 +1124,27 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }),
     );
     const grid = el('div', 'mr-grid');
-    const number = (
-      key: 'maxInputTokens' | 'maxOutputTokens' | 'timeoutMs',
-      label: string,
-      max: number,
-    ) =>
+    const number = (key: 'maxInputTokens' | 'maxOutputTokens' | 'timeoutMs', max: number) =>
       field(
-        `${key}:${row.key}`,
-        label,
-        String(draft[key]),
+        `${key}:${formKey}`,
+        labelOf(key),
+        Number.isFinite(draft[key]) ? String(draft[key]) : '',
         (value) => {
-          draft[key] = Number(value);
+          draft[key] = value.trim() ? Number(value) : Number.NaN;
         },
         { type: 'number', min: key === 'timeoutMs' ? 500 : 1, max },
       );
     grid.append(
+      field(`name:${formKey}`, labelOf('displayName'), draft.displayName ?? '', (value) => {
+        if (value.trim()) draft.displayName = value;
+        else delete draft.displayName;
+      }),
+      number('maxInputTokens', 262144),
+      number('maxOutputTokens', 32768),
+      number('timeoutMs', 120000),
       field(
-        `name:${row.key}`,
-        tr('Display name', '표시 이름'),
-        draft.displayName ?? '',
-        (value) => {
-          if (value.trim()) draft.displayName = value;
-          else delete draft.displayName;
-        },
-      ),
-      number('maxInputTokens', tr('Most input tokens', '최대 입력 토큰'), 262144),
-      number('maxOutputTokens', tr('Most output tokens', '최대 출력 토큰'), 32768),
-      number('timeoutMs', tr('Timeout (ms)', '시간 제한(ms)'), 120000),
-      field(
-        `ceiling:${row.key}`,
-        tr('Cost reserved per attempt (USD)', '시도당 예약 비용(USD)'),
+        `ceiling:${formKey}`,
+        labelOf('liabilityCeilingUsd'),
         draft.liabilityCeilingUsd,
         (value) => {
           draft.liabilityCeilingUsd = value.trim();
@@ -998,6 +1154,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         },
       ),
     );
+    if (row.account?.basePath !== undefined)
+      grid.append(
+        field(
+          `path:${formKey}`,
+          labelOf('basePath'),
+          draft.basePath,
+          (value) => {
+            draft.basePath = value.trim();
+          },
+          {
+            hint: tr(
+              `Usually ${row.account.basePath} for this provider.`,
+              `이 공급자의 기본값은 ${row.account.basePath}입니다.`,
+            ),
+          },
+        ),
+      );
     if (row.account?.kind === 'openrouter') {
       const options = slugOptions.get(model.id);
       const known = [
@@ -1005,8 +1178,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ];
       grid.append(
         choose(
-          `slug:${row.key}`,
-          tr('Runs on (OpenRouter provider)', '실행 공급자(OpenRouter)'),
+          `slug:${formKey}`,
+          labelOf('providerSlug'),
           draft.providerSlug ?? '',
           known.map((value) => ({ value, label: value })),
           (value) => {
@@ -1019,34 +1192,41 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         void finalProviders(row.accountId, model.upstreamModelId)
           .then((slugs) => {
             slugOptions.set(model.id, slugs);
-            if (alive && JSON.stringify(draft) === JSON.stringify(model)) repaint();
+            if (alive) repaint();
           })
           .catch(() => slugOptions.delete(model.id));
       }
     }
     const tools = checkbox(
-      `tools:${row.key}`,
-      tr('Can use tools', '도구 사용 가능'),
+      `tools:${formKey}`,
+      labelOf('capabilities'),
       draft.capabilities.includes('tools'),
       (on) => {
         draft.capabilities = on ? ['text', 'tools'] : ['text'];
       },
     );
-    tools.append(el('span', '', tr('Can use tools', '도구 사용 가능')));
+    tools.append(el('span', '', labelOf('capabilities')));
     const actions = el('div', 'mr-actions');
     const confirming = expanded.has(`remove:${row.key}`);
     actions.append(
       button(
         `save:${row.key}`,
         tr('Save settings', '설정 저장'),
-        () =>
-          void act(async () => {
-            await request('registered-models/write', { action: 'update', model: draft });
-            await readModels();
-            expanded.delete(`settings:${row.key}`);
-            notify(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
-          }, repaint),
-        { className: 'mr-btn mr-btn-primary', write: true, disabled: writing > 0 },
+        () => void act(() => saveSettings(model.id), paintModels),
+        {
+          className: 'mr-btn mr-btn-primary',
+          write: true,
+          disabled: writing > 0 || conflicts.size > 0,
+        },
+      ),
+      button(
+        `discard:${row.key}`,
+        tr('Discard edits', '편집 취소'),
+        () => {
+          drafts.delete(model.id);
+          repaint();
+        },
+        { write: true, disabled: writing > 0 },
       ),
       button(
         `remove:${row.key}`,
@@ -1069,8 +1249,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               );
               return;
             }
-            await request('registered-models/write', { action: 'delete', id: model.id });
-            await readModels();
+            await writeModels([{ action: 'delete', id: model.id }]);
+            if (models.some((entry) => entry.id === model.id)) throw new Error('unverified');
             notify(tr('Model removed.', '모델을 제거했습니다.'), 'ok');
           }, repaint);
           expanded.delete(`remove:${row.key}`);
@@ -1078,7 +1258,49 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         { className: 'mr-btn mr-btn-danger', write: true, disabled: writing > 0 },
       ),
     );
-    box.append(id, grid, tools, actions);
+    box.append(id, grid, tools);
+    if (conflicts.size) {
+      const shownValue = (value: unknown) =>
+        value === undefined || Number.isNaN(value)
+          ? tr('empty', '비어 있음')
+          : Array.isArray(value)
+            ? value.includes('tools')
+              ? tr('yes', '예')
+              : tr('no', '아니요')
+            : String(value);
+      const warning = el('div', 'mr-callout');
+      const list = el('ul');
+      for (const key of conflicts) {
+        const theirs = shownValue(Reflect.get(base, key));
+        const mine = shownValue(Reflect.get(draft, key));
+        list.append(
+          el(
+            'li',
+            '',
+            tr(
+              `${labelOf(key)}: saved ${theirs}, yours ${mine}`,
+              `${labelOf(key)}: 저장된 값 ${theirs}, 내 값 ${mine}`,
+            ),
+          ),
+        );
+      }
+      warning.append(
+        el('strong', '', tr('Changed by someone else', '다른 사용자가 변경함')),
+        list,
+        button(
+          `keep:${row.key}`,
+          tr('Keep my values', '내 값 유지'),
+          () => {
+            conflicts.clear();
+            nextFocus = `save:${row.key}`;
+            repaint();
+          },
+          { className: 'mr-btn mr-btn-small', write: true, disabled: writing > 0 },
+        ),
+      );
+      box.append(warning);
+    }
+    box.append(actions);
     return box;
   }
   function modelRow(row: ModelRow, showAccount: boolean, repaint: () => void) {
@@ -1582,14 +1804,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     ...(model ? { model } : {}),
                   };
                   void act(async () => {
-                    if (openRouter && manual.slug.trim() && !model) {
-                      await request('registered-models/write', {
-                        action: 'activate',
-                        models: [definition(row, manual.slug.trim())],
-                      });
-                      await readModels();
-                      notify(tr(`${upstreamId} is on.`, `${upstreamId} 켜짐.`), 'ok');
-                    } else await turnOn([row]);
+                    await turnOn([row], openRouter ? manual.slug.trim() : '');
                     pinned.add(`${accountId}\n${upstreamId}`);
                     manual.modelId = '';
                     manual.slug = '';
@@ -1649,23 +1864,40 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paintBulk();
     paintGroups();
   }
+  const scans = new Map<string, AbortController>();
+  function stopScans() {
+    for (const scan of scans.values()) scan.abort();
+    scans.clear();
+  }
   async function loadCatalogs(list: readonly Account[], refresh: boolean) {
-    for (const account of list)
+    const own = new Map<string, AbortController>();
+    for (const account of list) {
+      // The newest load of an account owns its list; an older answer can no longer replace it.
+      scans.get(account.id)?.abort();
+      const scan = new AbortController();
+      own.set(account.id, scan);
+      scans.set(account.id, scan);
       catalogs.set(account.id, {
         state: 'loading',
         models: catalogs.get(account.id)?.models ?? [],
       });
+    }
     paintSummary();
     paintIssues();
     if (!groupNodes.size) paintModels();
     await pool(list, 6, async (account) => {
+      const scan = own.get(account.id);
+      const obsolete = () => !alive || !scan || scans.get(account.id) !== scan;
+      if (obsolete()) return;
       try {
         const data = obj(
-          await request('provider-accounts/discover-models', {
-            accountId: account.id,
-            ...(refresh ? { refresh: true } : {}),
-          }),
+          await request(
+            'provider-accounts/discover-models',
+            { accountId: account.id, ...(refresh ? { refresh: true } : {}) },
+            scan?.signal,
+          ),
         )?.data;
+        if (obsolete()) return;
         if (!Array.isArray(data)) throw new Error('reason:discovery_response_invalid');
         catalogs.set(account.id, {
           state: 'ready',
@@ -1675,7 +1907,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           }),
         });
       } catch (error) {
-        if (!alive) return;
+        if (obsolete()) return;
         const code = error instanceof Error ? error.message : '';
         catalogs.set(account.id, {
           state: 'error',
@@ -1697,23 +1929,38 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         [...groupNodes.keys()].reduce((n, key) => n + rowsOf(key).filter(matches).length, 0),
       );
   }
+  /** Reads the saved state after running writes, so an old answer never replaces a newer one. */
+  function readInTurn<T>(read: () => Promise<T>): Promise<T> {
+    const turn = lane.then(read);
+    lane = turn.then(
+      () => {},
+      () => {},
+    );
+    return turn;
+  }
   async function loadModels(refresh: boolean) {
-    const [modelData, routerData, accountData] = await Promise.all([
-      request('registered-models'),
-      request('router-models'),
-      request('provider-accounts'),
-    ]);
-    models = parseModels(modelData);
-    acceptRouters(parseRouters(routerData));
-    acceptAccounts(modelData, accountData);
-    pinned.clear();
-    for (const model of models)
-      if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
-    loaded = true;
-    catalogs.clear();
-    buildToolbar();
-    paintMore();
-    paintModels();
+    await readInTurn(async () => {
+      const [modelData, routerData, accountData] = await Promise.all([
+        request('registered-models'),
+        request('router-models'),
+        request('provider-accounts'),
+      ]);
+      // Validate everything first; one malformed part leaves the previous state in place.
+      const nextModels = parseModels(modelData);
+      const nextRouters = parseRouters(routerData);
+      accounts = parseAccounts(modelData, accountData);
+      acceptModels(nextModels);
+      acceptRouters(nextRouters);
+      pinned.clear();
+      for (const model of models)
+        if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
+      loaded = true;
+      stopScans();
+      catalogs.clear();
+      buildToolbar();
+      paintMore();
+      paintModels();
+    });
     if (env.canWrite)
       await loadCatalogs(
         accounts.filter((account) => !account.blocked),
@@ -2061,13 +2308,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function paintPicker(router: Router) {
     const words = modelSearch.toLowerCase().split(/\s+/u);
-    const open = models.filter((model) => {
+    // A model that cannot be called is not offered; one that is already ranked stays visible.
+    const usable = (model: RegisteredModel) =>
+      accounts.some((account) => account.id === model.accountId && !account.blocked);
+    const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
+    const open = waiting.filter((model) => {
       const account = accounts.find((row) => row.id === model.accountId);
       const text =
         `${model.id} ${model.displayName ?? ''} ${account?.provider ?? ''} ${account?.label ?? ''}`.toLowerCase();
-      return (
-        model.enabled && !rankOf(router, model.id) && words.every((word) => text.includes(word))
-      );
+      return usable(model) && words.every((word) => text.includes(word));
     });
     paint(
       regions.picker,
@@ -2116,10 +2365,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               models.some((model) => model.enabled)
                 ? modelSearch
                   ? tr('No models that are on match.', '켜진 모델 중 일치하는 항목이 없습니다.')
-                  : tr(
-                      'Every model that is on is already here.',
-                      '켜진 모델이 모두 추가되어 있습니다.',
-                    )
+                  : waiting.length
+                    ? tr(
+                        'The other models that are on cannot be added: their accounts cannot be used. See the Models page.',
+                        '켜진 다른 모델은 계정을 사용할 수 없어 추가할 수 없습니다. 모델 페이지를 확인하세요.',
+                      )
+                    : tr(
+                        'Every model that is on is already here.',
+                        '켜진 모델이 모두 추가되어 있습니다.',
+                      )
                 : tr(
                     'Turn on models on the Models page first.',
                     '먼저 모델 페이지에서 모델을 켜세요.',
@@ -2493,26 +2747,32 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paintSave();
   }
   async function loadRouting() {
-    const [modelData, routerData, accountData] = await Promise.all([
-      request('registered-models'),
-      request('router-models'),
-      // Labels only; a reader without provider access still sees and edits routers.
-      request('provider-accounts').catch((error: unknown) => {
-        if (error instanceof Error && error.message === 'disposed') throw error;
-        return undefined;
-      }),
-    ]);
-    models = parseModels(modelData);
-    acceptAccounts(modelData, accountData);
-    acceptRouters(parseRouters(routerData));
-    loaded = true;
-    paintRouting();
+    await readInTurn(async () => {
+      const [modelData, routerData, accountData] = await Promise.all([
+        request('registered-models'),
+        request('router-models'),
+        // Labels only; a reader without provider access still sees and edits routers.
+        request('provider-accounts').catch((error: unknown) => {
+          if (error instanceof Error && error.message === 'disposed') throw error;
+          return undefined;
+        }),
+      ]);
+      const nextModels = parseModels(modelData);
+      const nextRouters = parseRouters(routerData);
+      accounts = parseAccounts(modelData, accountData);
+      acceptModels(nextModels);
+      // Edits made while this was loading stay; saving them still checks the generation.
+      if (!loaded || !dirty()) acceptRouters(nextRouters);
+      loaded = true;
+      paintRouting();
+    });
   }
 
   /* ---------- lifecycle ---------- */
   function dispose() {
     alive = false;
     lifecycle.abort();
+    stopScans();
   }
   async function start(refresh: boolean) {
     notify('');

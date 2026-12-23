@@ -113,15 +113,20 @@ export class SelfServiceError extends Error {
 }
 const rowSchema = z.record(z.string(), z.unknown());
 export const selfServiceRow = (value: unknown) => rowSchema.parse(value);
+/** A write may omit the path; the account then supplies the one its provider uses. */
+const writtenModelSchema = registeredModelSchema.extend({
+  basePath: registeredModelSchema.shape.basePath.removeDefault().optional(),
+});
+type WrittenModel = z.infer<typeof writtenModelSchema>;
 const writeSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('create'), model: registeredModelSchema }),
-  z.strictObject({ action: z.literal('update'), model: registeredModelSchema }),
+  z.strictObject({ action: z.literal('create'), model: writtenModelSchema }),
+  z.strictObject({ action: z.literal('update'), model: writtenModelSchema }),
   z.strictObject({ action: z.literal('set-enabled'), id, enabled: z.boolean() }),
   z.strictObject({ action: z.literal('delete'), id }),
   /** Registers new models and switches on existing ones; existing definitions keep their bounds. */
   z.strictObject({
     action: z.literal('activate'),
-    models: z.array(registeredModelSchema).min(1).max(256),
+    models: z.array(writtenModelSchema).min(1).max(256),
   }),
   z.strictObject({ action: z.literal('deactivate'), ids: z.array(id).min(1).max(256) }),
 ]);
@@ -285,6 +290,8 @@ export function createSelfServiceModels(
           return {
             accountId,
             eligible: true as const,
+            // Other protocols have one fixed path that no definition can change.
+            ...(found.dialect === 'openai' ? { basePath: found.defaultBasePath } : {}),
             // Calls stay refused until the administrator sets a limit that can be enforced.
             ...(found.quotaLimit !== null && isUnmeasurableQuota(found.quotaUnit)
               ? { notice: 'account_quota_unmeasurable' as const }
@@ -323,7 +330,7 @@ export function createSelfServiceModels(
     )
       throw new SelfServiceError(409);
   }
-  function requireFinalProvider(model: RegisteredModel, account: { readonly dialect: string }) {
+  function requireFinalProvider(model: WrittenModel, account: { readonly dialect: string }) {
     if ((account.dialect === 'openrouter') !== (model.providerSlug !== undefined))
       throw new SelfServiceError(400, 'final_provider_required');
   }
@@ -334,7 +341,7 @@ export function createSelfServiceModels(
     );
   }
   /** All or nothing: one invalid account, collision or binding leaves every model unchanged. */
-  async function activate(context: ProviderAccountAuditContext, requested: RegisteredModel[]) {
+  async function activate(context: ProviderAccountAuditContext, requested: WrittenModel[]) {
     const ids = requested.map((model) => model.id);
     if (new Set(ids).size !== ids.length) throw new SelfServiceError(400);
     return durable.transaction(async (tx) => {
@@ -357,7 +364,7 @@ export function createSelfServiceModels(
         const account = accounts.get(next.accountId) ?? (await requireAccount(next.accountId, tx));
         accounts.set(next.accountId, account);
         requireFinalProvider(next, account);
-        await putModel(tx, next);
+        await putModel(tx, { ...next, basePath: next.basePath ?? account.defaultBasePath });
         await audit(tx, context, 'model:activate', next.id, 'allowed');
       }
       return { ids };
@@ -397,15 +404,24 @@ export function createSelfServiceModels(
       const existing = models.find((m) => m.id === modelId);
       if (mutation.action === 'create' && existing) throw new SelfServiceError(409);
       if (mutation.action !== 'create' && !existing) throw new SelfServiceError(404);
-      if ('model' in mutation)
-        requireFinalProvider(mutation.model, await requireAccount(mutation.model.accountId, tx));
+      let written: RegisteredModel | undefined;
+      if ('model' in mutation) {
+        const account = await requireAccount(mutation.model.accountId, tx);
+        requireFinalProvider(mutation.model, account);
+        written = {
+          ...mutation.model,
+          basePath: mutation.model.basePath ?? account.defaultBasePath,
+        };
+      }
       if (mutation.action === 'delete') {
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
       } else {
         const model =
-          'model' in mutation
-            ? mutation.model
-            : registeredModelSchema.parse({ ...existing, enabled: mutation.enabled });
+          written ??
+          registeredModelSchema.parse({
+            ...existing,
+            ...('enabled' in mutation ? { enabled: mutation.enabled } : {}),
+          });
         await putModel(tx, model);
       }
       await audit(tx, context, `model:${mutation.action}`, modelId, 'allowed');

@@ -10,7 +10,7 @@
   - Unauthenticated probes of the public list endpoints on 2026-12-23 showed valid catalogues that the parser rejects: Requesty is 1,317,642 bytes against a 1,048,576-byte cap, Typhoon returns a bare array, and UnoRouter contains `claude-opus-5[1m]`, which discarded the whole list. OpenRouter was 983,037 bytes.
   - Ollama Cloud (`account_session`) and SEA-LION (`oauth_token`) hold static bearer keys but are refused by label. OpenRouter, Google and Cloudflare Workers AI are refused by protocol.
   - The planner orders by stage and then by model ID. The list order shown by the router editor is therefore not the execution order when stages are equal.
-- The live connection failures themselves came from a deployment egress rule and are fixed outside this repository. The SSRF guard is unchanged.
+- The live connection failures themselves came from a deployment egress rule and are fixed outside this repository. Address validation and pinning are unchanged; the guard only gained failure reasons, a per-call response limit and the Google key header.
 
 ## Scope and expected behavior
 
@@ -26,7 +26,7 @@
 - Discovery has its own admission window, at most six upstream requests at once, request coalescing, a ten-minute success cache and a one-minute failure cache. The cache key includes a keyed digest of the credential, so rotation invalidates it. "Retry" bypasses the cache.
 - Rank is stored as the existing candidate `priority`. The editor sorts by the real execution order on load and writes `priority = position` for priority and Jev routers. Weighted and latency routers keep their stage, because distinct stages would silently turn them into strict priority. Their list order is stored but documented as unused for selection.
 - `candidate.enabled` is written only when false, so unchanged routers keep their stored form.
-- A new self-contained panel serves both consoles for Models and Routing. `mountSelfServicePanel` stays for the Playground, which another change is rebuilding.
+- A new self-contained panel serves both consoles for Models and Routing. `mountSelfServicePanel` stays because the Playground still runs on it. The Playground rebuild (#1218) replaces that use and edits the same file, so the unused Models and Routing modes are removed after both changes land.
 
 Alternatives considered: executing by array index (rejected, it changes saved API routers whose stages differ from array order); a second ranking table (rejected, it duplicates the atomic router document); automatic use of every OpenRouter provider (rejected, the destination could not be authorized before sending).
 
@@ -35,6 +35,7 @@ Open decisions: whether HTTP 401 and 404 from a first choice should fall back. T
 ## TDD plan
 
 - First red tests: 34 accounts discovered in one minute without affecting live tests; each failure class has its own code; Requesty-size, bare-array and odd-ID catalogues load.
+- Review regressions: the draft, conflict, readback, exclusion, late-response and selection guarantees of #1213, #1214 and #1215 are tested against the new panel. Each test fails when its fix is reverted.
 - Then: dialect paths and headers, denied final provider, credential split, disabled candidates, order in every strategy, bulk activation atomicity, and the browser flows.
 - Full check: `npm run check`, with the test suite run in parallel shards locally.
 
