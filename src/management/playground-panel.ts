@@ -427,7 +427,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     displayName?: string;
     enabled: boolean;
     strategy: string;
-    candidates: { modelId: string; enabled?: boolean }[];
+    candidates: { modelId: string }[];
   }
   interface Target {
     id: string;
@@ -678,7 +678,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         .filter((row) => row.enabled && callable.has(row.id))
         .map((row): Target => {
           const candidates = row.candidates
-            .filter((candidate) => candidate.enabled !== false)
             .map((candidate) => usable.find((entry) => entry.id === candidate.modelId))
             .filter((entry) => entry !== undefined);
           return {
@@ -767,12 +766,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         texts(row, 'id', 'strategy') &&
         labelled(row) &&
         typeof row.enabled === 'boolean' &&
-        !!rowsOf(
-          row.candidates,
-          (candidate) =>
-            texts(candidate, 'modelId') &&
-            (candidate.enabled === undefined || typeof candidate.enabled === 'boolean'),
-        ),
+        !!rowsOf(row.candidates, (candidate) => texts(candidate, 'modelId')),
     ) as Router[];
   }
   function readCallable(value: unknown) {

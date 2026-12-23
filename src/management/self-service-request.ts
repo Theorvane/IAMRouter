@@ -1,11 +1,11 @@
 import type { CatalogRequest } from './catalog-client.ts';
-import type { SelfServicePanelEnv } from './self-service-panel.ts';
+import type { ModelRouterPanelEnv } from './model-router-panel.ts';
 
 /** The supplied session request owns CSRF rotation; this adapter owns only JSON transport. */
 export function createSelfServicePanelRequest(
   request: CatalogRequest,
   signal: AbortSignal,
-): SelfServicePanelEnv['request'] {
+): ModelRouterPanelEnv['request'] {
   return (path, init) =>
     request(path, {
       cache: 'no-store',

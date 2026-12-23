@@ -2,7 +2,7 @@
 
 ## Self-service dialects, discovery and ranking (#1217)
 
-`self-service-dialect.ts` maps an account to one wire dialect, and `bindAdapterRequest` attaches that dialect's fixed path and header to an already resolved public address. All dialects therefore share DNS pinning, TLS verification, credential custody, leak checks and failure classification. Discovery has a separate admission window, a six-request semaphore and a process-local cache keyed by a credential digest. Router rank uses the existing candidate stage; no second ranking store exists. `mountModelRouterPanel` serves Models and Routing & Fallback in both consoles, and `mountSelfServicePanel` serves the Playground.
+`self-service-dialect.ts` maps an account to one wire dialect, and `bindAdapterRequest` attaches that dialect's fixed path and header to an already resolved public address. All dialects therefore share DNS pinning, TLS verification, credential custody, leak checks and failure classification. Discovery has a separate admission window, a six-request semaphore and a process-local cache keyed by a credential digest. Router rank uses the existing candidate stage; no second ranking store exists. `mountModelRouterPanel` serves Models and Routing & Fallback in both consoles, and `mountPlaygroundPanel` serves the Playground (#1218). The earlier shared controller is removed.
 
 ## Explicit self-service execution boundary (#1211)
 

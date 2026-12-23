@@ -406,7 +406,6 @@ import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';
 import {createPlaygroundSession,mountPlaygroundPanel,parsePlaygroundMarkdown} from './src/management/playground-panel.ts';
-import {createProviderDiscoverySession,mountSelfServicePanel} from './src/management/self-service-panel.ts';
 import {mountModelRouterPanel} from './src/management/model-router-panel.ts';
 import {PROVIDER_CATALOG} from './src/providers/provider-catalog.ts';
 import {createI18n} from './src/management/i18n/index.ts';
@@ -415,12 +414,11 @@ const request=(path,init={})=>{const headers=new Headers(init.headers);headers.s
 if(params.get('surface')==='builtin') {
  document.documentElement.dataset.theme=params.get('theme')||'light';
  request('/management/auth/session').then(r=>r.json()).then(session=>{
- const discoverySession=createProviderDiscoverySession(Date.now,session.principalId);
  const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body),signal:init.signal}:{})});
  const i18n=createI18n({initialLocale:locale});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n,
  mountPlayground:(root,options)=>mountPlaygroundPanel({root,document,...options,session:createPlaygroundSession(),parseMarkdown:parsePlaygroundMarkdown,t:(key,vars)=>i18n.translateDynamic(key,key,vars),now:Date.now,copy:async()=>{},request:privateRequest,unauthorized:()=>{}}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountModelRouterPanel({root,heading:false,document,mode,canWrite,locale,discoverySession,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountModelRouterPanel({root,heading:false,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);

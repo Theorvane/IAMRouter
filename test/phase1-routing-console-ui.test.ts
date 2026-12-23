@@ -437,7 +437,7 @@ test('the chat Playground respects strict CSP and is cleared when the session en
   for (const path of ['playground-panel.ts', 'shadcn/views/PlaygroundView.tsx'])
     assert.doesNotMatch(await read(path), /innerHTML|\.style\b|style=|'style'/u, path);
   const unauthMatch = (await read('shadcn/App.tsx')).match(
-    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[providerDiscovery, playgroundSession\]\);/,
+    /const handleUnauthenticated = useCallback\(\(\) => \{[\s\S]*?\}, \[playgroundSession\]\);/,
   );
   assert.ok(unauthMatch, 'handleUnauthenticated callback must exist');
   assert.match(unauthMatch[0], /csrfRef\.current\s*=\s*''/);

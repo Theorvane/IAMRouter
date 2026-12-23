@@ -783,19 +783,6 @@ test('account problems and IAM limits are distinguished from an empty list', asy
   assert.ok(partial.find('target:two'));
 });
 
-test('a router whose only candidates are switched off is not offered', async () => {
-  const f = fixture({
-    routers: [
-      { ...router('r/off', ['one']), candidates: [{ modelId: 'one', enabled: false }] },
-      router('r/on', ['one']),
-    ],
-  });
-  await flush();
-  f.click('target');
-  assert.equal(f.find('target:r/off'), undefined);
-  assert.ok(f.find('target:r/on'));
-});
-
 const refresh = async (f: ReturnType<typeof fixture>) => {
   f.next(503, { error: { code: 'route_unavailable' } });
   await f.say('Reload the lists');

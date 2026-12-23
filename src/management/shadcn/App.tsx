@@ -15,7 +15,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
 import { createPlaygroundSession } from '../playground-panel.ts';
-import { createProviderDiscoverySession } from '../self-service-panel.ts';
 import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import {
@@ -127,9 +126,6 @@ function ManagementShadcnShell({
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
   const [routingAlias, setRoutingAlias] = useState<string>();
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
-  const providerDiscovery = useMemo(() => {
-    return createProviderDiscoverySession(Date.now, currentPrincipalId);
-  }, [currentPrincipalId]);
   const playgroundSession = useMemo(
     () => createPlaygroundSession(currentPrincipalId),
     [currentPrincipalId],
@@ -252,7 +248,6 @@ function ManagementShadcnShell({
   const flatNav = visibleGroups.flatMap((g) => g.items);
 
   const handleUnauthenticated = useCallback(() => {
-    providerDiscovery.clear();
     playgroundSession.clear();
     setUnauthenticated(true);
     csrfRef.current = '';
@@ -272,7 +267,7 @@ function ManagementShadcnShell({
     setJevConfigWritesEnabled(false);
     setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
-  }, [providerDiscovery, playgroundSession]);
+  }, [playgroundSession]);
 
   if (unauthenticated) {
     return <BoundaryCard kind="unauthenticated" />;
@@ -400,7 +395,6 @@ function ManagementShadcnShell({
               isVisible(view) &&
               (view === 'models' || view === 'routing') ? (
                 <SelfServicePanel
-                  discoverySession={providerDiscovery}
                   mode={view}
                   request={sessionRequest}
                   canWrite={routingWrite}

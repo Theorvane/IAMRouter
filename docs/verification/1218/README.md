@@ -32,7 +32,14 @@ Every row passed in both consoles at 1440×900 unless noted.
 | New chat while files are being read (desktop and mobile) | The new chat stayed empty and sent no file; the draft and its five files were waiting in the first conversation |
 | Mobile, 390×844 | Korean built-in console and dark workspace: no horizontal overflow; both side panes open as overlays |
 
-The last three rows were checked on 2026-12-24 after the review of #1220. The failed lists, one failed request and the slow file reads were injected in the page.
+After the rebase onto #1219, every scenario above except the pages for no activated models, the read-only role and attachment, rename and delete handling was run again. This journey was added in both consoles, on desktop and mobile:
+
+1. On Routing & Fallback, the second model was moved to first place and saved.
+2. In the Playground, that router called only the new first choice.
+3. With the first choice failing, the upstream log showed its 503 and then the second model's 200, and the page showed the same order and reason.
+4. After the first model was turned off on Models, the Playground no longer offered it and the router called only the second model.
+
+The three review rows were first checked on 2026-12-24 after the review of #1220. The failed lists, one failed request and the slow file reads were injected in the page.
 
 There were no script or content security policy errors. The only console entries were the expected HTTP 502 of the error case and the fixture's missing favicon.
 
@@ -53,4 +60,6 @@ Real providers, Jev decisions in the browser, screen readers, Safari and Firefox
 ![Korean mobile settings](../../../test/fixtures/1218-playground-chat/console-mobile-ko-settings.png)
 ![Dark mobile workspace](../../../test/fixtures/1218-playground-chat/workspace-mobile-dark.png)
 ![Failed model list refresh](../../../test/fixtures/1218-playground-chat/console-refresh-failed.png)
+![Router ranked on the Routing page on mobile](../../../test/fixtures/1218-playground-chat/workspace-mobile-ranked-router.png)
+![Forced fallback of that router in the Playground](../../../test/fixtures/1218-playground-chat/console-ranked-router-fallback.png)
 ![Files being read on mobile](../../../test/fixtures/1218-playground-chat/workspace-mobile-files-reading.png)
