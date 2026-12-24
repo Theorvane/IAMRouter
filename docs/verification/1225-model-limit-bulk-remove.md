@@ -44,11 +44,11 @@ There was no script or content security policy error. The console entries were t
 - Server: the limit reason, `remove`, the in-use refusal and the constant query count failed first (9 queries for 3 models and 123 for 60), then passed.
 - Panel: nine tests on the serialized controller failed first, then passed.
 - Failed read after a bulk action (review 6489949744): eight cases covering Turn on, Turn off and Remove, with accepted and refused writes, failed first, then passed.
-- Lost keyboard focus after a removal was found in the browser and fixed after a failing test.
+- Lost keyboard focus after a removal was found in the browser and fixed after a failing test. The same loss after a removal whose read fails (review 6490133759) was fixed the same way; focus outside the panel stays there.
 
 ## Full check
 
-All parts of `npm run check` passed on a local copy without NAS metadata files: type checking, lint, documents, compatibility, and 12,375 tests with 12,338 passed, 37 skipped and none failed. An earlier run, with the browser checks running at the same time, failed one existing discovery timeout case. That case passed three times alone and in both later full runs.
+All parts of `npm run check` passed on a local copy without NAS metadata files: type checking, lint, documents, compatibility, and 12,378 tests with 12,341 passed, 37 skipped and none failed. An earlier run, with the browser checks running at the same time, failed one existing discovery timeout case. That case passed three times alone and in every later full run.
 
 ## Not verified
 

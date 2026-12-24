@@ -1840,12 +1840,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     asking = false;
     report(working, '');
     void act(async () => {
-      const confirmed = new Set(await task());
-      for (const row of all)
-        if (confirmed.has(row.model?.id ?? newModelId(row.accountId, row.upstreamId)))
-          selected.delete(row.key);
-      // The pressed button is gone or disabled; the result is the next thing to read.
-      if (!doc.activeElement || doc.activeElement === doc.body) heldFocus = 'bulk:dismiss';
+      try {
+        const confirmed = new Set(await task());
+        for (const row of all)
+          if (confirmed.has(row.model?.id ?? newModelId(row.accountId, row.upstreamId)))
+            selected.delete(row.key);
+      } finally {
+        // The pressed button is gone or disabled; the result, also a failure, is read next.
+        if (!doc.activeElement || doc.activeElement === doc.body) heldFocus = 'bulk:dismiss';
+      }
     }, paintModels);
   }
   function removalQuestion(rows: readonly ModelRow[]) {

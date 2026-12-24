@@ -1926,3 +1926,28 @@ test('a bulk action whose readback fails confirms nothing and keeps the selectio
         },
       );
 });
+
+test('focus reaches the result after an unread removal, but is not taken from outside the panel', async (t) => {
+  for (const outsideFocus of [false, true])
+    await t.test(outsideFocus ? 'focus moved outside' : 'focus stayed in the bar', async () => {
+      const slow = held<Reply>();
+      let written = false;
+      const p = panel('models', {
+        models: [registered('alpha')],
+        intercept: (path) => {
+          if (path === 'registered-models/write') written = true;
+          return written && path === 'registered-models' ? slow.promise : undefined;
+        },
+      });
+      await settle();
+      await p.check('Select alpha');
+      await p.press('Remove');
+      await p.press('Remove 1 model');
+      const outside = p.doc.createElement('input');
+      if (outsideFocus) p.doc.activeElement = outside;
+      slow.release({ status: 503, body: {} });
+      await settle();
+      assert.match(p.bar(), /could not be confirmed/u);
+      assert.equal(p.doc.activeElement, outsideFocus ? outside : p.labelled('Dismiss'));
+    });
+});
