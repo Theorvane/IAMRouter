@@ -44,7 +44,7 @@ import { createManagementReadback, type ManagementHealthPort } from './managemen
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
 import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
-import { SelfServiceError } from './self-service-models.ts';
+import { MODEL_LIMIT, SelfServiceError } from './self-service-models.ts';
 
 export type { BuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 
@@ -1724,6 +1724,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               data = {
                 object: 'list',
                 data: await service.models.listModels(),
+                limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
               };
             else if (domain === 'registered-models-registry') {

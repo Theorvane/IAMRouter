@@ -10,11 +10,14 @@ export function SelfServicePanel({
   mode,
   request,
   canWrite,
+  onNavigate,
   onUnauthenticated,
 }: {
   readonly mode: 'models' | 'routing';
   readonly request: CatalogRequest;
   readonly canWrite: boolean;
+  /** Must be stable between renders; left out when Routing is not open to the principal. */
+  readonly onNavigate?: ((view: 'routing') => void) | undefined;
   readonly onUnauthenticated: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -30,6 +33,7 @@ export function SelfServicePanel({
       locale,
       providerCatalog: PROVIDER_CATALOG,
       unauthorized: onUnauthenticated,
+      ...(onNavigate ? { openRouting: () => onNavigate('routing') } : {}),
       copy: (text: string) => navigator.clipboard.writeText(text),
       request: createSelfServicePanelRequest(request, abort.signal),
     });
@@ -37,6 +41,6 @@ export function SelfServicePanel({
       abort.abort();
       controller.dispose();
     };
-  }, [mode, request, canWrite, locale, onUnauthenticated]);
+  }, [mode, request, canWrite, locale, onNavigate, onUnauthenticated]);
   return <div ref={root} className="flex flex-col gap-4 mb-6" />;
 }

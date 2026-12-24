@@ -201,6 +201,24 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         throw new SelfServiceError(503);
     }
   }
+  /** Catalog and published aliases; a self-service entry with the same name must stay closed. */
+  async function reservedAliases(aliases: readonly string[]) {
+    const legacy = await connection.query(
+      'SELECT alias FROM catalog_models WHERE alias=ANY($1::text[])',
+      [aliases],
+    );
+    const owned = await connection.query(
+      'SELECT r.configuration FROM owned_configuration_publication p JOIN owned_configuration_revisions r ON r.revision_id=p.revision_id WHERE p.singleton=true',
+      [],
+    );
+    return new Set([
+      ...legacy.rows.map((row) => (row as { alias: string }).alias),
+      ...owned.rows.flatMap((row) => {
+        const { configuration } = row as { configuration: { routes?: { alias: string }[] } };
+        return configuration.routes?.map((route) => route.alias) ?? [];
+      }),
+    ]);
+  }
   async function loadDefinitions() {
     const all = await models.listModels();
     const stored = await models.listRouters();
@@ -224,7 +242,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   async function resolve(
     alias: string,
     principal: Principal,
-    definitions?: Awaited<ReturnType<typeof loadDefinitions>>,
+    definitions?: Awaited<ReturnType<typeof loadDefinitions>> & {
+      readonly reserved: ReadonlySet<string>;
+    },
   ): Promise<Resolved | undefined> {
     const { all, configuration, account: loadAccount } = definitions ?? (await loadDefinitions());
     const direct = all.find((m) => m.id === alias);
@@ -243,21 +263,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         : undefined);
     if (!router) return undefined;
     // Catalog/owned aliases introduced after registration cannot shadow either authority path.
-    const legacy = await connection.query(
-      'SELECT alias FROM catalog_models WHERE alias=$1 LIMIT 1',
-      [alias],
-    );
-    const owned = await connection.query(
-      'SELECT r.configuration FROM owned_configuration_publication p JOIN owned_configuration_revisions r ON r.revision_id=p.revision_id WHERE p.singleton=true',
-      [],
-    );
-    if (
-      legacy.rows.length ||
-      owned.rows.some((r) => {
-        const config = (r as { configuration: { routes?: { alias: string }[] } }).configuration;
-        return config.routes?.some((route) => route.alias === alias);
-      })
-    )
+    if ((definitions?.reserved ?? (await reservedAliases([alias]))).has(alias))
       throw new SelfServiceError(503);
     const eligible: RegisteredModel[] = [];
     const accounts = [];
@@ -292,11 +298,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   async function listPublishedModels(principal?: Principal): Promise<PublishedModel[]> {
     if (!principal) return [];
-    const definitions = await loadDefinitions();
+    const loaded = await loadDefinitions();
     const aliases = [
-      ...definitions.all.map((m) => m.id),
-      ...definitions.configuration.routers.map((r) => r.id),
+      ...loaded.all.map((m) => m.id),
+      ...loaded.configuration.routers.map((r) => r.id),
     ];
+    const definitions = {
+      ...loaded,
+      reserved: aliases.length ? await reservedAliases(aliases) : new Set<string>(),
+    };
     const result: PublishedModel[] = [];
     for (const alias of aliases) {
       const entry = await resolve(alias, principal, definitions);

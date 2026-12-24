@@ -1,3 +1,11 @@
+## Saved-model limit and bulk removal (#1225)
+
+- A create or activation above 1,024 saved models changes nothing and returns 409 `model_limit_reached`. The page shows the limit, the saved count, and how many selected models were and were not turned on, in English and Korean. With a server that reports its limit, a selection that does not fit cannot be sent.
+- Results of bulk and single model actions appear inside the visible bar. After a partial failure only confirmed models leave the selection, and a retry handles the rest. A failed OpenRouter provider lookup is not reported as a missing provider.
+- Bulk removal asks first, states that custom limits and settings are lost, and names every router that uses a selected model. `remove` and `delete` of a ranked model return 409 `model_in_router` and change nothing. Without `routing:WriteConfiguration` removal returns 403. If the audit row cannot be written, nothing is removed.
+- A removed model that its provider lists is offered again and starts with the default bounds.
+- The number of queries of `GET /management/v1/models` and `GET /v1/models` does not depend on the number of models. A denied model stays hidden, and an alias that the approved catalog takes over still closes the listing.
+
 # Acceptance and Verification Scenarios
 
 ## Accessible model selection (#1222)

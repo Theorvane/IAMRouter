@@ -1,3 +1,7 @@
+## Model listing and removal (#1225)
+
+A self-service model listing loads definitions, routers, catalog aliases and the published configuration once, plus one read per provider account in use, and passes that snapshot to `resolve()`. IAM for the entry, each candidate model and each provider is still evaluated for every entry. Execution passes no snapshot, so a chat request reads current data on every resolution. Bulk removal and router saves take the same configuration lock; a ranked model is therefore refused on the server and not only in the browser.
+
 # Architecture Draft
 
 ## Model table composition (#1222)
