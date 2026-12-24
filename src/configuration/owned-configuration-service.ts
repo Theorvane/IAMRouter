@@ -5,6 +5,7 @@ import {
   SsoManagementUnauthenticated,
 } from '../identity/postgres-sso-human-authentication.ts';
 import type { VerifiedSsoIdentity } from '../identity/rfc9068-sso-access-tokens.ts';
+import { ROUTING_CONFIGURATION_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -104,6 +105,28 @@ function integer(value: unknown, minimum = 0): number {
 }
 function failure(status: number, error: string): ConfigurationResult {
   return { status, body: { error } };
+}
+
+/** Reserve the complete immutable read form and editor Save form, including future pointer widths. */
+function validateEditableEnvelope(
+  configuration: OwnedConfiguration,
+  provenance: Provenance | null,
+) {
+  const publication = { revision: Number.MAX_SAFE_INTEGER, generation: Number.MAX_SAFE_INTEGER };
+  const envelopes = [
+    { publication, configuration, provenance },
+    {
+      configuration,
+      expectedRevision: publication.revision,
+      expectedGeneration: publication.generation,
+    },
+  ];
+  if (
+    envelopes.some(
+      (value) => Buffer.byteLength(JSON.stringify(value)) > ROUTING_CONFIGURATION_MAX_BYTES,
+    )
+  )
+    throw new InvalidOwnedConfiguration();
 }
 
 async function publication(tx: MigrationTransaction, lock = false): Promise<Publication> {
@@ -444,6 +467,7 @@ export function createOwnedConfigurationExecutor(ports: {
                 await ports.loadRegistry(tx),
               );
               await validateNamedRoutingModelIds(saved.configuration, tx);
+              validateEditableEnvelope(saved.configuration, saved.provenance);
               if (current.generation >= Number.MAX_SAFE_INTEGER - 1)
                 throw new Error('Publication generation exhausted');
               const { rows } = await tx.query(
@@ -540,6 +564,7 @@ export function createOwnedConfigurationExecutor(ports: {
             const provenance = imported?.success
               ? await importProvenance(tx, imported.data.source, configuration, policyVersions)
               : null;
+            validateEditableEnvelope(configuration, provenance);
             const { rows } = await tx.query(
               'INSERT INTO owned_configuration_revisions (schema_version, configuration, provenance, registry_version, created_at_ms, principal_id, policy_versions) VALUES (1,$1::jsonb,$2::jsonb,$3,$4,$5,$6::jsonb) RETURNING revision_id',
               [

@@ -16,6 +16,8 @@ interface RouteLimit {
 }
 
 const maxQueryBytes = 2048;
+// Preserve the original 64 * 256 KiB maximum before any header authentication occurs.
+const maxBufferedRequestBytes = 16 * 1024 * 1024;
 const modelDetail: RouteLimit = { method: 'GET', maxBytes: 0 };
 const modelDetailPattern = /^\/management\/v1\/models\/[^/?#]{1,768}$/u;
 
@@ -159,10 +161,12 @@ export function createBuiltinManagementServer(
   const origin = managementOrigin(originInput);
   const host = new URL(origin).host;
   let pending = 0;
+  let bufferedRequestBytes = 0;
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 35000, headersTimeout: 10000 },
     async (incoming, outgoing) => {
       let counted = false;
+      let reservedBodyBytes = 0;
       const abort = new AbortController();
       const cancel = () => abort.abort();
       outgoing.once('close', cancel);
@@ -205,6 +209,7 @@ export function createBuiltinManagementServer(
 
         if (
           pending >= 64 ||
+          expectedBytes > maxBufferedRequestBytes - bufferedRequestBytes ||
           !route ||
           !bodyValid ||
           incoming.headers.host !== host ||
@@ -223,6 +228,8 @@ export function createBuiltinManagementServer(
         }
         pending++;
         counted = true;
+        reservedBodyBytes = expectedBytes;
+        bufferedRequestBytes += reservedBodyBytes;
         const chunks: Buffer[] = [];
         let size = 0;
         if (mutation && expectedBytes > 0) {
@@ -285,7 +292,10 @@ export function createBuiltinManagementServer(
       } finally {
         clearTimeout(deadline);
         outgoing.removeListener('close', cancel);
-        if (counted) pending--;
+        if (counted) {
+          pending--;
+          bufferedRequestBytes -= reservedBodyBytes;
+        }
       }
     },
   );

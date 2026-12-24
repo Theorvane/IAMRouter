@@ -228,9 +228,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       routers: stored.routers.filter((router) => !router.repairId),
     };
     const loaded = new Map<string, ReturnType<SelfServiceModels['account']>>();
+    // Preserve Array.find first-match behavior if damaged definitions repeat an ID.
+    const modelById = new Map<string, RegisteredModel>();
+    for (const model of all) if (!modelById.has(model.id)) modelById.set(model.id, model);
     return {
       all,
-      modelById: new Map(all.map((model) => [model.id, model])),
+      modelById,
       routerById: new Map(configuration.routers.map((router) => [router.id, router])),
       configuration,
       account: (accountId: string) => {

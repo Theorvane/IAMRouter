@@ -781,3 +781,33 @@ test('large Jev routes retain full local fallback and apply eligibility before J
     await f.close();
   }
 });
+
+test('damaged duplicate model definition IDs preserve first-match routing', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [
+        { ...model('a-row'), upstreamModelId: 'first-upstream' },
+        { ...model('b-row'), upstreamModelId: 'second-upstream' },
+      ],
+    });
+    await f.connection.query(
+      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{id}',to_jsonb($1::text))",
+      ['duplicate'],
+    );
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/duplicate', strategy: 'priority', candidates: [{ modelId: 'duplicate' }] },
+      ],
+    });
+    const gateway = await externalGateway(f, ok);
+    const answer = await gateway.chat('router/duplicate');
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.calls, ['first-upstream']);
+  } finally {
+    await f.close();
+  }
+});
