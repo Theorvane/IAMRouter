@@ -100,9 +100,18 @@ export interface DashboardTheme {
 export interface DashboardEnv {
   readonly mountSelfService?: (
     root: DashboardNode,
-    mode: 'models' | 'routing' | 'playground',
+    mode: 'models' | 'routing',
     canWrite: boolean,
   ) => { dispose(): void };
+  readonly mountPlayground?: (
+    root: DashboardNode,
+    options: {
+      readonly canSend: boolean;
+      readonly enabled: boolean;
+      readonly navigate: (view: 'models' | 'providers' | 'iam') => void;
+      readonly canOpen: (view: 'models' | 'providers' | 'iam') => boolean;
+    },
+  ) => { refresh(): void; dispose(): void };
   readonly document: DashboardDocument;
   readonly root: DashboardNode;
   /** Same-origin private request; the host adds markers and the session CSRF header. */
@@ -134,6 +143,7 @@ export interface DashboardController {
 
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
   let selfServicePanel: { node: DashboardNode; key: string; dispose(): void } | undefined;
+  let playgroundPanel: { locale: string; refresh(): void; dispose(): void } | undefined;
   const doc = env.document;
   const svgNs = 'http://www.w3.org/2000/svg';
   function tr(key: string, fallback: string, vars?: Record<string, string | number>): string {
@@ -254,7 +264,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       route: '/playground',
       subtitleKey: 'nav.playground.subtitle',
       subtitleFallback:
-        'Test dry-run multi-stage routing plans, Jev Choice fallbacks, and failure waterfalls without calling upstream providers.',
+        'Chat with a router or a model and see which provider and model really answered.',
     },
     {
       id: 'providers',
@@ -402,14 +412,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         readonly error: string | null;
       }
     | undefined;
-  let routingTraces: Load<Json[]> = { state: 'idle' };
-  let playgroundAlias = '';
-  let playgroundUseDraft = false;
-  let playgroundSeed = '1';
-  let playgroundJevMode = 'ok';
-  let playgroundJevModeUserSet = false;
-  let playgroundFailures: Record<string, string> = {};
-  let playgroundResult: Load<Json> = { state: 'idle' };
   let overviewUsageMode: 'all' | 'free' = 'all';
   let overviewQuotaFilter: 'all' | 'near' | 'exhausted' = 'all';
   let providerCatalog: Load<Json[]> = { state: 'idle' };
@@ -909,11 +911,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       ...(jevOrigin ? { origin: jevOrigin } : {}),
       ...(jevSource ? { source: jevSource } : {}),
     };
-    if (active && !playgroundJevModeUserSet) {
-      playgroundJevMode = 'live';
-    } else if (!active && playgroundJevMode === 'live') {
-      playgroundJevMode = 'ok';
-    }
   }
   async function loadJevConfig(forceFormSync = false) {
     if (session?.capabilities.routingState === false) return;
@@ -1091,9 +1088,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const configured = stateJev?.configured === true || stateCaps?.jevChoice === true;
         const jevOrigin = str(stateJev?.origin);
         routingStateJev = { configured, ...(jevOrigin ? { origin: jevOrigin } : {}) };
-        if (configured && !playgroundJevModeUserSet) {
-          playgroundJevMode = 'live';
-        }
       }
     } else {
       routingStates = result;
@@ -1121,88 +1115,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         text: statusMessage(result.status, 'routing state reset').detail,
       };
     }
-    render();
-  }
-  async function loadRoutingTraces() {
-    if (session?.capabilities.routingTraces === false) return;
-    const started = epoch;
-    routingTraces = { state: 'loading' };
-    render();
-    const result = await read('/management/v1/routing/traces?limit=25');
-    if (!current(started) || result.state === 'idle') return;
-    routingTraces =
-      result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
-    render();
-  }
-  async function runPlaygroundDryRun(routeObj: DraftRoute | Json | undefined, isDraft: boolean) {
-    if (!routeObj) return;
-    const started = epoch;
-    playgroundResult = { state: 'loading' };
-    render();
-    const alias = str(routeObj.alias) ?? playgroundAlias;
-    const seed = Number.parseInt(playgroundSeed, 10);
-    const cands = Array.isArray(routeObj.candidates) ? (routeObj.candidates as Json[]) : [];
-    const body: Record<string, unknown> = {
-      alias,
-      seed: Number.isSafeInteger(seed) && seed >= 0 ? seed : 1,
-      simulatedFailures: Object.fromEntries(
-        cands.map((c) => {
-          const cid = str(c.id) ?? '';
-          return [cid, playgroundFailures[cid] ?? 'ok'];
-        }),
-      ),
-    };
-    const strat = str(routeObj.strategy) ?? 'priority';
-    if (strat === 'jev' || strat === 'jev-research') {
-      if (playgroundJevMode === 'live') {
-        body.liveJev = true;
-      } else {
-        body.simulatedJev = { mode: playgroundJevMode };
-      }
-    }
-    if (isDraft) {
-      const dr = routeObj as DraftRoute;
-      body.draftRoute = {
-        id: dr.id,
-        alias: dr.alias,
-        ...(dr.sourceAlias ? { sourceAlias: dr.sourceAlias } : {}),
-        strategy: dr.strategy,
-        candidates: dr.candidates.map((c) => ({
-          id: c.id,
-          transportProviderId: c.transportProviderId,
-          providerId: c.providerId,
-          upstreamModelId: c.upstreamModelId,
-          providerSlug: c.providerSlug,
-          priority: c.priority,
-          ...(c.weight !== undefined ? { weight: c.weight } : {}),
-          ...(c.description ? { description: c.description } : {}),
-        })),
-        ...(dr.maxAttempts || dr.totalTimeoutMs || dr.firstTokenTimeoutMs
-          ? {
-              policy: {
-                ...(dr.firstTokenTimeoutMs !== undefined
-                  ? { firstTokenTimeoutMs: dr.firstTokenTimeoutMs }
-                  : {}),
-                ...(dr.maxAttempts ? { maxAttempts: dr.maxAttempts } : {}),
-                ...(dr.totalTimeoutMs ? { totalTimeoutMs: dr.totalTimeoutMs } : {}),
-              },
-            }
-          : {}),
-        research: {
-          enabled: Boolean(dr.jevEnabled),
-          sharePrompt: dr.sharePrompt,
-          ...(dr.minProbability !== undefined ? { minProbability: dr.minProbability } : {}),
-          ...(dr.minMargin !== undefined ? { minMargin: dr.minMargin } : {}),
-          ...(dr.timeoutMs !== undefined ? { timeoutMs: dr.timeoutMs } : {}),
-          ...(dr.question ? { question: dr.question } : {}),
-          ...(dr.onUndecided ? { onUndecided: dr.onUndecided } : {}),
-        },
-      };
-    }
-    const result = await mutate('/management/v1/routing/dry-run', body);
-    if (!current(started) || result.state === 'idle') return;
-    playgroundResult =
-      result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
     render();
   }
   async function loadPublishedConfiguration(revision: number, sequence = ++routingReadSequence) {
@@ -1988,11 +1900,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (draftRoutes === undefined) void loadRoutingSettings();
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
       if (jevConfigLoad.state === 'idle') void loadJevConfig();
-    }
-    if (next === 'playground') {
-      if (publication.state === 'idle') void loadPublication();
-      if (session?.capabilities.routingTraces && routingTraces.state === 'idle')
-        void loadRoutingTraces();
     }
     if (next === 'providers') {
       if (providerCatalog.state === 'idle') void loadProviderCatalog();
@@ -4711,13 +4618,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             route.strategy !== 'jev' && route.strategy !== 'jev-research'
               ? el('div', 'dash-seg', ...strategyButtons)
               : null,
-            button(tr('routing.dryRunDraft', 'Dry-run draft'), 'inline-switch-btn', () => {
-              playgroundAlias = route.alias;
-              playgroundUseDraft = true;
-              playgroundFailures = {};
-              navigate('playground');
-              void runPlaygroundDryRun(route, true);
-            }),
             button(
               route.sharePrompt
                 ? tr('routing.withdrawPromptConsent', 'Withdraw prompt consent')
@@ -7819,444 +7719,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
   function utf8ByteLength(value: string): number {
     return new TextEncoder().encode(value).length;
-  }
-
-  function renderPlayground(): DashboardNode[] {
-    const pubRoutes =
-      publishedConfig.state === 'ready' && publishedConfig.data
-        ? list(publishedConfig.data.routes)
-        : [];
-    const hasDraft = Boolean(draftRoutes && draftRoutes.length > 0);
-    if (!hasDraft) playgroundUseDraft = false;
-    const sourceRoutes: (DraftRoute | Json)[] =
-      playgroundUseDraft && draftRoutes ? draftRoutes : pubRoutes;
-    if (!playgroundAlias && sourceRoutes.length > 0) {
-      playgroundAlias = str(sourceRoutes[0]?.alias) ?? '';
-    }
-    const activeRoute =
-      sourceRoutes.find((r) => str(r.alias) === playgroundAlias) ?? sourceRoutes[0];
-    const activeCands = activeRoute
-      ? Array.isArray(activeRoute.candidates)
-        ? (activeRoute.candidates as Json[])
-        : []
-      : [];
-
-    const routeSelect = el('select', 'input');
-    routeSelect.setAttribute('data-field', 'playground-route');
-    for (const r of sourceRoutes) {
-      const a = str(r.alias) ?? '';
-      const s = str(r.strategy) ?? 'priority';
-      const opt = text('option', undefined, `${a} (${s})`);
-      opt.setAttribute('value', a);
-      routeSelect.append(opt);
-    }
-    routeSelect.value = str(activeRoute?.alias) ?? '';
-    routeSelect.addEventListener('change', () => {
-      playgroundAlias = routeSelect.value;
-      playgroundFailures = {};
-      render();
-    });
-
-    const seedInput = input(playgroundSeed, '1', 'number');
-    seedInput.setAttribute('data-field', 'playground-seed');
-    seedInput.addEventListener('input', () => {
-      playgroundSeed = seedInput.value;
-    });
-
-    const jevConfigured =
-      session?.capabilities.jevChoice === true || routingStateJev?.configured === true;
-    const jevSelect = el('select', 'input');
-    jevSelect.setAttribute('data-field', 'playground-jev-mode');
-    const jevOptions: readonly (readonly [string, string])[] = [
-      ...(jevConfigured
-        ? ([['live', tr('playground.jevOpt.live', 'Live Jev Choice (configured API)')]] as const)
-        : []),
-      ['ok', tr('playground.jevOpt.ok', 'Auto / Selected')],
-      ['low-confidence', tr('playground.jevOpt.low-confidence', 'Low confidence (fallback)')],
-      ['timeout', tr('playground.jevOpt.timeout', 'Timeout (fallback)')],
-      ['error', tr('playground.jevOpt.error', 'Jev error (fallback)')],
-      ['disabled', tr('playground.jevOpt.disabled', 'Disabled (fallback)')],
-    ];
-    for (const [val, lbl] of jevOptions) {
-      const opt = text('option', undefined, lbl);
-      opt.setAttribute('value', val);
-      jevSelect.append(opt);
-    }
-    if (playgroundJevMode === 'live' && !jevConfigured) playgroundJevMode = 'ok';
-    jevSelect.value = playgroundJevMode;
-    jevSelect.addEventListener('change', () => {
-      playgroundJevModeUserSet = true;
-      playgroundJevMode = jevSelect.value;
-    });
-
-    const failureControls = activeCands.map((cand) => {
-      const cid = str(cand.id) ?? '?';
-      const sel = el('select', 'input');
-      sel.setAttribute('data-failure-candidate', cid);
-      for (const [val, lbl] of [
-        ['ok', tr('playground.failOpt.ok', 'OK (200)')],
-        ['429', tr('playground.failOpt.429', '429 Rate Limit')],
-        ['503', tr('playground.failOpt.503', '503 Service Unavailable')],
-        ['500', tr('playground.failOpt.500', '500 Internal Error')],
-        ['timeout', tr('playground.failOpt.timeout', 'Timeout (504)')],
-        ['400', tr('playground.failOpt.400', '400 Bad Request')],
-        ['401', tr('playground.failOpt.401', '401 Unauthorized')],
-        ['content-cut', tr('playground.failOpt.content-cut', 'Mid-stream Cut')],
-      ] as const) {
-        const opt = text('option', undefined, lbl);
-        opt.setAttribute('value', val);
-        sel.append(opt);
-      }
-      sel.value = playgroundFailures[cid] ?? 'ok';
-      sel.addEventListener('change', () => {
-        playgroundFailures = { ...playgroundFailures, [cid]: sel.value };
-      });
-      return [
-        mono(cid),
-        badge(
-          tr('routing.stageNum', 'Stage {{stage}}', { stage: num(cand.priority) ?? 0 }),
-          'muted',
-        ),
-        mono(str(cand.upstreamModelId) ?? '?'),
-        sel,
-      ];
-    });
-
-    const controlsCard = card(
-      tr('playground.scenarioTitle', 'Dry-run scenario'),
-      tr('playground.scenarioTag', 'ZERO LLM CALLS'),
-      hasDraft
-        ? el(
-            'div',
-            'dash-actions',
-            button(
-              tr('playground.publishedRoutesBtn', 'Published routes'),
-              playgroundUseDraft ? 'inline-switch-btn' : 'btn-primary btn-compact',
-              () => {
-                playgroundUseDraft = false;
-                playgroundAlias = '';
-                render();
-              },
-            ),
-            button(
-              tr('playground.currentDraftBtn', 'Current draft'),
-              playgroundUseDraft ? 'btn-primary btn-compact' : 'inline-switch-btn',
-              () => {
-                playgroundUseDraft = true;
-                playgroundAlias = '';
-                render();
-              },
-            ),
-          )
-        : null,
-      el(
-        'div',
-        'dash-inline-form',
-        field(tr('playground.routeAlias', 'Route alias'), routeSelect),
-        field(tr('playground.rngSeedLower', 'RNG seed'), seedInput),
-        field(tr('playground.jevModeLabel', 'Jev Choice mode'), jevSelect),
-      ),
-      activeCands.length > 0
-        ? table(
-            [
-              tr('models.colCandidate', 'Candidate'),
-              tr('playground.colStage', 'Stage'),
-              tr('models.colUpstreamModel', 'Upstream model'),
-              tr('playground.colSimulatedOutcome', 'Simulated outcome'),
-            ],
-            failureControls,
-          )
-        : emptyState(
-            tr('playground.noRouteLoadedTitle', 'No route loaded'),
-            tr(
-              'playground.noRouteLoadedDesc',
-              'Publish a routing configuration or load a draft first.',
-            ),
-          ),
-      el(
-        'div',
-        'dash-actions',
-        button(
-          tr('playground.runDryRunPlan', 'Run dry-run plan'),
-          'btn-primary btn-compact',
-          () => {
-            void runPlaygroundDryRun(activeRoute, playgroundUseDraft);
-          },
-        ),
-        button(
-          tr('playground.refreshTraces', 'Refresh traces'),
-          'inline-switch-btn',
-          () => void loadRoutingTraces(),
-        ),
-        (() => {
-          const cfgBtn = button(
-            tr('playground.configureJev', 'Configure Jev'),
-            'inline-switch-btn',
-            () => navigate('routing'),
-          );
-          cfgBtn.setAttribute('data-action', 'playground-configure-jev');
-          return cfgBtn;
-        })(),
-      ),
-    );
-
-    const resultNodes: Child[] = [];
-    if (playgroundResult.state === 'loading') {
-      resultNodes.push(loadingState());
-    } else if (playgroundResult.state === 'error') {
-      resultNodes.push(
-        errorState(playgroundResult.status, tr('playground.subjectDryRun', 'routing dry-run')),
-      );
-    } else if (playgroundResult.state === 'ready') {
-      const res = playgroundResult.data;
-      const trace = obj(res.trace);
-      const attempts = list(trace?.attempts);
-      const excluded = list(res.excluded);
-      const planned = list(res.attemptsPlanned);
-      const jev = obj(res.jev);
-      const totalMs = Math.max(1, num(trace?.totalDurationMs) ?? 1);
-      const outcome = str(trace?.outcome) ?? 'planned';
-
-      resultNodes.push(
-        el(
-          'div',
-          'dash-strip',
-          badge(
-            tr('playground.aliasBadge', 'Alias: {{alias}}', { alias: str(res.alias) ?? '?' }),
-            'secure',
-          ),
-          badge(
-            tr('routing.strategyBadge', 'Strategy: {{strategy}}', {
-              strategy: str(res.strategy) ?? '?',
-            }),
-            'secure',
-          ),
-          badge(
-            tr('playground.outcomeBadge', 'Outcome: {{outcome}}', { outcome }),
-            outcome === 'succeeded' || outcome === 'planned' ? 'pass' : 'dashed',
-          ),
-          badge(
-            tr('playground.plannedExcludedBadge', '{{planned}} planned · {{excluded}} excluded', {
-              planned: planned.length,
-              excluded: excluded.length,
-            }),
-            'muted',
-          ),
-        ),
-      );
-      if (excluded.length > 0) {
-        resultNodes.push(
-          table(
-            [
-              tr('playground.colExcludedCand', 'Excluded candidate'),
-              tr('playground.colStage', 'Stage'),
-              tr('history.colProvider', 'Provider'),
-              tr('routing.colReason', 'Reason'),
-            ],
-            excluded.map((e) => [
-              mono(str(e.candidateId) ?? '?'),
-              mono(String(num(e.stage) ?? 0)),
-              mono(str(e.providerId) ?? '?'),
-              badge(str(e.reason) ?? 'excluded', 'dashed'),
-            ]),
-          ),
-        );
-      }
-      if (jev) {
-        const opts = list(jev.options);
-        const jevMode = str(jev.mode);
-        const jevLatency = num(jev.latencyMs);
-        const jevFallbackReason = str(jev.fallbackReason);
-        const jevUncalibrated = jev.probabilities_calibrated === false;
-        resultNodes.push(
-          panel(
-            'dash-slot',
-            el(
-              'div',
-              'dash-strip',
-              ...(jevMode
-                ? [
-                    badge(
-                      jevMode === 'live'
-                        ? tr('playground.jevModeLive', 'Live')
-                        : tr('playground.jevModeSimulated', 'Simulated'),
-                      jevMode === 'live' ? 'pass' : 'muted',
-                    ),
-                  ]
-                : []),
-              badge(
-                tr('playground.jevChoiceBadge', 'Jev Choice: {{outcome}}', {
-                  outcome: str(jev.outcome) ?? '?',
-                }),
-                'secure',
-              ),
-              ...(jevLatency !== undefined
-                ? [
-                    badge(
-                      tr('playground.jevLatencyBadge', '{{ms}} ms', { ms: jevLatency }),
-                      'muted',
-                    ),
-                  ]
-                : []),
-              ...(jevUncalibrated
-                ? [badge(tr('playground.jevUncalibrated', 'Uncalibrated'), 'dashed')]
-                : []),
-              ...(jevFallbackReason
-                ? [
-                    badge(
-                      tr('playground.jevFallbackReasonBadge', 'Reason: {{reason}}', {
-                        reason: jevFallbackReason,
-                      }),
-                      'dashed',
-                    ),
-                  ]
-                : []),
-              badge(
-                tr('playground.fallbackBadge', 'Fallback: {{strategy}}', {
-                  strategy: str(jev.fallbackStrategy) ?? 'priority',
-                }),
-                'muted',
-              ),
-            ),
-            ...opts.map((opt) => {
-              const prob = typeof opt.probability === 'number' ? opt.probability : 0;
-              const pct = Math.min(100, Math.max(0, Math.round(prob * 100)));
-              const bar = svg('svg', {
-                class: 'dash-wf-svg',
-                viewBox: '0 0 100 10',
-                preserveAspectRatio: 'none',
-                'aria-hidden': 'true',
-              });
-              bar.append(
-                svg('rect', {
-                  class: 'dash-wf-fill is-jev',
-                  x: '0',
-                  y: '0',
-                  width: String(pct),
-                  height: '10',
-                  rx: '2',
-                }),
-              );
-              return el(
-                'div',
-                'dash-wf-row',
-                mono(str(opt.candidateId) ?? '?'),
-                el('div', 'dash-wf-track', bar),
-                mono(`${pct}%`),
-              );
-            }),
-          ),
-        );
-      }
-      if (attempts.length > 0) {
-        resultNodes.push(
-          el(
-            'div',
-            undefined,
-            ...attempts.map((a) => {
-              const ms = num(a.latencyMs) ?? 0;
-              const statusVal = str(a.status) ?? 'failed';
-              const ok = statusVal === 'succeeded';
-              const skipped = statusVal === 'skipped';
-              const pct = Math.max(4, Math.min(100, Math.round((ms / totalMs) * 100)));
-              const bar = svg('svg', {
-                class: 'dash-wf-svg',
-                viewBox: '0 0 100 10',
-                preserveAspectRatio: 'none',
-                'aria-hidden': 'true',
-              });
-              bar.append(
-                svg('rect', {
-                  class: ok
-                    ? 'dash-wf-fill'
-                    : skipped
-                      ? 'dash-wf-fill is-jev'
-                      : 'dash-wf-fill is-fail',
-                  x: '0',
-                  y: '0',
-                  width: String(pct),
-                  height: '10',
-                  rx: '2',
-                }),
-              );
-              const statusTag = ok
-                ? 'HTTP 200 · OK'
-                : skipped
-                  ? tr('playground.skippedReason', 'skipped ({{reason}})', {
-                      reason: str(a.fallbackReason) ?? 'unavailable',
-                    })
-                  : `HTTP ${num(a.httpStatus) ?? '?'} · ${str(a.disposition) ?? 'stop'} (${str(a.fallbackReason) ?? str(a.errorClass) ?? 'error'})`;
-              return el(
-                'div',
-                'dash-wf-row',
-                text(
-                  'span',
-                  undefined,
-                  skipped
-                    ? `Skipped ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`
-                    : `#${num(a.attemptNumber) ?? 1} ${str(a.candidateId) ?? '?'} (S${num(a.stage) ?? 0})`,
-                ),
-                el('div', 'dash-wf-track', bar),
-                text('span', 'dash-muted', `${ms}ms · ${statusTag}`),
-              );
-            }),
-          ),
-        );
-      }
-    } else {
-      resultNodes.push(
-        emptyState(
-          tr('playground.readyTitle', 'Ready'),
-          tr(
-            'playground.readyDesc',
-            'Configure a route and simulated failures above, then click Run dry-run plan.',
-          ),
-        ),
-      );
-    }
-
-    const planCard = card(
-      tr('playground.waterfallTitle', 'Step-by-step routing plan & trace waterfall'),
-      tr('playground.waterfallTag', 'UNIFIED PLANNER'),
-      ...resultNodes,
-    );
-
-    const traceRows = routingTraces.state === 'ready' ? routingTraces.data : [];
-    const tracesCard = card(
-      tr('playground.tracesTitle', 'Recent per-attempt routing traces'),
-      tr('playground.tracesTag', 'NON-SECRET TELEMETRY'),
-      traceRows.length === 0
-        ? text(
-            'p',
-            'dash-muted',
-            tr(
-              'playground.tracesEmptyBuiltin',
-              'No live routing traces recorded on this runtime yet.',
-            ),
-          )
-        : table(
-            [
-              tr('playground.colRequestId', 'Request ID'),
-              tr('models.colAlias', 'Alias'),
-              tr('routing.fieldStrategy', 'Strategy'),
-              tr('overview.activity.colOutcome', 'Outcome'),
-              tr('history.colAttempts', 'Attempts'),
-              tr('playground.colDuration', 'Duration'),
-              tr('playground.colFinalTarget', 'Final Target'),
-            ],
-            traceRows.map((row) => [
-              mono(str(row.requestId) ?? '?'),
-              mono(str(row.modelAlias) ?? '?'),
-              badge(str(row.strategy) ?? 'priority', 'secure'),
-              badge(str(row.outcome) ?? '?', str(row.outcome) === 'succeeded' ? 'pass' : 'dashed'),
-              mono(String(list(row.attempts).length)),
-              mono(`${num(row.totalDurationMs) ?? 0}ms`),
-              mono(str(row.finalCandidateId) ?? '—'),
-            ]),
-          ),
-    );
-
-    return [controlsCard, planCard, tracesCard];
   }
 
   function renderAccount(): DashboardNode[] {
@@ -12405,13 +11867,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!meta) return;
     rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
     titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
-    subtitleNode.textContent =
-      view === 'playground' && session.capabilities.livePlayground
-        ? tr(
-            'playground.liveSubtitle',
-            'Run live inference or inspect separate dry-run simulations.',
-          )
-        : tr(meta.subtitleKey, meta.subtitleFallback);
+    subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
     roleFootNode.textContent =
       session.permissions?.isAdmin || session.permissions?.iamWrite
         ? tr('shell.roleAdmin', 'Administrator')
@@ -12436,6 +11892,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (anyVisible) group.node.removeAttribute('hidden');
       else group.node.setAttribute('hidden', 'hidden');
     }
+    if (view === 'playground') return showPlayground(session);
+    playgroundPanel?.dispose();
+    playgroundPanel = undefined;
+    content.removeAttribute('data-view');
     const nodes =
       view === 'overview'
         ? renderOverview()
@@ -12443,24 +11903,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? renderModels()
           : view === 'routing'
             ? renderRouting()
-            : view === 'playground'
-              ? renderPlayground()
-              : view === 'providers'
-                ? renderProviders()
-                : view === 'tokens'
-                  ? renderTokens()
-                  : view === 'history'
-                    ? renderHistory()
-                    : view === 'iam'
-                      ? renderIam()
-                      : view === 'settings'
-                        ? renderSettings()
-                        : renderAccount();
-    const selfServiceMode =
-      view === 'models' || view === 'routing' || view === 'playground' ? view : undefined;
-    const enabled =
-      session.capabilities.selfServiceModels &&
-      (selfServiceMode !== 'playground' || session.capabilities.livePlayground);
+            : view === 'providers'
+              ? renderProviders()
+              : view === 'tokens'
+                ? renderTokens()
+                : view === 'history'
+                  ? renderHistory()
+                  : view === 'iam'
+                    ? renderIam()
+                    : view === 'settings'
+                      ? renderSettings()
+                      : renderAccount();
+    const selfServiceMode = view === 'models' || view === 'routing' ? view : undefined;
+    const enabled = session.capabilities.selfServiceModels;
     const panelKey = `${selfServiceMode}:${env.i18n?.getLocale() ?? 'en'}:${session.permissions?.routingWrite === true}`;
     if (selfServicePanel && (!enabled || !selfServiceMode || selfServicePanel.key !== panelKey)) {
       selfServicePanel.dispose();
@@ -12476,22 +11931,46 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
         selfServicePanel = { node, key: panelKey, dispose: () => panel.dispose() };
       }
-      if (selfServiceMode !== 'playground') {
-        const other = doc.createElement('details');
-        const summary = doc.createElement('summary');
-        summary.textContent =
-          selfServiceMode === 'models'
-            ? tr('models.approvedCatalog', 'Models from approved configuration')
-            : tr('routing.settings.other', 'Other routing and Jev settings');
-        other.append(summary, ...nodes);
-        content.replaceChildren(selfServicePanel.node, other);
-      } else content.replaceChildren(selfServicePanel.node, ...nodes);
+      const other = doc.createElement('details');
+      const summary = doc.createElement('summary');
+      summary.textContent =
+        selfServiceMode === 'models'
+          ? tr('models.approvedCatalog', 'Models from approved configuration')
+          : tr('routing.settings.other', 'Other routing and Jev settings');
+      other.append(summary, ...nodes);
+      content.replaceChildren(selfServicePanel.node, other);
     } else content.replaceChildren(...nodes);
+  }
+
+  /** The chat keeps its own DOM: other sections loading in the background must not remount it. */
+  function showPlayground(current: DashboardSession) {
+    selfServicePanel?.dispose();
+    selfServicePanel = undefined;
+    const locale = env.i18n?.getLocale() ?? 'en';
+    if (playgroundPanel) {
+      if (playgroundPanel.locale === locale) return;
+      playgroundPanel.locale = locale;
+      return playgroundPanel.refresh();
+    }
+    const node = doc.createElement('div');
+    content.setAttribute('data-view', 'playground');
+    content.replaceChildren(node);
+    const panel = env.mountPlayground?.(node, {
+      canSend: current.permissions?.routingWrite === true,
+      enabled:
+        current.capabilities.selfServiceModels === true &&
+        current.capabilities.livePlayground === true,
+      navigate,
+      canOpen: isViewAllowed,
+    });
+    if (panel) playgroundPanel = { locale, refresh: panel.refresh, dispose: panel.dispose };
   }
 
   function reset() {
     selfServicePanel?.dispose();
     selfServicePanel = undefined;
+    playgroundPanel?.dispose();
+    playgroundPanel = undefined;
     epoch++;
     secretEpoch++;
     session = undefined;
@@ -12562,14 +12041,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     jevResetting = false;
     jevNotice = undefined;
     jevTestResult = undefined;
-    routingTraces = { state: 'idle' };
-    playgroundAlias = '';
-    playgroundUseDraft = false;
-    playgroundSeed = '1';
-    playgroundJevMode = 'ok';
-    playgroundJevModeUserSet = false;
-    playgroundFailures = {};
-    playgroundResult = { state: 'idle' };
     providerAccounts = { state: 'idle' };
     providerFilter = { search: '', tab: 'all' };
     providerNotice = undefined;
@@ -12606,8 +12077,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     open(next: DashboardSession) {
       reset();
       session = next;
-      playgroundJevMode = next.capabilities.jevChoice === true ? 'live' : 'ok';
-      playgroundJevModeUserSet = false;
       view = resolveViewId(env.initialView);
       if (!isViewAllowed(view)) view = 'models';
       principalNode.textContent = next.principalId;
@@ -12640,8 +12109,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         void loadRoutingSettings();
         if (next.capabilities.approvedRegistry) void loadRegistry();
         void loadJevConfig(true);
-      } else if (view === 'playground') {
-        if (next.capabilities.routingTraces) void loadRoutingTraces();
       } else if (view === 'providers') {
         void loadProviderCatalog();
         if (next.capabilities.providerAccounts) void loadProviderAccounts();

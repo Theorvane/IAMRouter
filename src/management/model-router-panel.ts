@@ -94,6 +94,7 @@ export interface ModelRouterPanelEnv {
   readonly document: {
     createElement(tag: string): DashboardNode;
     readonly activeElement?: DashboardNode | null;
+    readonly body?: DashboardNode;
     readonly documentElement?: { readonly clientHeight?: number };
   };
   readonly mode: 'models' | 'routing';
@@ -266,7 +267,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const end = active?.selectionEnd ?? undefined;
     const direction = active?.selectionDirection ?? undefined;
     region.replaceChildren(...nodes);
-    if (key !== undefined) heldFocus = undefined;
+    // Focus that moved on, also to a control outside this panel, is never taken back.
+    if (key !== undefined || (active && active !== doc.body)) heldFocus = undefined;
     const wanted = key ?? heldFocus;
     const target = wanted === undefined ? undefined : keyed.get(wanted);
     if (!target) return;
@@ -2823,6 +2825,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     } catch (error) {
       if (!alive) return;
       if (!loaded) waiting.replaceChildren();
+      // An older server can be met here; Save must show that at once.
+      else if (env.mode === 'routing') paintSave();
       notify(failureText(error), 'bad');
     }
   }

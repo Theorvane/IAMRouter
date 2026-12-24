@@ -1,4 +1,5 @@
 import { modelRouterPanelStylesheet } from './model-router-panel-css.ts';
+import { playgroundStylesheet } from './playground-css.ts';
 
 /** Built-in /management stylesheet; colours follow the owner's presentation deck (#1182). */
 const baseStylesheet = `
@@ -3155,44 +3156,6 @@ body {
   font-size: 12.5px;
 }
 
-.dash-wf-row {
-  display: grid;
-  grid-template-columns: minmax(0, 160px) minmax(60px, 1fr) 64px;
-  gap: 8px;
-  align-items: center;
-  font-size: 12.5px;
-  padding: 5px 0;
-}
-
-.dash-wf-track {
-  height: 10px;
-  border-radius: 4px;
-  background: #eef0f4;
-  overflow: hidden;
-  position: relative;
-}
-
-.dash-wf-svg {
-  display: block;
-  width: 100%;
-  height: 10px;
-}
-
-.dash-wf-fill {
-  fill: #1c8a4b;
-  background: #1c8a4b;
-}
-
-.dash-wf-fill.is-fail {
-  fill: #c5352c;
-  background: #c5352c;
-}
-
-.dash-wf-fill.is-jev {
-  fill: #5c38a8;
-  background: #5c38a8;
-}
-
 .dash-seg {
   display: inline-flex;
   background: #e9ecf1;
@@ -4390,25 +4353,6 @@ body {
   border-color: var(--v4-line);
 }
 
-:root[data-theme="dark"] .dash-wf-track {
-  background-color: #252528;
-}
-
-:root[data-theme="dark"] .dash-wf-fill {
-  fill: #22c55e;
-  background: #22c55e;
-}
-
-:root[data-theme="dark"] .dash-wf-fill.is-fail {
-  fill: #ef4444;
-  background: #ef4444;
-}
-
-:root[data-theme="dark"] .dash-wf-fill.is-jev {
-  fill: #a78bfa;
-  background: #a78bfa;
-}
-
 :root[data-theme="dark"] .dash-seg {
   background-color: #0d0d10;
   border: 1px solid var(--v4-line);
@@ -4723,6 +4667,25 @@ body {
 }
 `;
 
+/** The chat fills whatever the page title leaves of the window, and scrolls inside itself. */
+const playgroundFrame = `
+.console-main:has(> .console-content[data-view="playground"]) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+.console-content[data-view="playground"] {
+  --pg-height: 100%;
+  display: block;
+  flex: 1;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+`;
+
 const DARK_SECTION_MARKER = '/* ---------- High-contrast Dark Theme';
 
 /**
@@ -4739,4 +4702,8 @@ function systemDarkFallback(css: string): string {
 
 /** Built-in /management stylesheet, served as /management.css. */
 export const managementStylesheet =
-  baseStylesheet + systemDarkFallback(baseStylesheet) + modelRouterPanelStylesheet;
+  baseStylesheet +
+  playgroundStylesheet +
+  playgroundFrame +
+  systemDarkFallback(baseStylesheet) +
+  modelRouterPanelStylesheet;

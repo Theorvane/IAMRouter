@@ -1050,10 +1050,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         signal,
       }),
     );
-    if (result.status !== 200)
-      return { status: result.status, body: (await result.json()) as unknown };
-    const response: unknown = await result.json();
     const trace = traces.get(requestId);
+    // A failed request keeps its sanitized attempts so the operator can see what was tried.
+    if (result.status !== 200) {
+      const failure = (await result.json()) as Record<string, unknown>;
+      return { status: result.status, body: { ...failure, ...(trace ? { trace } : {}) } };
+    }
+    const response: unknown = await result.json();
     return {
       status: 200,
       body: {

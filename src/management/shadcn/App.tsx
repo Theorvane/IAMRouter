@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
-import { createProviderDiscoverySession } from '../self-service-panel.ts';
+import { createPlaygroundSession } from '../playground-panel.ts';
 import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
 import {
@@ -35,7 +35,7 @@ import { HistoryView } from './views/HistoryView.tsx';
 import { IamView } from './views/IamView.tsx';
 import { ModelsView } from './views/ModelsView.tsx';
 import { OverviewView, type ShadcnNavView } from './views/OverviewView.tsx';
-import { type PlaygroundDraftRoute, PlaygroundView } from './views/PlaygroundView.tsx';
+import { PlaygroundView } from './views/PlaygroundView.tsx';
 import { ProvidersView } from './views/ProvidersView.tsx';
 import { RoutingView } from './views/RoutingView.tsx';
 import { SelfServicePanel } from './views/SelfServicePanel.tsx';
@@ -124,12 +124,12 @@ function ManagementShadcnShell({
   const [routingWrite, setRoutingWrite] = useState<boolean>(false);
   const [canWriteRouting, setCanWriteRouting] = useState<boolean>(false);
   const [canWriteIam, setCanWriteIam] = useState<boolean>(false);
-  const [playgroundDraft, setPlaygroundDraft] = useState<PlaygroundDraftRoute | null>(null);
   const [routingAlias, setRoutingAlias] = useState<string>();
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
-  const providerDiscovery = useMemo(() => {
-    return createProviderDiscoverySession(Date.now, currentPrincipalId);
-  }, [currentPrincipalId]);
+  const playgroundSession = useMemo(
+    () => createPlaygroundSession(currentPrincipalId),
+    [currentPrincipalId],
+  );
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);
   const [accountSessionsEnabled, setAccountSessionsEnabled] = useState<boolean>(false);
   const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean>(false);
@@ -248,10 +248,9 @@ function ManagementShadcnShell({
   const flatNav = visibleGroups.flatMap((g) => g.items);
 
   const handleUnauthenticated = useCallback(() => {
-    providerDiscovery.clear();
+    playgroundSession.clear();
     setUnauthenticated(true);
     csrfRef.current = '';
-    setPlaygroundDraft(null);
     setRoutingAlias(undefined);
     setCanWriteRouting(false);
     setCanWriteIam(false);
@@ -268,7 +267,7 @@ function ManagementShadcnShell({
     setJevConfigWritesEnabled(false);
     setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
-  }, [providerDiscovery]);
+  }, [playgroundSession]);
 
   if (unauthenticated) {
     return <BoundaryCard kind="unauthenticated" />;
@@ -383,17 +382,20 @@ function ManagementShadcnShell({
 
           {/* Main Workspace */}
           <div className="flex min-w-0 flex-1 flex-col bg-sunken">
-            <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
+            <div
+              className={
+                view === 'playground'
+                  ? 'flex w-full flex-1 flex-col'
+                  : 'mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8'
+              }
+            >
               {sessionResolved &&
               selfServiceEnabled &&
               routingRead &&
               isVisible(view) &&
-              (view === 'models' ||
-                view === 'routing' ||
-                (view === 'playground' && livePlaygroundEnabled)) ? (
+              (view === 'models' || view === 'routing') ? (
                 <SelfServicePanel
-                  discoverySession={providerDiscovery}
-                  mode={view as 'models' | 'routing' | 'playground'}
+                  mode={view}
                   request={sessionRequest}
                   canWrite={routingWrite}
                   onUnauthenticated={handleUnauthenticated}
@@ -447,22 +449,23 @@ function ManagementShadcnShell({
                       setJevChoiceEnabled(next.active);
                       setJevChoiceOrigin(next.origin ?? undefined);
                     }}
-                    onOpenPlayground={(draft) => {
-                      setPlaygroundDraft(draft);
-                      setView('playground');
-                    }}
                     onUnauthenticated={handleUnauthenticated}
                   />
                 </details>
               ) : view === 'playground' ? (
-                <PlaygroundView
-                  request={sessionRequest}
-                  initialDraftRoute={playgroundDraft}
-                  jevChoiceEnabled={jevChoiceEnabled}
-                  {...(jevChoiceOrigin ? { jevChoiceOrigin } : {})}
-                  onConfigureJev={() => setView('routing')}
-                  onUnauthenticated={handleUnauthenticated}
-                />
+                sessionResolved ? (
+                  <PlaygroundView
+                    request={sessionRequest}
+                    session={playgroundSession}
+                    canSend={routingWrite}
+                    enabled={selfServiceEnabled && livePlaygroundEnabled}
+                    canOpen={isVisible}
+                    onNavigate={setView}
+                    onUnauthenticated={handleUnauthenticated}
+                  />
+                ) : (
+                  <BoundaryCard kind="loading" />
+                )
               ) : view === 'providers' ? (
                 <ProvidersView
                   request={sessionRequest}
@@ -509,9 +512,11 @@ function ManagementShadcnShell({
                 />
               )}
 
-              <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
-                {t('shell.footerNotice')}
-              </footer>
+              {view === 'playground' ? null : (
+                <footer className="mt-auto rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+                  {t('shell.footerNotice')}
+                </footer>
+              )}
             </div>
           </div>
         </div>

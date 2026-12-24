@@ -47,8 +47,8 @@ export class FakeNode {
   focus() {
     this.focused = true;
   }
-  fire(type: string) {
-    for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {} });
+  fire(type: string, event: Record<string, unknown> = {}) {
+    for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {}, ...event });
   }
 }
 

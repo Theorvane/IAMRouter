@@ -1,6 +1,6 @@
 # Self-service registration diagnostics (#1211 / THE-224)
 
-> Updated by #1217: Models and Routing & Fallback now use `mountModelRouterPanel`; discovery has its own admission window, separate reason codes and a safe log line; OpenRouter, Google and Cloudflare accounts are supported. The current behavior is in the [self-service contract](../../contracts/self-service-models.md#provider-dialects-1217). The text below records the #1211 investigation.
+> Updated by #1217: Models and Routing & Fallback now use `mountModelRouterPanel`; discovery has its own admission window, separate reason codes and a safe log line; OpenRouter, Google and Cloudflare accounts are supported. The current behavior is in the [self-service contract](../../contracts/self-service-models.md#provider-dialects-1217). The Playground now uses `mountPlaygroundPanel` (#1218), and `self-service-panel.ts` has been removed. The text below records the #1211 investigation.
 
 ## Message provenance at main 5d42681b
 

@@ -18,6 +18,7 @@ import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
 import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
+import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
 import { managementStylesheet } from '../src/management/builtin-management-css.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import {
@@ -184,17 +185,38 @@ const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, n
 const contacts: { path: string; host: string; model: string; status: number }[] = [];
 const failing = new Set<string>();
 const browserAborts: string[] = [];
-let failPrimary = false;
+let upstreamAborts = 0;
+type UpstreamMode = 'normal' | 'primary-down' | 'all-down' | 'hold' | 'no-usage';
+const upstreamModes: readonly string[] = ['normal', 'primary-down', 'all-down', 'hold', 'no-usage'];
+let upstreamMode: UpstreamMode = 'normal';
+/** Echoes the replayed conversation, so a browser check can prove multi-turn context. */
+function syntheticReply(model: string | undefined, messages: { role: string; content: string }[]) {
+  const said = messages.filter((message) => message.role === 'user');
+  const system = messages.find((message) => message.role === 'system');
+  return [
+    `Local response from **${model}**.`,
+    `- Messages received: ${messages.length}`,
+    `- Your first message: ${said[0]?.content.split('\n')[0]}`,
+    `- Your latest message: ${said.at(-1)?.content.split('\n')[0]}`,
+    ...(system ? [`- System prompt: ${system.content}`] : []),
+    '',
+    '```ts',
+    'const answer = "synthetic";',
+    '```',
+  ].join('\n');
+}
 let catalogMode = 'normal';
 const heldCatalogs = new Set<() => void>();
 const heldCatalogResponses = new Set<() => void>();
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
-  const parsed = raw ? (JSON.parse(raw) as { model?: string }) : {};
+  const parsed = raw
+    ? (JSON.parse(raw) as { model?: string; messages?: { role: string; content: string }[] })
+    : {};
   const host = String(req.headers['x-fixture-provider'] ?? '');
   const google = /\/models\/([^:/]+):generateContent$/u.exec(req.url ?? '')?.[1];
-  const body = google ? { model: google } : parsed;
+  const body = google ? { ...parsed, model: google } : parsed;
   const catalogue = req.method === 'GET' ? catalogues[host] : undefined;
   if (host === 'expired.example.com' || catalogue) {
     const listed = (req.url ?? '').endsWith('/endpoints')
@@ -228,10 +250,16 @@ const upstream = createServer(async (req, res) => {
   const status =
     (req.url === '/v1/models' && catalogMode === 'error') ||
     failing.has(body.model ?? '') ||
-    (failPrimary && body.model === 'upstream-a')
+    (body.model && upstreamMode === 'all-down') ||
+    (upstreamMode === 'primary-down' && body.model === 'upstream-a')
       ? 503
       : 200;
   contacts.push({ path: req.url ?? '', host, model: body.model ?? '', status });
+  if (body.model && upstreamMode === 'hold') {
+    await new Promise<void>((resolve) => res.once('close', resolve));
+    upstreamAborts++;
+    return;
+  }
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(
     JSON.stringify(
@@ -256,11 +284,16 @@ const upstream = createServer(async (req, res) => {
                 choices: [
                   {
                     index: 0,
-                    message: { role: 'assistant', content: `Local response from ${body.model}` },
+                    message: {
+                      role: 'assistant',
+                      content: syntheticReply(body.model, body.messages ?? []),
+                    },
                     finish_reason: 'stop',
                   },
                 ],
-                usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+                ...(upstreamMode === 'no-usage'
+                  ? {}
+                  : { usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }),
               },
     ),
   );
@@ -372,7 +405,7 @@ const bundle = await build({
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';
-import {createProviderDiscoverySession,mountSelfServicePanel} from './src/management/self-service-panel.ts';
+import {createPlaygroundSession,mountPlaygroundPanel,parsePlaygroundMarkdown} from './src/management/playground-panel.ts';
 import {mountModelRouterPanel} from './src/management/model-router-panel.ts';
 import {PROVIDER_CATALOG} from './src/providers/provider-catalog.ts';
 import {createI18n} from './src/management/i18n/index.ts';
@@ -381,10 +414,11 @@ const request=(path,init={})=>{const headers=new Headers(init.headers);headers.s
 if(params.get('surface')==='builtin') {
  document.documentElement.dataset.theme=params.get('theme')||'light';
  request('/management/auth/session').then(r=>r.json()).then(session=>{
- const discoverySession=createProviderDiscoverySession(Date.now,session.principalId);
  const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body),signal:init.signal}:{})});
- const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n:createI18n({initialLocale:locale}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>(mode==='playground'?mountSelfServicePanel:mountModelRouterPanel)({root,heading:false,document,mode,canWrite,locale,discoverySession,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ const i18n=createI18n({initialLocale:locale});
+ const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n,
+ mountPlayground:(root,options)=>mountPlaygroundPanel({root,document,...options,session:createPlaygroundSession(),parseMarkdown:parsePlaygroundMarkdown,t:(key,vars)=>i18n.translateDynamic(key,key,vars),now:Date.now,copy:async()=>{},request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountModelRouterPanel({root,heading:false,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);
@@ -417,6 +451,10 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/') {
       res.setHeader('content-type', 'text/html');
+      res.setHeader(
+        'content-security-policy',
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'",
+      );
       res.end(
         `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css?surface=${url.searchParams.get('surface') === 'builtin' ? 'builtin' : 'workspace'}"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
       );
@@ -429,8 +467,18 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url.pathname === '/fixture/failure' && req.method === 'POST') {
-      failPrimary = true;
-      reply({ failPrimary });
+      upstreamMode = 'primary-down';
+      reply({ upstreamMode });
+      return;
+    }
+    if (url.pathname === '/fixture/upstream' && req.method === 'POST') {
+      const mode = url.searchParams.get('mode') ?? '';
+      if (!upstreamModes.includes(mode)) {
+        reply({ error: 'invalid mode' }, 400);
+        return;
+      }
+      upstreamMode = mode as UpstreamMode;
+      reply({ upstreamMode });
       return;
     }
     if (url.pathname === '/fixture/catalog' && req.method === 'POST') {
@@ -451,9 +499,25 @@ const server = createServer(async (req, res) => {
         routers: await models.listRouters(),
         contacts,
         browserAborts,
+        upstreamAborts,
         heldCatalogs: heldCatalogs.size,
         heldCatalogResponses: heldCatalogResponses.size,
       });
+      return;
+    }
+    // The production console page, script and stylesheet, with their real CSP.
+    const pageHeaders = new Headers({ host: 'management.example.com' });
+    for (const name of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user']) {
+      const value = req.headers[name];
+      if (typeof value === 'string') pageHeaders.set(name, value);
+    }
+    const page = managementBrowserResponse(
+      new Request(`${origin}${url.pathname}`, { headers: pageHeaders }),
+      origin,
+    );
+    if (page) {
+      res.writeHead(page.status, Object.fromEntries(page.headers));
+      res.end(await page.text());
       return;
     }
     let body = '';
