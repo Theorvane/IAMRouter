@@ -1,3 +1,5 @@
+import { AUDIT_CSV_DOWNLOAD_MAX_BYTES } from '../shared/audit/payload-limits.ts';
+
 /** Narrow browser ports; no global document, session, network or storage access. */
 export interface CsvDownloadAnchor {
   setAttribute(name: string, value: string): void;
@@ -56,12 +58,13 @@ export function createCsvDownload<Anchor extends CsvDownloadAnchor>(
   function save(kind: unknown, csv: unknown): CsvDownloadResult {
     if (disposed) return 'disposed';
     if ((kind !== 'usage' && kind !== 'audit') || typeof csv !== 'string') return 'invalid';
-    if (csv.length > 2 * 1024 * 1024) return 'invalid';
+    const limit = kind === 'audit' ? AUDIT_CSV_DOWNLOAD_MAX_BYTES : 2 * 1024 * 1024;
+    if (csv.length > limit) return 'invalid';
     let lease: DownloadLease<Anchor> | undefined;
     try {
       // Blob.size counts UTF-8 bytes, not UTF-16 code units. No BOM/rewriting.
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      if (blob.size > 2 * 1024 * 1024) return 'invalid';
+      if (blob.size > limit) return 'invalid';
       lease = { url: ports.urls.createObjectURL(blob), released: false };
       pending.add(lease);
       if (disposed) {

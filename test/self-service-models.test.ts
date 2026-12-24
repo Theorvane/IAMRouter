@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createPostgresGatewayAuditStore } from '../src/audit/postgres-gateway-audit.ts';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';
 import { createPostgresBuiltinJevConfigStore } from '../src/gateway/postgres-builtin-jev-config.ts';
@@ -35,6 +36,56 @@ import { openMigrationTestDatabase } from './helpers/migration-test-database.ts'
 import { privateManagementSocket } from './helpers/private-management-socket.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
+test('maximum-width discovery and complete selection audit cross the real authenticated socket', async () => {
+  const f = await executionFixture();
+  try {
+    const data = Array.from({ length: 5000 }, (_, n) => ({ id: `catalog-${n}`.padEnd(256, 'x') }));
+    const runtime = { ...f.runtime(), discover: async () => ({ object: 'list' as const, data }) };
+    const session = await managementFixture(f, { runtime, socket: true });
+    try {
+      const response = await session.post('/management/v1/provider-accounts/discover-models', {
+        accountId: 'synthetic',
+        refresh: true,
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(((await response.json()) as { data: { id: string }[] }).data, data);
+      assert.equal((await f.service.listModels()).length, 5002);
+      const candidateIds = Array.from({ length: 8192 }, (_, n) => `audit-${n}`.padEnd(256, 'x'));
+      const writer = createPostgresGatewayAuditStore(f.connection, () => 1000);
+      for (let n = 0; n < 3; n++)
+        await writer.append({
+          kind: 'owned-selection-started',
+          requestId: 'large-audit',
+          principalId: 'user:admin',
+          credentialId: 'management-session',
+          policyVersions: [],
+          routeVersion: 'v1',
+          modelAlias: 'router/large',
+          candidateIds,
+        });
+      const audit = await session.get('/management/v1/audit?request_id=large-audit&limit=1');
+      assert.equal(audit.status, 200);
+      const page = (await audit.json()) as {
+        data: { details: { candidateIds: string[] } }[];
+        next_cursor: string;
+      };
+      assert.deepEqual(page.data[0]?.details.candidateIds, candidateIds);
+      assert.ok(page.next_cursor);
+      const csv = await session.get(
+        '/management/v1/audit?request_id=large-audit&limit=50&format=csv',
+      );
+      assert.equal(csv.status, 200);
+      assert.equal(csv.headers.get('x-has-more'), 'true');
+      const text = await csv.text();
+      assert.ok(Buffer.byteLength(text) > 2 * 1024 * 1024);
+      assert.ok(text.includes(candidateIds.at(-1) ?? 'missing'));
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
 test('automatic account discovery uses the same per-principal admission as explicit discovery', async () => {
   const f = await executionFixture();
   try {

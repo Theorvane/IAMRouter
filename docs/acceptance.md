@@ -2696,3 +2696,9 @@ The second #1228 review adds prewrite owned read/edit-envelope validation at 4 M
 - Management pages return at most 100 definitions with a keyset continuation and bounded search, account and enabled filters. Long multibyte names cannot prevent page retrieval or removal. Legacy full-list clients retain their response shape and a finite 16 MiB envelope.
 - Both consoles and Playground consume every page and reject repeated cursors or aggregate overflow. Public `/v1/models` stays unpaged, includes every caller-eligible entry, and hides explicit provider Deny entries. At 5,000 maximum-width model IDs, verify complete output and its measured byte size.
 - No destructive migration or automated downgrade reduction is allowed. Demonstrate old-version read/validation behavior with representative data before declaring rollback safe.
+
+## Large catalogue review boundaries (#1230)
+
+Maximum-width discovery uses a finite 4 MiB response envelope. Audit history preserves complete events and uses a 3 MiB event-page budget with a continuation probe inside a 4 MiB transport/client envelope; aggregate audit CSV downloads remain bounded at 8 MiB, while usage downloads retain 2 MiB. Tests cover 5,000 discovered models and three complete 8,192-candidate selection events across successive pages. Supported integer weights use a prefix-sum tree for full weighted ordering; authorization and reservation liability still cover every eligible candidate, and execution stays at at most 32 attempts. Public model listing remains complete and caller scoped.
+
+New paged browser assets require the corresponding server. When downgrading, deploy matching assets/server and reload clients; query rejection closes access until compatible code is restored. Retain large configuration, audit and financial rows without truncation. Older validators cannot display larger selection evidence or operate larger bindings, so restoring a compatible build is the non-destructive recovery.

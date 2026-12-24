@@ -31,6 +31,15 @@
 
 ## Delivery
 
+### Independent review follow-up (PR review 6494847955)
+
+- Reproduce all three blocking P2s before fixes: a maximum-width 5,000-model discovery response through the real authenticated socket, complete 5,000/8,192-ID selection events through audit history/CSV/client download, and weighted planning work at 8,192 candidates with one attempt.
+- Discovery receives the same finite 4 MiB response envelope as model/router reads, without changing its existing request/body/authentication gates or truncating results.
+- Audit history retains complete events and principal/filter/keyset validation. Use a single bounded SQL query with a byte-budgeted prefix plus one continuation probe; target 3 MiB of events inside a 4 MiB JSON/CSV transport/client envelope and an 8 MiB aggregate audit-download limit; usage downloads remain 2 MiB. Preserve a continuation when bytes limit a page before its row limit. This avoids transferring a full 100-event page of large evidence to the application.
+- Replace repeated weighted-pool scans with a weighted prefix-sum tree for supported integer weights, preserving deterministic weighted-without-replacement ordering, every eligible candidate and full-scope liability. Preserve the legacy numeric behavior for noninteger/overflow inputs outside normal registered-weight bounds. Verify operation counts and full permutation equivalence, not a flaky wall-clock assertion.
+- Document that new paged assets cannot load against old servers; downgrade requires matching assets/server and a compatible-page recovery route. Keep response buffering separate from the unchanged preauthentication request reservation.
+- Re-run focused success/denial/failure cases and the full gate; publish a new full SHA for independent re-review before declaring readiness.
+
 - Update PRD, acceptance, architecture, self-service contract and OpenRouter compatibility documentation for changed behavior.
 - Publish a signed issue-numbered PR; send PM full head, URL and timing/test evidence for independent exact-head review. Own fixes and CI; never approve, merge or deploy.
 - Rollback is non-destructive: retain all database rows. At `7ca51541`, routers above **32** candidates or priority 128 close as unreadable; at the deployed `755c53a6`, the limits are 1,024 candidates and priority 1,023. Both retain 5,000 model rows when reading them, but reject further creates above their 1,024 saved-entry ceiling. The older management transport can refuse oversized full model lists, making UI repair inaccessible. No schema rollback is needed. Export definitions and router JSON, preflight counts/priorities/bytes, and explicitly reduce configuration only after an owner decision; replacing an unreadable router without the export would lose its original membership. Prefer rolling forward to restore access.

@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createCsvDownload } from '../src/management/csv-download.ts';
 
+test('large complete audit pages can be downloaded while usage keeps its original bound', () => {
+  const f = fixture();
+  const download = createCsvDownload(f.ports);
+  const csv = 'x'.repeat(3 * 1024 * 1024);
+  assert.equal(download.save('audit', csv), 'started');
+  assert.equal(download.save('usage', csv), 'invalid');
+  assert.equal(download.save('audit', 'x'.repeat(8 * 1024 * 1024 + 1)), 'invalid');
+});
+
 function fixture() {
   const blobs: Blob[] = [];
   const revoked: string[] = [];
@@ -105,7 +114,8 @@ test('invalid kind/data and UTF-8 overflow allocate no resources', () => {
   for (const [kind, csv] of [
     ['../private', 'x'],
     ['usage', null],
-    ['audit', '한'.repeat(700000)],
+    ['usage', '한'.repeat(700000)],
+    ['audit', '한'.repeat(3000000)],
   ])
     assert.equal(d.save(kind, csv), 'invalid');
   assert.equal(f.blobs.length, 0);

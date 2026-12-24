@@ -41,9 +41,14 @@ export async function buildManagementBrowser(
     ...['attribution', 'record-usage', 'stored-row', 'cost-comparison', 'json'].map((name) =>
       resolve(root, 'src/shared/usage', `${name}.ts`),
     ),
-    ...['history-http', 'history-filters', 'time-range', 'event-projection', 'history-types'].map(
-      (name) => resolve(root, 'src/shared/audit', `${name}.ts`),
-    ),
+    ...[
+      'history-http',
+      'history-filters',
+      'time-range',
+      'event-projection',
+      'history-types',
+      'payload-limits',
+    ].map((name) => resolve(root, 'src/shared/audit', `${name}.ts`)),
   ]);
   async function local(path: string, transitive = false) {
     const canonical = await realpath(path);

@@ -3,6 +3,7 @@ import {
   ROUTER_MODELS_MAX_BYTES,
   ROUTING_CONFIGURATION_MAX_BYTES,
 } from '../management/routing-payload-limits.ts';
+import { AUDIT_HISTORY_MAX_BYTES } from '../shared/audit/payload-limits.ts';
 import { managementOrigin } from './builtin-management-http.ts';
 
 interface RouteLimit {
@@ -261,14 +262,17 @@ export function createBuiltinManagementServer(
           path === '/management/v1/routing/dry-run' ||
           path === '/management/v1/registered-models' ||
           path === '/management/v1/models' ||
+          path === '/management/v1/provider-accounts/discover-models' ||
           path === '/management/v1/router-models/save' ||
           path === '/management/v1/router-models';
         const maxResponseBytes =
-          path === '/management/v1/registered-models'
-            ? 16 * 1024 * 1024
-            : routingResponse
-              ? ROUTING_CONFIGURATION_MAX_BYTES
-              : 1024 * 1024;
+          path.split('?')[0] === '/management/v1/audit'
+            ? AUDIT_HISTORY_MAX_BYTES
+            : path === '/management/v1/registered-models'
+              ? 16 * 1024 * 1024
+              : routingResponse
+                ? ROUTING_CONFIGURATION_MAX_BYTES
+                : 1024 * 1024;
         const body = await result.text();
         if (
           abort.signal.aborted ||

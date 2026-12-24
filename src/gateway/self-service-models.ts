@@ -648,13 +648,14 @@ export function createSelfServiceModels(
       if ((await listRouters(tx)).generation !== expectedGeneration)
         throw new SelfServiceError(409);
       const models = await listModels(tx);
+      const modelIds = new Set(models.map((model) => model.id));
       if (
         new Set(routers.map((r) => r.id)).size !== routers.length ||
         routers.some(
           (r) =>
-            models.some((m) => m.id === r.id) ||
+            modelIds.has(r.id) ||
             new Set(r.candidates.map((c) => c.modelId)).size !== r.candidates.length ||
-            r.candidates.some((c) => !models.some((m) => m.id === c.modelId)),
+            r.candidates.some((c) => !modelIds.has(c.modelId)),
         )
       )
         throw new SelfServiceError(400);

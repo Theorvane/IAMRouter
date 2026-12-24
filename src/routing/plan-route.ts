@@ -83,6 +83,46 @@ function orderWeighted<T extends PlannedCandidate>(
   random: () => number,
 ): T[] {
   const pool = [...candidates].sort((a, b) => compareId(a.id, b.id));
+  const weights = pool.map((item) => positiveWeight(item.weight));
+  let total = weights.reduce((sum, weight) => sum + weight, 0);
+  // Registered weights are bounded positive integers. A prefix-sum tree preserves the exact
+  // sequential weighted draw while avoiding a quadratic scan of the entire remaining pool.
+  if (Number.isSafeInteger(total) && weights.every(Number.isSafeInteger)) {
+    const tree = new Float64Array(pool.length + 1);
+    const add = (position: number, amount: number) => {
+      for (let index = position + 1; index < tree.length; index += index & -index)
+        tree[index] = (tree[index] ?? 0) + amount;
+    };
+    weights.forEach((weight, index) => {
+      add(index, weight);
+    });
+    let highestBit = 1;
+    while (highestBit * 2 <= pool.length) highestBit *= 2;
+    const ordered: T[] = [];
+    for (let remaining = pool.length; remaining > 0; remaining--) {
+      let draw = Math.min(0.999999999999, Math.max(0, random())) * total;
+      // The previous scan selects its final remaining item for a nonnumeric RNG result.
+      if (Number.isNaN(draw)) draw = total - 0.5;
+      let position = 0;
+      let prefix = 0;
+      for (let step = highestBit; step >= 1; step /= 2) {
+        const next = position + step;
+        const weight = tree[next] ?? 0;
+        if (next < tree.length && prefix + weight <= draw) {
+          position = next;
+          prefix += weight;
+        }
+      }
+      const picked = pool[position];
+      if (picked) ordered.push(picked);
+      const weight = weights[position] ?? 0;
+      add(position, -weight);
+      total -= weight;
+    }
+    return ordered;
+  }
+  // Preserve historical floating-point/overflow behavior for callers outside the normal
+  // integer-weight contract, where regrouping additions could change an exact boundary draw.
   const out: T[] = [];
   while (pool.length > 0) {
     const total = pool.reduce((sum, item) => sum + positiveWeight(item.weight), 0);

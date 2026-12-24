@@ -10,6 +10,37 @@ const migration = await readFile(
   'utf8',
 );
 
+test('complete large audit events paginate by bytes without loss or an empty continuation', async () => {
+  const { db, writer, reader } = await fixture();
+  try {
+    const candidateIds = Array.from({ length: 8192 }, (_, n) => `candidate-${n}`.padEnd(256, 'x'));
+    for (let n = 0; n < 3; n++)
+      await writer.append({
+        kind: 'owned-selection-started',
+        principalId: 'large',
+        credentialId: 'credential',
+        policyVersions: [],
+        requestId: `large-${n}`,
+        routeVersion: 'v1',
+        modelAlias: 'router/large',
+        candidateIds,
+      });
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await reader({ principalId: 'large', limit: 50, cursor });
+      assert.equal(page.events.length, 1);
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4 * 1024 * 1024);
+      assert.deepEqual(page.events[0]?.details.candidateIds, candidateIds);
+      seen.push(...page.events.map((row) => row.requestId));
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(seen, ['large-2', 'large-1', 'large-0']);
+  } finally {
+    await db.close();
+  }
+});
+
 async function fixture() {
   const db = new PGlite();
   await db.exec(migration);
