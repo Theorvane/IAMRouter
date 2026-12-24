@@ -1951,3 +1951,45 @@ test('focus reaches the result after an unread removal, but is not taken from ou
       assert.equal(p.doc.activeElement, outsideFocus ? outside : p.labelled('Dismiss'));
     });
 });
+
+test('router bulk addition includes all 1024 eligible enabled models and saves their ranks', async () => {
+  const ids = Array.from({ length: 1024 }, (_, i) => `bulk-${i}`);
+  const p = panel('routing', {
+    models: ids.map((id) => registered(id)),
+    routers: [router('router/bulk', [ids[0]!])],
+  });
+  await settle();
+  await p.press('Add all matching models');
+  await p.press('Save');
+  const saved = item(p.writes('router-models/save')[0], 'routers');
+  assert.equal((saved.candidates as Json[]).length, 1024);
+  assert.equal((saved.candidates as Json[])[1023]?.priority, 1023);
+});
+
+test('filtered bulk addition skips disabled models and ineligible accounts and preserves existing rank', async () => {
+  const p = panel('routing', {
+    models: [
+      registered('first'),
+      registered('match-one'),
+      registered('match-off', false),
+      registered('match-blocked', true, { accountId: 'blocked' }),
+      registered('other'),
+      ...Array.from({ length: 6 }, (_, i) => registered(`unrelated-${i}`)),
+    ],
+    accounts: [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+      { accountId: 'blocked', providerKind: 'custom', label: 'Blocked', enabled: false },
+    ],
+    routers: [router('router/a', ['first'])],
+  });
+  await settle();
+  await p.type('Search models that are on', 'match');
+  await p.press('Add all matching models');
+  assert.deepEqual(p.names(), ['first', 'match-one']);
+  await p.press('Save');
+  const saved = item(p.writes('router-models/save')[0], 'routers');
+  assert.deepEqual(
+    (saved.candidates as Json[]).map((c) => c.modelId),
+    ['first', 'match-one'],
+  );
+});

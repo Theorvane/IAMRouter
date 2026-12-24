@@ -94,7 +94,7 @@ const configurationSchema = z.strictObject({
           'jev-research',
           'jev',
         ]),
-        candidates: z.array(candidateSchema).min(1).max(128),
+        candidates: z.array(candidateSchema).min(1).max(1024),
         policy: routePolicySchema.optional(),
         research: researchSchema.default({
           enabled: false,

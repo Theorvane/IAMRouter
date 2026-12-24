@@ -298,7 +298,7 @@ export function createBuiltinManagementOperations(
       'jev-research',
       'jev',
     ]),
-    candidates: z.array(dryRunCandidateSchema).min(1).max(128),
+    candidates: z.array(dryRunCandidateSchema).min(1).max(1024),
     policy: z
       .strictObject({
         maxAttempts: z.number().int().min(1).max(32).optional(),

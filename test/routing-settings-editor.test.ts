@@ -48,3 +48,23 @@ test('stage reordering moves entire groups and model renaming preserves the appr
   assert.equal(renamed.id, route.id);
   assert.equal(renamed.alias, 'team-fast');
 });
+
+test('named routing presets accept 1024 destinations with bounded attempts', () => {
+  const large = {
+    ...choices,
+    mappings: Array.from({ length: 1024 }, (_, i) => ({
+      ...mappings[0]!,
+      upstreamModelId: `large-${i}`,
+    })),
+  };
+  const result = addNamedRoutingRoute(empty, large, 'source');
+  assert.equal(result.routes[0]?.candidates.length, 1024);
+  assert.equal(result.routes[0]?.policy?.maxAttempts, 4);
+  assert.throws(() =>
+    addNamedRoutingRoute(
+      empty,
+      { ...large, mappings: [...large.mappings, { ...mappings[0]!, upstreamModelId: 'overflow' }] },
+      'source',
+    ),
+  );
+});

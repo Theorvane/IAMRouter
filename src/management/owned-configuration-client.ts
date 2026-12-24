@@ -192,7 +192,7 @@ function display(value: unknown, referencesRedacted = false): ConfigurationDispl
           : { firstTokenTimeoutMs: integer(p.firstTokenTimeoutMs, 500) }),
       };
     }
-    const candidates = list(route.candidates).map((value) => {
+    const candidates = list(route.candidates, 1024).map((value) => {
       const candidate = object(value);
       let description: string | undefined;
       if (candidate.description !== undefined) {

@@ -2394,7 +2394,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         if (domain === 'routing-dry-run') {
           try {
-            preReadDryRunBody = await json(request, 65536);
+            preReadDryRunBody = await json(request, 262144);
           } catch {
             preReadDryRunBody = undefined;
           }

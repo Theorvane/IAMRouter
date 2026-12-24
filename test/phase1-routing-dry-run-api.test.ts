@@ -335,6 +335,42 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
     const admin = await login('admin');
     const viewer = await login('viewer');
 
+    const largeDraft = {
+      id: 'large-draft',
+      alias: 'auto',
+      strategy: 'priority',
+      policy: { maxAttempts: 2 },
+      candidates: Array.from({ length: 1024 }, (_, i) => ({
+        id: `large-${i}`,
+        transportProviderId: 'openai',
+        providerId: 'openai',
+        upstreamModelId: `large-model-${i}`,
+        providerSlug: null,
+        priority: i,
+      })),
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify({ draftRoute: largeDraft })) > 65536);
+    const largePreview = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+      draftRoute: largeDraft,
+    });
+    assert.equal(largePreview.status, 200);
+    const largePlan = (await largePreview.json()) as { attemptsPlanned: unknown[] };
+    assert.equal(largePlan.attemptsPlanned.length, 2);
+    assert.equal(
+      (await mgmt(viewer, '/management/v1/routing/dry-run', 'POST', { draftRoute: largeDraft }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+          draftRoute: largeDraft,
+          padding: 'x'.repeat(262144),
+        })
+      ).status,
+      403,
+    );
+
     // 1. Admin runs dry-run on published route: sees oa-primary in cooldown and an-secondary planned
     const dryRes = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
       alias: 'auto',

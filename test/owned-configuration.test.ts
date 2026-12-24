@@ -8,6 +8,7 @@ import {
   createPostgresRfc9068OwnedConfigurationHandler,
 } from '../src/configuration/owned-configuration-http.ts';
 import { createOwnedConfigurationService } from '../src/configuration/owned-configuration-service.ts';
+import { readOwnedConfiguration } from '../src/management/owned-configuration-client.ts';
 import { mountOwnedConfigurationPanel } from '../src/management/owned-configuration-panel.ts';
 import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
 import { Element, nodes, text } from './canonical-catalog-dom-fixture.ts';
@@ -1699,3 +1700,59 @@ test('schemaVersion 1 supports backward-compatible jev-research strategy with at
     await f.db.close();
   }
 });
+
+for (const count of [33, 1024])
+  test(`owned configuration persists ${count} candidates without raising attempt budgets`, async () => {
+    const f = await fixture();
+    try {
+      const config = configuration();
+      config.routes[0]!.candidates = Array.from({ length: count }, (_, i) => ({
+        ...config.routes[0]!.candidates[0]!,
+        id: `capacity-${i}`,
+        upstreamModelId: `capacity-${i}`,
+        priority: i,
+      }));
+      f.setRegistry({
+        ...f.registry(),
+        mappings: config.routes[0]!.candidates.map((c) => ({
+          ...mapping,
+          upstreamModelId: c.upstreamModelId,
+        })),
+      });
+      const result = await f.call('create', {
+        configuration: {
+          ...config,
+          routes: config.routes.map((route) => ({ ...route, policy: { maxAttempts: 2 } })),
+        },
+      });
+      assert.equal(result.status, 201, JSON.stringify(result));
+      const revision = result.body.revision;
+      assert.ok(revision);
+      const handler = createOwnedConfigurationHandler({
+        service: f.service,
+        newRequestId: () => 'capacity-read',
+      });
+      const ui = await readOwnedConfiguration(
+        (path, init) =>
+          handler(
+            new Request(`http://management.local${path}`, {
+              ...init,
+              headers: { ...init.headers, authorization: 'Bearer admin' },
+            }),
+          ),
+        revision,
+        new AbortController().signal,
+      );
+      assert.ok(ui.state === 'ready');
+      assert.equal(ui.data.configuration?.routes[0]?.candidates.length, count);
+      assert.equal(ui.data.configuration?.routes[0]?.policy?.maxAttempts, 2);
+      const read = await f.call('read', { revision });
+      assert.equal(read.status, 200);
+      assert.deepEqual(
+        read.body.configuration?.routes[0]?.candidates.map((c) => c.upstreamModelId),
+        config.routes[0]!.candidates.map((c) => c.upstreamModelId),
+      );
+    } finally {
+      await f.db.close();
+    }
+  });

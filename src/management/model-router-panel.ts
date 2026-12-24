@@ -698,7 +698,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           row.candidates,
           'modelId',
           (entry) =>
-            isId(entry.modelId) && inside(entry.priority, 0, 128) && inside(entry.weight, 1, 1000),
+            isId(entry.modelId) && inside(entry.priority, 0, 1023) && inside(entry.weight, 1, 1000),
         );
         // Servers before this format had a switch on each entry. Saving without it would turn
         // switched-off models back on, so nothing from such a server is shown or saved.
@@ -707,7 +707,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           throw new Error('old-server');
         }
         // A stored router can have lost every entry; it is shown empty so it can be repaired.
-        if (candidates.length > 32) throw new Error('unavailable');
+        if (candidates.length > 1024) throw new Error('unavailable');
         const router = {
           ...row,
           candidates: candidates.map((entry) => ({
@@ -961,7 +961,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
   function addEntry(router: Router, modelId: string) {
-    if (router.candidates.length >= 32 || rankOf(router, modelId)) return;
+    if (router.candidates.length >= 1024 || rankOf(router, modelId)) return;
     router.candidates.push({
       modelId,
       // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
@@ -2766,7 +2766,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
-    const full = router.candidates.length >= 32;
+    const full = router.candidates.length >= 1024;
     const list = el('ul', 'mr-list');
     list.setAttribute('aria-label', title);
     const row = (model: RegisteredModel, next: RegisteredModel | undefined) => {
@@ -2849,7 +2849,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           'span',
           'mr-hint',
           full
-            ? tr('This router is full (32 models).', '이 라우터가 가득 찼습니다(모델 32개).')
+            ? tr('This router is full (1024 models).', '이 라우터가 가득 찼습니다(모델 1024개).')
             : ranked
               ? tr(
                   'Not used by this router until you add them. Added models go last.',
@@ -2873,6 +2873,31 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             paint(list, ...rows());
           },
           { type: 'search', write: false },
+        ),
+      );
+    if (offered.length)
+      box.append(
+        button(
+          'add-matching',
+          tr('Add all matching models', '검색 결과 모두 추가'),
+          () => {
+            const words = modelSearch.toLowerCase().split(/\s+/u);
+            for (const model of offered) {
+              const account = accounts.find((entry) => entry.id === model.accountId);
+              const text = [
+                model.id,
+                model.displayName ?? '',
+                account?.provider ?? '',
+                account?.label ?? '',
+              ]
+                .join(' ')
+                .toLowerCase();
+              if (words.every((word) => text.includes(word))) addEntry(router, model.id);
+            }
+            changed();
+            paintCard();
+          },
+          { write: true, disabled: full },
         ),
       );
     const items = rows();

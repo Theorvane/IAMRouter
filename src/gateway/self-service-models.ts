@@ -53,7 +53,7 @@ export const registeredModelSchema = z.strictObject({
 });
 const routerCandidateSchema = z.strictObject({
   modelId: id,
-  priority: z.number().int().min(0).max(128).default(0),
+  priority: z.number().int().min(0).max(1023).default(0),
   weight: z.number().int().min(1).max(1000).default(1),
 });
 export const routerModelSchema = z.strictObject({
@@ -61,7 +61,7 @@ export const routerModelSchema = z.strictObject({
   displayName: displayName.optional(),
   enabled: z.boolean().default(true),
   strategy: z.enum(['priority', 'weighted', 'latency', 'jev']),
-  candidates: z.array(routerCandidateSchema).min(1).max(32),
+  candidates: z.array(routerCandidateSchema).min(1).max(1024),
   maxAttempts: z.number().int().min(1).max(32).default(4),
   totalTimeoutMs: z.number().int().min(500).max(120000).default(60000),
   sharePrompt: z.boolean().default(false),
@@ -79,7 +79,7 @@ const storedRouterSchema = routerModelSchema.extend({
   candidates: z
     .array(routerCandidateSchema.extend({ enabled: z.boolean().optional() }))
     .min(1)
-    .max(32),
+    .max(1024),
 });
 /**
  * Reads stored routers separately from Save validation, so one old or damaged row cannot make every

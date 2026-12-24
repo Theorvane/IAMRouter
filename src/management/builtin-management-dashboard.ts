@@ -4171,7 +4171,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         if (!canWrite || !draftRoutes || draftRoutes.length >= 128) return;
         const sourceAlias = aliasSelect.value;
         const mappings = regMappings.filter((m) => str(m.alias) === sourceAlias);
-        if (!mappings.length || mappings.length > 128) return;
+        if (!mappings.length || mappings.length > 1024) return;
         const base = `route/${sourceAlias.slice(0, 240)}`;
         let alias = base;
         for (
@@ -4455,7 +4455,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           const mappings = regMappings.filter(
             (mapping) => str(mapping.alias) === sourceBinding.value,
           );
-          if (!draftRoutes || !mappings.length || mappings.length > 128) return;
+          if (!draftRoutes || !mappings.length || mappings.length > 1024) return;
           const weighted =
             route.strategy === 'weighted' ||
             ((route.strategy === 'jev' || route.strategy === 'jev-research') &&

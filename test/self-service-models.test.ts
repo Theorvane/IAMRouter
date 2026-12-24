@@ -2376,3 +2376,49 @@ test('the management API reports the model limit and named refusals, and denies 
     await f.close();
   }
 });
+
+for (const count of [33, 1024])
+  test(`authenticated router API saves and reads ${count} candidates`, async () => {
+    const f = await executionFixture();
+    try {
+      const initial = await f.service.listRouters();
+      await f.service.saveRouters(actor, { expectedGeneration: initial.generation, routers: [] });
+      await f.service.writeModel(actor, { action: 'remove', ids: ['a', 'b'] });
+      const session = await managementFixture(f);
+      const ids = Array.from({ length: count }, (_, i) => `api-capacity-${i}`);
+      for (let start = 0; start < count; start += 256) {
+        const result = await session.post('/management/v1/registered-models/write', {
+          action: 'activate',
+          models: ids
+            .slice(start, start + 256)
+            .map((id) => ({ id, accountId: 'synthetic', upstreamModelId: id })),
+        });
+        assert.equal(result.status, 200, await result.text());
+      }
+      const before = await session.get('/management/v1/router-models');
+      const { generation } = (await before.json()) as { generation: number };
+      const saved = await session.post('/management/v1/router-models/save', {
+        expectedGeneration: generation,
+        routers: [
+          {
+            id: 'router/api-capacity',
+            strategy: 'priority',
+            candidates: ids.map((modelId, priority) => ({ modelId, priority })),
+            maxAttempts: 2,
+          },
+        ],
+      });
+      assert.equal(saved.status, 200, await saved.text());
+      const read = await session.get('/management/v1/router-models');
+      const body = (await read.json()) as {
+        routers: { candidates: { modelId: string }[]; maxAttempts: number }[];
+      };
+      assert.deepEqual(
+        body.routers[0]?.candidates.map((c) => c.modelId),
+        ids,
+      );
+      assert.equal(body.routers[0]?.maxAttempts, 2);
+    } finally {
+      await f.close();
+    }
+  });
