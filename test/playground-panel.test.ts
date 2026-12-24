@@ -148,7 +148,7 @@ function fixture(
         ]);
         return reply(result.status, result.body);
       }
-      const name = path.split('/').at(-1) ?? '';
+      const name = new URL(path, 'https://fixture.example').pathname.split('/').at(-1) ?? '';
       const status = settings.status?.[name] ?? 200;
       if (status !== 200) return reply(status, { error: 'private server detail' });
       if (name === 'registered-models')

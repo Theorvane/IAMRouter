@@ -57,10 +57,10 @@ test('the Playground accepts a 256 KiB conversation and nothing larger', async (
   assert.equal((await send('/management/v1/provider-accounts/discover-models', 32769)).status, 403);
 });
 
-test('model writes retain 256 KiB while router writes admit an editable 1 MiB envelope', async () => {
+test('model writes retain 256 KiB while router writes admit an editable 4 MiB envelope', async () => {
   for (const { name, limit } of [
     { name: 'registered-models/write', limit: 262144 },
-    { name: 'router-models/save', limit: 1048576 },
+    { name: 'router-models/save', limit: 4194304 },
   ]) {
     const path = `/management/v1/${name}`;
     assert.deepEqual(await send(path, limit), { status: 200, handled: limit }, name);

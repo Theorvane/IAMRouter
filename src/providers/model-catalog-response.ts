@@ -2,7 +2,7 @@ import type { SelfServiceDialect } from './self-service-dialect.ts';
 
 /** `@cf/...` is the only accepted leading punctuation; everything else matches registered IDs. */
 export const UPSTREAM_MODEL_ID = /^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,255}$/u;
-export const MAX_CATALOG_MODELS = 4096;
+export const MAX_CATALOG_MODELS = 8192;
 
 export interface CatalogEntry {
   readonly id: string;

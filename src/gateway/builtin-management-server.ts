@@ -22,7 +22,7 @@ const modelDetail: RouteLimit = { method: 'GET', maxBytes: 0 };
 const modelDetailPattern = /^\/management\/v1\/models\/[^/?#]{1,768}$/u;
 
 const routeLimits = new Map<string, RouteLimit>([
-  ['/management/v1/registered-models', { method: 'GET', maxBytes: 0 }],
+  ['/management/v1/registered-models', { method: 'GET', maxBytes: 0, query: true }],
   ['/management/v1/registered-models/registry', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/registered-models/write', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/router-models', { method: 'GET', maxBytes: 0 }],
@@ -260,8 +260,15 @@ export function createBuiltinManagementServer(
           path.startsWith('/management/v1/routing-configurations/') ||
           path === '/management/v1/routing/dry-run' ||
           path === '/management/v1/registered-models' ||
+          path === '/management/v1/models' ||
+          path === '/management/v1/router-models/save' ||
           path === '/management/v1/router-models';
-        const maxResponseBytes = routingResponse ? ROUTING_CONFIGURATION_MAX_BYTES : 1024 * 1024;
+        const maxResponseBytes =
+          path === '/management/v1/registered-models'
+            ? 16 * 1024 * 1024
+            : routingResponse
+              ? ROUTING_CONFIGURATION_MAX_BYTES
+              : 1024 * 1024;
         const body = await result.text();
         if (
           abort.signal.aborted ||

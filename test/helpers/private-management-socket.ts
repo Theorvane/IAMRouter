@@ -21,7 +21,7 @@ export async function privateManagementSocket(
           {
             hostname: '127.0.0.1',
             port: address.port,
-            path: new URL(input.url).pathname,
+            path: new URL(input.url).pathname + new URL(input.url).search,
             method: input.method,
             headers,
             agent: false,

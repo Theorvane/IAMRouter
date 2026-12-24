@@ -222,6 +222,7 @@ function syntheticReply(model: string | undefined, messages: { role: string; con
   ].join('\n');
 }
 let catalogMode = 'normal';
+let catalogCount = 5000;
 const heldCatalogs = new Set<() => void>();
 const heldCatalogResponses = new Set<() => void>();
 const upstream = createServer(async (req, res) => {
@@ -285,7 +286,9 @@ const upstream = createServer(async (req, res) => {
               catalogMode === 'empty'
                 ? []
                 : catalogMode === 'large' && host === 'provider.example.com'
-                  ? Array.from({ length: 1100 }, (_, index) => ({ id: `large-${index + 1}` }))
+                  ? Array.from({ length: catalogCount }, (_, index) => ({
+                      id: `large-${index + 1}`,
+                    }))
                   : [{ id: 'upstream-a' }, { id: 'upstream-b' }],
           }
         : status === 503
@@ -506,7 +509,7 @@ const server = createServer(async (req, res) => {
     }
     // Stands in for another administrator who changes the configuration while a page is open.
     if (url.pathname === '/fixture/store' && req.method === 'POST') {
-      const size = Math.min(1024, Math.max(0, Number(url.searchParams.get('fill')) || 0));
+      const size = Math.min(8192, Math.max(0, Number(url.searchParams.get('fill')) || 0));
       await db.query('DELETE FROM self_service_registered_models');
       const context = { actorId: 'user:fixture', requestId: 'fixture-store', policyVersions: [] };
       const ids = Array.from({ length: size }, (_, index) =>
@@ -558,6 +561,7 @@ const server = createServer(async (req, res) => {
         return;
       }
       catalogMode = mode;
+      catalogCount = Math.min(8192, Math.max(1, Number(url.searchParams.get('count')) || 5000));
       if (mode !== 'slow') for (const finish of heldCatalogs) finish();
       if (mode !== 'hold-response') for (const finish of heldCatalogResponses) finish();
       reply({ catalogMode });
@@ -583,7 +587,7 @@ const server = createServer(async (req, res) => {
       if (typeof value === 'string') pageHeaders.set(name, value);
     }
     const page = managementBrowserResponse(
-      new Request(`${origin}${url.pathname}`, { headers: pageHeaders }),
+      new Request(`${origin}${url.pathname}${url.search}`, { headers: pageHeaders }),
       origin,
     );
     if (page) {
@@ -614,7 +618,7 @@ const server = createServer(async (req, res) => {
         browserAbort.abort();
       }
     });
-    const request = new Request(`${origin}${url.pathname}`, {
+    const request = new Request(`${origin}${url.pathname}${url.search}`, {
       signal: browserAbort.signal,
       method: req.method ?? 'GET',
       headers: incoming,
@@ -657,10 +661,11 @@ const server = createServer(async (req, res) => {
     res.end('{"error":"Fixture unavailable"}');
   }
 });
-await new Promise<void>((resolve) => server.listen(19411, '127.0.0.1', resolve));
+const browserPort = Number(process.env.IAMROUTER_FIXTURE_PORT ?? 19411);
+await new Promise<void>((resolve) => server.listen(browserPort, '127.0.0.1', resolve));
 console.log(
   JSON.stringify({
-    url: 'http://127.0.0.1:19411',
+    url: `http://127.0.0.1:${browserPort}`,
     directory,
     tokenFile: join(directory, 'bearer-token'),
   }),

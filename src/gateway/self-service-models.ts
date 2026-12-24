@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
 import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
@@ -54,7 +55,7 @@ export const registeredModelSchema = z.strictObject({
 });
 const routerCandidateSchema = z.strictObject({
   modelId: id,
-  priority: z.number().int().min(0).max(1023).default(0),
+  priority: z.number().int().min(0).max(8191).default(0),
   weight: z.number().int().min(1).max(1000).default(1),
 });
 export const routerModelSchema = z.strictObject({
@@ -62,7 +63,7 @@ export const routerModelSchema = z.strictObject({
   displayName: displayName.optional(),
   enabled: z.boolean().default(true),
   strategy: z.enum(['priority', 'weighted', 'latency', 'jev']),
-  candidates: z.array(routerCandidateSchema).min(1).max(1024),
+  candidates: z.array(routerCandidateSchema).min(1).max(8192),
   maxAttempts: z.number().int().min(1).max(32).default(4),
   totalTimeoutMs: z.number().int().min(500).max(120000).default(60000),
   sharePrompt: z.boolean().default(false),
@@ -80,7 +81,7 @@ const storedRouterSchema = routerModelSchema.extend({
   candidates: z
     .array(routerCandidateSchema.extend({ enabled: z.boolean().optional() }))
     .min(1)
-    .max(1024),
+    .max(8192),
 });
 /**
  * Reads stored routers separately from Save validation, so one old or damaged row cannot make every
@@ -136,8 +137,8 @@ function readStoredRouters(value: unknown, modelIds: readonly string[]): RouterM
     };
   });
 }
-/** Saved models, on or off. A count only: long names and IDs can still pass the 1 MiB response cap. */
-export const MODEL_LIMIT = 1024;
+/** Saved models, on or off; management pages bound the serialized size independently. */
+export const MODEL_LIMIT = 8192;
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'
   | 'management_audit_unavailable'
@@ -254,6 +255,44 @@ export function createSelfServiceModels(
       [],
     );
     return result.rows.map((row) => registeredModelSchema.parse(selfServiceRow(row).definition));
+  }
+  /** Keyset pages keep even maximum-width definitions comfortably below 1 MiB. */
+  async function listModelPage(search: URLSearchParams) {
+    const allowed = new Set(['pageSize', 'after', 'search', 'accountId', 'enabled']);
+    if ([...search.keys()].some((key) => !allowed.has(key) || search.getAll(key).length !== 1))
+      throw new SelfServiceError(400);
+    const size = search.get('pageSize') ?? '100';
+    const after = search.get('after') ?? '';
+    const term = search.get('search') ?? '';
+    const accountId = search.get('accountId') ?? '';
+    const enabled = search.get('enabled');
+    if (
+      !/^(?:[1-9]|[1-9][0-9]|100)$/u.test(size) ||
+      (after !== '' && !id.safeParse(after).success) ||
+      term.length > 256 ||
+      /[\p{Cc}\p{Cf}]/u.test(term) ||
+      (accountId !== '' && !id.safeParse(accountId).success) ||
+      (enabled !== null && enabled !== 'true' && enabled !== 'false')
+    )
+      throw new SelfServiceError(400);
+    const result = await connection.query(
+      `SELECT definition FROM self_service_registered_models
+       WHERE model_id > $1 AND ($2 = '' OR account_id = $2)
+       AND ($3 = '' OR strpos(lower(model_id || ' ' || coalesce(definition->>'displayName','') || ' ' || coalesce(definition->>'upstreamModelId','')),lower($3)) > 0)
+       AND ($4::boolean IS NULL OR (definition->>'enabled')::boolean = $4::boolean)
+       ORDER BY model_id LIMIT $5`,
+      [after, accountId, term, enabled, Number(size) + 1],
+    );
+    const models = result.rows.map((row) =>
+      registeredModelSchema.parse(selfServiceRow(row).definition),
+    );
+    const data = models.slice(0, Number(size));
+    return {
+      object: 'list',
+      data,
+      ...(models.length > data.length ? { next: data.at(-1)?.id } : {}),
+      limit: MODEL_LIMIT,
+    };
   }
   async function listRouters(client: Pick<MigrationTransaction, 'query'> = connection) {
     const result = await client.query(
@@ -408,6 +447,69 @@ export function createSelfServiceModels(
       [model.id, model.accountId, JSON.stringify(model), now()],
     );
   }
+  /** Add-only inventory refresh: discovery grants neither enablement nor router membership. */
+  async function synchronizeModels(
+    context: ProviderAccountAuditContext,
+    accountId: string,
+    entries: readonly { readonly id: string; readonly chat?: boolean }[],
+  ) {
+    if (
+      !id.safeParse(accountId).success ||
+      entries.length > MODEL_LIMIT ||
+      entries.some((entry) => !UPSTREAM_MODEL_ID.test(entry.id))
+    )
+      throw new SelfServiceError(400);
+    return durable.transaction(async (tx) => {
+      await lock(tx);
+      const account = await requireAccount(accountId, tx);
+      const existing = await listModels(tx);
+      const known = new Set(
+        existing
+          .filter((model) => model.accountId === accountId)
+          .map((model) => model.upstreamModelId),
+      );
+      const added: RegisteredModel[] = [];
+      for (const entry of entries) {
+        if (entry.chat === false || known.has(entry.id)) continue;
+        known.add(entry.id);
+        const natural = `model/${accountId}/${entry.id.replace(/^@/u, '')}`;
+        const modelId =
+          natural.length <= 256
+            ? natural
+            : `model/discovered-${createHash('sha256')
+                .update(JSON.stringify([accountId, entry.id]))
+                .digest('hex')}`;
+        added.push(
+          registeredModelSchema.parse({
+            id: modelId,
+            accountId,
+            upstreamModelId: entry.id,
+            enabled: false,
+            basePath: account.defaultBasePath,
+          }),
+        );
+      }
+      if (existing.length + added.length > MODEL_LIMIT)
+        throw new SelfServiceError(409, 'model_limit_reached');
+      const aliases = added.map((model) => model.id);
+      const occupied = new Set([
+        ...existing.map((model) => model.id),
+        ...(await listRouters(tx)).routers.map((router) => router.id),
+      ]);
+      if (aliases.some((alias) => occupied.has(alias)) || new Set(aliases).size !== aliases.length)
+        throw new SelfServiceError(409);
+      await collision(tx, aliases);
+      if (added.length) {
+        await tx.query(
+          `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+           SELECT value->>'id',value->>'accountId',value,$2 FROM jsonb_array_elements($1::jsonb)`,
+          [JSON.stringify(added), now()],
+        );
+        await audit(tx, context, 'models:discover', accountId, 'allowed');
+      }
+      return { added: added.length };
+    });
+  }
   /** All or nothing: one invalid account, collision or binding leaves every model unchanged. */
   async function activate(context: ProviderAccountAuditContext, requested: WrittenModel[]) {
     const ids = requested.map((model) => model.id);
@@ -428,7 +530,13 @@ export function createSelfServiceModels(
           (saved.accountId !== model.accountId || saved.upstreamModelId !== model.upstreamModelId)
         )
           throw new SelfServiceError(409);
-        const next = { ...(saved ?? model), enabled: true };
+        const next = {
+          ...(saved ?? model),
+          ...(!saved?.providerSlug && model.providerSlug
+            ? { providerSlug: model.providerSlug }
+            : {}),
+          enabled: true,
+        };
         const account = accounts.get(next.accountId) ?? (await requireAccount(next.accountId, tx));
         accounts.set(next.accountId, account);
         requireFinalProvider(next, account);
@@ -513,6 +621,7 @@ export function createSelfServiceModels(
             ...existing,
             ...('enabled' in mutation ? { enabled: mutation.enabled } : {}),
           });
+        if (model.enabled) requireFinalProvider(model, await requireAccount(model.accountId, tx));
         await putModel(tx, model);
       }
       await audit(tx, context, `model:${mutation.action}`, modelId, 'allowed');
@@ -529,7 +638,7 @@ export function createSelfServiceModels(
       expectedGeneration: Number.MAX_SAFE_INTEGER,
       routers: routers.map((router) => ({
         ...router,
-        candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 1023 })),
+        candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 8191 })),
       })),
     };
     if (Buffer.byteLength(JSON.stringify(editable)) > ROUTER_MODELS_MAX_BYTES)
@@ -610,6 +719,8 @@ export function createSelfServiceModels(
   }
   return {
     listModels,
+    listModelPage,
+    synchronizeModels,
     listRouters,
     writeModel,
     saveRouters,

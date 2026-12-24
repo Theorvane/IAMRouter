@@ -35,6 +35,325 @@ import { openMigrationTestDatabase } from './helpers/migration-test-database.ts'
 import { privateManagementSocket } from './helpers/private-management-socket.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
+test('automatic account discovery uses the same per-principal admission as explicit discovery', async () => {
+  const f = await executionFixture();
+  try {
+    let admitted = 0;
+    let contacted = 0;
+    const runtime = {
+      ...f.runtime(),
+      admitDiscovery: () => {
+        admitted++;
+        throw new Error('Synthetic admission refusal');
+      },
+      discover: async () => {
+        contacted++;
+        return { object: 'list' as const, data: [] };
+      },
+    };
+    const session = await managementFixture(f, { runtime });
+    const response = await session.post('/management/v1/provider-accounts/write', {
+      action: 'update',
+      accountId: 'synthetic',
+      label: 'Changed',
+      enabled: true,
+      origin: 'https://provider.example.com',
+    });
+    assert.equal(response.status, 200);
+    assert.equal(admitted, 1);
+    assert.equal(contacted, 0);
+    assert.equal(
+      ((await response.json()) as { modelDiscovery: { status: string } }).modelDiscovery.status,
+      'retry',
+    );
+  } finally {
+    await f.close();
+  }
+});
+test('automatic inventory rolls back on audit failure and OpenRouter requires an explicit final provider before activation', async () => {
+  const f = await executionFixture();
+  try {
+    const broken = createSelfServiceModels({
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      connection: {
+        ...f.connection,
+        transaction: (callback) =>
+          f.connection.transaction((tx) =>
+            callback({
+              ...tx,
+              query: (sql, params) => {
+                if (sql.startsWith('INSERT INTO self_service_management_audit'))
+                  throw new Error('Synthetic unavailable audit');
+                return tx.query(sql, params);
+              },
+            }),
+          ),
+      },
+    });
+    await assert.rejects(broken.synchronizeModels(actor, 'synthetic', [{ id: 'new' }]));
+    assert.equal((await f.service.listModels()).length, 2);
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'openrouter',
+      providerKind: 'openrouter',
+      label: 'Synthetic OpenRouter',
+      origin: 'https://openrouter.ai',
+      enabled: true,
+      credential: 'synthetic-openrouter-key',
+    });
+    await f.service.synchronizeModels(actor, 'openrouter', [{ id: 'vendor/chat' }]);
+    const model = (await f.service.listModels()).find((row) => row.accountId === 'openrouter');
+    assert.ok(model);
+    assert.equal(model.enabled, false);
+    await assert.rejects(
+      f.service.writeModel(actor, { action: 'set-enabled', id: model.id, enabled: true }),
+      (error: unknown) => (error as { code: string }).code === 'final_provider_required',
+    );
+    await f.db.query(
+      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{enabled}','true') WHERE model_id=$1",
+      [model.id],
+    );
+    assert.ok(
+      !(await f.runtime().listPublishedModels(f.principal)).some((row) => row.alias === model.id),
+    );
+    await f.db.query(
+      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{enabled}','false') WHERE model_id=$1",
+      [model.id],
+    );
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [{ ...model, providerSlug: 'groq' }],
+    });
+    assert.equal(
+      (await f.service.listModels()).find((row) => row.id === model.id)?.providerSlug,
+      'groq',
+    );
+  } finally {
+    await f.close();
+  }
+});
+for (const count of [2000, 5000])
+  test(`bulk lifecycle and Playground preserve bounds at ${count} models`, async () => {
+    const f = await executionFixture();
+    try {
+      const start = performance.now();
+      await f.service.synchronizeModels(
+        actor,
+        'synthetic',
+        Array.from({ length: count }, (_, n) => ({ id: `bulk-${n}` })),
+      );
+      const discovered = (await f.service.listModels()).filter((row) =>
+        row.upstreamModelId.startsWith('bulk-'),
+      );
+      for (let offset = 0; offset < count; offset += 128) {
+        await f.service.writeModel(actor, {
+          action: 'activate',
+          models: discovered.slice(offset, offset + 128),
+        });
+      }
+      assert.equal((await f.service.listModels()).filter((row) => row.enabled).length, count + 2);
+      const { generation } = await f.service.listRouters();
+      await f.service.saveRouters(actor, {
+        expectedGeneration: generation,
+        routers: [
+          {
+            id: 'router/bulk',
+            strategy: 'priority',
+            candidates: discovered.map((row, priority) => ({ modelId: row.id, priority })),
+            maxAttempts: 32,
+          },
+        ],
+      });
+      await f.db.query(
+        "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','large-limits','USD',100000,100,$1,100000,false)",
+        [String(count + 10)],
+      );
+      const result = await f.invoke(f.runtime(), 'router/bulk');
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal((result.body as { selectedModel: string }).selectedModel, discovered[0]?.id);
+      for (let offset = 0; offset < count; offset += 128)
+        await f.service.writeModel(actor, {
+          action: 'deactivate',
+          ids: discovered.slice(offset, offset + 128).map((row) => row.id),
+        });
+      assert.equal((await f.service.listModels()).filter((row) => row.enabled).length, 2);
+      await assert.rejects(
+        f.service.writeModel(actor, { action: 'remove', ids: [discovered[0]?.id] }),
+        (error: unknown) => (error as { code: string }).code === 'model_in_router',
+      );
+      const stored = await f.service.listRouters();
+      await f.service.saveRouters(actor, { expectedGeneration: stored.generation, routers: [] });
+      for (let offset = 0; offset < count; offset += 128)
+        await f.service.writeModel(actor, {
+          action: 'remove',
+          ids: discovered.slice(offset, offset + 128).map((row) => row.id),
+        });
+      assert.equal((await f.service.listModels()).length, 2);
+      console.log(
+        JSON.stringify({ case: 'bulk-lifecycle', count, elapsedMs: performance.now() - start }),
+      );
+    } finally {
+      await f.close();
+    }
+  });
+for (const count of [2000, 5000])
+  test(`public discovery includes every caller-eligible model at ${count} entries within 4 MiB`, async () => {
+    const f = await executionFixture();
+    try {
+      const ids = Array.from({ length: count }, (_, n) =>
+        `public-${String(n).padStart(5, '0')}`.padEnd(256, 'x'),
+      );
+      await f.db.query(
+        `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+      SELECT n,account_id,definition||jsonb_build_object('id',n),updated_at_ms
+      FROM self_service_registered_models, unnest($1::text[]) n WHERE model_id='a'`,
+        [ids],
+      );
+      const gateway = createPostgresOwnedChatHandler({
+        connection: f.connection,
+        now: () => 1000,
+        newRequestId: () => randomUUID(),
+        bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+        resolveSecret: async () => undefined,
+        loadRuntimeApproval: async () => undefined,
+        readHealth: () => {
+          throw new Error('Legacy health must not be read');
+        },
+        resolveEvidence: async () => undefined,
+        selfServiceRuntime: f.runtime(),
+      });
+      const issued = await createProxyTokenService({
+        store: createPostgresProxyCredentialStore(f.connection),
+        now: () => 1000,
+      }).issue({
+        principalId: f.principal.id,
+        actorId: f.principal.id,
+        requestId: 'issue',
+        expiresAt: 100000,
+      });
+      assert.equal(
+        (await gateway(new Request('https://gateway.example.com/v1/models'))).status,
+        401,
+      );
+      const started = performance.now();
+      const response = await gateway(
+        new Request('https://gateway.example.com/v1/models', {
+          headers: { authorization: `Bearer ${issued.token}` },
+        }),
+      );
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      const data = (JSON.parse(text) as { data: { id: string }[] }).data;
+      assert.equal(data.length, count + 6);
+      assert.deepEqual(
+        data
+          .filter((row) => row.id.startsWith('public-'))
+          .map((row) => row.id)
+          .sort(),
+        ids,
+      );
+      assert.ok(Buffer.byteLength(text) < 4 * 1024 * 1024);
+      console.log(
+        JSON.stringify({
+          case: 'public-model-list',
+          count,
+          bytes: Buffer.byteLength(text),
+          elapsedMs: performance.now() - started,
+        }),
+      );
+      await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
+        JSON.stringify([
+          { effect: 'Allow', actions: ['*'], resources: ['*'] },
+          { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:synthetic'] },
+        ]),
+      ]);
+      const denied = await gateway(
+        new Request('https://gateway.example.com/v1/models', {
+          headers: { authorization: `Bearer ${issued.token}` },
+        }),
+      );
+      assert.equal(denied.status, 200);
+      assert.deepEqual(((await denied.json()) as { data: unknown[] }).data, []);
+    } finally {
+      await f.close();
+    }
+  });
+test('discovery persists 5000 disabled models, preserves enablement and retains disappeared rows', async () => {
+  const f = await executionFixture();
+  try {
+    const entries = Array.from({ length: 5000 }, (_, n) => ({ id: `chat-${n}` }));
+    await f.service.synchronizeModels(actor, 'synthetic', entries);
+    const saved = await f.service.listModels();
+    assert.equal(saved.length, 5002);
+    const discovered = saved.find((row) => row.upstreamModelId === 'chat-0');
+    assert.ok(discovered);
+    assert.equal(discovered.enabled, false);
+    await f.service.writeModel(actor, { action: 'set-enabled', id: discovered.id, enabled: true });
+    await f.service.synchronizeModels(actor, 'synthetic', entries.slice(1));
+    const refreshed = await f.service.listModels();
+    assert.equal(refreshed.length, 5002);
+    assert.equal(refreshed.find((row) => row.id === discovered.id)?.enabled, true);
+    assert.equal((await f.service.listRouters()).routers[0]?.candidates.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+test('saved model pages bound responses and search disabled entries without losing long definitions', async () => {
+  const f = await executionFixture();
+  try {
+    const ids = Array.from({ length: 5000 }, (_, n) => `large-${String(n).padStart(5, '0')}`);
+    await f.db.query(
+      `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+       SELECT n,account_id,definition||jsonb_build_object('id',n,'displayName',repeat('한',256),'enabled',false),updated_at_ms
+       FROM self_service_registered_models, unnest($1::text[]) n WHERE model_id='a'`,
+      [ids],
+    );
+    await f.service.listModelPage(new URLSearchParams('pageSize=100&search=large-&enabled=false'));
+    const session = await managementFixture(f, { socket: true });
+    try {
+      const seen: string[] = [];
+      const pageTimes: number[] = [];
+      let cursor = '';
+      do {
+        const started = performance.now();
+        const response = await session.get(
+          `/management/v1/registered-models?pageSize=100&search=large-&enabled=false${cursor ? `&after=${cursor}` : ''}`,
+        );
+        assert.equal(response.status, 200);
+        const text = await response.text();
+        pageTimes.push(performance.now() - started);
+        assert.ok(Buffer.byteLength(text) < 1024 * 1024);
+        const page = JSON.parse(text) as { data: { id: string }[]; next?: string };
+        assert.ok(page.data.length <= 100);
+        seen.push(...page.data.map((row) => row.id));
+        cursor = page.next ?? '';
+      } while (cursor);
+      assert.deepEqual(seen, ids);
+      const legacy = await session.get('/management/v1/registered-models');
+      assert.equal(legacy.status, 200);
+      assert.equal(((await legacy.json()) as { data: unknown[] }).data.length, 5002);
+      console.log(
+        JSON.stringify({
+          case: 'saved-model-pages',
+          models: ids.length,
+          pages: pageTimes.length,
+          maxPageMs: Math.max(...pageTimes),
+          totalPageMs: pageTimes.reduce((sum, value) => sum + value, 0),
+        }),
+      );
+      assert.equal((await session.get('/management/v1/registered-models?pageSize=0')).status, 400);
+      assert.equal(
+        (await session.get('/management/v1/registered-models?pageSize=101')).status,
+        400,
+      );
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
 test('credential metadata denies unsupported keyless mode and preserves genuine supported keyless accounts', async () => {
   const f = await fixture();
   const roles = process.env.IAMROUTER_MIGRATION_TEST_SOCKET ? await splitRoleFixture(f) : undefined;
@@ -268,6 +587,7 @@ async function managementFixture(
     connection: f.connection,
     origin,
     now: () => 1000,
+    providerAccounts: f.accounts,
     selfService: { models: options.models ?? f.service, runtime: options.runtime ?? f.runtime() },
   });
   const socket = options.socket ? await privateManagementSocket(origin, handler) : undefined;
@@ -2351,11 +2671,11 @@ test('the management API reports the model limit and named refusals, and denies 
         data: { id: string }[];
       };
     const before = await listed();
-    assert.equal(before.limit, 1024);
+    assert.equal(before.limit, 8192);
     // The fixture ranks its models in a router.
     assert.deepEqual(await write({ action: 'remove', ids: ['a'] }), [409, 'model_in_router']);
     assert.deepEqual(await write({ action: 'delete', id: 'a' }), [409, 'model_in_router']);
-    const extra = Array.from({ length: 1024 - before.data.length }, (_, n) => `extra-${n}`);
+    const extra = Array.from({ length: 8192 - before.data.length }, (_, n) => `extra-${n}`);
     await f.db.query(
       `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
        SELECT n,account_id,definition||jsonb_build_object('id',n),updated_at_ms
@@ -2383,6 +2703,9 @@ test('the management API reports the model limit and named refusals, and denies 
 });
 
 for (const { count, width, routerCount } of [
+  { count: 2000, width: 36, routerCount: 1 },
+  { count: 5000, width: 36, routerCount: 1 },
+  { count: 5000, width: 256, routerCount: 1 },
   { count: 33, width: 256, routerCount: 1 },
   { count: 1024, width: 256, routerCount: 1 },
   { count: 1024, width: 36, routerCount: 4 },
@@ -2453,16 +2776,16 @@ for (const { count, width, routerCount } of [
         confirmed.routers.map((router) => router.candidates.map((c) => c.modelId)),
         Array.from({ length: routerCount }, () => ids),
       );
-      if (width === 36) {
+      if (width === 36 && count === 1024) {
         const compact = {
           expectedGeneration: confirmed.generation,
-          routers: Array.from({ length: 20 }, (_, i) => ({
+          routers: Array.from({ length: 80 }, (_, i) => ({
             id: `router/compact-${i}`,
             strategy: 'priority',
             candidates: ids.map((modelId) => ({ modelId })),
           })),
         };
-        assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 1048576);
+        assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 4194304);
         const refused = await session.post('/management/v1/router-models/save', compact);
         assert.equal(refused.status, 400);
         assert.equal(

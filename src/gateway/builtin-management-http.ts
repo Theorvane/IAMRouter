@@ -1293,6 +1293,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         return error(404);
       operation = route;
       const queryRoute =
+        domain === 'registered-models-list' ||
         domain === 'usage' ||
         domain === 'audit' ||
         domain === 'health' ||
@@ -1727,7 +1728,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             if (domain === 'registered-models-list')
               data = {
                 object: 'list',
-                data: await service.models.listModels(),
+                ...(url.search
+                  ? await service.models.listModelPage(url.searchParams)
+                  : { data: await service.models.listModels() }),
                 limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
               };
@@ -1795,6 +1798,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   refresh: body.refresh as boolean | undefined,
                   signal: request.signal,
                 });
+                if (body.modelId === undefined) {
+                  const discovered = data as { data: readonly { id: string; chat?: false }[] };
+                  await service.models.synchronizeModels(context, body.accountId, discovered.data);
+                }
               } else {
                 service.runtime.admitManagement(principalId);
                 const result = await service.runtime.playground(
@@ -2516,6 +2523,55 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             body === undefined
               ? { kind: 'error', status: 400 }
               : await operations.writeProviderAccount(actor, requestId, body);
+          if (
+            result.kind === 'json' &&
+            result.status < 400 &&
+            ports.selfService &&
+            body &&
+            typeof body.accountId === 'string' &&
+            body.enabled !== false &&
+            ['create', 'update', 'rotate-credential', 'set-enabled'].includes(String(body.action))
+          ) {
+            const context = {
+              actorId: principalId,
+              requestId,
+              policyVersions: policy.policyVersions,
+            };
+            try {
+              ports.selfService.runtime.admitDiscovery(principalId);
+              const discovered = await ports.selfService.runtime.discover(body.accountId, {
+                refresh: true,
+                signal: request.signal,
+              });
+              const populated = await ports.selfService.models.synchronizeModels(
+                context,
+                body.accountId,
+                discovered.data,
+              );
+              result = {
+                ...result,
+                body: {
+                  ...(result.body as Record<string, unknown>),
+                  modelDiscovery: { status: 'complete', ...populated },
+                },
+              };
+            } catch (failure) {
+              // Account custody already committed. Preserve it and expose an explicit retry state.
+              result = {
+                ...result,
+                body: {
+                  ...(result.body as Record<string, unknown>),
+                  modelDiscovery: {
+                    status: 'retry',
+                    reason:
+                      failure instanceof SelfServiceError
+                        ? failure.code
+                        : 'self_service_unavailable',
+                  },
+                },
+              };
+            }
+          }
         } else if (domain === 'token-issue' || domain === 'token-revoke') {
           let body: Record<string, unknown> | undefined;
           try {

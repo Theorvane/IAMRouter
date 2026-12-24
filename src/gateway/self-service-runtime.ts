@@ -289,7 +289,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         )
           continue;
         const account = await loadAccount(model.accountId);
-        if (account) {
+        if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
           eligible.push(model);
           accounts.push(account);
         }
