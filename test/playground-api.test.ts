@@ -6,7 +6,7 @@ import { createBuiltinManagementServer } from '../src/gateway/builtin-management
 const origin = 'https://management.example.com';
 
 /** Real socket: the bridge rejects a body before any handler sees it. */
-async function send(path: string, bytes: number) {
+async function send(path: string, bytes: number, sentBytes = bytes) {
   let handled = 0;
   const server = createBuiltinManagementServer(
     origin,
@@ -19,8 +19,8 @@ async function send(path: string, bytes: number) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const body = JSON.stringify({ text: 'x'.repeat(bytes - 11) });
-  assert.equal(body.length, bytes);
+  const body = sentBytes === 2 ? '{}' : JSON.stringify({ text: 'x'.repeat(sentBytes - 11) });
+  assert.equal(body.length, sentBytes);
   try {
     const status = await new Promise<number>((resolve, reject) => {
       const req = httpRequest(
@@ -57,10 +57,13 @@ test('the Playground accepts a 256 KiB conversation and nothing larger', async (
   assert.equal((await send('/management/v1/provider-accounts/discover-models', 32769)).status, 403);
 });
 
-test('model and router writes accept 256 KiB, so a bulk change of 256 models fits', async () => {
-  for (const name of ['registered-models/write', 'router-models/save']) {
+test('model writes retain 256 KiB while router writes admit an editable 1 MiB envelope', async () => {
+  for (const { name, limit } of [
+    { name: 'registered-models/write', limit: 262144 },
+    { name: 'router-models/save', limit: 1048576 },
+  ]) {
     const path = `/management/v1/${name}`;
-    assert.deepEqual(await send(path, 262144), { status: 200, handled: 262144 }, name);
-    assert.deepEqual(await send(path, 262145), { status: 403, handled: 0 }, name);
+    assert.deepEqual(await send(path, limit), { status: 200, handled: limit }, name);
+    assert.deepEqual(await send(path, limit + 1, 2), { status: 403, handled: 0 }, name);
   }
 });

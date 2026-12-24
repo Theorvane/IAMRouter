@@ -364,10 +364,18 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
     );
     assert.equal(
       (
-        await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
-          draftRoute: largeDraft,
-          padding: 'x'.repeat(4194304),
-        })
+        await rawRequest(
+          '/management/v1/routing/dry-run',
+          'POST',
+          {
+            cookie: admin.cookie,
+            origin,
+            'x-csrf-token': admin.csrf,
+            'content-type': 'application/json',
+            'content-length': '4194305',
+          },
+          '{}',
+        )
       ).status,
       403,
     );

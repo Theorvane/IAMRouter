@@ -2509,7 +2509,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Above either limit, your ranking selects from the complete eligible set. Your ranking is also the backup order when Jev is unavailable.',
+        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Above either limit, your ranking selects from the complete eligible set. Your ranking is the backup order when Jev is unavailable.',
         'Jev는 사용 가능한 모델 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 한도를 넘거나 Jev를 사용할 수 없으면 사용 가능한 전체 모델에서 순위대로 선택합니다.',
       ),
     },
