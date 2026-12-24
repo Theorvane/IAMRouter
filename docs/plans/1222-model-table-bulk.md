@@ -3,13 +3,13 @@
 ## Issue and problem
 
 - Issue: [#1222](https://github.com/Theorvane/IAMRouter/issues/1222).
-- Models currently renders individual enablement controls in a list. Administrators cannot select rows, inspect mixed selection, or apply a bounded enable/disable action to a filtered subset.
+- Models renders provider-grouped lists with row selection and bulk actions, but lacks a flat semantic table, global filtered select-all with mixed state, and selected/matching/total counts.
 - The shared controller runs in the built-in workspace and React console; composition must retain native semantics and the existing design-system primitives.
 
 ## Scope and expected behavior
 
 - Render a flat semantic table with caption, scoped headers, model/provider/account information, row selection and independent persisted enabled state.
-- Filter by model, provider and account text. Select-all affects visible rows only, exposes native indeterminate and ARIA mixed state, and reports selected/visible/total counts. Hidden selections remain explicit in the count; clearing selection is available.
+- Filter by model, provider and account text. Select-all affects filter-matching rows only, including matches beyond the initial 50 rendered rows, exposes native indeterminate and ARIA mixed state, and reports selected/matching/total counts. Hidden selections remain explicit in the count; clearing selection is available.
 - Reuse the existing activate/deactivate bulk actions and serialized write lane, preserving explicit saved bounds and using the server-owned bounded defaults for new registrations. Disabled/unavailable accounts cannot be bulk enabled; saved registrations can still be disabled.
 - Preserve the existing 128-model request batches and server limits; bound visible rendering with an explicit Show all control. Do not automatically retry writes or bypass server admission. Stop at the first failure, refresh authoritative state, and retain unconfirmed selections for an explicit subsequent action.
 - No new permissions, API, SQL, upstream calls, pricing assumptions or audit paths. Existing server IAM, CSRF, model CAS and limits remain authoritative.
@@ -20,7 +20,7 @@
 - Reuse shared DOM factories for both surfaces and React design-system primitives for concrete composition gaps found in the audit. Keep controllers serializable and text-only under CSP.
 - Selection uses stable saved IDs or account/upstream identities, not display text. Publish state only after readback confirms the intended binding and enabled state.
 - Audit shared tables/forms and React Radix wrappers/usages for invalid nesting, lost labels, mixed-state indicators and keyboard/focus behavior; record findings and evidence rather than claiming a complete accessibility certification.
-- Dependency: #1220 is active in another workspace. Keep this branch isolated and reconcile its shared panel/styles/fixture changes after it lands, then verify the reconciled head.
+- Dependency: #1220 merged to upstream main `7b8461140aa69d656886e917b496cedd8bbf53dc`. The isolated follow-up was applied to that verified main with three-way reconciliation; both controllers/styles and mounting paths are retained and verified together.
 - Update acceptance, self-service contract and verification documentation. No new domain term or costly architectural decision is introduced.
 
 ## TDD plan
@@ -32,7 +32,7 @@
 
 ## Delivery
 
-1. Verify idle workspace and preserve unrelated AppleDouble metadata and the original branch.
+1. Verify idle workspace and preserve unrelated AppleDouble metadata and the original branch. Shared Git metadata prevents merge, so use the coordinator-authorized private local clone without object alternates and apply the exported commit to verified upstream main.
 2. Branch from verified current upstream main; add this plan before implementation.
 3. Record red/green evidence, implement shared selection and bounded operations, and fix audited composition gaps.
 4. Verify both authenticated surfaces with keyboard selection, filters, mixed state and bulk success/failure; record English evidence and remaining production/screen-reader gaps.

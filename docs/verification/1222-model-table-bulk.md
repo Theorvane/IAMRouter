@@ -15,7 +15,7 @@ Concrete fixes:
 - React TableHead now defaults to column scope while preserving an explicit row scope.
 - The Radix Checkbox indicator now distinguishes mixed state with a minus rather than a check, using Radix state attributes so controlled and uncontrolled transitions retain the correct indicator.
 
-Retained intentional composition: native selects preserve mobile/keyboard behavior under strict CSP; React Radix triggers use asChild where a shared Button is supplied; Dialog title/description and focus ownership remain with Radix; native shared controls remain native instead of introducing a second React renderer into serialized controllers. No blanket replacement of custom layout buttons, backend changes, permissions or dependency updates were needed.
+Retained intentional composition: native selects preserve mobile/keyboard behavior under strict CSP; React Radix triggers use asChild where a shared Button is supplied; Dialog title/description and focus ownership remain with Radix; the built-in dashboard's shared table factory already scopes its headers; native shared controls remain native instead of introducing a second React renderer into serialized controllers. Explicit submit actions in existing forms remain explicit. No blanket replacement of custom layout buttons, backend changes, permissions or dependency updates were needed.
 
 This is a source and focused behavior audit, not a claim of full WCAG or assistive-technology certification. Real screen-reader announcements, Safari/Firefox and Korean IME remain separate verification gaps.
 
@@ -25,12 +25,28 @@ This is a source and focused behavior audit, not a claim of full WCAG or assisti
 - Skipped blocked-row retention failed before its fix. The existing 128-row batching/429 partial-recovery regression already passed and remains a guard against relaxing server request bounds.
 - Filtering by a stable account ID failed before its fix, then passed.
 - A rendered React composition regression failed on implicit button type, then passed with explicit submit/asChild, scoped headers and mixed Radix state.
-- The serialized model/router and rendered React composition suite passed 49/49 during implementation. Final reconciled-head checks and browser evidence are recorded below when completed.
+- The serialized model/router and rendered React composition suite passed 49/49 during implementation. Final reconciled implementation checks and browser evidence are recorded below.
 
 ## Environment and dependency reconciliation
 
-The assigned backend workspace had no tracked/staged edits and only 437 confirmed untracked AppleDouble metadata files. Those files and the old branch are preserved. The issue branch began at verified upstream main `b71ddf80c8ea113a3036445c61052e791f7e48a1`; PR #1220 subsequently merged and must be reconciled before final readiness. The former UI workspace was not used.
+The assigned backend workspace had no tracked/staged edits and only 437 confirmed untracked AppleDouble metadata files. Those files and the old branch are preserved. The issue branch began at verified upstream main `b71ddf80c8ea113a3036445c61052e791f7e48a1`. Original commit `186ab86e1f1eec877fdfae53c2e917823970608b` was exported with format-patch after shared Git pack metadata prevented merge. The coordinator authorized a writable private local clone without shared object alternates; the patch was applied with three-way reconciliation onto verified upstream main `7b8461140aa69d656886e917b496cedd8bbf53dc`, including merged PR #1220. The resulting implementation commit is `88400f626eab529f03a4201cc42767ac64834840`. The former UI workspace was not used.
 
 NAS dependency installation and metadata scanning were slow; verification uses a temporary copy excluding `.git`, `node_modules` and AppleDouble files, with code retained in the assigned workspace. Original metadata is not deleted or modified. Initial checks against an incomplete dependency install and the original metadata-contaminated migration directory were infrastructure failures, not passing checks.
 
 Production credentials, provider upstreams, live deployments and user data are untouched. Browser fixtures use disposable databases, synthetic accounts/keys and loopback upstreams.
+
+## Reconciled implementation verification
+
+- Both TypeScript projects pass; serialized model/router, rendered React composition, Playground, self-service dashboard and request bridge suites pass **90/90**, zero failures/skips.
+- Reconciled `npm run check` passed **12,349 tests: 12,312 passed, 37 skipped, zero failures**, plus lint (95 warnings, no errors), planning/link/contract/secret checks and all six pinned compatibility checks. The 37 optional integration skips are not claimed as native PostgreSQL verification for this UI-only change.
+- All management assets build: built-in response 200, 927,555 JavaScript bytes parsed successfully; SSO workspace 236,248 bytes; React console 1,045,556 JavaScript and 90,576 stylesheet bytes. Strict CSP remains in use.
+- Before reconciliation, full `npm run check` passed **12,343 tests: 12,306 passed, 37 skipped, zero failures**, with lint, planning/link/contract/secret checks and six pinned compatibility checks. This is historical evidence; the reconciled full check is recorded separately on completion.
+- On the reconciled implementation, the built-in console's native checkbox was focused and toggled with trusted Space. Focus stayed on that row; the header reported native indeterminate and ARIA mixed, all six column headers had column scope, and the status read `1 selected · 2 matching · 35 total`.
+- Filtering to the other model and selecting all retained the hidden selection. Bulk activation saved both models through the actual session/CSRF/IAM/model API; reloading confirmed both enabled. Bulk deactivation confirmed both disabled.
+- The React console repeated keyboard mixed selection in Korean/dark mode at 390×844, then bulk-disabled and re-enabled both saved models; reloading confirmed both enabled. Body width remained 390 while the table scrolled inside its 358-pixel region. Focusing the region and pressing ArrowRight scrolled it 40 pixels; Tab returned to the header checkbox. Both consoles show disabled row/select-all/switch controls for the authenticated reader. No browser console errors were observed in these flows.
+- Screenshots were visually inspected: [built-in desktop mixed selection](../../test/fixtures/model-table-1222/builtin-desktop.png) and [React Korean mobile mixed selection](../../test/fixtures/model-table-1222/react-ko-mobile.png).
+- The shared batch/429 regression confirms 128 accepted models followed by a rejected two-model batch, authoritative partial state and explicit retry of the remaining two. Blocked rows stay selected and cannot activate. These failure paths are controller/API-fixture tests, not production or native-browser fault injection.
+
+## Repository maintenance gap
+
+The shared NAS Git pack directory contains three AppleDouble `.idx` metadata files (magic `0x00051607`) that Git incorrectly opens as indexes: `._pack-8017b0ca0f88e342f352b1aa1247d3521d23a86c.idx`, `._pack-d748c982448b26983ada527fed3277732abbd2d3.idx` and `._pack-e8474809015eeef465cb9a9720b048669b855d38.idx`. They cause non-monotonic-index diagnostics and `fatal: stash failed`. The shared directory, actual pack/index files, metadata and original branch were left intact; maintenance requires separate repository-owner coordination.
