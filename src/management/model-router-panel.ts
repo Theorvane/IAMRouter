@@ -541,11 +541,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'Too many requests. Retry in a minute.',
         '요청이 너무 많습니다. 1분 후 시도하세요.',
       );
-    if (code === 'unverified')
-      return tr(
+    if (code === 'unverified') {
+      const text = tr(
         'The change was sent, but the saved state could not be confirmed. Refresh before trying again.',
         '변경을 보냈지만 저장된 상태를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.',
       );
+      const cause = error instanceof Error ? error.cause : undefined;
+      return cause ? `${failureText(cause)} ${text}` : text;
+    }
     if (code === 'old-server')
       return tr(
         'The server runs an older version than this page, and its rankings cannot be edited safely here. Nothing was changed. Update the server, then refresh.',
@@ -868,8 +871,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     acceptModels(next);
   }
   /**
-   * Writes in order, then reads the saved state back even when a later write failed. Returns what
-   * went wrong; after a failed readback the older state stays, so nothing new counts as confirmed.
+   * Writes in order, then reads the saved state back even when a later write failed. Returns the
+   * write failure next to the state that was read. Throws when that read failed: `models` is then
+   * older than the action, so no caller may count or confirm anything from it.
    */
   async function attemptWrites(bodies: readonly unknown[]): Promise<unknown> {
     let failure: unknown;
@@ -880,7 +884,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     if (alive)
       await readModels().catch(() => {
-        failure ??= new Error('unverified');
+        throw new Error('unverified', { cause: failure });
       });
     return failure;
   }

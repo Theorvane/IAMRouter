@@ -1875,3 +1875,54 @@ test('Korean covers the limit, removal and next-step texts', async () => {
   for (const value of texts)
     assert.doesNotMatch(value.replace(/alpha|beta|gamma|delta|omega|ID/gu, ''), /[A-Za-z]{2,}/u);
 });
+
+test('a bulk action whose readback fails confirms nothing and keeps the selection', async (t) => {
+  for (const [action, enabled] of [
+    ['Turn on', true],
+    ['Turn on', false],
+    ['Turn off', true],
+    ['Remove', true],
+  ] as const)
+    for (const writeStatus of [200, 429])
+      await t.test(
+        `${action}, second model ${enabled ? 'on' : 'off'}, write ${writeStatus}`,
+        async () => {
+          let written = false;
+          let reading = 0;
+          const p: ReturnType<typeof panel> = panel('models', {
+            models: [registered('alpha'), registered('beta', enabled)],
+            discover: () => catalogue(),
+            intercept: (path) => {
+              if (path === 'registered-models') reading++;
+              if (path === 'registered-models/write') {
+                written = true;
+                return writeStatus === 200 ? undefined : { status: writeStatus, body: {} };
+              }
+              if (path !== 'registered-models') return undefined;
+              // Models that were already on send no write; their readback fails as well.
+              return written || (action === 'Turn on' && enabled && reading > 1)
+                ? { status: 503, body: {} }
+                : undefined;
+            },
+          });
+          await settle();
+          await p.check('Select alpha');
+          await p.check('Select beta');
+          // Another administrator turns both off after this page was loaded.
+          if (action === 'Turn on') for (const model of p.state.models) model.enabled = false;
+          const reads = () => p.calls.filter((call) => call.path === 'registered-models').length;
+          const before = reads();
+          await p.press(action);
+          if (action === 'Remove') await p.press('Remove 2 models');
+          assert.equal(reads(), before + 1);
+          assert.match(p.bar(), /could not be confirmed/u);
+          if (written && writeStatus === 429) assert.match(p.bar(), /Too many requests/u);
+          assert.match(p.bar(), /2 selected/u);
+          assert.equal(p.checked(), 2);
+          assert.doesNotMatch(
+            p.bar(),
+            /models are o|models removed|were removed|unchanged|Next: create/u,
+          );
+        },
+      );
+});

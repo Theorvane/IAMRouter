@@ -23,6 +23,7 @@ Every row passed in both consoles at both sizes. "Shown" means inside the visibl
 | Activation after removal | The 85 models still selected were turned on; one removed listed model was offered again and turned on |
 | Next step | "Next: create a router" opened Routing |
 | Keyboard focus | On Cancel when the question opens, on Dismiss after the removal |
+| Read after a bulk action fails, for Turn on, Turn off and Remove | Shown: the saved state could not be confirmed; no counts and no next step; all 11 models stayed selected |
 | Playground with 1,024 models and 8 ms per query | Ready in 0.4–0.9 s; a chat was answered |
 
 A Korean, dark, mobile check of the capacity and next-step texts was made in the workspace.
@@ -42,11 +43,12 @@ There was no script or content security policy error. The console entries were t
 
 - Server: the limit reason, `remove`, the in-use refusal and the constant query count failed first (9 queries for 3 models and 123 for 60), then passed.
 - Panel: nine tests on the serialized controller failed first, then passed.
+- Failed read after a bulk action (review 6489949744): eight cases covering Turn on, Turn off and Remove, with accepted and refused writes, failed first, then passed.
 - Lost keyboard focus after a removal was found in the browser and fixed after a failing test.
 
 ## Full check
 
-All parts of `npm run check` passed on a local copy without NAS metadata files: type checking, lint, documents, compatibility, and 12,366 tests with 12,329 passed, 37 skipped and none failed. An earlier run, with the browser checks running at the same time, failed one existing discovery timeout case. That case passed three times alone and in the final full run.
+All parts of `npm run check` passed on a local copy without NAS metadata files: type checking, lint, documents, compatibility, and 12,375 tests with 12,338 passed, 37 skipped and none failed. An earlier run, with the browser checks running at the same time, failed one existing discovery timeout case. That case passed three times alone and in both later full runs.
 
 ## Not verified
 

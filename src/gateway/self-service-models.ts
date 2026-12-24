@@ -135,7 +135,7 @@ function readStoredRouters(value: unknown, modelIds: readonly string[]): RouterM
     };
   });
 }
-/** Saved models, on or off. A full list must stay inside the 1 MiB management response. */
+/** Saved models, on or off. A count only: long names and IDs can still pass the 1 MiB response cap. */
 export const MODEL_LIMIT = 1024;
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'

@@ -9,7 +9,7 @@
 ## Scope and expected behavior
 
 - In scope: a limit reason and reported limit, capacity shown before an action, results in the bulk bar, bulk removal, the in-use rule on the server, one set of shared checks per listing, and the next step after activation.
-- Out of scope: raising the limit (management responses are capped at 1 MiB), changing routers as a side effect of removal, batching the per-account reads of a listing.
+- Out of scope: raising the limit (management responses are capped at 1 MiB, and very long definitions can already pass that cap; see [#1227](https://github.com/Theorvane/IAMRouter/issues/1227)), changing routers as a side effect of removal, batching the per-account reads of a listing.
 - User-visible behavior: see acceptance scenarios for #1225.
 - Permission, secret, usage, and audit effects: removal needs `routing:WriteConfiguration`, the same as activation, and writes one `model:remove` audit row per model in the same transaction. Listing still evaluates every model, router and provider permission for each entry.
 
@@ -18,7 +18,7 @@
 - `model_limit_reached` and `model_in_router` are closed reason codes on the existing 409 response. `GET /management/v1/registered-models` adds `limit`.
 - `{action:"remove",ids}` takes 1–256 IDs and is all or nothing. It holds the configuration lock that router saves also take, so a model cannot be ranked and removed at the same time. The single `delete` action applies the same in-use rule.
 - `loadDefinitions()` reads the catalog aliases and the published configuration once and passes the reserved aliases to `resolve()`. Only a listing passes a snapshot. A chat request still loads everything itself on every resolution.
-- The panel keeps one result region inside the sticky bar. Every action on the Models page reports there, and a bulk action releases only the models that the readback confirmed.
+- The panel keeps one result region inside the sticky bar. Every action on the Models page reports there, and a bulk action releases only the models that the readback confirmed. When the readback itself fails, nothing is counted or confirmed and the whole selection stays.
 - Removal reads the routers again before it asks, names the routers in use and leaves those models out. The server decides again.
 - Already saved models are sent before new ones, so a full store still turns on what it can.
 - Alternatives considered: removing models from routers automatically, rejected because it changes rankings silently; a larger limit, rejected because of the response cap.
