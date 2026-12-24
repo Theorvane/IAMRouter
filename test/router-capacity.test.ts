@@ -3,17 +3,17 @@ import { test } from 'node:test';
 import { routerModelSchema } from '../src/gateway/self-service-models.ts';
 
 test('router capacity validation separates configured models from request attempts', () => {
-  const candidates = Array.from({ length: 1024 }, (_, priority) => ({
+  const candidates = Array.from({ length: 8192 }, (_, priority) => ({
     modelId: `model-${priority}`,
     priority,
   }));
   const router = { id: 'router/large', strategy: 'priority', candidates, maxAttempts: 32 };
   const parsed = routerModelSchema.parse(router);
-  assert.equal(parsed.candidates.length, 1024);
+  assert.equal(parsed.candidates.length, 8192);
   assert.equal(parsed.maxAttempts, 32);
   for (const invalid of [
     { ...router, candidates: [...candidates, { modelId: 'extra', priority: 0 }] },
-    { ...router, candidates: [{ modelId: 'bad-rank', priority: 1024 }] },
+    { ...router, candidates: [{ modelId: 'bad-rank', priority: 8192 }] },
     { ...router, maxAttempts: 33 },
     { ...router, totalTimeoutMs: 120001 },
     { ...router, candidates: [] },

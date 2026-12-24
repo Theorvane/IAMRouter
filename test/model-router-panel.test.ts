@@ -99,7 +99,8 @@ function panel(
       openedRouting++;
     },
     request: async (url, init) => {
-      const path = url.replace('/management/v1/', '');
+      const parsed = new URL(url, 'https://fixture.example');
+      const path = parsed.pathname.replace('/management/v1/', '');
       const body = init === undefined ? undefined : (structuredClone(init.body) as Json);
       calls.push({ path, body, signal: init?.signal });
       const reply = (): Reply | Promise<Reply> => {
@@ -116,7 +117,26 @@ function panel(
           return {
             status: 200,
             body: {
-              data: structuredClone(state.models),
+              data: structuredClone(
+                parsed.searchParams.has('pageSize')
+                  ? state.models
+                      .filter((row) => String(row.id) > (parsed.searchParams.get('after') ?? ''))
+                      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+                      .slice(0, Number(parsed.searchParams.get('pageSize')))
+                  : state.models,
+              ),
+              ...(parsed.searchParams.has('pageSize') &&
+              state.models.filter(
+                (row) => String(row.id) > (parsed.searchParams.get('after') ?? ''),
+              ).length > Number(parsed.searchParams.get('pageSize'))
+                ? {
+                    next: state.models
+                      .filter((row) => String(row.id) > (parsed.searchParams.get('after') ?? ''))
+                      .sort((a, b) => String(a.id).localeCompare(String(b.id)))[
+                      Number(parsed.searchParams.get('pageSize')) - 1
+                    ]?.id,
+                  }
+                : {}),
               accounts: state.eligibility,
               ...(limit === null ? {} : { limit }),
             },
@@ -1952,8 +1972,8 @@ test('focus reaches the result after an unread removal, but is not taken from ou
     });
 });
 
-test('router bulk addition includes all 1024 eligible enabled models and saves their ranks', async () => {
-  const ids = Array.from({ length: 1024 }, (_, i) => `bulk-${i}`);
+test('router bulk addition includes all 5000 eligible enabled models and saves their ranks', async () => {
+  const ids = Array.from({ length: 5000 }, (_, i) => `bulk-${i}`);
   const p = panel('routing', {
     models: ids.map((id) => registered(id)),
     routers: [router('router/bulk', [ids[0]!])],
@@ -1965,9 +1985,9 @@ test('router bulk addition includes all 1024 eligible enabled models and saves t
   await p.press('Allow up to 32 tries');
   await p.press('Save');
   const saved = item(p.writes('router-models/save')[0], 'routers');
-  assert.equal((saved.candidates as Json[]).length, 1024);
+  assert.equal((saved.candidates as Json[]).length, 5000);
   assert.equal(saved.maxAttempts, 32);
-  assert.equal((saved.candidates as Json[])[1023]?.priority, 1023);
+  assert.equal((saved.candidates as Json[])[4999]?.priority, 4999);
 });
 
 test('filtered bulk addition skips disabled models and ineligible accounts and preserves existing rank', async () => {
@@ -2026,6 +2046,6 @@ test('router payload validation is visible and retains unsaved edits', async () 
   await settle();
   await p.press('Add beta');
   await p.press('Save');
-  assert.match(p.text(), /exceed the 1 MiB save limit/u);
+  assert.match(p.text(), /exceed the 4 MiB save limit/u);
   assert.deepEqual(p.names(), ['alpha', 'beta']);
 });

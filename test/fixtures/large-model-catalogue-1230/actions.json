@@ -1,0 +1,50 @@
+[
+  {
+    "count": 2000,
+    "surface": "builtin",
+    "mobile": false,
+    "automaticPopulation": true,
+    "bulkEnableDisable": true,
+    "routerCandidates": 2000,
+    "playground": true,
+    "bulkRemoval": true,
+    "elapsedMs": 9222.714041,
+    "errors": []
+  },
+  {
+    "count": 2000,
+    "surface": "workspace",
+    "mobile": true,
+    "automaticPopulation": true,
+    "bulkEnableDisable": true,
+    "routerCandidates": 2000,
+    "playground": true,
+    "bulkRemoval": true,
+    "elapsedMs": 10265.042834,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "surface": "builtin",
+    "mobile": true,
+    "automaticPopulation": true,
+    "bulkEnableDisable": true,
+    "routerCandidates": 5000,
+    "playground": true,
+    "bulkRemoval": true,
+    "elapsedMs": 67570.699125,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "surface": "workspace",
+    "mobile": false,
+    "automaticPopulation": true,
+    "bulkEnableDisable": true,
+    "routerCandidates": 5000,
+    "playground": true,
+    "bulkRemoval": true,
+    "elapsedMs": 71610.478291,
+    "errors": []
+  }
+]

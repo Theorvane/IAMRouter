@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSsoAuditClient } from '../src/management/audit-client.ts';
+import { serializeAuditCsv } from '../src/audit/csv.ts';
+import {
+  createSsoAuditClient,
+  createSsoAuditExportClient,
+} from '../src/management/audit-client.ts';
 
 const event = (eventId = '9007199254740993', principalId = 'human') => ({
   eventId,
@@ -15,6 +19,26 @@ const event = (eventId = '9007199254740993', principalId = 'human') => ({
 function page(data: unknown[] = [event()], has_more = false, next_cursor: string | null = null) {
   return Response.json({ object: 'list', data, has_more, next_cursor });
 }
+test('audit JSON and CSV clients retain one complete maximum-capacity selection event', async () => {
+  const candidateIds = Array.from({ length: 8192 }, (_, n) => `candidate-${n}`.padEnd(256, 'x'));
+  const large = {
+    ...event(),
+    kind: 'owned-selection-started',
+    details: { routeVersion: 'v1', modelAlias: 'router/large', candidateIds },
+  };
+  const result = await createSsoAuditClient(async () => page([large])).read({ limit: 1 });
+  assert.equal(result.state, 'ready');
+  if (result.state === 'ready')
+    assert.deepEqual(result.data[0]?.details.candidateIds, candidateIds);
+  const csv = serializeAuditCsv({ events: [large], nextCursor: null }, 'human', { limit: 1 });
+  assert.ok(Buffer.byteLength(csv) > 2 * 1024 * 1024);
+  const exported = await createSsoAuditExportClient(
+    async () =>
+      new Response(csv, { headers: { 'content-type': 'text/csv', 'x-has-more': 'false' } }),
+  ).read({ limit: 1 });
+  assert.equal(exported.state, 'ready');
+  if (exported.state === 'ready') assert.equal(exported.csv, csv);
+});
 
 test('audit browser port serializes filters and reprojects private metadata', async () => {
   let path = '';

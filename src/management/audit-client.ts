@@ -1,5 +1,6 @@
 import { parseAuditHistoryQuery, projectAuditHistoryPage } from '../shared/audit/history-http.ts';
 import type { AuditHistoryEvent } from '../shared/audit/history-types.ts';
+import { AUDIT_HISTORY_MAX_BYTES } from '../shared/audit/payload-limits.ts';
 import type { CatalogRequest } from './catalog-client.ts';
 
 export interface AuditFilters {
@@ -51,7 +52,7 @@ function query(filters: AuditFilters, format: 'json' | 'csv' = 'json'): string |
   return params.toString();
 }
 
-const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_BYTES = AUDIT_HISTORY_MAX_BYTES;
 function discard(response: Response) {
   void response.body?.cancel().catch(() => undefined);
 }

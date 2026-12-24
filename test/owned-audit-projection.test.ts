@@ -142,7 +142,7 @@ test('owned append rejects unknown or malformed fields before SQL', async () => 
     { ...started, candidateIds: [] },
     { ...started, candidateIds: ['candidate-1', 'candidate-1'] },
     { ...started, candidateIds: Array(1) },
-    { ...started, candidateIds: Array(1025).fill('candidate') },
+    { ...started, candidateIds: Array.from({ length: 8193 }, (_, i) => `candidate-${i}`) },
     { ...started, candidateIds: [null] },
     { ...started, candidateIds: Object.assign(['candidate-1'], { metadata: 'private' }) },
     { ...started, policyVersions: Object.assign([], { metadata: 'private' }) },
@@ -247,7 +247,7 @@ test('owned enum variants and bounded candidate arrays persist with safe SQL fai
       await store.append({ ...selection, strategy, selection: source } as GatewayAuditInput);
   await store.append({
     ...started,
-    candidateIds: Array.from({ length: 1024 }, (_, i) => `c-${i}`),
+    candidateIds: Array.from({ length: 8192 }, (_, i) => `c-${i}`),
   } as GatewayAuditInput);
   assert.equal(queries, 10);
   for (const query of [

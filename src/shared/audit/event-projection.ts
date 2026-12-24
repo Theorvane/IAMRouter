@@ -143,12 +143,12 @@ function ownedFields(value: unknown, keys: readonly string[]): RecordValue {
   return input;
 }
 
-function ownedArray(value: unknown, minimum: number): unknown[] {
+function ownedArray(value: unknown, minimum: number, maximum = 1024): unknown[] {
   if (
     !Array.isArray(value) ||
     Object.getPrototypeOf(value) !== Array.prototype ||
     value.length < minimum ||
-    value.length > 1024
+    value.length > maximum
   )
     throw new InvalidGatewayAuditEvent();
   if (Reflect.ownKeys(value).length !== value.length + 1) throw new InvalidGatewayAuditEvent();
@@ -192,7 +192,7 @@ function ownedDetails(event: RecordValue): RecordValue {
     modelAlias: identifier(event.modelAlias),
   };
   if (event.kind === 'owned-selection-started') {
-    const candidateIds = ownedArray(event.candidateIds, 1).map(identifier);
+    const candidateIds = ownedArray(event.candidateIds, 1, 8192).map(identifier);
     if (new Set(candidateIds).size !== candidateIds.length) throw new InvalidGatewayAuditEvent();
     return { ...base, candidateIds };
   }

@@ -1,0 +1,78 @@
+[
+  {
+    "count": 2000,
+    "operation": "discovery-and-persistence",
+    "discoveryMs": 37.743832999999995,
+    "bytes": 38919
+  },
+  {
+    "count": 2000,
+    "surface": "builtin",
+    "mobile": false,
+    "pageMs": 870.415625,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 2000,
+    "surface": "builtin",
+    "mobile": true,
+    "pageMs": 857.696666,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 2000,
+    "surface": "workspace",
+    "mobile": false,
+    "pageMs": 821.5998749999999,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 2000,
+    "surface": "workspace",
+    "mobile": true,
+    "pageMs": 806.5948329999997,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "operation": "discovery-and-persistence",
+    "discoveryMs": 51.700166999999965,
+    "bytes": 98919
+  },
+  {
+    "count": 5000,
+    "surface": "builtin",
+    "mobile": false,
+    "pageMs": 1948.759083,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "surface": "builtin",
+    "mobile": true,
+    "pageMs": 1995.681208,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "surface": "workspace",
+    "mobile": false,
+    "pageMs": 1927.4198750000014,
+    "renderedRows": 50,
+    "errors": []
+  },
+  {
+    "count": 5000,
+    "surface": "workspace",
+    "mobile": true,
+    "pageMs": 1946.9630420000012,
+    "renderedRows": 50,
+    "errors": []
+  }
+]

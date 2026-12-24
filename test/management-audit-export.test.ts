@@ -158,10 +158,10 @@ test('CSV bounded UTF-8 rejects malformed, oversized and truncated responses', a
     () => response('safe', { 'content-length': '5' }),
     () => response('safe', { 'content-length': '3' }),
     () => response('safe', { 'content-length': '-1' }),
-    () => response('safe', { 'content-length': '2097153' }),
+    () => response('safe', { 'content-length': '4194305' }),
     () => response(new Uint8Array([0xc3, 0x28])),
     () => response(new Uint8Array([0xc3])),
-    () => response('é'.repeat(1048577)),
+    () => response('é'.repeat(2097153)),
   ]) {
     assert.deepEqual(await createSsoAuditExportClient(async () => make()).read(), {
       state: 'unavailable',

@@ -1,5 +1,6 @@
 import { validateOwnedAuditDetails } from '../shared/audit/event-projection.ts';
 import type { AuditHistoryEvent, AuditHistoryPage } from '../shared/audit/history-types.ts';
+import { AUDIT_HISTORY_PAGE_BYTES } from '../shared/audit/payload-limits.ts';
 
 export type { AuditHistoryEvent, AuditHistoryPage } from '../shared/audit/history-types.ts';
 
@@ -84,9 +85,11 @@ export function createPostgresAuditHistoryReader(
     const cursor = query.cursor == null ? null : positiveBigint(query.cursor);
     try {
       const result = await client.query(
-        `SELECT event_id::text AS event_id,
+        `WITH matched AS MATERIALIZED (
+         SELECT event_id::text AS event_id,
                 occurred_at_ms::text AS occurred_at_ms,
-                kind, request_id, principal_id, credential_id, policy_versions, details
+                kind, request_id, principal_id, credential_id, policy_versions, details,
+                row_number() OVER (ORDER BY gateway_audit_events.event_id DESC) AS ordinal
          FROM gateway_audit_events
          WHERE principal_id = $1
            AND ($2::bigint IS NULL OR event_id < $2::bigint)
@@ -95,7 +98,18 @@ export function createPostgresAuditHistoryReader(
            AND ($6::text IS NULL OR details->>'modelAlias' = $6::text)
            AND ($7::text IS NULL OR request_id = $7::text)
          ORDER BY gateway_audit_events.event_id DESC
-         LIMIT $3`,
+         LIMIT $3
+         ), sized AS (
+           SELECT matched.*, octet_length(to_jsonb(matched)::text) AS event_bytes FROM matched
+         ), budgeted AS (
+           SELECT sized.*, sum(event_bytes) OVER (ORDER BY ordinal) AS page_bytes FROM sized
+         )
+         SELECT event_id, occurred_at_ms, kind, request_id, principal_id, credential_id,
+                policy_versions, details,
+                (page_bytes > ${AUDIT_HISTORY_PAGE_BYTES} AND ordinal > 1) AS page_probe
+         FROM budgeted
+         WHERE ordinal=1 OR page_bytes-event_bytes <= ${AUDIT_HISTORY_PAGE_BYTES}
+         ORDER BY ordinal`,
         [
           query.principalId,
           cursor?.text ?? null,
@@ -152,10 +166,21 @@ export function createPostgresAuditHistoryReader(
           details: projected.details,
         };
       });
-      const page = events.slice(0, query.limit);
+      const page: AuditHistoryEvent[] = [];
+      let bytes = 0;
+      for (const [index, event] of events.entries()) {
+        const probe = object(result.rows[index]).page_probe;
+        if (probe !== undefined && typeof probe !== 'boolean') throw new AuditHistoryUnavailable();
+        const size = Buffer.byteLength(JSON.stringify(event));
+        if (page.length >= query.limit || probe === true || bytes + size > AUDIT_HISTORY_PAGE_BYTES)
+          break;
+        page.push(event);
+        bytes += size;
+      }
+      if (events.length > 0 && page.length === 0) throw new AuditHistoryUnavailable();
       return {
         events: page,
-        nextCursor: events.length > query.limit ? (page.at(-1)?.eventId ?? null) : null,
+        nextCursor: events.length > page.length ? (page.at(-1)?.eventId ?? null) : null,
       };
     } catch {
       throw new AuditHistoryUnavailable();

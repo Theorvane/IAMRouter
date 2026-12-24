@@ -1051,6 +1051,7 @@ export const ko: LocaleDictionary = {
   'history.toLabel': '종료 (UTC ms)',
   'history.applyFilters': '필터 적용',
   'history.clearFilters': '필터 초기화',
+  'history.eventDetails': '이벤트 상세',
   'history.exportCsv': '현재 페이지 CSV 내보내기',
   'history.unavailableRetry': '기록을 불러올 수 없습니다. 다시 시도하세요.',
   'history.loadingMode': '{{mode}} 기록을 불러오는 중…',

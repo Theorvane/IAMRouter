@@ -34,12 +34,12 @@ test('a full store refuses new models with its own reason and still turns saved 
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
-    await fill(f, 1023);
+    await fill(f, 8191);
     await assert.rejects(
       f.service.writeModel(actor, { action: 'activate', models: [model('a'), model('b')] }),
       refusedWith('model_limit_reached'),
     );
-    assert.equal((await f.service.listModels()).length, 1023);
+    assert.equal((await f.service.listModels()).length, 8191);
     await f.service.writeModel(actor, { action: 'create', model: model('a') });
     await assert.rejects(
       f.service.writeModel(actor, { action: 'create', model: model('b') }),
@@ -52,7 +52,7 @@ test('a full store refuses new models with its own reason and still turns saved 
     );
     await f.service.writeModel(actor, { action: 'deactivate', ids: ['a'] });
     await f.service.writeModel(actor, { action: 'activate', models: [model('a')] });
-    assert.equal((await f.service.listModels()).length, 1024);
+    assert.equal((await f.service.listModels()).length, 8192);
   } finally {
     await f.close();
   }

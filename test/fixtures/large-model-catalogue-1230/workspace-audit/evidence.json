@@ -1,0 +1,16 @@
+[
+  {
+    "mobile": false,
+    "seen": ["3", "2", "1"],
+    "allCandidateCounts": 8192,
+    "actualBrowserDownloads": 3,
+    "errors": []
+  },
+  {
+    "mobile": true,
+    "seen": ["3", "2", "1"],
+    "allCandidateCounts": 8192,
+    "actualBrowserDownloads": 3,
+    "errors": []
+  }
+]

@@ -10,6 +10,61 @@ import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import { consumeDirectOpenAITextResponse } from '../src/streaming/direct-openai-text-response.ts';
 import { consumeOpenRouterTextResponse } from '../src/streaming/openrouter-stream-response.ts';
 
+test('weighted planning scales weight reads linearly at 8192 candidates without narrowing eligibility', () => {
+  let reads = 0;
+  const candidates = Array.from({ length: 8192 }, (_, n) => ({
+    id: `weighted-${String(n).padStart(5, '0')}`,
+    stage: 0,
+    transportProviderId: 'provider',
+    providerId: 'provider',
+    upstreamModelId: 'chat',
+    get weight() {
+      reads++;
+      return 1;
+    },
+  }));
+  const planned = planRoute({
+    candidates,
+    authorizedIds: new Set(candidates.map((row) => row.id)),
+    strategy: 'weighted',
+    maxAttempts: 1,
+    random: () => 0.999999,
+    now: 1000,
+  });
+  assert.equal(planned.attempts[0]?.id, candidates.at(-1)?.id);
+  assert.equal(planned.stages[0]?.candidates.length, candidates.length);
+  assert.equal(
+    planned.excluded.filter((row) => row.reason === 'attempt-limit').length,
+    candidates.length - 1,
+  );
+  assert.ok(reads <= candidates.length * 2, `weight reads: ${reads}`);
+});
+
+test('scalable weighted ordering preserves exact sequential draws and legacy numeric behavior', () => {
+  const order = (weights: number[], draws: number[]) => {
+    const candidates = weights.map((weight, n) => ({
+      id: ['a', 'b', 'c'][n] ?? '',
+      stage: 0,
+      transportProviderId: 'provider',
+      providerId: 'provider',
+      upstreamModelId: 'chat',
+      weight,
+    }));
+    let index = 0;
+    return planRoute({
+      candidates,
+      authorizedIds: new Set(candidates.map((row) => row.id)),
+      strategy: 'weighted',
+      random: () => draws[index++] ?? 0,
+      now: 1000,
+    }).attempts.map((row) => row.id);
+  };
+  assert.deepEqual(order([1, 2, 3], [0.8, 0.1, 0.5]), ['c', 'a', 'b']);
+  assert.deepEqual(order([1, 2, 3], [NaN, NaN, NaN]), ['c', 'b', 'a']);
+  assert.deepEqual(order([9007199254740988, 1, 1], [NaN, NaN, NaN]), ['c', 'b', 'a']);
+  assert.deepEqual(order([0.5, 1.5, 2], [0.1, 0.9, 0.5]), ['a', 'c', 'b']);
+});
+
 test('classifyRoutingFailure fails over on 429/5xx/timeout before content delivery and stops on 4xx/content-delivered', () => {
   const rateLimit = classifyRoutingFailure({
     category: 'rate-limit',

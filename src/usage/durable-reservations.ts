@@ -123,7 +123,7 @@ function binding(value: unknown): Binding {
     !validAuditAttribution(input) ||
     !Array.isArray(input.candidates) ||
     input.candidates.length < 1 ||
-    input.candidates.length > 1024
+    input.candidates.length > 8192
   )
     throw new ReservationFailure();
   const candidates = Array.from(input.candidates, candidate).sort((a, b) =>

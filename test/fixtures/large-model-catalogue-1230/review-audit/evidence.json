@@ -1,0 +1,42 @@
+[
+  {
+    "surface": "builtin",
+    "mobile": false,
+    "jsonStatus": 200,
+    "jsonBytes": 2125639,
+    "candidates": 8192,
+    "csvStatus": 200,
+    "csvBytes": 2141726,
+    "errors": []
+  },
+  {
+    "surface": "builtin",
+    "mobile": true,
+    "jsonStatus": 200,
+    "jsonBytes": 2125639,
+    "candidates": 8192,
+    "csvStatus": 200,
+    "csvBytes": 2141726,
+    "errors": []
+  },
+  {
+    "surface": "workspace",
+    "mobile": false,
+    "jsonStatus": 200,
+    "jsonBytes": 2125639,
+    "candidates": 8192,
+    "csvStatus": 200,
+    "csvBytes": 2141726,
+    "errors": []
+  },
+  {
+    "surface": "workspace",
+    "mobile": true,
+    "jsonStatus": 200,
+    "jsonBytes": 2125639,
+    "candidates": 8192,
+    "csvStatus": 200,
+    "csvBytes": 2141726,
+    "errors": []
+  }
+]

@@ -653,7 +653,34 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     }
     try {
       const [modelReply, routerReply, callableReply] = await Promise.all([
-        env.request('/management/v1/registered-models'),
+        (async () => {
+          let first: Record<string, unknown> | undefined;
+          const data: unknown[] = [];
+          const cursors = new Set<string>();
+          let after = '';
+          for (;;) {
+            const reply = await env.request(
+              `/management/v1/registered-models?pageSize=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+            );
+            if (!reply.ok) return reply;
+            const page = (await reply.json()) as Record<string, unknown>;
+            if (!page || !Array.isArray(page.data) || page.data.length > 100)
+              throw new Error('unavailable');
+            first ??= page;
+            data.push(...page.data);
+            if (data.length > 8192 || !alive || id !== loadId) throw new Error('unavailable');
+            if (page.next === undefined) return new Response(JSON.stringify({ ...first, data }));
+            if (
+              typeof page.next !== 'string' ||
+              page.next.length > 256 ||
+              cursors.has(page.next) ||
+              page.data.length === 0
+            )
+              throw new Error('unavailable');
+            after = page.next;
+            cursors.add(after);
+          }
+        })(),
         env.request('/management/v1/router-models'),
         env.request('/management/v1/models'),
       ]);

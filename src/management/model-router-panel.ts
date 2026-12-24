@@ -144,6 +144,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
   let models: RegisteredModel[] = [];
+  let modelsById = new Map<string, RegisteredModel>();
   /** Most models the server keeps; undefined for a server that does not report it. */
   let limit: number | undefined;
   let accounts: Account[] = [];
@@ -508,7 +509,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function failureText(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
     if (code === 'reason:model_limit_reached') {
-      const most = count(limit ?? 1024);
+      const most = count(limit ?? 8192);
       const now = count(models.length);
       return tr(
         `The limit is ${most} saved models and ${now} are saved. Turning models off does not free places; remove models you no longer need.`,
@@ -517,8 +518,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     if (code === 'reason:router_payload_too_large')
       return tr(
-        'These router settings exceed the 1 MiB save limit after ranks and defaults are included. Save fewer routers or shorten their names.',
-        '순위와 기본값을 포함한 라우터 설정이 저장 한도 1 MiB를 넘습니다. 라우터 수를 줄이거나 이름을 줄이세요.',
+        'These router settings exceed the 4 MiB save limit after ranks and defaults are included. Save fewer routers or shorten their names.',
+        '순위와 기본값을 포함한 라우터 설정이 저장 한도 4 MiB를 넘습니다. 라우터 수를 줄이거나 이름을 줄이세요.',
       );
     if (code === 'reason:model_in_router')
       return tr(
@@ -586,6 +587,37 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     body?: unknown,
     signal: AbortSignal = lifecycle.signal,
   ): Promise<unknown> {
+    if (path === 'registered-models') {
+      let first: Record<string, unknown> | undefined;
+      const data: unknown[] = [];
+      const cursors = new Set<string>();
+      let after = '';
+      do {
+        const page = obj(
+          await request(
+            `registered-models?pageSize=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+            undefined,
+            signal,
+          ),
+        );
+        if (!page || !Array.isArray(page.data) || page.data.length > 100)
+          throw new Error('unavailable');
+        first ??= page;
+        data.push(...page.data);
+        if (data.length > 8192) throw new Error('unavailable');
+        if (page.next === undefined) return { ...first, data };
+        if (
+          typeof page.next !== 'string' ||
+          !isId(page.next) ||
+          cursors.has(page.next) ||
+          page.data.length === 0
+        )
+          throw new Error('unavailable');
+        after = page.next;
+        cursors.add(after);
+      } while (alive);
+      throw new Error('disposed');
+    }
     const response = await env.request(
       `/management/v1/${path}`,
       body === undefined ? undefined : { method: 'POST', body, signal },
@@ -703,7 +735,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           row.candidates,
           'modelId',
           (entry) =>
-            isId(entry.modelId) && inside(entry.priority, 0, 1023) && inside(entry.weight, 1, 1000),
+            isId(entry.modelId) && inside(entry.priority, 0, 8191) && inside(entry.weight, 1, 1000),
         );
         // Servers before this format had a switch on each entry. Saving without it would turn
         // switched-off models back on, so nothing from such a server is shown or saved.
@@ -712,7 +744,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           throw new Error('old-server');
         }
         // A stored router can have lost every entry; it is shown empty so it can be repaired.
-        if (candidates.length > 1024) throw new Error('unavailable');
+        if (candidates.length > 8192) throw new Error('unavailable');
         const router = {
           ...row,
           candidates: candidates.map((entry) => ({
@@ -841,6 +873,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
   function acceptModels(next: RegisteredModel[]) {
     models = next;
+    modelsById = new Map(next.map((model) => [model.id, model]));
     for (const [id, entry] of [...drafts]) {
       const found = next.find((model) => model.id === id);
       if (!found) {
@@ -966,7 +999,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
   function addEntry(router: Router, modelId: string) {
-    if (router.candidates.length >= 1024 || rankOf(router, modelId)) return;
+    if (router.candidates.length >= 8192 || rankOf(router, modelId)) return;
     router.candidates.push({
       modelId,
       // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
@@ -2377,7 +2410,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       paintSummary();
       paintIssues();
     });
-    if (alive) paintEmpty(allModelRows().filter(matches).length);
+    if (alive) {
+      // Discovery may have populated disabled registrations; publish their authoritative IDs.
+      await readInTurn(readModels);
+      paintModels();
+      paintEmpty(allModelRows().filter(matches).length);
+    }
   }
   /** Reads the saved state after running writes, so an old answer never replaces a newer one. */
   function readInTurn<T>(read: () => Promise<T>): Promise<T> {
@@ -2531,7 +2569,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     },
   ];
   const modelName = (id: string) => {
-    const model = models.find((entry) => entry.id === id);
+    const model = modelsById.get(id);
     return model?.displayName ?? model?.upstreamModelId ?? id;
   };
   function changed() {
@@ -2624,17 +2662,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   /** Whether the server would plan this entry; anything else is left out before weights and tries. */
   function callable(entry: Candidate) {
-    const model = models.find((row) => row.id === entry.modelId);
+    const model = modelsById.get(entry.modelId);
     return (
       model?.enabled === true &&
       accounts.some((account) => account.id === model.accountId && !account.blocked)
     );
   }
-  function entryRow(router: Router, entry: Candidate, index: number, ordered: boolean) {
+  function entryRow(
+    router: Router,
+    entry: Candidate,
+    index: number,
+    ordered: boolean,
+    before: number,
+  ) {
     const item = el('li', 'mr-item');
     const line = el('div', 'mr-row mr-entry');
     const name = modelName(entry.modelId);
-    const model = models.find((row) => row.id === entry.modelId);
+    const model = modelsById.get(entry.modelId);
     const account = accounts.find((row) => row.id === model?.accountId);
     const ranked = isRanked(router.strategy);
     if (ordered) {
@@ -2667,7 +2711,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         : '',
     ].filter(Boolean);
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
-    const before = router.candidates.slice(0, index).filter(callable).length;
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
       : !model.enabled
@@ -2771,7 +2814,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
-    const full = router.candidates.length >= 1024;
+    const full = router.candidates.length >= 8192;
     const list = el('ul', 'mr-list');
     list.setAttribute('aria-label', title);
     const row = (model: RegisteredModel, next: RegisteredModel | undefined) => {
@@ -2854,7 +2897,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           'span',
           'mr-hint',
           full
-            ? tr('This router is full (1024 models).', '이 라우터가 가득 찼습니다(모델 1024개).')
+            ? tr('This router is full (8192 models).', '이 라우터가 가득 찼습니다(모델 8192개).')
             : ranked
               ? tr(
                   'Not used by this router until you add them. Added models go last.',
@@ -3053,9 +3096,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       'aria-label',
       ranked ? tr('Ranked models', '모델 순위') : tr('Models in this router', '이 라우터의 모델'),
     );
-    rowNodes = router.candidates.map((entry, index) =>
-      entryRow(router, entry, index, ranked || grouped),
-    );
+    // Count eligible predecessors once. Rechecking every prefix for every row was cubic in the
+    // catalogue size because callable() also resolves the model binding.
+    let before = 0;
+    rowNodes = router.candidates.map((entry, index) => {
+      const row = entryRow(router, entry, index, ranked || grouped, before);
+      if (callable(entry)) before++;
+      return row;
+    });
     if (rowNodes.length) list.append(...rowNodes);
     else
       list.append(
