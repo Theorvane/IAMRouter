@@ -1259,6 +1259,40 @@ test('a refresh keeps selected models that are not registered yet', async () => 
   assert.match(p.text(), /1 selected/u);
 });
 
+test('catalog replacement prunes selection before publishing the live count', async () => {
+  let ids = ['alpha'];
+  const p = panel('models', { discover: () => catalogue(...ids) });
+  await settle();
+  await p.check('Select alpha');
+  ids = ['beta'];
+  await p.press('Refresh');
+  assert.match(p.text(), /0 selected · 1 matching · 1 total/u);
+  assert.equal(p.labelled('Select all filtered models').attributes['aria-checked'], 'false');
+  assert.equal(
+    all(p.root).some((node) => node.attributes.class === 'mr-bulk'),
+    false,
+  );
+});
+
+test('table scroll focus and horizontal position survive successful and failed discovery', async () => {
+  for (const status of [200, 503]) {
+    const slow = held<Reply>();
+    let hold = false;
+    const p = panel('models', { discover: () => (hold ? slow.promise : catalogue('alpha')) });
+    await settle();
+    hold = true;
+    await p.press('Refresh');
+    const previous = p.labelled('Model table');
+    Object.assign(previous, { scrollLeft: 180 });
+    previous.focus();
+    slow.release(status === 200 ? catalogue('alpha', 'beta') : { status, body: {} });
+    await settle();
+    const next = p.labelled('Model table');
+    assert.equal(p.doc.activeElement, next, String(status));
+    assert.equal(Reflect.get(next, 'scrollLeft'), 180, String(status));
+  }
+});
+
 test('one malformed row in any part of a reload keeps the last valid state', async () => {
   const model = registered('changed');
   const without = (row: Json, key: string) =>

@@ -50,3 +50,15 @@ Production credentials, provider upstreams, live deployments and user data are u
 ## Repository maintenance gap
 
 The shared NAS Git pack directory contains three AppleDouble `.idx` metadata files (magic `0x00051607`) that Git incorrectly opens as indexes: `._pack-8017b0ca0f88e342f352b1aa1247d3521d23a86c.idx`, `._pack-d748c982448b26983ada527fed3277732abbd2d3.idx` and `._pack-e8474809015eeef465cb9a9720b048669b855d38.idx`. They cause non-monotonic-index diagnostics and `fatal: stash failed`. The shared directory, actual pack/index files, metadata and original branch were left intact; maintenance requires separate repository-owner coordination.
+
+## Review follow-up 6489307338
+
+Both P3 findings were reproduced by failing regressions before implementation. Catalog completion now synchronizes selected rows before publishing the table and live count. The horizontal-scroll region participates in the existing keyed-focus restoration and its previous horizontal position is restored after painting. No generic focus, request, backend, authorization or bulk-write logic changed.
+
+Focused serialized controller, rendered React composition, Playground, dashboard, request bridge and console suites pass **110/110**, zero skips/failures. The new scroll regression covers successful and failed discovery; existing outside-focus and settings text-selection guards remain green. All three builds pass: built-in 200 and 927,589 parsed JavaScript bytes, workspace 236,248 bytes, React 1,045,631 JavaScript and 90,576 stylesheet bytes.
+
+On both actual management surfaces, selecting the synthetic catalog-only `upstream-a` then refreshing an empty replacement removed the action bar and immediately reported zero selected rows (`0 selected · 32 matching · 33 total`, and the corresponding Korean count). With a successful catalog HTTP response held, focusing the scroll region at a previously established horizontal position of 40 pixels then releasing discovery retained that region as the active element and retained the same position. These used trusted browser focus/keyboard actions and loopback fixture controls. The React check used Korean/dark 390×844; its browser console reported no errors. Failed discovery focus retention is covered by the controller matrix rather than native-browser fault injection.
+
+The original six hosted CI successes apply to `3d85defc3e4e0f2ff68e932238c5c35629647429`; this additive fix requires fresh hosted CI and exact-head independent re-review. No approval, merge or deployment was performed.
+
+Full follow-up `npm run check` passed **12,351 tests: 12,314 passed, 37 skipped, zero failures**, both TypeScript projects, lint, document/contract/secret checks and six pinned compatibility checks. Fixtures and own browser tabs were stopped/closed after verification.

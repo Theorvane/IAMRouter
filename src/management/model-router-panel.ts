@@ -77,6 +77,7 @@ type PanelNode = DashboardNode & {
   scrollIntoView?(options: { block: 'nearest' }): void;
   getBoundingClientRect?(): { top: number; bottom: number };
   indeterminate?: boolean;
+  scrollLeft?: number;
   readonly selectionStart?: number | null;
   readonly selectionEnd?: number | null;
   readonly selectionDirection?: string | null;
@@ -1525,7 +1526,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const limit = expanded.has('table:all') ? rows.length : 50;
     for (const row of rows.slice(0, limit)) body.append(...modelRow(row, false, paintGroups));
     table.append(head, body);
-    const scroll = el('div', 'mr-model-table-scroll');
+    const scrollLeft = keyed.get('table:scroll')?.scrollLeft ?? 0;
+    const scroll = track(el('div', 'mr-model-table-scroll'), 'table:scroll');
     scroll.setAttribute('role', 'region');
     scroll.setAttribute('aria-label', tr('Model table', '모델 표'));
     scroll.setAttribute('tabindex', '0');
@@ -1545,6 +1547,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       );
     paint(regions.groups, ...nodes);
+    scroll.scrollLeft = scrollLeft;
     paintTableSelection();
     return rows.length;
   }
@@ -1953,9 +1956,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               : 'unknown',
         });
       }
-      // Only this provider is repainted, so a click elsewhere is never lost while loading.
-      paintGroups();
       syncSelection();
+      paintGroups();
       paintBulk();
       paintSummary();
       paintIssues();

@@ -39,3 +39,7 @@
 5. Reconcile #1220, open a separate PR, and own it through CI and independent review readiness without approving, merging or deploying.
 
 Risks: a server admission window can reject a bulk operation partway through; the UI must preserve confirmed state and explain partial completion. Full model replacement remains separate from enablement and must retain current CAS behavior. Rollback is the isolated UI commit; no data migration is required.
+
+## Review follow-up 6489307338
+
+Reproduce the two P3 findings before changing production code: replace a selected catalog-only row and require zero selection in both the live count and action bar; finish a held discovery while the table scroll region owns keyboard focus and require focus and horizontal position to survive. Synchronize selection before publishing the table and reuse the existing keyed-focus mechanism for the scroll region. Verify successful and failed background discovery, outside-focus protection, and both native browser surfaces, then rerun the full gate and request exact-head re-review.
