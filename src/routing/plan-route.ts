@@ -102,7 +102,7 @@ function orderWeighted<T extends PlannedCandidate>(
     for (let remaining = pool.length; remaining > 0; remaining--) {
       let draw = Math.min(0.999999999999, Math.max(0, random())) * total;
       // The previous scan selects its final remaining item for a nonnumeric RNG result.
-      if (Number.isNaN(draw)) draw = total - 0.5;
+      if (Number.isNaN(draw)) draw = total - 1;
       let position = 0;
       let prefix = 0;
       for (let step = highestBit; step >= 1; step /= 2) {

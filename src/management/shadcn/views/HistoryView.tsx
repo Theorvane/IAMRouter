@@ -2,8 +2,9 @@ import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AuditHistoryEvent } from '../../../shared/audit/history-types.ts';
 import type { UsageRecord } from '../../../usage/record-usage.ts';
-import { createSsoAuditClient } from '../../audit-client.ts';
+import { type AuditReviewSnapshot, createAuditReview } from '../../audit-review.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
+import { createCsvDownload } from '../../csv-download.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
 import { summarizeUsageOutcomes } from '../../usage-page-summary.ts';
 import { Badge } from '../ds/badge.tsx';
@@ -84,6 +85,14 @@ export function HistoryView({
   const [status, setStatus] = useState<'loading' | 'ready' | 'denied' | 'unavailable'>('loading');
   const [usageRows, setUsageRows] = useState<readonly UsageRecord[]>([]);
   const [auditRows, setAuditRows] = useState<readonly AuditHistoryEvent[]>([]);
+  const [auditSnapshot, setAuditSnapshot] = useState<AuditReviewSnapshot | null>(null);
+  const [auditActions, setAuditActions] = useState<{
+    refresh: () => Promise<void>;
+    next: () => Promise<void>;
+    previous: () => Promise<void>;
+    exportCsv: () => Promise<void>;
+  } | null>(null);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
   const reload = useCallback(() => setReloadTick((tck) => tck + 1), []);
@@ -120,26 +129,49 @@ export function HistoryView({
         client.invalidate();
       };
     }
-    const client = createSsoAuditClient(request);
-    void client.read(filters).then((res) => {
+    setDownloadFailed(false);
+    const download = createCsvDownload<HTMLAnchorElement>({
+      document,
+      urls: URL,
+      deferCleanup: (cleanup) => {
+        const timer = setTimeout(cleanup, 0);
+        return () => clearTimeout(timer);
+      },
+    });
+    const review = createAuditReview(request, (snapshot) => {
       if (!active) return;
-      if (res.state === 'unauthenticated') {
-        active = false;
+      setAuditSnapshot(snapshot);
+      setAuditRows(snapshot.data);
+      if (snapshot.state === 'unauthenticated') {
         onUnauthenticated();
-        return;
-      }
-      if (res.state === 'ready') {
-        setAuditRows(res.data);
-        setStatus('ready');
-      } else if (res.state === 'denied') {
+      } else if (snapshot.state === 'denied') {
         setStatus('denied');
-      } else if (res.state !== 'cancelled') {
+      } else if (snapshot.state === 'ready' || snapshot.state === 'empty') {
+        setStatus('ready');
+      } else if (snapshot.state === 'loading' || snapshot.state === 'idle') {
+        setStatus('loading');
+      } else {
         setStatus('unavailable');
       }
     });
+    setAuditActions({
+      refresh: () => review.retry(),
+      next: () => review.next(),
+      previous: () => review.previous(),
+      exportCsv: async () => {
+        setDownloadFailed(false);
+        const result = await review.exportCsv();
+        if (!active) return;
+        if (result.state === 'ready')
+          setDownloadFailed(download.save('audit', result.csv) !== 'started');
+        else if (result.state !== 'cancelled') setDownloadFailed(true);
+      },
+    });
+    void review.load(filters);
     return () => {
       active = false;
-      client.invalidate();
+      review.dispose();
+      download.dispose();
     };
   }, [request, tab, applied, reloadTick, onUnauthenticated]);
 
@@ -195,7 +227,13 @@ export function HistoryView({
               variant="outline"
               size="sm"
               className="w-full justify-center min-h-11 sm:w-auto md:min-h-9"
-              onClick={reload}
+              onClick={
+                tab === 'audit'
+                  ? () => {
+                      void auditActions?.refresh();
+                    }
+                  : reload
+              }
             >
               <RefreshCw className="size-3.5" aria-hidden="true" />
               {t('history.refreshCurrentPage')}
@@ -451,6 +489,43 @@ export function HistoryView({
         </>
       ) : (
         <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              disabled={!auditSnapshot?.canPrevious}
+              onClick={() => {
+                void auditActions?.previous();
+              }}
+            >
+              {t('history.previousPage')}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!auditSnapshot?.canNext}
+              onClick={() => {
+                void auditActions?.next();
+              }}
+            >
+              {t('history.nextPage')}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!auditActions || auditSnapshot?.exportState === 'loading'}
+              onClick={() => {
+                void auditActions?.exportCsv();
+              }}
+            >
+              {t('history.exportCsv')}
+            </Button>
+          </div>
+          {(downloadFailed ||
+            (auditSnapshot &&
+              auditSnapshot.exportState !== 'idle' &&
+              auditSnapshot.exportState !== 'loading')) && (
+            <Alert variant="destructive">
+              <AlertDescription>{t('history.unavailableRetry')}</AlertDescription>
+            </Alert>
+          )}
           {auditRows.length === 0 ? (
             <Alert>
               <AlertDescription>{t('history.noAuditRecordsMatch')}</AlertDescription>
@@ -477,6 +552,14 @@ export function HistoryView({
                     {ev.principalId ?? t('common.noneLower')}
                   </span>{' '}
                   · {t('history.eventIdLabel')} <span className="font-mono">{ev.eventId}</span>
+                  <details className="mt-3">
+                    <summary className="cursor-pointer font-medium">
+                      {t('history.eventDetails')}
+                    </summary>
+                    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all">
+                      {JSON.stringify(ev, null, 2)}
+                    </pre>
+                  </details>
                 </CardContent>
               </Card>
             ))

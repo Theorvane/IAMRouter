@@ -61,6 +61,7 @@ test('scalable weighted ordering preserves exact sequential draws and legacy num
   };
   assert.deepEqual(order([1, 2, 3], [0.8, 0.1, 0.5]), ['c', 'a', 'b']);
   assert.deepEqual(order([1, 2, 3], [NaN, NaN, NaN]), ['c', 'b', 'a']);
+  assert.deepEqual(order([9007199254740988, 1, 1], [NaN, NaN, NaN]), ['c', 'b', 'a']);
   assert.deepEqual(order([0.5, 1.5, 2], [0.1, 0.9, 0.5]), ['a', 'c', 'b']);
 });
 

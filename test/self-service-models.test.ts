@@ -184,6 +184,72 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
     await f.close();
   }
 });
+test('monetary admission indexes 8192 models while preserving every liability and one attempt', async () => {
+  const f = await executionFixture();
+  try {
+    const count = 8190;
+    await f.service.synchronizeModels(
+      actor,
+      'synthetic',
+      Array.from({ length: count }, (_, n) => ({ id: `scope-${n}` })),
+    );
+    const all = await f.service.listModels();
+    for (let n = 0; n < all.length; n += 256)
+      await f.service.writeModel(actor, { action: 'activate', models: all.slice(n, n + 256) });
+    const current = await f.service.listRouters();
+    await f.service.saveRouters(actor, {
+      expectedGeneration: current.generation,
+      routers: [
+        {
+          id: 'router/complete',
+          strategy: 'weighted',
+          maxAttempts: 1,
+          candidates: all.map((m) => ({ modelId: m.id, priority: 0, weight: 1 })),
+        },
+      ],
+    });
+    await f.db.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','large-limits','USD',100000,100,10000,100000,false)",
+      [],
+    );
+    let reads = 0;
+    const models = {
+      ...f.service,
+      listModels: async () =>
+        (await f.service.listModels()).map((m) => ({
+          ...m,
+          get id() {
+            reads++;
+            return m.id;
+          },
+        })),
+    };
+    const result = await f.invoke(f.runtime({ models, random: () => 0.999 }), 'router/complete');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(reads < 8192 * 100, `model-ID reads must be linear: ${reads}`);
+    const stored = await f.db.query('SELECT binding FROM routing_reservations');
+    assert.equal(
+      (stored.rows[0] as { binding: { candidates: unknown[] } }).binding.candidates.length,
+      8192,
+    );
+    assert.equal(
+      (
+        await f.db.query(
+          'SELECT attempt_id FROM routing_reservation_attempts WHERE attempt_id IS NOT NULL',
+        )
+      ).rows.length,
+      1,
+    );
+    assert.equal(
+      (await f.db.query('SELECT candidate_id FROM routing_reservation_attempts')).rows.length,
+      8192,
+    );
+    console.log(JSON.stringify({ case: 'monetary-linear', modelIdReads: reads }));
+  } finally {
+    await f.close();
+  }
+});
+
 for (const count of [2000, 5000])
   test(`bulk lifecycle and Playground preserve bounds at ${count} models`, async () => {
     const f = await executionFixture();

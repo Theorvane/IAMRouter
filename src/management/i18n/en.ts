@@ -1063,6 +1063,7 @@ export const en = {
   'history.toLabel': 'To (UTC ms)',
   'history.applyFilters': 'Apply filters',
   'history.clearFilters': 'Clear filters',
+  'history.eventDetails': 'Event details',
   'history.exportCsv': 'Export current page CSV',
   'history.unavailableRetry': 'History unavailable. Try again.',
   'history.loadingMode': 'Loading {{mode}} history…',

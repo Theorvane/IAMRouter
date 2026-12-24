@@ -386,6 +386,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const bounded: ChatRequest = { ...request, max_tokens: outputTokens };
     // Include schema/metadata and reserve room for a longer upstream model ID and wire fields.
     const inputTokens = Buffer.byteLength(JSON.stringify(bounded)) + 512;
+    const resolvedById = new Map<string, RegisteredModel>();
+    // Preserve the previous find-first behavior even for damaged duplicate definitions.
+    for (const model of scope.resolved.models)
+      if (!resolvedById.has(model.id)) resolvedById.set(model.id, model);
     const capable = scope.resolved.models.filter(
       (m) =>
         inputTokens <= m.maxInputTokens &&
@@ -682,8 +686,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   providerId: c.providerId,
                   transportProviderId: c.registrationId,
                   upstreamModelId: c.upstreamModelId,
-                  liability:
-                    scope.resolved.models.find((m) => m.id === c.id)?.liabilityCeilingUsd ?? '1',
+                  liability: resolvedById.get(c.id)?.liabilityCeilingUsd ?? '1',
                   currency: 'USD',
                   attestationId: `self-service/${c.id}`,
                   validUntil: expiresAt,
@@ -715,7 +718,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             }),
           beforeAttempt: async (candidate) => {
             await fresh();
-            const model = scope.resolved.models.find((m) => m.id === candidate.id);
+            const model = resolvedById.get(candidate.id);
             if (!model) throw new SelfServiceError(503);
             const account = await models.account(model.accountId);
             if (!account) throw new SelfServiceError(503);

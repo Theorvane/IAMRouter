@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { build } from 'esbuild';
+import { createPostgresGatewayAuditStore } from '../src/audit/postgres-gateway-audit.ts';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { createPostgresBuiltinProviderAccountsPort } from '../src/gateway/postgres-builtin-provider-accounts.ts';
 import { createPostgresOwnedChatHandler } from '../src/gateway/postgres-owned-chat-handler.ts';
@@ -508,6 +509,23 @@ const server = createServer(async (req, res) => {
       return;
     }
     // Stands in for another administrator who changes the configuration while a page is open.
+    if (url.pathname === '/fixture/audit' && req.method === 'POST') {
+      const candidateIds = Array.from({ length: 8192 }, (_, n) => `audit-${n}`.padEnd(256, 'x'));
+      const writer = createPostgresGatewayAuditStore(connection, Date.now);
+      for (let n = 0; n < 3; n++)
+        await writer.append({
+          kind: 'owned-selection-started',
+          requestId: 'large-audit',
+          principalId: 'user:fixture',
+          credentialId: 'fixture-session',
+          policyVersions: [],
+          routeVersion: 'fixture',
+          modelAlias: 'router/main',
+          candidateIds,
+        });
+      reply({ saved: 3 });
+      return;
+    }
     if (url.pathname === '/fixture/store' && req.method === 'POST') {
       const size = Math.min(8192, Math.max(0, Number(url.searchParams.get('fill')) || 0));
       await db.query('DELETE FROM self_service_registered_models');
@@ -651,7 +669,13 @@ const server = createServer(async (req, res) => {
       reply(session);
       return;
     }
+    const continuationHeaders: Record<string, string> = {};
+    for (const name of ['x-has-more', 'x-next-cursor', 'content-disposition']) {
+      const value = response.headers.get(name);
+      if (value !== null) continuationHeaders[name] = value;
+    }
     res.writeHead(response.status, {
+      ...continuationHeaders,
       'content-type': response.headers.get('content-type') ?? 'application/json',
       'cache-control': 'no-store',
     });
