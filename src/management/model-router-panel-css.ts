@@ -160,6 +160,13 @@ export const modelRouterPanelStylesheet = `
   background: var(--ds-surface);
 }
 .mr-save { display: flex; align-items: center; gap: 8px; }
+.mr-bulk { display: flex; flex-direction: column; gap: 10px; max-height: 70vh; overflow-y: auto; }
+.mr-bulk > .mr-main { flex: none; gap: 4px; }
+.mr-outcome { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--ds-surface-track); }
+.mr-outcome.mr-notice-ok { background: var(--ds-success-soft); }
+.mr-outcome.mr-notice-bad { background: var(--ds-danger-soft); }
+.mr-used { max-height: 96px; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
+.mr .mr-warn { padding: 8px 12px; border-radius: 8px; background: var(--ds-warning-soft); color: var(--ds-warning); }
 
 .mr-more { display: flex; flex-direction: column; gap: 8px; }
 .mr-disclosure-head { width: 100%; min-height: 44px; padding: 8px 16px; border: 0; background: transparent; text-align: left; font-weight: 500; }

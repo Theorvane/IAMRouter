@@ -12,6 +12,7 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   const disposed: string[] = [];
   const chats: { canSend: boolean; enabled: boolean; canOpenIam: boolean }[] = [];
   let refreshed = 0;
+  let openRouting: (() => void) | undefined;
   let locale: 'en' | 'ko' = 'en';
   let changeLocale: () => void = () => {};
   const dashboard = mountManagementDashboard({
@@ -28,8 +29,9 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
       text: async () => '',
       headers: { get: () => null },
     }),
-    mountSelfService: (node, mode, canWrite) => {
+    mountSelfService: (node, mode, canWrite, options) => {
       assert.equal(canWrite, true);
+      openRouting = options.openRouting;
       mounted.push(mode);
       node.textContent = `self-service-${mode}`;
       return {
@@ -99,9 +101,9 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   dashboard.open(session);
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(mounted, ['models']);
-  const routing = all(root).find((node) => node.attributes['data-view'] === 'routing');
-  assert.ok(routing);
-  routing.click();
+  // The Models page can lead on to Routing through the console's own navigation.
+  assert.ok(openRouting);
+  openRouting();
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(mounted, ['models', 'routing']);
   assert.deepEqual(disposed, ['models']);
@@ -126,6 +128,8 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   );
   assert.equal(chats.length, 1);
   assert.equal(refreshed, 1);
+  const routing = all(root).find((node) => node.attributes['data-view'] === 'routing');
+  assert.ok(routing);
   routing.click();
   assert.deepEqual(disposed, ['models', 'routing', 'playground']);
   playground.click();

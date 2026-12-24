@@ -72,12 +72,22 @@ interface ModelRow {
   chat: boolean;
   model?: RegisteredModel;
 }
+/** What the last action on the Models page did, shown where the user is working. */
+interface Outcome {
+  text: string;
+  tone: 'ok' | 'bad' | '';
+  /** Models that stay because a router uses them, with the router names. */
+  used?: readonly string[];
+  /** Offers the way from activated models to a router. */
+  next?: boolean;
+}
 type PanelNode = DashboardNode & {
   setPointerCapture?(pointerId: number): void;
   scrollIntoView?(options: { block: 'nearest' }): void;
   getBoundingClientRect?(): { top: number; bottom: number };
   indeterminate?: boolean;
   scrollLeft?: number;
+  readonly isConnected?: boolean;
   readonly selectionStart?: number | null;
   readonly selectionEnd?: number | null;
   readonly selectionDirection?: string | null;
@@ -106,6 +116,8 @@ export interface ModelRouterPanelEnv {
   readonly locale: 'en' | 'ko';
   readonly providerCatalog?: readonly { readonly kind: string; readonly name: string }[];
   readonly unauthorized: () => void;
+  /** Opens Routing & Fallback; left out when the principal cannot open that page. */
+  readonly openRouting?: () => void;
   readonly copy?: (text: string) => Promise<void>;
   readonly request: (
     path: string,
@@ -132,6 +144,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
   let models: RegisteredModel[] = [];
+  /** Most models the server keeps; undefined for a server that does not report it. */
+  let limit: number | undefined;
   let accounts: Account[] = [];
   let routers: Router[] = [];
   let saved = '[]';
@@ -144,6 +158,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const expanded = new Set<string>();
   const selected = new Map<string, ModelRow>();
   const pinned = new Set<string>();
+  let outcome: Outcome | undefined;
+  /** The bulk bar shows the removal question instead of its buttons. */
+  let asking = false;
   let search = '';
   let shown: 'all' | 'on' | 'off' = 'all';
   let providerFilter = '';
@@ -273,7 +290,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (key !== undefined || (active && active !== doc.body)) heldFocus = undefined;
     const wanted = key ?? heldFocus;
     const target = wanted === undefined ? undefined : keyed.get(wanted);
-    if (!target) return;
+    // A control that left the page cannot take focus; a later region may still paint its successor.
+    if (!target || target.isConnected === false) return;
     if (target.disabled) heldFocus = wanted;
     else {
       heldFocus = undefined;
@@ -321,6 +339,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     noticeRegion.setAttribute('class', `mr-notice${tone ? ` mr-notice-${tone}` : ''}`);
     noticeRegion.textContent = text;
   }
+  /** Shows the result of an action: in the bar that stays in view, or above the rankings. */
+  function report(text: string, tone: Outcome['tone'], more: Partial<Outcome> = {}) {
+    if (!alive) return;
+    if (env.mode === 'routing') {
+      notify(text, tone);
+      return;
+    }
+    outcome = { text, tone, ...more };
+    live.textContent = [text, ...(more.used ?? [])].join(' ');
+    paintBulk();
+  }
+  const count = (value: number) => value.toLocaleString('en-US');
 
   /* ---------- wording ---------- */
   function reasonText(
@@ -477,6 +507,19 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function failureText(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
+    if (code === 'reason:model_limit_reached') {
+      const most = count(limit ?? 1024);
+      const now = count(models.length);
+      return tr(
+        `The limit is ${most} saved models and ${now} are saved. Turning models off does not free places; remove models you no longer need.`,
+        `저장할 수 있는 모델은 최대 ${most}개이고 현재 ${now}개가 저장되어 있습니다. 모델을 꺼도 자리가 생기지 않으니 필요 없는 모델을 제거하세요.`,
+      );
+    }
+    if (code === 'reason:model_in_router')
+      return tr(
+        'A model used in a router cannot be removed. Take it out of the ranking first.',
+        '라우터에서 사용하는 모델은 제거할 수 없습니다. 먼저 순위에서 빼세요.',
+      );
     if (code.startsWith('reason:')) {
       const { title, fix } = reasonText(code.slice(7));
       return `${title}. ${fix}`;
@@ -549,7 +592,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (response.ok) return response.json();
     // Only reviewed text for closed codes is rendered, never a server or upstream message.
     const reason = str(obj(await response.json().catch(() => undefined))?.reason);
-    if (/^(?:discovery|account|management)_[a-z_]+$|^final_provider_required$/u.test(reason))
+    if (
+      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router)$/u.test(
+        reason,
+      )
+    )
       throw new Error(`reason:${reason}`);
     const codes: Record<number, string> = {
       400: 'invalid',
@@ -808,11 +855,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       entry.base = structuredClone(found);
     }
   }
-  async function readModels() {
-    acceptModels(parseModels(await request('registered-models')));
+  function parseLimit(value: unknown): number | undefined {
+    const reported = obj(value)?.limit;
+    if (reported !== undefined && !inside(reported, 1, Number.MAX_SAFE_INTEGER))
+      throw new Error('unavailable');
+    return reported === undefined ? undefined : Number(reported);
   }
-  /** Writes in order, then reads the saved state back even when a later write failed. */
-  async function writeModels(bodies: readonly unknown[]) {
+  async function readModels() {
+    const data = await request('registered-models');
+    const next = parseModels(data);
+    limit = parseLimit(data);
+    acceptModels(next);
+  }
+  /**
+   * Writes in order, then reads the saved state back even when a later write failed. Returns what
+   * went wrong; after a failed readback the older state stays, so nothing new counts as confirmed.
+   */
+  async function attemptWrites(bodies: readonly unknown[]): Promise<unknown> {
     let failure: unknown;
     try {
       for (const body of bodies) await request('registered-models/write', body);
@@ -821,9 +880,20 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     if (alive)
       await readModels().catch(() => {
-        throw failure ?? new Error('unverified');
+        failure ??= new Error('unverified');
       });
+    return failure;
+  }
+  async function writeModels(bodies: readonly unknown[]) {
+    const failure = await attemptWrites(bodies);
     if (failure) throw failure;
+  }
+  /** Each request is atomic, so a later failure still leaves a readable, confirmed state. */
+  function inBatches<T>(items: readonly T[], body: (part: T[]) => unknown) {
+    const batches: unknown[] = [];
+    for (let start = 0; start < items.length; start += 128)
+      batches.push(body(items.slice(start, start + 128)));
+    return batches;
   }
   async function readRouters() {
     return parseRouters(await request('router-models'));
@@ -845,7 +915,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     lane = lane
       .then(task)
       .catch((error: unknown) => {
-        if (alive) notify(failureText(error), 'bad');
+        report(failureText(error), 'bad');
       })
       .finally(() => {
         writing--;
@@ -1009,13 +1079,21 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       await request('provider-accounts/discover-models', { accountId, modelId }),
     ).map(({ id }) => id);
   }
-  /** Returns the IDs that are confirmed on after reading the server state back. */
+  /** Places left for new models; undefined when the server does not report its limit. */
+  const places = () => (limit === undefined ? undefined : Math.max(0, limit - models.length));
+  /** Turns rows on, reports the result and returns the IDs that the server confirmed. */
   async function turnOn(rows: readonly ModelRow[], providerSlug = ''): Promise<string[]> {
+    const usable = rows.filter((row) => row.account && !row.account.blocked);
+    const free = places();
+    if (free !== undefined && usable.filter((row) => !row.model).length > free)
+      throw new Error('reason:model_limit_reached');
     const pending: (ReturnType<typeof definition> | RegisteredModel)[] = [];
     /** What the readback must show; an existing definition keeps its own path and provider. */
     const wanted: { id: string; [field: string]: unknown }[] = [];
-    let skipped = 0;
-    await pool(rows, 4, async (row) => {
+    let unlisted = 0;
+    let unknown = 0;
+    let lookupFailure: unknown;
+    await pool(usable, 4, async (row) => {
       if (row.model) {
         const { id, accountId, upstreamModelId } = row.model;
         wanted.push({ id, accountId, upstreamModelId });
@@ -1024,14 +1102,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }
       let slug = providerSlug;
       if (row.account?.kind === 'openrouter' && !slug) {
-        slug = await finalProviders(row.accountId, row.upstreamId)
-          .then((slugs) => slugs[0] ?? '')
-          .catch((error: unknown) => {
-            if (rows.length === 1) throw error;
-            return '';
-          });
+        // After "too many requests" every further lookup would be refused as well.
+        if (lookupFailure instanceof Error && lookupFailure.message === 'limited') {
+          unknown++;
+          return;
+        }
+        try {
+          slug = (await finalProviders(row.accountId, row.upstreamId))[0] ?? '';
+        } catch (error) {
+          if (rows.length === 1) throw error;
+          if (!(lookupFailure instanceof Error && lookupFailure.message === 'limited'))
+            lookupFailure = error;
+          unknown++;
+          return;
+        }
         if (!slug) {
-          skipped++;
+          unlisted++;
           return;
         }
       }
@@ -1039,79 +1125,205 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       wanted.push({ ...model, providerSlug: slug || undefined });
       pending.push(model);
     });
-    // Each request is atomic; a later failure still leaves a readable, confirmed state.
-    const batches: unknown[] = [];
-    for (let start = 0; start < pending.length; start += 128)
-      batches.push({ action: 'activate', models: pending.slice(start, start + 128) });
-    await writeModels(batches);
-    const on = wanted.flatMap((want) =>
-      models.some(
-        (model) =>
-          model.enabled &&
-          Object.entries(want).every(([key, value]) => same(Reflect.get(model, key), value)),
-      )
-        ? [want.id]
-        : [],
+    // Saved models need no place, so they go first and a full store still turns them on.
+    const saved = new Map(models.map((model) => [model.id, model]));
+    pending.sort((a, b) => Number(saved.has(b.id)) - Number(saved.has(a.id)));
+    let failure = await attemptWrites(
+      inBatches(pending, (part) => ({ action: 'activate', models: part })),
     );
-    if (on.length < wanted.length) throw new Error('unverified');
-    if (skipped)
-      notify(
-        tr(
-          `${on.length} on. ${skipped} skipped: OpenRouter lists no provider for them.`,
-          `${on.length}개 켬. ${skipped}개는 OpenRouter에 공급자가 없어 건너뛰었습니다.`,
-        ),
-        'bad',
-      );
-    else if (rows.length === 1 && rows[0]) {
-      const slug = models.find((model) => model.id === on[0])?.providerSlug;
-      const name = rowName(rows[0]);
-      notify(
+    const now = new Map(models.map((model) => [model.id, model]));
+    const on = wanted.flatMap((want) => {
+      const model = now.get(want.id);
+      return model?.enabled &&
+        Object.entries(want).every(([key, value]) => same(Reflect.get(model, key), value))
+        ? [want.id]
+        : [];
+    });
+    if (on.length < wanted.length) failure ??= new Error('unverified');
+    if (rows.length === 1 && failure) throw failure;
+    const left = rows.length - on.length;
+    const next = on.length > 0;
+    const only = rows.length === 1 ? rows[0] : undefined;
+    if (only && on.length) {
+      const slug = now.get(on[0] ?? '')?.providerSlug;
+      const name = rowName(only);
+      report(
         slug
           ? tr(`${name} is on, running on ${slug}.`, `${name} 켜짐. ${slug}에서 실행됩니다.`)
           : tr(`${name} is on.`, `${name} 켜짐.`),
         'ok',
+        { next },
       );
-    } else notify(tr(`${on.length} models are on.`, `모델 ${on.length}개를 켰습니다.`), 'ok');
+    } else if (!left)
+      report(
+        tr(`${count(on.length)} models are on.`, `모델 ${count(on.length)}개를 켰습니다.`),
+        'ok',
+        { next },
+      );
+    else {
+      const blocked = rows.length - usable.length;
+      report(
+        [
+          tr(
+            `${count(on.length)} of ${count(rows.length)} selected models are on. ${count(left)} were not turned on and stay selected.`,
+            `선택한 모델 ${count(rows.length)}개 중 ${count(on.length)}개를 켰습니다. ${count(left)}개는 켜지 못했으며 선택된 상태로 남아 있습니다.`,
+          ),
+          ...(failure ? [failureText(failure)] : []),
+          ...(unlisted
+            ? [
+                tr(
+                  `${count(unlisted)} skipped: OpenRouter lists no provider for them.`,
+                  `${count(unlisted)}개는 OpenRouter에 공급자가 없어 건너뛰었습니다.`,
+                ),
+              ]
+            : []),
+          ...(unknown
+            ? [
+                tr(
+                  `The OpenRouter provider of ${count(unknown)} models could not be looked up. ${failureText(lookupFailure)}`,
+                  `모델 ${count(unknown)}개는 OpenRouter 공급자를 조회하지 못했습니다. ${failureText(lookupFailure)}`,
+                ),
+              ]
+            : []),
+          ...(blocked
+            ? [
+                tr(
+                  `${count(blocked)} belong to an account that cannot be used now.`,
+                  `${count(blocked)}개는 지금 사용할 수 없는 계정의 모델입니다.`,
+                ),
+              ]
+            : []),
+        ].join(' '),
+        'bad',
+        { next },
+      );
+    }
     return on;
   }
   async function turnOff(rows: readonly ModelRow[]) {
     const targets = rows.flatMap((row) => (row.model?.enabled ? [row.model] : []));
-    const ids = targets.map((model) => model.id);
-    const batches: unknown[] = [];
-    for (let start = 0; start < ids.length; start += 128)
-      batches.push({ action: 'deactivate', ids: ids.slice(start, start + 128) });
-    await writeModels(batches);
-    if (
-      !targets.every((target) =>
-        models.some(
-          (model) =>
-            model.id === target.id &&
-            model.accountId === target.accountId &&
-            model.upstreamModelId === target.upstreamModelId &&
-            !model.enabled,
-        ),
-      )
-    )
-      throw new Error('unverified');
-    const inRouters = routers.filter((router) =>
-      router.candidates.some((entry) => ids.includes(entry.modelId)),
-    ).length;
-    notify(
-      `${
-        ids.length === 1 && rows[0]
-          ? tr(`${rowName(rows[0])} is off.`, `${rowName(rows[0])} 꺼짐.`)
-          : tr(`${ids.length} models are off.`, `모델 ${ids.length}개를 껐습니다.`)
-      }${
-        inRouters
-          ? tr(
-              ` ${inRouters === 1 ? '1 router keeps its place but skips it' : `${inRouters} routers keep their places but skip them`}.`,
-              ` 라우터 ${inRouters}개에서 순위는 유지되지만 건너뜁니다.`,
-            )
-          : ''
-      }`,
-      'ok',
+    let failure = await attemptWrites(
+      inBatches(
+        targets.map((model) => model.id),
+        (ids) => ({ action: 'deactivate', ids }),
+      ),
     );
-    return ids;
+    const now = new Map(models.map((model) => [model.id, model]));
+    const off = targets.flatMap((target) => {
+      const model = now.get(target.id);
+      return model &&
+        model.accountId === target.accountId &&
+        model.upstreamModelId === target.upstreamModelId &&
+        !model.enabled
+        ? [target.id]
+        : [];
+    });
+    if (off.length < targets.length) failure ??= new Error('unverified');
+    if (rows.length === 1 && failure) throw failure;
+    const inRouters = routers.filter((router) =>
+      router.candidates.some((entry) => off.includes(entry.modelId)),
+    ).length;
+    const untouched = rows.length - targets.length;
+    report(
+      [
+        failure
+          ? tr(
+              `${count(off.length)} of ${count(targets.length)} selected models are off. ${count(targets.length - off.length)} were not turned off and stay selected. ${failureText(failure)}`,
+              `선택한 모델 ${count(targets.length)}개 중 ${count(off.length)}개를 껐습니다. ${count(targets.length - off.length)}개는 끄지 못했으며 선택된 상태로 남아 있습니다. ${failureText(failure)}`,
+            )
+          : off.length === 1 && rows.length === 1 && rows[0]
+            ? tr(`${rowName(rows[0])} is off.`, `${rowName(rows[0])} 꺼짐.`)
+            : tr(
+                `${count(off.length)} ${off.length === 1 ? 'model is' : 'models are'} off.`,
+                `모델 ${count(off.length)}개를 껐습니다.`,
+              ),
+        ...(inRouters
+          ? [
+              tr(
+                `${inRouters === 1 ? '1 router keeps its place but skips it' : `${inRouters} routers keep their places but skip them`}.`,
+                `라우터 ${inRouters}개에서 순위는 유지되지만 건너뜁니다.`,
+              ),
+            ]
+          : []),
+        ...(untouched
+          ? [
+              tr(
+                `${count(untouched)} selected models were not on and stay selected.`,
+                `이미 꺼져 있던 ${count(untouched)}개는 선택된 상태로 남아 있습니다.`,
+              ),
+            ]
+          : []),
+      ].join(' '),
+      failure ? 'bad' : 'ok',
+    );
+    return off;
+  }
+  /** Splits rows into what may be removed and what a router still uses. */
+  function removalPlan(rows: readonly ModelRow[]) {
+    const names = new Map<string, string[]>();
+    for (const router of routers)
+      for (const { modelId } of router.candidates)
+        names.set(modelId, [...(names.get(modelId) ?? []), routerName(router)]);
+    const stored = rows.filter((row) => row.model);
+    const removable = stored.filter((row) => !names.has(row.model?.id ?? ''));
+    const used = stored.flatMap((row) => {
+      const list = names.get(row.model?.id ?? '');
+      return list ? [`${rowName(row)} (${list.join(', ')})`] : [];
+    });
+    // A model typed in by hand has no row to turn on again once its definition is gone.
+    const unlisted = removable.filter(
+      (row) => !catalogs.get(row.accountId)?.models.some(({ id }) => id === row.upstreamId),
+    ).length;
+    return { removable, used, unlisted, unsaved: rows.length - stored.length };
+  }
+  const usedText = (used: number) =>
+    tr(
+      `${count(used)} ${used === 1 ? 'model stays' : 'models stay'}: used in a router. Take ${used === 1 ? 'it' : 'them'} out of the ranking first.`,
+      `${count(used)}개는 라우터에서 사용 중이라 제거하지 않습니다. 먼저 순위에서 빼세요.`,
+    );
+  /**
+   * Removes saved definitions for good and returns the IDs that are confirmed gone. The result
+   * also names models of the original selection that stay because a router uses them.
+   */
+  async function removeModels(
+    rows: readonly ModelRow[],
+    selection: readonly ModelRow[] = rows,
+  ): Promise<string[]> {
+    const targets = rows.flatMap((row) => (row.model ? [row.model.id] : []));
+    let failure = targets.length
+      ? await attemptWrites(inBatches(targets, (ids) => ({ action: 'remove', ids })))
+      : undefined;
+    // The refusal means that the rankings changed; read them, so the routers can be named.
+    if (failure instanceof Error && failure.message === 'reason:model_in_router')
+      await readRouters().then(acceptRouters, () => {});
+    const now = new Set(models.map((model) => model.id));
+    const gone = targets.filter((id) => !now.has(id));
+    if (gone.length < targets.length) failure ??= new Error('unverified');
+    const { used } = removalPlan(selection.filter((row) => row.model && now.has(row.model.id)));
+    const saved =
+      limit === undefined
+        ? ''
+        : tr(
+            ` ${count(models.length)} of ${count(limit)} saved.`,
+            ` ${count(limit)}개 중 ${count(models.length)}개 저장됨.`,
+          );
+    report(
+      [
+        failure
+          ? tr(
+              `${count(gone.length)} of ${count(targets.length)} models were removed.${saved} The others are unchanged. ${failureText(failure)}`,
+              `모델 ${count(targets.length)}개 중 ${count(gone.length)}개를 제거했습니다.${saved} 나머지는 그대로입니다. ${failureText(failure)}`,
+            )
+          : tr(
+              `${gone.length === 1 ? 'Model removed.' : `${count(gone.length)} models removed.`}${saved}`,
+              `모델 ${count(gone.length)}개를 제거했습니다.${saved}`,
+            ),
+        ...(used.length ? [usedText(used.length)] : []),
+      ].join(' '),
+      failure ? 'bad' : 'ok',
+      { used },
+    );
+    return gone;
   }
   const slugOptions = new Map<string, string[]>();
   async function saveSettings(id: string) {
@@ -1128,7 +1340,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       throw new Error('unverified');
     drafts.delete(id);
     expanded.delete(`settings:${found.accountId}\n${id}`);
-    notify(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
+    report(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
   }
   function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
     const entry = draftOf(model);
@@ -1281,7 +1493,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ),
       button(
         `remove:${row.key}`,
-        confirming ? tr('Confirm: remove this model', '확인: 이 모델 제거') : tr('Remove', '제거'),
+        confirming
+          ? tr('Confirm: remove this model and its settings', '확인: 이 모델과 설정 제거')
+          : tr('Remove', '제거'),
         () => {
           if (!confirming) {
             expanded.add(`remove:${row.key}`);
@@ -1289,20 +1503,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             return;
           }
           void act(async () => {
-            const users = routers.filter((router) => rankOf(router, model.id));
-            if (users.length) {
-              notify(
-                tr(
-                  `Remove it from ${users.map(routerName).join(', ')} first.`,
-                  `먼저 ${users.map(routerName).join(', ')}에서 제거하세요.`,
-                ),
-                'bad',
-              );
-              return;
-            }
-            await writeModels([{ action: 'delete', id: model.id }]);
-            if (models.some((entry) => entry.id === model.id)) throw new Error('unverified');
-            notify(tr('Model removed.', '모델을 제거했습니다.'), 'ok');
+            acceptRouters(await readRouters());
+            const { used } = removalPlan([row]);
+            if (used.length) report(usedText(1), 'bad', { used });
+            else await removeModels([row]);
           }, repaint);
           expanded.delete(`remove:${row.key}`);
         },
@@ -1562,49 +1766,225 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paintTableSelection();
     return rows.length;
   }
+  /** Warns before sending when the selection needs more places than are left. */
+  function capacityNote(adding: number): { text: string; full: boolean } | undefined {
+    const free = places();
+    if (limit === undefined || free === undefined || !adding) return undefined;
+    return adding <= free
+      ? {
+          full: false,
+          text: tr(
+            `Turning on needs ${count(adding)} new ${adding === 1 ? 'place' : 'places'}; ${count(free)} of ${count(limit)} are free.`,
+            `켜려면 새 자리 ${count(adding)}개가 필요합니다. ${count(limit)}자리 중 ${count(free)}자리가 비어 있습니다.`,
+          ),
+        }
+      : {
+          full: true,
+          text: tr(
+            `${count(adding)} selected models are not saved yet, but only ${count(free)} ${free === 1 ? 'place is' : 'places are'} left (${count(models.length)} of ${count(limit)} saved). Select fewer, or remove saved models. Turning models off does not free places.`,
+            `선택한 모델 중 ${count(adding)}개가 아직 저장되지 않았지만 ${count(free)}자리만 남았습니다(${count(limit)}개 중 ${count(models.length)}개 저장됨). 선택을 줄이거나 저장된 모델을 제거하세요. 모델을 꺼도 자리가 생기지 않습니다.`,
+          ),
+        };
+  }
+  function usedList(used: readonly string[]) {
+    const list = el('ul', 'mr-used');
+    list.setAttribute('tabindex', '0');
+    list.setAttribute('aria-label', tr('Models used in routers', '라우터에서 사용 중인 모델'));
+    for (const entry of used) list.append(el('li', '', entry));
+    return list;
+  }
+  function outcomeBox({ text, tone, used, next }: Outcome) {
+    const box = el('div', `mr-outcome${tone ? ` mr-notice-${tone}` : ''}`);
+    const main = el('div', 'mr-main');
+    main.append(el('p', '', text));
+    if (used?.length) main.append(usedList(used));
+    box.append(main);
+    if (writing > 0) return [box];
+    box.append(
+      button(
+        'bulk:dismiss',
+        tr('Dismiss', '닫기'),
+        () => {
+          outcome = undefined;
+          paintBulk();
+        },
+        { className: 'mr-btn mr-btn-small mr-btn-quiet' },
+      ),
+    );
+    if (!next) return [box];
+    const step = el('div', 'mr-actions');
+    if (env.openRouting)
+      step.append(
+        button('bulk:next', tr('Next: create a router', '다음: 라우터 만들기'), env.openRouting, {
+          className: 'mr-btn mr-btn-small',
+        }),
+      );
+    step.append(
+      el(
+        'span',
+        'mr-hint',
+        tr(
+          'A router tries several models in order. Apps can also call one model directly by its ID.',
+          '라우터는 여러 모델을 순서대로 시도합니다. 앱에서 모델 ID로 한 모델을 직접 호출할 수도 있습니다.',
+        ),
+      ),
+    );
+    return [box, step];
+  }
+  /** Rows picked while the action is running were not part of it and stay selected. */
+  function runBulk(working: string, all: readonly ModelRow[], task: () => Promise<string[]>) {
+    asking = false;
+    report(working, '');
+    void act(async () => {
+      const confirmed = new Set(await task());
+      for (const row of all)
+        if (confirmed.has(row.model?.id ?? newModelId(row.accountId, row.upstreamId)))
+          selected.delete(row.key);
+      // The pressed button is gone or disabled; the result is the next thing to read.
+      if (!doc.activeElement || doc.activeElement === doc.body) heldFocus = 'bulk:dismiss';
+    }, paintModels);
+  }
+  function removalQuestion(rows: readonly ModelRow[]) {
+    const { removable, used, unlisted, unsaved } = removalPlan(rows);
+    const size = removable.length;
+    const box = el('div', 'mr-main');
+    box.append(
+      el(
+        'strong',
+        '',
+        size
+          ? tr(
+              `Remove ${count(size)} ${size === 1 ? 'model' : 'models'}?`,
+              `모델 ${count(size)}개를 제거할까요?`,
+            )
+          : tr('None of these models can be removed.', '제거할 수 있는 모델이 없습니다.'),
+      ),
+    );
+    if (size)
+      box.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            'Their custom limits and settings are deleted. If you turn one on again, it starts with the default settings.',
+            '직접 정한 한도와 설정이 삭제됩니다. 다시 켜면 기본 설정으로 시작합니다.',
+          ),
+        ),
+      );
+    if (unlisted)
+      box.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            `${count(unlisted)} ${unlisted === 1 ? 'is' : 'are'} not in a provider list now and must be added again by hand.`,
+            `${count(unlisted)}개는 지금 공급자 목록에 없어 다시 쓰려면 직접 추가해야 합니다.`,
+          ),
+        ),
+      );
+    if (used.length) box.append(el('p', '', usedText(used.length)), usedList(used));
+    if (unsaved)
+      box.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            `${count(unsaved)} selected ${unsaved === 1 ? 'model is' : 'models are'} not saved, so there is nothing to remove.`,
+            `선택한 모델 중 ${count(unsaved)}개는 저장되지 않아 제거할 것이 없습니다.`,
+          ),
+        ),
+      );
+    const actions = el('div', 'mr-actions');
+    if (size)
+      actions.append(
+        button(
+          'bulk:confirm',
+          tr(
+            `Remove ${count(size)} ${size === 1 ? 'model' : 'models'}`,
+            `모델 ${count(size)}개 제거`,
+          ),
+          () =>
+            runBulk(tr('Removing models…', '모델 제거 중…'), removable, () =>
+              removeModels(removable, rows),
+            ),
+          { className: 'mr-btn mr-btn-danger', write: true, disabled: writing > 0 },
+        ),
+      );
+    actions.append(
+      button('bulk:cancel', tr('Cancel', '취소'), () => {
+        asking = false;
+        nextFocus = 'bulk:remove';
+        paintBulk();
+      }),
+    );
+    return [box, actions];
+  }
   function paintBulk() {
+    const rows = [...selected.values()];
+    if (!rows.some((row) => row.model)) asking = false;
     // Selections follow the latest definitions and never include rows that disappeared.
-    if (!selected.size) {
+    if (!rows.length && !outcome) {
       paint(regions.bulk);
       regions.bulk.setAttribute('class', 'mr-hidden');
       return;
     }
     regions.bulk.setAttribute('class', 'mr-bulk');
-    const rows = () => [...selected.values()];
-    const bar = el('div', 'mr-actions');
-    const usable = rows().filter((row) => row.account && !row.account.blocked);
-    // Rows picked while the action is running were not part of it and stay selected.
-    const run = (task: (rows: ModelRow[]) => Promise<readonly string[]>) => {
-      const all = rows();
-      void act(async () => {
-        const confirmed = await task(all);
-        for (const row of all)
-          if (confirmed.includes(row.model?.id ?? newModelId(row.accountId, row.upstreamId)))
-            selected.delete(row.key);
-      }, paintModels);
-    };
-    bar.append(
-      el('strong', '', tr(`${selected.size} selected`, `${selected.size}개 선택됨`)),
-      button('bulk:on', tr('Turn on', '켜기'), () => run(() => turnOn(usable)), {
-        className: 'mr-btn mr-btn-primary',
-        write: true,
-        disabled: writing > 0 || !usable.length,
-      }),
-      button('bulk:off', tr('Turn off', '끄기'), () => run(turnOff), {
-        write: true,
-        disabled: writing > 0 || !rows().some((row) => row.model?.enabled),
-      }),
-      button(
-        'bulk:clear',
-        tr('Clear', '선택 해제'),
-        () => {
-          selected.clear();
-          paintModels();
-        },
-        { className: 'mr-btn mr-btn-quiet' },
-      ),
-    );
-    paint(regions.bulk, bar);
+    const nodes = outcome ? outcomeBox(outcome) : [];
+    if (rows.length && asking) nodes.push(...removalQuestion(rows));
+    else if (rows.length) {
+      const usable = rows.filter((row) => row.account && !row.account.blocked);
+      const note = capacityNote(usable.filter((row) => !row.model).length);
+      if (note) nodes.push(el('p', note.full ? 'mr-warn' : 'mr-hint', note.text));
+      const bar = el('div', 'mr-actions');
+      bar.append(
+        el('strong', '', tr(`${count(rows.length)} selected`, `${count(rows.length)}개 선택됨`)),
+        button(
+          'bulk:on',
+          tr('Turn on', '켜기'),
+          () => runBulk(tr('Turning models on…', '모델 켜는 중…'), rows, () => turnOn(rows)),
+          {
+            className: 'mr-btn mr-btn-primary',
+            write: true,
+            disabled: writing > 0 || !usable.length || note?.full === true,
+          },
+        ),
+        button(
+          'bulk:off',
+          tr('Turn off', '끄기'),
+          () => runBulk(tr('Turning models off…', '모델 끄는 중…'), rows, () => turnOff(rows)),
+          { write: true, disabled: writing > 0 || !rows.some((row) => row.model?.enabled) },
+        ),
+        button(
+          'bulk:remove',
+          tr('Remove', '제거'),
+          () => {
+            outcome = undefined;
+            // The question names routers, so it starts from the rankings as they are now.
+            void act(async () => {
+              acceptRouters(await readRouters());
+              asking = true;
+              nextFocus = 'bulk:cancel';
+            }, paintModels);
+          },
+          {
+            className: 'mr-btn mr-btn-danger',
+            write: true,
+            disabled: writing > 0 || !rows.some((row) => row.model),
+          },
+        ),
+        button(
+          'bulk:clear',
+          tr('Clear', '선택 해제'),
+          () => {
+            selected.clear();
+            paintModels();
+          },
+          { className: 'mr-btn mr-btn-quiet' },
+        ),
+      );
+      nodes.push(bar);
+    }
+    paint(regions.bulk, ...nodes);
   }
   function problems() {
     return accounts.flatMap((account) => {
@@ -1735,7 +2115,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       (sum, [key]) => sum + rowsOf(key).filter((row) => row.chat || includeOther).length,
       0,
     );
-    regions.summary.textContent = `${tr(`${on} on · ${known} available`, `${on}개 켜짐 · ${known}개 사용 가능`)}${
+    regions.summary.textContent = `${tr(`${count(on)} on · ${count(known)} available`, `${count(on)}개 켜짐 · ${count(known)}개 사용 가능`)}${
+      limit === undefined
+        ? ''
+        : tr(
+            ` · ${count(models.length)} of ${count(limit)} saved`,
+            ` · ${count(limit)}개 중 ${count(models.length)}개 저장됨`,
+          )
+    }${
       loading
         ? tr(
             ` · loading ${catalogs.size - loading} of ${catalogs.size} accounts`,
@@ -1844,7 +2231,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   const accountId = manual.accountId;
                   const typed = { ...manual };
                   if (!/^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,200}$/u.test(upstreamId)) {
-                    notify(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
+                    report(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
                     return;
                   }
                   const account = usable.find((entry) => entry.id === accountId);
@@ -1905,8 +2292,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   /** Points the selection at the latest definitions and drops rows that disappeared. */
   function syncSelection() {
-    for (const [key, row] of [...selected]) {
-      const next = rowsOf(groupKey(row.account, row.accountId)).find((entry) => entry.key === key);
+    if (!selected.size) return;
+    // One pass over all rows; a full selection must not search the whole list for every row.
+    const rows = new Map(
+      groupsInOrder().flatMap(([key]) => rowsOf(key).map((row) => [row.key, row] as const)),
+    );
+    for (const key of [...selected.keys()]) {
+      const next = rows.get(key);
       if (next) selected.set(key, next);
       else selected.delete(key);
     }
@@ -1993,8 +2385,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ]);
       // Validate everything first; one malformed part leaves the previous state in place.
       const nextModels = parseModels(modelData);
+      const nextLimit = parseLimit(modelData);
       const nextRouters = parseRouters(routerData);
       accounts = parseAccounts(modelData, accountData);
+      limit = nextLimit;
       acceptModels(nextModels);
       acceptRouters(nextRouters);
       pinned.clear();
@@ -2866,6 +3260,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   async function start(refresh: boolean) {
     notify('');
+    asking = false;
+    if (!writing) outcome = undefined;
     const waiting = env.mode === 'models' ? regions.empty : regions.card;
     if (!loaded) waiting.replaceChildren(el('p', 'mr-empty', tr('Loading…', '불러오는 중…')));
     try {

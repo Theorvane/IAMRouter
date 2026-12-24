@@ -102,6 +102,7 @@ export interface DashboardEnv {
     root: DashboardNode,
     mode: 'models' | 'routing',
     canWrite: boolean,
+    options: { readonly openRouting?: () => void },
   ) => { dispose(): void };
   readonly mountPlayground?: (
     root: DashboardNode,
@@ -11928,6 +11929,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           node,
           selfServiceMode,
           session.permissions?.routingWrite === true,
+          isViewAllowed('routing') ? { openRouting: () => navigate('routing') } : {},
         );
         selfServicePanel = { node, key: panelKey, dispose: () => panel.dispose() };
       }

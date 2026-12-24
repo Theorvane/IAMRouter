@@ -662,8 +662,8 @@ const script = `(function () {
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { playgroundSession.clear(); void refresh().catch(showUnavailable); } });
     },
-    mountSelfService: function (root, mode, canWrite) {
-      return mountModelRouterPanel({ root: root, heading: false, document: document, mode: mode, canWrite: canWrite,
+    mountSelfService: function (root, mode, canWrite, options) {
+      return mountModelRouterPanel({ root: root, heading: false, document: document, mode: mode, canWrite: canWrite, openRouting: options.openRouting,
         providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
         locale: i18n.getLocale(), request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },

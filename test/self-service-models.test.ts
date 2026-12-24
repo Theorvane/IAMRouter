@@ -579,6 +579,8 @@ test('review P2 collided registrations can be disabled and deleted; registration
       loadStaticRegistry: async () => registry,
     });
     await collided.writeModel(actor, { action: 'set-enabled', id: 'a', enabled: false });
+    // A model leaves its router first; a collision does not get in the way of that either.
+    await collided.saveRouters(actor, { expectedGeneration: 1, routers: [] });
     await collided.writeModel(actor, { action: 'delete', id: 'a' });
     for (const [index, origin] of [
       'https://openrouter.ai.',
@@ -2326,6 +2328,51 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
     await f.db.exec(
       `DROP OWNED BY ${runtimeRole},${managementRole},${readerRole}; DROP ROLE ${runtimeRole}; DROP ROLE ${managementRole}; DROP ROLE ${readerRole}`,
     );
+    await f.close();
+  }
+});
+
+test('the management API reports the model limit and named refusals, and denies removal without Write', async () => {
+  const f = await executionFixture();
+  try {
+    const session = await managementFixture(f);
+    const write = async (body: unknown) => {
+      const response = await session.post('/management/v1/registered-models/write', body);
+      return [response.status, ((await response.json()) as { reason?: string }).reason];
+    };
+    const listed = async () =>
+      (await (await session.get('/management/v1/registered-models')).json()) as {
+        limit: number;
+        data: { id: string }[];
+      };
+    const before = await listed();
+    assert.equal(before.limit, 1024);
+    // The fixture ranks its models in a router.
+    assert.deepEqual(await write({ action: 'remove', ids: ['a'] }), [409, 'model_in_router']);
+    assert.deepEqual(await write({ action: 'delete', id: 'a' }), [409, 'model_in_router']);
+    const extra = Array.from({ length: 1024 - before.data.length }, (_, n) => `extra-${n}`);
+    await f.db.query(
+      `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+       SELECT n,account_id,definition||jsonb_build_object('id',n),updated_at_ms
+       FROM self_service_registered_models, unnest($1::text[]) n WHERE model_id='a'`,
+      [extra],
+    );
+    const model = { id: 'over', accountId: 'synthetic', upstreamModelId: 'over' };
+    assert.deepEqual(await write({ action: 'activate', models: [model] }), [
+      409,
+      'model_limit_reached',
+    ]);
+    assert.deepEqual(await write({ action: 'remove', ids: ['extra-0'] }), [200, undefined]);
+    assert.deepEqual(await write({ action: 'activate', models: [model] }), [200, undefined]);
+
+    await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
+      JSON.stringify([
+        { effect: 'Allow', actions: ['routing:ReadConfiguration'], resources: ['*'] },
+      ]),
+    ]);
+    assert.equal((await write({ action: 'remove', ids: ['extra-1'] }))[0], 403);
+    assert.ok((await listed()).data.some((entry) => entry.id === 'extra-1'));
+  } finally {
     await f.close();
   }
 });

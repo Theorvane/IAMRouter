@@ -135,9 +135,13 @@ function readStoredRouters(value: unknown, modelIds: readonly string[]): RouterM
     };
   });
 }
+/** Saved models, on or off. A full list must stay inside the 1 MiB management response. */
+export const MODEL_LIMIT = 1024;
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'
   | 'management_audit_unavailable'
+  | 'model_limit_reached'
+  | 'model_in_router'
   | 'account_not_found'
   | 'account_disabled'
   | 'account_credential_missing'
@@ -190,6 +194,7 @@ const writeSchema = z.discriminatedUnion('action', [
     models: z.array(writtenModelSchema).min(1).max(256),
   }),
   z.strictObject({ action: z.literal('deactivate'), ids: z.array(id).min(1).max(256) }),
+  z.strictObject({ action: z.literal('remove'), ids: z.array(id).min(1).max(256) }),
 ]);
 const saveSchema = z.strictObject({
   expectedGeneration: z
@@ -411,8 +416,8 @@ export function createSelfServiceModels(
       const { routers } = await listRouters(tx);
       if (routers.some((router) => ids.includes(router.id))) throw new SelfServiceError(409);
       const existing = new Map((await listModels(tx)).map((model) => [model.id, model]));
-      if (existing.size + ids.filter((modelId) => !existing.has(modelId)).length > 1024)
-        throw new SelfServiceError(409);
+      if (existing.size + ids.filter((modelId) => !existing.has(modelId)).length > MODEL_LIMIT)
+        throw new SelfServiceError(409, 'model_limit_reached');
       const accounts = new Map<string, Awaited<ReturnType<typeof requireAccount>>>();
       for (const model of requested) {
         const saved = existing.get(model.id);
@@ -445,12 +450,33 @@ export function createSelfServiceModels(
       return { ids };
     });
   }
+  /** A ranked model stays: removing it would leave a router that can no longer be saved. */
+  function requireUnranked(routers: readonly RouterModel[], ids: readonly string[]) {
+    if (routers.some((router) => router.candidates.some((entry) => ids.includes(entry.modelId))))
+      throw new SelfServiceError(409, 'model_in_router');
+  }
+  async function remove(context: ProviderAccountAuditContext, ids: string[]) {
+    if (new Set(ids).size !== ids.length) throw new SelfServiceError(400);
+    return durable.transaction(async (tx) => {
+      // Router saves take the same lock, so no model can be ranked while it is being removed.
+      await lock(tx);
+      requireUnranked((await listRouters(tx)).routers, ids);
+      const removed = await tx.query(
+        'DELETE FROM self_service_registered_models WHERE model_id=ANY($1::text[]) RETURNING model_id',
+        [ids],
+      );
+      if (removed.rows.length !== ids.length) throw new SelfServiceError(404);
+      for (const modelId of ids) await audit(tx, context, 'model:remove', modelId, 'allowed');
+      return { ids };
+    });
+  }
   async function writeModel(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = writeSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const mutation = parsed.data;
     if (mutation.action === 'activate') return activate(context, mutation.models);
     if (mutation.action === 'deactivate') return deactivate(context, mutation.ids);
+    if (mutation.action === 'remove') return remove(context, mutation.ids);
     const modelId = 'model' in mutation ? mutation.model.id : mutation.id;
     return durable.transaction(async (tx) => {
       await lock(tx);
@@ -461,9 +487,10 @@ export function createSelfServiceModels(
       if (!revoking && routers.routers.some((r) => r.id === modelId))
         throw new SelfServiceError(409);
       const models = await listModels(tx);
-      if (mutation.action === 'create' && models.length >= 1024) throw new SelfServiceError(409);
       const existing = models.find((m) => m.id === modelId);
       if (mutation.action === 'create' && existing) throw new SelfServiceError(409);
+      if (mutation.action === 'create' && models.length >= MODEL_LIMIT)
+        throw new SelfServiceError(409, 'model_limit_reached');
       if (mutation.action !== 'create' && !existing) throw new SelfServiceError(404);
       let written: RegisteredModel | undefined;
       if ('model' in mutation) {
@@ -475,6 +502,7 @@ export function createSelfServiceModels(
         };
       }
       if (mutation.action === 'delete') {
+        requireUnranked(routers.routers, [modelId]);
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
       } else {
         const model =

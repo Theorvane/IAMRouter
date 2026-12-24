@@ -28,6 +28,8 @@ function panel(
     readonly eligibility?: readonly Json[];
     readonly models?: readonly Json[];
     readonly routers?: readonly Json[];
+    /** Saved-model limit; null stands for a server that does not report one. */
+    readonly limit?: number | null;
     readonly discover?: (body: Json) => Reply | Promise<Reply>;
     readonly intercept?: (
       path: string,
@@ -50,8 +52,12 @@ function panel(
       this.selectionEnd = end;
       this.selectionDirection = direction;
     }
+    get isConnected() {
+      return all(root).includes(this);
+    }
     override focus() {
-      doc.activeElement = this;
+      // Like a browser: a control that already left the page cannot take focus.
+      if (this.isConnected) doc.activeElement = this;
     }
     override replaceChildren(...nodes: FakeNode[]) {
       if (doc.activeElement && all(this).includes(doc.activeElement)) doc.activeElement = null;
@@ -76,6 +82,8 @@ function panel(
   };
   const calls: { path: string; body: Json | undefined; signal: AbortSignal | undefined }[] = [];
   let signedOut = 0;
+  let openedRouting = 0;
+  const limit = options.limit === undefined ? 1024 : options.limit;
   const controller = mountModelRouterPanel({
     root,
     document: doc,
@@ -87,6 +95,9 @@ function panel(
       signedOut++;
     },
     copy: async () => {},
+    openRouting: () => {
+      openedRouting++;
+    },
     request: async (url, init) => {
       const path = url.replace('/management/v1/', '');
       const body = init === undefined ? undefined : (structuredClone(init.body) as Json);
@@ -107,6 +118,7 @@ function panel(
             body: {
               data: structuredClone(state.models),
               accounts: state.eligibility,
+              ...(limit === null ? {} : { limit }),
             },
           };
         if (path === 'provider-accounts') return { status: 200, body: { data: accounts } };
@@ -122,6 +134,20 @@ function panel(
           return { status: 200, body: {} };
         }
         if (path === 'registered-models/write') {
+          const refuse = (reason: string) => ({ status: 409, body: { reason } });
+          const known = (id: unknown) => state.models.some((entry) => entry.id === id);
+          const added = ((body?.models as Json[] | undefined) ?? []).filter(({ id }) => !known(id));
+          if (state.models.length + added.length > (limit ?? 1024))
+            return refuse('model_limit_reached');
+          if (body?.action === 'remove' || body?.action === 'delete') {
+            const gone = (body.ids as string[] | undefined) ?? [String(body.id)];
+            const ranked = state.routers.flatMap((entry) => entry.candidates as Json[]);
+            if (ranked.some(({ modelId }) => gone.includes(String(modelId))))
+              return refuse('model_in_router');
+            if (!gone.every(known)) return { status: 404, body: {} };
+            state.models = state.models.filter((entry) => !gone.includes(String(entry.id)));
+            return { status: 200, body: {} };
+          }
           for (const model of (body?.models as Json[] | undefined) ?? []) {
             const existing = state.models.find((entry) => entry.id === model.id);
             if (existing) existing.enabled = true;
@@ -131,8 +157,6 @@ function panel(
             const next = body.model as Json;
             state.models = state.models.map((model) => (model.id === next.id ? next : model));
           }
-          if (body?.action === 'delete')
-            state.models = state.models.filter((model) => model.id !== body.id);
           for (const id of (body?.ids as string[] | undefined) ?? [])
             for (const model of state.models) if (model.id === id) model.enabled = false;
           return { status: 200, body: {} };
@@ -159,6 +183,19 @@ function panel(
     state,
     controller,
     signedOut: () => signedOut,
+    openedRouting: () => openedRouting,
+    /** Text of the bar that stays in view; results must appear here, not at the top. */
+    bar: () =>
+      all(root)
+        .filter((entry) => entry.attributes.class === 'mr-bulk')
+        .map(text)
+        .join(' '),
+    checked: () =>
+      all(root).filter(
+        (entry) =>
+          /^Select (?!all )/u.test(entry.attributes['aria-label'] ?? '') &&
+          Reflect.get(entry, 'checked') === true,
+      ).length,
     labelled,
     has: (label: string) =>
       all(root).some(
@@ -1553,7 +1590,7 @@ test('a finished save does not take focus back from outside the panel', async ()
   await p.press('Move beta up');
   await p.press('Save');
   const outside = p.doc.createElement('input');
-  outside.focus();
+  p.doc.activeElement = outside;
   release?.();
   await settle();
   assert.equal(p.doc.activeElement, outside);
@@ -1630,4 +1667,211 @@ test('a router without usable stored entries opens, explains itself and is repai
   assert.ok(!('unreadable' in item(saved, 'routers', 2)));
   assert.match(p.text(), /Saved/u);
   assert.doesNotMatch(p.text(), /could not be read/u);
+});
+
+const numbered = (prefix: string, count: number) =>
+  Array.from({ length: count }, (_, index) => `${prefix}-${index}`);
+const manySaved = (count: number, enabled = true) =>
+  numbered('saved', count).map((id) => registered(id, enabled));
+
+test('remaining places are shown before activation, and a selection that does not fit is not sent', async () => {
+  const p = panel('models', { models: manySaved(1022, false) });
+  await settle();
+  assert.match(p.text(), /1,022 of 1,024 saved/u);
+  await p.check('Select alpha');
+  await p.check('Select beta');
+  assert.match(p.bar(), /needs 2 .*2 of 1,024 are free/u);
+  assert.equal(p.labelled('Turn on').disabled, false);
+  await p.check('Select gamma');
+  assert.match(p.bar(), /3 .*not saved yet.*2 places are left/u);
+  assert.match(p.bar(), /Turning models off does not free places/u);
+  assert.equal(p.labelled('Turn on').disabled, true);
+  await p.check('Select gamma', false);
+  await p.press('Turn on');
+  assert.equal(p.state.models.length, 1024);
+  // The switch of one more model explains the same limit without a request.
+  const writes = p.writes('registered-models/write').length;
+  await p.press('gamma on');
+  assert.match(p.bar(), /limit is 1,024 saved models and 1,024 are saved/u);
+  assert.equal(p.writes('registered-models/write').length, writes);
+  // Models that are already saved need no place.
+  await p.check('Select saved-0');
+  assert.equal(p.labelled('Turn on').disabled, false);
+});
+
+test('a limit met on the server reports counts in the bulk bar and keeps the rest selected', async () => {
+  const p = panel('models', {
+    limit: null,
+    models: manySaved(800),
+    discover: () => catalogue(...numbered('new', 300)),
+  });
+  await settle();
+  await p.type('Search models', 'new-');
+  await p.check('Select all filtered models');
+  await p.press('Turn on');
+  assert.equal(p.state.models.length, 928);
+  assert.match(p.bar(), /128 of 300 selected models are on/u);
+  assert.match(p.bar(), /172 were not turned on and stay selected/u);
+  assert.match(p.bar(), /limit .*928 are saved/u);
+  assert.doesNotMatch(p.text(), /Someone else changed/u);
+  assert.match(p.bar(), /172 selected/u);
+});
+
+test('a failed batch keeps only the unchanged models selected, and a retry finishes them', async () => {
+  let count = 0;
+  const p = panel('models', {
+    discover: () => catalogue(...numbered('new', 200)),
+    intercept: (path) =>
+      path === 'registered-models/write' && ++count === 2 ? { status: 503, body: {} } : undefined,
+  });
+  await settle();
+  await p.check('Select all filtered models');
+  await p.press('Turn on');
+  assert.match(p.bar(), /128 of 200 selected models are on/u);
+  assert.match(p.bar(), /72 selected/u);
+  await p.press('Turn on');
+  assert.match(p.bar(), /72 models are on/u);
+  assert.equal(p.checked(), 0);
+  count = 1;
+  await p.check('Select all filtered models');
+  await p.press('Turn off');
+  assert.match(p.bar(), /0 of 200 selected models are off/u);
+  assert.match(p.bar(), /200 selected/u);
+});
+
+test('bulk removal names routers in use, asks first, and removed models can be turned on again', async () => {
+  const p = panel('models', {
+    models: [
+      registered('model/one/alpha', false, { upstreamModelId: 'alpha', maxOutputTokens: 9 }),
+      registered('model/one/beta', true, { upstreamModelId: 'beta' }),
+      registered('by-hand', true),
+    ],
+    routers: [router('router/a', ['model/one/beta'], { displayName: 'Main' })],
+  });
+  await settle();
+  for (const name of ['alpha', 'beta', 'gamma', 'by-hand']) await p.check(`Select ${name}`);
+  await p.press('Remove');
+  assert.equal(p.writes('registered-models/write').length, 0);
+  assert.match(p.bar(), /Remove 2 models\?/u);
+  assert.match(p.bar(), /limits and settings are deleted/u);
+  assert.match(p.bar(), /1 model stays.*used in a router.*beta.*Main/u);
+  assert.match(p.bar(), /1 .*not in a provider list/u);
+  assert.equal(p.doc.activeElement, p.labelled('Cancel'));
+  await p.press('Cancel');
+  assert.equal(p.doc.activeElement, p.labelled('Remove'));
+  assert.equal(p.state.models.length, 3);
+  await p.press('Remove');
+  await p.press('Remove 2 models');
+  assert.deepEqual(p.writes('registered-models/write'), [
+    { action: 'remove', ids: ['model/one/alpha', 'by-hand'] },
+  ]);
+  assert.match(p.bar(), /2 models removed.*1 of 1,024 saved/u);
+  assert.equal(p.doc.activeElement, p.labelled('Dismiss'));
+  assert.match(p.bar(), /beta.*Main/u);
+  assert.equal(p.labelled('alpha on').attributes['aria-checked'], 'false');
+  assert.ok(!p.has('by-hand on'));
+  // Everything that was not removed is still selected.
+  assert.match(p.bar(), /2 selected/u);
+  await p.press('alpha on');
+  assert.equal(p.state.models.find((entry) => entry.upstreamModelId === 'alpha')?.enabled, true);
+});
+
+test('a model ranked while its removal is confirmed is refused by name', async () => {
+  const p = panel('models', { models: [registered('alpha'), registered('beta')] });
+  await settle();
+  await p.check('Select alpha');
+  await p.check('Select beta');
+  await p.press('Remove');
+  p.state.routers = [router('router/late', ['beta'])];
+  await p.press('Remove 2 models');
+  assert.equal(p.state.models.length, 2);
+  assert.match(p.bar(), /0 of 2 .*removed/u);
+  assert.match(p.bar(), /beta.*router\/late/u);
+  assert.match(p.bar(), /2 selected/u);
+});
+
+test('removal is sent in batches of 128 and reports what a failure left behind', async () => {
+  let count = 0;
+  const p = panel('models', {
+    models: manySaved(300),
+    intercept: (path) =>
+      path === 'registered-models/write' && ++count === 3 ? { status: 429, body: {} } : undefined,
+  });
+  await settle();
+  await p.type('Search models', 'saved-');
+  await p.check('Select all filtered models');
+  await p.press('Remove');
+  await p.press('Remove 300 models');
+  assert.deepEqual(
+    p.writes('registered-models/write').map((body) => ((body?.ids ?? []) as unknown[]).length),
+    [128, 128, 44],
+  );
+  assert.match(p.bar(), /256 of 300 .*removed.*Too many requests/u);
+  assert.match(p.bar(), /44 selected/u);
+});
+
+test('activation points to Routing and says that models can be called directly', async () => {
+  const p = panel('models');
+  await settle();
+  await p.check('Select alpha');
+  await p.press('Turn on');
+  assert.match(p.bar(), /call .*directly/u);
+  await p.press('Next: create a router');
+  assert.equal(p.openedRouting(), 1);
+  await p.press('Dismiss');
+  assert.equal(p.bar(), '');
+  await p.check('Select alpha');
+  await p.press('Turn off');
+  assert.ok(!p.has('Next: create a router'));
+});
+
+test('an unknown OpenRouter provider is not confused with a failed lookup', async () => {
+  let lookups = 0;
+  const p = panel('models', {
+    accounts: [{ accountId: 'or', providerKind: 'openrouter', label: 'OR', enabled: true }],
+    discover: ({ modelId }) =>
+      modelId === undefined
+        ? catalogue(...numbered('m', 40))
+        : ++lookups > 10
+          ? { status: 429, body: {} }
+          : catalogue('groq'),
+  });
+  await settle();
+  await p.check('Select all filtered models');
+  await p.press('Turn on');
+  assert.match(p.bar(), /10 of 40 selected models are on/u);
+  assert.match(p.bar(), /30 .*could not be looked up.*Too many requests/u);
+  assert.doesNotMatch(p.bar(), /lists no provider/u);
+  assert.ok(lookups < 20, `${lookups} lookups after the first refusal`);
+  assert.match(p.bar(), /30 selected/u);
+});
+
+test('Korean covers the limit, removal and next-step texts', async () => {
+  const p = panel('models', {
+    locale: 'ko',
+    limit: 4,
+    models: [registered('alpha'), registered('beta')],
+    routers: [router('router/a', ['alpha'], { displayName: '기본' })],
+    discover: () => catalogue('gamma', 'delta', 'omega'),
+  });
+  await settle();
+  const texts: string[] = [];
+  for (const name of ['gamma', 'delta', 'omega']) await p.check(`${name} 선택`);
+  texts.push(p.bar());
+  assert.match(p.bar(), /2자리/u);
+  await p.check('omega 선택', false);
+  await p.press('켜기');
+  texts.push(p.bar());
+  assert.match(p.bar(), /다음: 라우터 만들기/u);
+  await p.press('omega 켜기');
+  texts.push(p.bar());
+  assert.match(p.bar(), /4개/u);
+  await p.check('alpha 선택');
+  await p.check('beta 선택');
+  await p.press('제거');
+  texts.push(p.bar());
+  await p.press('모델 1개 제거');
+  texts.push(p.bar());
+  for (const value of texts)
+    assert.doesNotMatch(value.replace(/alpha|beta|gamma|delta|omega|ID/gu, ''), /[A-Za-z]{2,}/u);
 });

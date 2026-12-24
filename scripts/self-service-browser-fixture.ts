@@ -30,11 +30,27 @@ import { buildManagementShadcnAssets } from './build-management-shadcn.ts';
 
 const directory = await mkdtemp(join(tmpdir(), 'iamrouter-slice2-browser-'));
 const db = new PGlite();
+/** Added to every query on request, like the network round trip to a separate database host. */
+let latencyMs = 0;
+let queries = 0;
+const roundTrip = async () => {
+  queries++;
+  if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
+};
 const connection: MigrationConnection & Pick<MigrationTransaction, 'query'> = {
-  query: (sql, params) => db.query(sql, [...params]),
+  query: async (sql, params) => {
+    await roundTrip();
+    return db.query(sql, [...params]);
+  },
   transaction: (callback) =>
     db.transaction((tx) =>
-      callback({ exec: (sql) => tx.exec(sql), query: (sql, params) => tx.query(sql, [...params]) }),
+      callback({
+        exec: (sql) => tx.exec(sql),
+        query: async (sql, params) => {
+          await roundTrip();
+          return tx.query(sql, [...params]);
+        },
+      }),
     ),
 };
 await applyPostgresMigrations(connection, await loadPostgresMigrationSources(), Date.now);
@@ -264,7 +280,14 @@ const upstream = createServer(async (req, res) => {
   res.end(
     JSON.stringify(
       req.url === '/v1/models'
-        ? { data: catalogMode === 'empty' ? [] : [{ id: 'upstream-a' }, { id: 'upstream-b' }] }
+        ? {
+            data:
+              catalogMode === 'empty'
+                ? []
+                : catalogMode === 'large' && host === 'provider.example.com'
+                  ? Array.from({ length: 1100 }, (_, index) => ({ id: `large-${index + 1}` }))
+                  : [{ id: 'upstream-a' }, { id: 'upstream-b' }],
+          }
         : status === 503
           ? { error: 'synthetic failure' }
           : google
@@ -418,7 +441,7 @@ if(params.get('surface')==='builtin') {
  const i18n=createI18n({initialLocale:locale});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n,
  mountPlayground:(root,options)=>mountPlaygroundPanel({root,document,...options,session:createPlaygroundSession(),parseMarkdown:parsePlaygroundMarkdown,t:(key,vars)=>i18n.translateDynamic(key,key,vars),now:Date.now,copy:async()=>{},request:privateRequest,unauthorized:()=>{}}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountModelRouterPanel({root,heading:false,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite,options)=>mountModelRouterPanel({root,...options,heading:false,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);
@@ -481,9 +504,45 @@ const server = createServer(async (req, res) => {
       reply({ upstreamMode });
       return;
     }
+    // Stands in for another administrator who changes the configuration while a page is open.
+    if (url.pathname === '/fixture/store' && req.method === 'POST') {
+      const size = Math.min(1024, Math.max(0, Number(url.searchParams.get('fill')) || 0));
+      await db.query('DELETE FROM self_service_registered_models');
+      const context = { actorId: 'user:fixture', requestId: 'fixture-store', policyVersions: [] };
+      const ids = Array.from({ length: size }, (_, index) => `filler-${index + 1}`);
+      for (let start = 0; start < size; start += 256)
+        await models.writeModel(context, {
+          action: 'activate',
+          models: ids
+            .slice(start, start + 256)
+            .map((id) => ({ id, accountId: 'local-provider', upstreamModelId: id })),
+        });
+      const { generation } = await models.listRouters();
+      await models.saveRouters(context, {
+        expectedGeneration: generation,
+        routers: size
+          ? [
+              {
+                id: 'router/main',
+                displayName: 'Main router',
+                strategy: 'priority',
+                candidates: [{ modelId: 'filler-1' }],
+              },
+            ]
+          : [],
+      });
+      reply({ saved: size });
+      return;
+    }
+    if (url.pathname === '/fixture/latency' && req.method === 'POST') {
+      latencyMs = Math.min(100, Math.max(0, Number(url.searchParams.get('ms')) || 0));
+      queries = 0;
+      reply({ latencyMs });
+      return;
+    }
     if (url.pathname === '/fixture/catalog' && req.method === 'POST') {
       const mode = url.searchParams.get('mode');
-      if (!mode || !['normal', 'empty', 'error', 'slow', 'hold-response'].includes(mode)) {
+      if (!mode || !['normal', 'empty', 'error', 'slow', 'large', 'hold-response'].includes(mode)) {
         reply({ error: 'invalid mode' }, 400);
         return;
       }
@@ -498,6 +557,7 @@ const server = createServer(async (req, res) => {
         models: await models.listModels(),
         routers: await models.listRouters(),
         contacts,
+        queries,
         browserAborts,
         upstreamAborts,
         heldCatalogs: heldCatalogs.size,

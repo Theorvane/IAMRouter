@@ -398,6 +398,7 @@ function ManagementShadcnShell({
                   mode={view}
                   request={sessionRequest}
                   canWrite={routingWrite}
+                  onNavigate={isVisible('routing') ? setView : undefined}
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : null}

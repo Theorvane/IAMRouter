@@ -1,3 +1,7 @@
+## Saved-model limit and bulk removal (#1225)
+
+The Models page shows how many of the 1,024 places for saved models are used, before and after every action. A selection that does not fit is explained and not sent. The result of each action appears in the bar that stays in view, with the number of models that were changed and not changed, and unchanged models stay selected. Administrators can remove many saved models at once after a confirmation that names the routers using any of them; those models stay. After activation the page leads to Routing and says that a model can also be called directly. See the [plan](plans/1225-model-limit-bulk-remove.md).
+
 ## Accessible model table and bulk selection (#1222)
 
 Models uses a flat semantic table with model, provider, account, enabled state and actions. Administrators select rows independently of persisted state, select all filter matches with a mixed-state checkbox, and inspect selected/matching/total counts before using existing bulk enable/disable actions. Hidden selections remain explicit. This supersedes provider grouping in the earlier #1217 presentation without changing its model activation or per-router ranking contract. See the [plan](plans/1222-model-table-bulk.md).
