@@ -1960,9 +1960,12 @@ test('router bulk addition includes all 1024 eligible enabled models and saves t
   });
   await settle();
   await p.press('Add all matching models');
+  assert.equal(p.has('Allow all'), false);
+  await p.press('Allow up to 32 tries');
   await p.press('Save');
   const saved = item(p.writes('router-models/save')[0], 'routers');
   assert.equal((saved.candidates as Json[]).length, 1024);
+  assert.equal(saved.maxAttempts, 32);
   assert.equal((saved.candidates as Json[])[1023]?.priority, 1023);
 });
 

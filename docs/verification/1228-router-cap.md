@@ -27,3 +27,5 @@ No live provider, production data, production PostgreSQL, rollout, merge or depl
 ## Full validation
 
 The first full npm run check passed: 12,388 tests, 12,351 passed, 37 skipped, zero failed; type checking, lint, planning/contract checks and all six pinned OpenRouter schema integrity checks passed. After the additional dry-run byte-bound regression and fix, the full gate is rerun on the integrated head before readiness.
+
+Final UI review reproduced the old Allow all label on a 1,024-candidate router. Its regression failed before the label was changed to Allow up to 32 tries; the control is disabled at 32 attempts and the Save test verifies that bound.

@@ -3081,14 +3081,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
         button(
           'try-all',
-          tr('Allow all', '모두 시도하도록 변경'),
+          active > 32
+            ? tr('Allow up to 32 tries', '최대 32번 시도하도록 변경')
+            : tr('Allow all', '모두 시도하도록 변경'),
           () => {
             router.maxAttempts = 32;
             nextFocus = `mode:${router.strategy}`;
             changed();
             paintCard();
           },
-          { className: 'mr-btn mr-btn-small', write: true },
+          { className: 'mr-btn mr-btn-small', write: true, disabled: router.maxAttempts >= 32 },
         ),
       );
       nodes.push(limit);
