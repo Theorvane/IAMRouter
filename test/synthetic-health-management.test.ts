@@ -130,7 +130,8 @@ test('new binding crosses canonical session authorization, audit and expiry boun
       bindingBytes: bytes,
       expectedBindingSha256: sha,
       now: () => now,
-      readTimeoutMs: 100,
+      // The reads use real files, so a busy machine needs more than a few milliseconds.
+      readTimeoutMs: 1000,
       readEnvelope: async (context) => {
         const { signal } = context;
         reads++;

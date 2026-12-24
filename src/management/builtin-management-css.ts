@@ -1,3 +1,5 @@
+import { modelRouterPanelStylesheet } from './model-router-panel-css.ts';
+
 /** Built-in /management stylesheet; colours follow the owner's presentation deck (#1182). */
 const baseStylesheet = `
 :root {
@@ -22,6 +24,8 @@ const baseStylesheet = `
   --ds-line-strong: #d4d4d8;
   --ds-success: #0f6234;
   --ds-success-soft: #e6f4e8;
+  --ds-warning: #855300;
+  --ds-warning-soft: #fdf1d8;
   --ds-danger: #b02a22;
   --ds-danger-soft: #fbe9e7;
 
@@ -4136,6 +4140,8 @@ body {
   --ds-line-strong: #3f3f46;
   --ds-success: #6fd59a;
   --ds-success-soft: #13301f;
+  --ds-warning: #f2bd62;
+  --ds-warning-soft: #33270d;
   --ds-danger: #ff8f85;
   --ds-danger-soft: #3b1815;
   --bg-canvas: #09090b;
@@ -4732,4 +4738,5 @@ function systemDarkFallback(css: string): string {
 }
 
 /** Built-in /management stylesheet, served as /management.css. */
-export const managementStylesheet = baseStylesheet + systemDarkFallback(baseStylesheet);
+export const managementStylesheet =
+  baseStylesheet + systemDarkFallback(baseStylesheet) + modelRouterPanelStylesheet;

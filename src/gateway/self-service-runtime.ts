@@ -1,17 +1,29 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createPostgresGatewayAuditStore } from '../audit/postgres-gateway-audit.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
 import {
+  type CatalogEntry,
+  parseModelCatalog,
+  parseOpenRouterProviders,
+  UPSTREAM_MODEL_ID,
+} from '../providers/model-catalog-response.ts';
+import {
+  createOpenRouterChatInvoker,
+  OpenRouterChatFailure,
+} from '../providers/openrouter-chat.ts';
+import {
+  bindAdapterRequest,
   type HttpsRequestPort,
+  MAX_CATALOG_BYTES,
   type ProviderAddressResolver,
-  type PublicEndpointPin,
+  PublicEndpointUnavailable,
   resolvePublicEndpoint,
-  resolvePublicModelsEndpoint,
   sendPinnedJson,
 } from '../providers/public-endpoint-network.ts';
+import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
@@ -51,9 +63,11 @@ import { canonical, digest } from './owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresProxyCredentialStore } from './postgres-proxy-credentials.ts';
 import {
+  isUnmeasurableQuota,
   type RegisteredModel,
   type RouterModel,
   SelfServiceError,
+  type SelfServiceErrorCode,
   type SelfServiceModels,
 } from './self-service-models.ts';
 
@@ -75,6 +89,53 @@ export interface SelfServiceRuntimePorts {
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
   readonly jevChoice?: ManagementJevChoicePort;
+  /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
+  readonly log?: (entry: ModelDiscoveryFailure) => void;
+  readonly discoveryTimeoutMs?: number;
+}
+export interface ModelDiscoveryFailure {
+  readonly event: 'model_discovery_failed';
+  readonly accountId: string;
+  readonly providerKind: string;
+  readonly reason: SelfServiceErrorCode;
+  readonly httpStatus?: number;
+}
+export interface DiscoveredModels {
+  readonly object: 'list';
+  readonly data: readonly CatalogEntry[];
+  readonly skipped?: number;
+}
+class DiscoveryRejected extends SelfServiceError {
+  readonly httpStatus: number;
+  constructor(httpStatus: number) {
+    super(503, discoveryStatusCode(httpStatus));
+    this.httpStatus = httpStatus;
+  }
+}
+const MAX_DISCOVERIES_PER_MINUTE = 240;
+const MAX_CONCURRENT_DISCOVERIES = 6;
+const DISCOVERY_CACHE_MS = 600_000;
+const DISCOVERY_FAILURE_CACHE_MS = 60_000;
+
+function discoveryStatusCode(status: number): SelfServiceErrorCode {
+  if (status === 401 || status === 403) return 'discovery_unauthorized';
+  if (status === 404) return 'discovery_not_found';
+  if (status === 429) return 'discovery_rate_limited';
+  return status >= 500 ? 'discovery_server_error' : 'discovery_rejected';
+}
+function discoveryTransportCode(error: unknown): SelfServiceErrorCode {
+  const reason = error instanceof PublicEndpointUnavailable ? error.reason : 'invalid';
+  return (
+    {
+      aborted: 'discovery_timeout',
+      dns: 'discovery_dns_failed',
+      blocked: 'discovery_address_blocked',
+      tls: 'discovery_tls_failed',
+      connection: 'discovery_connection_failed',
+      'too-large': 'discovery_response_too_large',
+      invalid: 'discovery_endpoint_unavailable',
+    } as const
+  )[reason];
 }
 const permitted = (principal: Principal, action: string, resource: string) =>
   evaluate({
@@ -103,28 +164,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     resolveEvidence: async () => undefined,
   });
   const active = new Map<string, number>();
-  const managementWindows = new Map<
-    string,
-    { start: number; count: number; discoveries: number }
-  >();
-  function admitManagement(principalId: string, discovery = false) {
-    const time = now();
-    for (const [id, window] of managementWindows) {
-      if (time - window.start >= 60000) managementWindows.delete(id);
-    }
-    const window = managementWindows.get(principalId);
-    if (
-      (window?.count ?? 0) >= 12 ||
-      (discovery && (window?.discoveries ?? 0) >= 8) ||
-      (!window && managementWindows.size >= 1024)
-    )
-      throw new SelfServiceError(429);
-    managementWindows.set(principalId, {
-      start: window?.start ?? time,
-      count: (window?.count ?? 0) + 1,
-      discoveries: (window?.discoveries ?? 0) + (discovery ? 1 : 0),
-    });
+  /** Independent per-principal windows: catalogue loading and live tests never share capacity. */
+  function admissionWindow(limit: number) {
+    const windows = new Map<string, { start: number; count: number }>();
+    return (principalId: string) => {
+      const time = now();
+      for (const [id, window] of windows) if (time - window.start >= 60000) windows.delete(id);
+      const window = windows.get(principalId);
+      if ((window?.count ?? 0) >= limit || (!window && windows.size >= 1024))
+        throw new SelfServiceError(429);
+      windows.set(principalId, { start: window?.start ?? time, count: (window?.count ?? 0) + 1 });
+    };
   }
+  const admitManagement = admissionWindow(12);
+  const admitDiscovery = admissionWindow(MAX_DISCOVERIES_PER_MINUTE);
   const identity = createPostgresIdentitySnapshotStore(connection);
   const credentials = createPostgresProxyCredentialStore(connection);
   async function assertPrincipal(principal: AuthenticatedPrincipal) {
@@ -148,9 +201,32 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         throw new SelfServiceError(503);
     }
   }
-  async function resolve(alias: string, principal: Principal): Promise<Resolved | undefined> {
+  async function loadDefinitions() {
     const all = await models.listModels();
-    const configuration = await models.listRouters();
+    const stored = await models.listRouters();
+    // A generated repair ID is for administrators only, so it can never hide a callable alias.
+    const configuration = {
+      ...stored,
+      routers: stored.routers.filter((router) => !router.repairId),
+    };
+    const loaded = new Map<string, ReturnType<SelfServiceModels['account']>>();
+    return {
+      all,
+      configuration,
+      account: (accountId: string) => {
+        const known = loaded.get(accountId) ?? models.account(accountId);
+        loaded.set(accountId, known);
+        return known;
+      },
+    };
+  }
+  /** Listing passes one snapshot for every alias; execution always loads current definitions. */
+  async function resolve(
+    alias: string,
+    principal: Principal,
+    definitions?: Awaited<ReturnType<typeof loadDefinitions>>,
+  ): Promise<Resolved | undefined> {
+    const { all, configuration, account: loadAccount } = definitions ?? (await loadDefinitions());
     const direct = all.find((m) => m.id === alias);
     const router =
       configuration.routers.find((r) => r.id === alias) ??
@@ -191,10 +267,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         if (
           !model?.enabled ||
           !permitted(principal, 'llm:InvokeModel', `model:${model.id}`) ||
-          !permitted(principal, 'llm:UseProvider', `provider:${model.accountId}`)
+          !permitted(principal, 'llm:UseProvider', `provider:${model.accountId}`) ||
+          (model.providerSlug !== undefined &&
+            !permitted(principal, 'llm:UseProvider', `provider:${model.providerSlug}`))
         )
           continue;
-        const account = await models.account(model.accountId);
+        const account = await loadAccount(model.accountId);
         if (account) {
           eligible.push(model);
           accounts.push(account);
@@ -214,13 +292,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   async function listPublishedModels(principal?: Principal): Promise<PublishedModel[]> {
     if (!principal) return [];
+    const definitions = await loadDefinitions();
     const aliases = [
-      ...(await models.listModels()).map((m) => m.id),
-      ...(await models.listRouters()).routers.map((r) => r.id),
+      ...definitions.all.map((m) => m.id),
+      ...definitions.configuration.routers.map((r) => r.id),
     ];
     const result: PublishedModel[] = [];
     for (const alias of aliases) {
-      const entry = await resolve(alias, principal);
+      const entry = await resolve(alias, principal, definitions);
       if (entry?.models.length)
         result.push({
           alias,
@@ -232,7 +311,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               candidates: entry.models.map((m) => ({
                 id: m.id,
                 kind: 'managed',
-                providerId: m.accountId,
+                providerId: m.providerSlug ?? m.accountId,
                 upstreamModelId: m.upstreamModelId,
               })),
             },
@@ -315,6 +394,105 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if ((await resolve(router.id, principal))?.fingerprint !== scope?.resolved.fingerprint)
         throw new SelfServiceError(503);
       if (handle) await reservations.assertCurrent(handle);
+    }
+    /** One pinned upstream exchange, shared by every adapter so custody and classification agree. */
+    async function invokeModel(
+      modelId: string,
+      send: (
+        model: RegisteredModel,
+        account: NonNullable<Awaited<ReturnType<SelfServiceModels['account']>>>,
+        transport: {
+          readonly resolveSecret: (reference: string) => Promise<string | undefined>;
+          readonly fetch: typeof fetch;
+        },
+      ) => Promise<ChatCompletion>,
+    ): Promise<ChatCompletion> {
+      await fresh();
+      const model = scope?.resolved.models.find((m) => m.id === modelId);
+      if (!model) throw new SelfServiceError(503);
+      const account = await models.account(model.accountId);
+      const state = attempts.get(model.id);
+      if (!account || !state) throw new SelfServiceError(503);
+      let pin: Awaited<ReturnType<typeof resolvePublicEndpoint>> | undefined;
+      let stored: string | undefined;
+      let key: string | undefined;
+      const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
+      try {
+        const completion = await send(model, account, {
+          resolveSecret: async (reference) => {
+            await fresh();
+            const origin = await resolvePublicEndpoint(
+              { origin: account.origin, path: '/v1/chat/completions' },
+              attemptSignal,
+              ports.resolveHost,
+            );
+            stored = await waitForStreamOperation(resolveSecret(reference), attemptSignal);
+            const request =
+              stored && chatRequest(account.dialect, model.basePath, model.upstreamModelId, stored);
+            if (!request) throw new SelfServiceError(503);
+            pin = bindAdapterRequest(origin, { ...request, method: 'POST' });
+            key = request.key;
+            await fresh();
+            return key;
+          },
+          // The adapter's own URL is ignored: only the pinned host and dialect path are contacted.
+          fetch: async (_url, init) => {
+            if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
+            await fresh();
+            const response = await sendPinnedJson(
+              pin,
+              Buffer.from(init.body),
+              key,
+              AbortSignal.any([attemptSignal, ...(init.signal ? [init.signal] : [])]),
+              {
+                maxResponseBytes: 1048576,
+                onResponseStarted: () => {},
+                ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+              },
+            );
+            return new Response(
+              [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
+              {
+                status: response.status,
+                headers:
+                  response.retryAfter === undefined ? {} : { 'retry-after': response.retryAfter },
+              },
+            );
+          },
+        });
+        const text = JSON.stringify(completion);
+        if (
+          (!account.keyless && [stored, key].some((value) => text.includes(value ?? '\0'))) ||
+          text.includes(account.credentialRef)
+        )
+          throw new DirectProviderFailure('other', true, true);
+        await fresh();
+        completions.set(model.id, completion);
+        return completion;
+      } catch (error) {
+        if (error instanceof DirectProviderFailure || error instanceof OpenRouterChatFailure) {
+          const category =
+            error.category === 'rate-limit' ||
+            error.category === 'server-error' ||
+            error.category === 'timeout'
+              ? error.category
+              : 'other';
+          state.retryable =
+            classifyRoutingFailure({
+              category,
+              httpStatus: error.httpStatus ?? error.upstreamStatus,
+              networkError: error.networkError,
+              contentDelivered: error.contentDelivered,
+              retryAfterSeconds: error.retryAfterSeconds,
+              clientAborted: signal.aborted,
+            }).disposition === 'failover';
+          state.uncertain = error.possiblyBilled;
+        }
+        throw error;
+      } finally {
+        stored = undefined;
+        key = undefined;
+      }
     }
     try {
       await fresh();
@@ -433,7 +611,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         candidates: capable.map((m) => ({
           id: m.id,
           registrationId: m.accountId,
-          providerId: m.accountId,
+          providerId: m.providerSlug ?? m.accountId,
+          ...(m.providerSlug === undefined ? {} : { providerSlug: m.providerSlug }),
           upstreamModelId: m.upstreamModelId,
           priority: router.candidates.find((c) => c.modelId === m.id)?.priority ?? 0,
           weight: router.candidates.find((c) => c.modelId === m.id)?.weight ?? 1,
@@ -442,11 +621,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           quotaEligible: true,
           stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
         })),
-        registrations: [...new Set(capable.map((m) => m.accountId))].map((id) => ({
-          id,
-          providerId: id,
-          kind: 'direct',
-        })),
+        // A provider slug exists exactly for OpenRouter accounts; the model store enforces this.
+        registrations: [...new Map(capable.map((m) => [m.accountId, m])).values()].map((m) =>
+          m.providerSlug === undefined
+            ? { id: m.accountId, providerId: m.accountId, kind: 'direct' as const }
+            : {
+                id: m.accountId,
+                providerId: m.accountId,
+                kind: 'openrouter' as const,
+                credentialRef: `self-service/${m.accountId}`,
+              },
+        ),
         ports: {
           now,
           writeAudit: audit.append,
@@ -490,9 +675,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             };
           },
-          invokeOpenRouter: async () => {
-            throw new SelfServiceError(503);
-          },
+          invokeOpenRouter: async (_reference, attempt, candidateId) =>
+            invokeModel(candidateId ?? '', async (model, account, transport) => {
+              if (
+                attempt.upstreamModelId !== model.upstreamModelId ||
+                attempt.authorizedProviderSlugs.length !== 1 ||
+                attempt.authorizedProviderSlugs[0] !== model.providerSlug
+              )
+                throw new SelfServiceError(503);
+              return createOpenRouterChatInvoker({
+                credentialRef: account.credentialRef,
+                timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
+                resolveSecret: transport.resolveSecret,
+                fetcher: transport.fetch,
+              })(attempt, { ...bounded, model: router.id });
+            }),
           beforeAttempt: async (candidate) => {
             await fresh();
             const model = scope.resolved.models.find((m) => m.id === candidate.id);
@@ -513,7 +710,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 if (
                   !Number.isSafeInteger(current.quotaLimit) ||
                   current.quotaLimit < 1 ||
-                  ['CREDITS', 'NEURONS_DAY'].includes(current.quotaUnit ?? '')
+                  isUnmeasurableQuota(current.quotaUnit)
                 )
                   return false;
                 // Conservative sliding windows never grant more than a provider's reset policy.
@@ -579,91 +776,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             attempts.set(model.id, { id: admitted, retryable: false, uncertain: false });
             return { allowed: true };
           },
-          invokeDirect: async (candidate) => {
-            await fresh();
-            const model = scope.resolved.models.find((m) => m.id === candidate.id);
-            if (!model) throw new SelfServiceError(503);
-            const account = await models.account(model.accountId);
-            const state = attempts.get(model.id);
-            if (!account || !state) throw new SelfServiceError(503);
-            let pin: PublicEndpointPin | undefined;
-            let secret: string | undefined;
-            const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
-            const invoke = createDirectChatInvoker({
-              registrations: [
-                {
-                  providerId: model.accountId,
-                  kind: 'openai',
-                  credentialRef: account.credentialRef,
-                },
-              ],
-              timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
-              resolveSecret: async (reference) => {
-                await fresh();
-                pin = await resolvePublicEndpoint(
-                  { origin: account.origin, path: `${model.basePath}/chat/completions` },
-                  attemptSignal,
-                  ports.resolveHost,
-                );
-                secret = await waitForStreamOperation(resolveSecret(reference), attemptSignal);
-                await fresh();
-                return secret;
-              },
-              fetcher: async (_url, init) => {
-                if (!pin || !secret || typeof init?.body !== 'string')
-                  throw new SelfServiceError(503);
-                await fresh();
-                const response = await sendPinnedJson(
-                  pin,
-                  Buffer.from(init.body),
-                  secret,
-                  AbortSignal.any([attemptSignal, ...(init.signal ? [init.signal] : [])]),
+          invokeDirect: async (candidate) =>
+            invokeModel(candidate.id, async (model, account, transport) =>
+              createDirectChatInvoker({
+                registrations: [
                   {
-                    maxResponseBytes: 1048576,
-                    onResponseStarted: () => {},
-                    ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+                    providerId: model.accountId,
+                    kind: account.dialect === 'google' ? 'google' : 'openai',
+                    credentialRef: account.credentialRef,
                   },
-                );
-                return new Response(
-                  [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
-                  {
-                    status: response.status,
-                    headers:
-                      response.retryAfter === undefined
-                        ? {}
-                        : { 'retry-after': response.retryAfter },
-                  },
-                );
-              },
-            });
-            try {
-              const completion = await invoke(candidate, bounded);
-              if (
-                (!account.keyless && JSON.stringify(completion).includes(secret ?? '\0')) ||
-                JSON.stringify(completion).includes(account.credentialRef)
-              )
-                throw new DirectProviderFailure('other', true, true);
-              await fresh();
-              completions.set(model.id, completion);
-              return completion;
-            } catch (error) {
-              if (error instanceof DirectProviderFailure) {
-                state.retryable =
-                  classifyRoutingFailure({
-                    category: error.category,
-                    httpStatus: error.httpStatus ?? error.upstreamStatus,
-                    networkError: error.networkError,
-                    contentDelivered: error.contentDelivered,
-                    retryAfterSeconds: error.retryAfterSeconds,
-                    clientAborted: signal.aborted,
-                  }).disposition === 'failover';
-                state.uncertain = error.possiblyBilled;
-              }
-              throw error;
-            } finally {
-              secret = undefined;
-            }
-          },
+                ],
+                timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
+                resolveSecret: transport.resolveSecret,
+                fetcher: transport.fetch,
+              })(candidate, bounded),
+            ),
           writeUsage: async (record) => {
             const attempt = attempts.get(record.selectedCandidateId ?? '');
             if (!attempt || attempt.id !== record.attemptId) throw new SelfServiceError(503);
@@ -712,21 +839,32 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       }
     }
   };
-  async function discover(accountId: string, basePath = '/v1', externalSignal?: AbortSignal) {
-    if (!/^(?:\/[A-Za-z0-9_-]+)*$/u.test(basePath) || basePath.length > 256)
-      throw new SelfServiceError(400);
+  type DiscoveryOutcome = DiscoveredModels | SelfServiceError;
+  // Process-local key: cache entries are bound to a credential without retaining it.
+  const cacheKey = randomBytes(32);
+  const catalogs = new Map<
+    string,
+    { readonly expiresAt: number; readonly value: DiscoveryOutcome }
+  >();
+  const loading = new Map<string, Promise<DiscoveryOutcome>>();
+  const waiting: (() => void)[] = [];
+  let runningDiscoveries = 0;
+  async function withDiscoverySlot<T>(task: () => Promise<T>): Promise<T> {
+    if (runningDiscoveries >= MAX_CONCURRENT_DISCOVERIES)
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    else runningDiscoveries++;
+    try {
+      return await task();
+    } finally {
+      // Hand the slot to the next waiter directly, so the limit is never exceeded.
+      const next = waiting.shift();
+      if (next) next();
+      else runningDiscoveries--;
+    }
+  }
+  /** Reads the account and its credential in one snapshot; any concurrent change is refused. */
+  async function readDiscoveryAccount(accountId: string, signal: AbortSignal, expected?: string) {
     const account = await models.requireAccount(accountId);
-    const signal = AbortSignal.any([
-      AbortSignal.timeout(5000),
-      ...(externalSignal ? [externalSignal] : []),
-    ]);
-    const pin = await resolvePublicModelsEndpoint(
-      { origin: account.origin, basePath },
-      signal,
-      ports.resolveHost,
-    ).catch(() => {
-      throw new SelfServiceError(503, 'discovery_endpoint_unavailable');
-    });
     const secret = await waitForStreamOperation(
       connection.transaction(async (tx) => {
         await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -744,37 +882,141 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(503, 'discovery_credential_unavailable');
     });
     if (!secret) throw new SelfServiceError(503, 'discovery_credential_unavailable');
-    const response = await sendPinnedJson(pin, new Uint8Array(), secret, signal, {
-      maxResponseBytes: 1048576,
-      onResponseStarted: () => {},
-      ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
-    }).catch(() => {
-      throw new SelfServiceError(503, 'discovery_endpoint_unavailable');
-    });
-    if (response.status !== 200) throw new SelfServiceError(503, 'discovery_rejected');
+    const version = createHmac('sha256', cacheKey)
+      .update(canonical(account))
+      .update('\0')
+      .update(secret)
+      .digest('hex');
+    if (expected !== undefined && version !== expected)
+      throw new SelfServiceError(503, 'discovery_credential_unavailable');
+    return { account, secret, version };
+  }
+  async function contactCatalog(
+    accountId: string,
+    version: string,
+    basePath: string,
+    modelId: string | undefined,
+  ): Promise<DiscoveredModels> {
+    const signal = AbortSignal.timeout(ports.discoveryTimeoutMs ?? 10_000);
+    const transportFailure = (error: unknown): never => {
+      throw new SelfServiceError(503, discoveryTransportCode(error));
+    };
+    const { origin } = await models.requireAccount(accountId);
+    const pin = await resolvePublicEndpoint(
+      { origin, path: '/v1/chat/completions' },
+      signal,
+      ports.resolveHost,
+    ).catch(transportFailure);
+    // Re-read after DNS so a rotated or disabled account is never contacted with stale data.
+    const { account, secret } = await readDiscoveryAccount(accountId, signal, version);
+    const request = listRequest(account.dialect, basePath, secret, modelId);
+    if (!request) throw new SelfServiceError(503, 'discovery_credential_unavailable');
+    const response = await sendPinnedJson(
+      bindAdapterRequest(pin, { ...request, method: 'GET' }),
+      new Uint8Array(),
+      request.key,
+      signal,
+      {
+        maxResponseBytes: MAX_CATALOG_BYTES,
+        onResponseStarted: () => {},
+        ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+      },
+    ).catch(transportFailure);
+    if (response.status !== 200) throw new DiscoveryRejected(response.status);
+    const text = Buffer.from(response.body).toString('utf8');
     let parsed: unknown;
     try {
-      parsed = JSON.parse(Buffer.from(response.body).toString('utf8'));
+      parsed = JSON.parse(text);
     } catch {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }
-    const data = (parsed as { data?: unknown })?.data;
-    if (!Array.isArray(data) || data.length > 4096)
+    const catalog = modelId
+      ? { models: parseOpenRouterProviders(parsed)?.map((id) => ({ id })), skipped: 0 }
+      : parseModelCatalog(account.dialect, parsed);
+    if (
+      !catalog?.models ||
+      catalog.models.some(
+        ({ id }) =>
+          id.includes(account.credentialRef) ||
+          (!account.keyless && (id.includes(secret) || id.includes(request.key))),
+      )
+    )
       throw new SelfServiceError(503, 'discovery_response_invalid');
     return {
       object: 'list',
-      data: data.map((entry: unknown) => {
-        const id = (entry as { id?: unknown })?.id;
-        if (
-          typeof id !== 'string' ||
-          !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(id) ||
-          (!account.keyless && id.includes(secret)) ||
-          id.includes(account.credentialRef)
-        )
-          throw new SelfServiceError(503, 'discovery_response_invalid');
-        return { id };
-      }),
+      data: catalog.models,
+      ...(catalog.skipped ? { skipped: catalog.skipped } : {}),
     };
+  }
+  async function discover(
+    accountId: string,
+    options: {
+      readonly basePath?: string | undefined;
+      /** OpenRouter only: list the final providers that can serve this model. */
+      readonly modelId?: string | undefined;
+      readonly refresh?: boolean | undefined;
+      readonly signal?: AbortSignal | undefined;
+    } = {},
+  ): Promise<DiscoveredModels> {
+    const { modelId, refresh } = options;
+    if (
+      (options.basePath !== undefined &&
+        (!/^(?:\/[A-Za-z0-9_-]+)*$/u.test(options.basePath) || options.basePath.length > 256)) ||
+      (modelId !== undefined &&
+        (!UPSTREAM_MODEL_ID.test(modelId) || /(?:^|\/)\.{0,2}(?:\/|$)/u.test(modelId)))
+    )
+      throw new SelfServiceError(400);
+    const known = await models.requireAccount(accountId);
+    if (modelId !== undefined && known.dialect !== 'openrouter') throw new SelfServiceError(400);
+    const basePath = options.basePath ?? known.defaultBasePath;
+    const { version } = await readDiscoveryAccount(
+      accountId,
+      AbortSignal.any([AbortSignal.timeout(5000), ...(options.signal ? [options.signal] : [])]),
+    );
+    const key = `${version}:${basePath}:${modelId ?? ''}`;
+    const saved = catalogs.get(key);
+    let outcome = !refresh && saved && saved.expiresAt > now() ? saved.value : undefined;
+    if (!outcome) {
+      // Concurrent callers share one upstream request; one caller leaving does not cancel it.
+      let shared = loading.get(key);
+      if (!shared) {
+        shared = withDiscoverySlot(() => contactCatalog(accountId, version, basePath, modelId))
+          .catch((error: unknown) => {
+            const httpStatus = error instanceof DiscoveryRejected ? error.httpStatus : undefined;
+            const failure = error instanceof SelfServiceError ? error : new SelfServiceError(503);
+            ports.log?.({
+              event: 'model_discovery_failed',
+              accountId,
+              providerKind: known.providerKind,
+              reason: failure.code,
+              ...(httpStatus === undefined ? {} : { httpStatus }),
+            });
+            return failure;
+          })
+          .then((value) => {
+            catalogs.delete(key);
+            if (catalogs.size >= 1024) {
+              const oldest = catalogs.keys().next().value;
+              if (oldest !== undefined) catalogs.delete(oldest);
+            }
+            catalogs.set(key, {
+              value,
+              expiresAt:
+                now() +
+                (value instanceof SelfServiceError
+                  ? DISCOVERY_FAILURE_CACHE_MS
+                  : DISCOVERY_CACHE_MS),
+            });
+            return value;
+          })
+          .finally(() => loading.delete(key));
+        loading.set(key, shared);
+      }
+      outcome = await waitForStreamOperation(shared, options.signal);
+    }
+    if (outcome instanceof SelfServiceError)
+      throw new SelfServiceError(outcome.status, outcome.code);
+    return outcome;
   }
   async function playground(
     principal: AuthenticatedPrincipal,
@@ -827,7 +1069,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   return {
     listPublishedModels,
     admitManagement,
-    admitDiscovery: (principalId: string) => admitManagement(principalId, true),
+    admitDiscovery,
     resolveRoute,
     invokeOwned,
     discover,

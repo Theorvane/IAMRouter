@@ -1,0 +1,1421 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runInThisContext } from 'node:vm';
+import { mountModelRouterPanel as source } from '../src/management/model-router-panel.ts';
+import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
+import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
+
+// The built-in console serves this function as text, so every test runs that serialized form.
+const mountModelRouterPanel = runInThisContext(`(${source.toString()})`) as typeof source;
+const settle = async () => {
+  for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+interface Reply {
+  readonly status: number;
+  readonly body: unknown;
+}
+type Json = Record<string, unknown>;
+const text = (node: FakeNode): string =>
+  `${node.textContent ?? ''}${node.children.map((child) => (typeof child === 'string' ? child : text(child))).join(' ')}`;
+
+/** An in-memory management API with the same CAS, readback and bulk rules as the server. */
+function panel(
+  mode: 'models' | 'routing',
+  options: {
+    readonly locale?: 'en' | 'ko';
+    readonly canWrite?: boolean;
+    readonly accounts?: readonly Json[];
+    readonly eligibility?: readonly Json[];
+    readonly models?: readonly Json[];
+    readonly routers?: readonly Json[];
+    readonly discover?: (body: Json) => Reply | Promise<Reply>;
+    readonly intercept?: (
+      path: string,
+      body: Json | undefined,
+    ) => Reply | Promise<Reply> | undefined;
+  } = {},
+) {
+  const doc = {
+    activeElement: null as FakeNode | null,
+    createElement: (tag: string) => new Focusable(tag),
+  };
+  class Focusable extends FakeNode {
+    top = 0;
+    checked = false;
+    selectionStart = 0;
+    selectionEnd = 0;
+    selectionDirection = 'none';
+    setSelectionRange(start: number, end: number, direction = 'none') {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+      this.selectionDirection = direction;
+    }
+    override focus() {
+      doc.activeElement = this;
+    }
+    override replaceChildren(...nodes: FakeNode[]) {
+      if (doc.activeElement && all(this).includes(doc.activeElement)) doc.activeElement = null;
+      super.replaceChildren(...nodes);
+    }
+    getBoundingClientRect() {
+      return { top: this.top, bottom: this.top + 50 };
+    }
+  }
+  const root = new Focusable('div');
+  const accounts: Json[] = (
+    options.accounts ?? [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+    ]
+  ).map((account) => ({ origin: 'https://provider.example.com', ...account }));
+  const state = {
+    models: [...(options.models ?? [])] as Json[],
+    routers: [...(options.routers ?? [])] as Json[],
+    generation: 4,
+    eligibility: (options.eligibility ??
+      accounts.map(({ accountId }) => ({ accountId, eligible: true, basePath: '/v1' }))) as unknown,
+  };
+  const calls: { path: string; body: Json | undefined; signal: AbortSignal | undefined }[] = [];
+  let signedOut = 0;
+  const controller = mountModelRouterPanel({
+    root,
+    document: doc,
+    mode,
+    canWrite: options.canWrite ?? true,
+    locale: options.locale ?? 'en',
+    providerCatalog: PROVIDER_CATALOG,
+    unauthorized: () => {
+      signedOut++;
+    },
+    copy: async () => {},
+    request: async (url, init) => {
+      const path = url.replace('/management/v1/', '');
+      const body = init === undefined ? undefined : (structuredClone(init.body) as Json);
+      calls.push({ path, body, signal: init?.signal });
+      const reply = (): Reply | Promise<Reply> => {
+        const forced = options.intercept?.(path, body);
+        if (forced) return forced;
+        if (path === 'provider-accounts/discover-models')
+          return (
+            options.discover?.(body ?? {}) ?? {
+              status: 200,
+              body: { data: ['alpha', 'beta', 'gamma'].map((id) => ({ id })) },
+            }
+          );
+        if (path === 'registered-models')
+          return {
+            status: 200,
+            body: {
+              data: structuredClone(state.models),
+              accounts: state.eligibility,
+            },
+          };
+        if (path === 'provider-accounts') return { status: 200, body: { data: accounts } };
+        if (path === 'router-models')
+          return {
+            status: 200,
+            body: { generation: state.generation, routers: structuredClone(state.routers) },
+          };
+        if (path === 'router-models/save') {
+          if (body?.expectedGeneration !== state.generation) return { status: 409, body: {} };
+          state.routers = body.routers as Json[];
+          state.generation++;
+          return { status: 200, body: {} };
+        }
+        if (path === 'registered-models/write') {
+          for (const model of (body?.models as Json[] | undefined) ?? []) {
+            const existing = state.models.find((entry) => entry.id === model.id);
+            if (existing) existing.enabled = true;
+            else state.models.push(registered(String(model.id), true, model));
+          }
+          if (body?.action === 'update') {
+            const next = body.model as Json;
+            state.models = state.models.map((model) => (model.id === next.id ? next : model));
+          }
+          if (body?.action === 'delete')
+            state.models = state.models.filter((model) => model.id !== body.id);
+          for (const id of (body?.ids as string[] | undefined) ?? [])
+            for (const model of state.models) if (model.id === id) model.enabled = false;
+          return { status: 200, body: {} };
+        }
+        throw new Error(`unexpected ${path}`);
+      };
+      const { status, body: data } = await reply();
+      return { status, ok: status < 400, json: async () => data };
+    },
+  });
+  const labelled = (label: string) => {
+    const node = all(root).find(
+      (entry) =>
+        entry.attributes['aria-label'] === label ||
+        (entry.tag === 'button' && !entry.attributes['aria-label'] && entry.textContent === label),
+    );
+    assert.ok(node, `missing control: ${label}`);
+    return node;
+  };
+  return {
+    root,
+    doc,
+    calls,
+    state,
+    controller,
+    signedOut: () => signedOut,
+    labelled,
+    has: (label: string) =>
+      all(root).some(
+        (entry) => entry.attributes['aria-label'] === label || entry.textContent === label,
+      ),
+    async press(label: string) {
+      const node = labelled(label);
+      assert.equal(node.disabled, false, `disabled: ${label}`);
+      node.focus();
+      node.fire('click');
+      await settle();
+    },
+    async type(label: string, value: string) {
+      const node = labelled(label);
+      node.value = value;
+      node.fire('input');
+      node.fire('change');
+      await settle();
+    },
+    async check(label: string, on = true) {
+      const node = labelled(label) as FakeNode & { checked: boolean };
+      node.checked = on;
+      node.fire('change');
+      await settle();
+    },
+    async event(label: string, type: string, detail: Json) {
+      for (const listener of labelled(label).listeners[type] ?? [])
+        listener({ preventDefault() {}, ...detail } as Parameters<typeof listener>[0]);
+      await settle();
+    },
+    text: () => text(root),
+    names: () =>
+      all(root)
+        .filter((entry) => entry.attributes.class === 'mr-name')
+        .map((entry) => entry.textContent),
+    ranks: () =>
+      all(root)
+        .filter((entry) => entry.attributes.class?.startsWith('mr-rank'))
+        .map((entry) => entry.textContent),
+    writes: (path: string) => calls.filter((call) => call.path === path).map((call) => call.body),
+  };
+}
+const registered = (id: string, enabled = true, extra: Json = {}): Json => ({
+  accountId: 'one',
+  upstreamModelId: id,
+  basePath: '/v1',
+  capabilities: ['text'],
+  maxInputTokens: 32768,
+  maxOutputTokens: 4096,
+  liabilityCeilingUsd: '1',
+  timeoutMs: 30000,
+  ...extra,
+  id,
+  enabled,
+});
+const router = (id: string, ids: readonly string[], extra: Json = {}): Json => ({
+  id,
+  enabled: true,
+  strategy: 'priority',
+  candidates: ids.map((modelId, priority) => ({ modelId, priority, weight: 1 })),
+  maxAttempts: 4,
+  totalTimeoutMs: 60000,
+  sharePrompt: false,
+  ...extra,
+});
+/** Reads one item of a list inside a recorded request; a missing list or item fails the test. */
+const item = (body: Json | undefined, list: string, index = 0): Json => {
+  const rows = body?.[list];
+  assert.ok(Array.isArray(rows) && rows[index], `missing ${list}[${index}]`);
+  return rows[index] as Json;
+};
+const candidatesOf = (body: Json | undefined, index = 0) =>
+  (item(body, 'routers', index).candidates as Json[]).map((entry) => entry.modelId);
+
+test('34 accounts list once each, and problems collapse into one short summary', async () => {
+  const failures = new Set([3, 4, 5]);
+  const accounts = Array.from({ length: 34 }, (_, index) => ({
+    accountId: `a${index}`,
+    providerKind: 'custom',
+    label: `Provider ${index}`,
+    enabled: index !== 7,
+  }));
+  let recovered = false;
+  const p = panel('models', {
+    accounts,
+    eligibility: accounts.map(({ accountId }, index) =>
+      index === 7
+        ? { accountId, eligible: false, reason: 'account_disabled' }
+        : index === 8
+          ? { accountId, eligible: false, reason: 'account_protocol_unsupported' }
+          : index === 9
+            ? { accountId, eligible: true, notice: 'account_quota_unmeasurable' }
+            : { accountId, eligible: true },
+    ),
+    discover: ({ accountId }) =>
+      !recovered && failures.has(Number(String(accountId).slice(1)))
+        ? {
+            status: 503,
+            body: {
+              reason: accountId === 'a3' ? 'discovery_unauthorized' : 'discovery_timeout',
+              message: 'private upstream detail',
+            },
+          }
+        : { status: 200, body: { data: [{ id: 'chat-model' }] } },
+  });
+  await settle();
+  const discovered = p.writes('provider-accounts/discover-models').map((body) => body?.accountId);
+  assert.equal(discovered.length, 32);
+  assert.equal(new Set(discovered).size, 32);
+  assert.match(p.text(), /4 accounts need attention · 1 not supported · 1 off/u);
+  assert.match(p.text(), /Cannot reach provider: timed out 2/u);
+  assert.match(p.text(), /Key rejected 1/u);
+  assert.match(p.text(), /0 on · 29 available/u);
+  assert.ok(!p.text().includes('private upstream detail'));
+  // Long explanations stay out of the page until asked for, then appear once per account.
+  assert.ok(!p.text().includes('Replace the key'));
+  await p.press('Details');
+  assert.equal(p.text().split('Replace the key').length - 1, 1);
+  recovered = true;
+  p.calls.length = 0;
+  await p.press('Retry all');
+  assert.deepEqual(
+    p.writes('provider-accounts/discover-models').map((body) => [body?.accountId, body?.refresh]),
+    [
+      ['a3', true],
+      ['a4', true],
+      ['a5', true],
+    ],
+  );
+  assert.match(p.text(), /1 account needs attention/u);
+});
+
+test('an unreachable provider names the host to allow, unlike a bad key or unsupported provider', async () => {
+  const accounts = ['slow', 'reset', 'key', 'native'].map((accountId) => ({
+    accountId,
+    providerKind: 'custom',
+    label: accountId,
+    origin: `https://${accountId}.example.com`,
+    enabled: true,
+  }));
+  const reasons: Record<string, string> = {
+    slow: 'discovery_timeout',
+    reset: 'discovery_connection_failed',
+    key: 'discovery_unauthorized',
+  };
+  const p = panel('models', {
+    accounts,
+    eligibility: accounts.map(({ accountId }) =>
+      accountId === 'native'
+        ? { accountId, eligible: false, reason: 'account_protocol_unsupported' }
+        : { accountId, eligible: true },
+    ),
+    discover: ({ accountId }) => ({ status: 503, body: { reason: reasons[String(accountId)] } }),
+  });
+  await settle();
+  assert.match(p.text(), /Cannot reach provider: timed out 1/u);
+  assert.match(p.text(), /Cannot reach provider: connection failed 1/u);
+  await p.press('Details');
+  const line = (host: string) =>
+    `This server could not reach ${host}. Outbound access to it may need to be allowed.`;
+  assert.ok(p.text().includes(line('slow.example.com')));
+  assert.ok(p.text().includes(line('reset.example.com')));
+  assert.equal(p.text().split('Outbound access').length - 1, 2);
+  assert.match(p.text(), /Key rejected\. Replace the key/u);
+  assert.match(p.text(), /Not supported in routers yet/u);
+});
+
+test('switching, searching, filtering and bulk activation use confirmed state', async () => {
+  const p = panel('models', { models: [registered('old', false, { upstreamModelId: 'alpha' })] });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+  await p.press('alpha on');
+  // The existing definition, with its own bounds and alias, is switched on again.
+  assert.equal(item(p.writes('registered-models/write')[0], 'models').id, 'old');
+  assert.equal(p.labelled('alpha on').attributes['aria-checked'], 'true');
+  assert.equal(p.doc.activeElement, p.labelled('alpha on'));
+  await p.type('Search models', 'GAM');
+  assert.deepEqual(p.names(), ['gamma']);
+  await p.type('Search models', '');
+  await p.press('Off');
+  assert.deepEqual(p.names(), ['beta', 'gamma']);
+  await p.check('Select all 2 from First');
+  await p.press('Turn on');
+  assert.deepEqual(
+    [0, 1].map((at) => item(p.writes('registered-models/write')[1], 'models', at).id),
+    ['model/one/beta', 'model/one/gamma'],
+  );
+  assert.match(p.text(), /2 models are on/u);
+  await p.press('On');
+  assert.equal(p.names().length, 3);
+  await p.press('beta on');
+  assert.deepEqual(p.writes('registered-models/write')[2]?.ids, ['model/one/beta']);
+  assert.deepEqual(p.names(), ['alpha', 'gamma']);
+});
+
+test('Models shows ranks but has no control that changes a router', async () => {
+  const p = panel('models', {
+    models: [registered('x'), registered('y')],
+    routers: [router('router/a', ['y', 'x'], { displayName: 'Main' })],
+  });
+  await settle();
+  assert.match(p.text(), /Main #2/u);
+  await p.press('Settings for x');
+  await p.check('Select all 5 from First');
+  const controls = all(p.root)
+    .filter((node) => ['button', 'input', 'select'].includes(node.tag))
+    .map((node) => node.attributes['aria-label'] ?? node.textContent ?? '');
+  assert.ok(controls.includes('x on') && controls.includes('Turn on'));
+  assert.deepEqual(
+    controls.filter((label) => /router/iu.test(label)),
+    [],
+  );
+  await p.press('Turn on');
+  assert.equal(p.writes('router-models/save').length, 0);
+});
+
+test('OpenRouter models are pinned to a listed provider before they are turned on', async () => {
+  const p = panel('models', {
+    accounts: [{ accountId: 'or', providerKind: 'openrouter', label: 'OR', enabled: true }],
+    discover: ({ modelId }) => ({
+      status: 200,
+      body: {
+        data:
+          modelId === 'vendor/none'
+            ? []
+            : modelId
+              ? [{ id: 'groq' }, { id: 'deepinfra' }]
+              : [{ id: 'vendor/chat' }, { id: 'vendor/none' }],
+      },
+    }),
+  });
+  await settle();
+  await p.press('vendor/chat on');
+  assert.equal(item(p.writes('registered-models/write')[0], 'models').providerSlug, 'groq');
+  assert.match(p.text(), /running on groq/u);
+  await p.press('vendor/none on');
+  assert.equal(p.writes('registered-models/write').length, 1);
+  assert.match(p.text(), /1 skipped/u);
+});
+
+test('model IDs can be entered by hand when a provider has no list', async () => {
+  const p = panel('models', {
+    discover: () => ({ status: 503, body: { reason: 'discovery_not_found' } }),
+  });
+  await settle();
+  assert.match(p.text(), /No model list 1/u);
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'bad id');
+  await p.press('Turn on model');
+  assert.match(p.text(), /Enter a valid model ID/u);
+  await p.type('Model ID at the provider', '@cf/meta/llama');
+  await p.press('Turn on model');
+  assert.deepEqual(p.writes('registered-models/write')[0]?.models, [
+    {
+      id: 'model/one/cf/meta/llama',
+      accountId: 'one',
+      upstreamModelId: '@cf/meta/llama',
+      basePath: '/v1',
+    },
+  ]);
+  assert.deepEqual(p.names(), ['@cf/meta/llama']);
+});
+
+const three = [registered('alpha'), registered('beta'), registered('gamma')];
+test('each router keeps its own ranking; buttons, keys and drag write priority by position', async () => {
+  const p = panel('routing', {
+    models: three,
+    routers: [
+      router('router/a', ['alpha', 'beta', 'gamma'], { displayName: 'A' }),
+      router('router/b', ['gamma', 'beta', 'alpha'], { displayName: 'B' }),
+    ],
+  });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(p.ranks(), ['1', '2', '3']);
+  assert.ok(!p.has('Save'));
+  await p.press('Move beta up');
+  assert.deepEqual(p.names(), ['beta', 'alpha', 'gamma']);
+  // Focus stays with the moved entry even when its button reaches the end of the list.
+  assert.match(p.doc.activeElement?.attributes['aria-label'] ?? '', /^Move beta, rank 1/u);
+  await p.event('Move beta, rank 1. Drag, or press the up and down arrow keys.', 'keydown', {
+    key: 'ArrowDown',
+  });
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+  assert.match(p.text(), /beta is now 2 of 3/u);
+  all(p.root)
+    .filter((node) => node.tag === 'li' && node.attributes.class === 'mr-item')
+    .forEach((node, index) => {
+      (node as FakeNode & { top: number }).top = index * 50;
+    });
+  const handle = 'Move gamma, rank 3. Drag, or press the up and down arrow keys.';
+  await p.event(handle, 'pointerdown', { pointerId: 1, button: 0, clientY: 125 });
+  await p.event(handle, 'pointermove', { pointerId: 1, clientY: 10 });
+  await p.event(handle, 'pointerup', { pointerId: 1 });
+  assert.deepEqual(p.names(), ['gamma', 'alpha', 'beta']);
+  await p.press('B');
+  assert.deepEqual(p.names(), ['gamma', 'beta', 'alpha']);
+  await p.press('Move gamma down');
+  await p.press('Save');
+  const saved = p.writes('router-models/save');
+  assert.equal(saved.length, 1);
+  assert.deepEqual(item(saved[0], 'routers').candidates, [
+    { modelId: 'gamma', priority: 0, weight: 1 },
+    { modelId: 'alpha', priority: 1, weight: 1 },
+    { modelId: 'beta', priority: 2, weight: 1 },
+  ]);
+  assert.deepEqual(candidatesOf(saved[0], 1), ['beta', 'gamma', 'alpha']);
+  assert.match(p.text(), /Saved\. New requests use this order/u);
+  assert.ok(!p.has('Save'));
+});
+
+test('loading shows the order the server executes, not the stored array order', async () => {
+  const p = panel('routing', {
+    models: three,
+    routers: [
+      {
+        ...router('router/a', []),
+        candidates: [
+          { modelId: 'gamma', priority: 5, weight: 1 },
+          { modelId: 'beta', priority: 0, weight: 1 },
+          { modelId: 'alpha', priority: 0, weight: 1 },
+        ],
+      },
+    ],
+  });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+});
+
+test('modes that ignore ranking show no rank and never become strict priority', async () => {
+  const p = panel('routing', {
+    models: three,
+    routers: [router('router/a', ['alpha', 'beta', 'gamma'])],
+  });
+  await settle();
+  assert.match(p.text(), /Always tries #1 first/u);
+  await p.press('Split by weight');
+  assert.match(p.text(), /order of this list has no effect/u);
+  assert.deepEqual(p.ranks(), []);
+  assert.ok(!p.has('Move beta up'));
+  await p.type('Weight of beta', '8');
+  assert.match(p.text(), /80%/u);
+  await p.press('Save');
+  assert.deepEqual(item(p.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'alpha', priority: 0, weight: 1 },
+    { modelId: 'beta', priority: 0, weight: 8 },
+    { modelId: 'gamma', priority: 0, weight: 1 },
+  ]);
+  await p.press('Jev');
+  assert.match(p.text(), /Your ranking is the backup order/u);
+  assert.deepEqual(p.ranks(), ['1', '2', '3']);
+});
+
+test('every router shows the models that are on but not ranked, without opening anything', async () => {
+  const p = panel('routing', {
+    models: [...three, registered('off', false), registered('delta')],
+    routers: [
+      router('router/a', ['alpha', 'beta', 'off'], { displayName: 'A', maxAttempts: 2 }),
+      router('router/b', ['delta'], { displayName: 'B' }),
+    ],
+  });
+  await settle();
+  assert.match(p.text(), /On, not ranked in this router/u);
+  assert.match(p.text(), /Skipped: model is off/u);
+  assert.ok(p.has('Add gamma') && p.has('Add delta'));
+  assert.ok(!p.has('Add off') && !p.has('Add alpha'));
+  // Showing a model changes nothing until it is added and saved.
+  assert.ok(!p.has('Save'));
+  await p.press('B');
+  assert.ok(p.has('Add alpha') && p.has('Add beta') && p.has('Add gamma') && !p.has('Add delta'));
+  assert.ok(!p.has('Add off'));
+  await p.press('A');
+  await p.press('Add gamma');
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'off', 'gamma']);
+  assert.match(p.doc.activeElement?.attributes['aria-label'] ?? '', /^Add delta/u);
+  assert.match(p.text(), /Not reached: only 2 tries per request/u);
+  await p.press('Allow all');
+  assert.ok(!p.text().includes('Not reached'));
+  await p.press('Remove beta from this router');
+  assert.ok(p.has('Add beta'));
+  await p.press('Save');
+  const saved = p.writes('router-models/save')[0];
+  assert.deepEqual(candidatesOf(saved), ['alpha', 'off', 'gamma']);
+  assert.deepEqual(candidatesOf(saved, 1), ['delta']);
+});
+
+test('a ranking entry has no switch and is saved without an enabled field', async () => {
+  const p = panel('routing', { models: three, routers: [router('router/a', ['alpha', 'beta'])] });
+  await settle();
+  const switches = all(p.root).filter((node) => node.attributes.role === 'switch');
+  assert.deepEqual(
+    switches.map((node) => node.attributes['aria-label']),
+    ['Router on'],
+  );
+  await p.press('Move beta up');
+  await p.press('Save');
+  for (const entry of item(p.writes('router-models/save')[0], 'routers').candidates as Json[])
+    assert.deepEqual(Object.keys(entry).sort(), ['modelId', 'priority', 'weight']);
+});
+
+test('percentages and try limits ignore entries that are never called', async () => {
+  const accounts = ['one', 'gone'].map((accountId) => ({
+    accountId,
+    providerKind: 'custom',
+    label: accountId,
+    enabled: true,
+  }));
+  const p = panel('routing', {
+    accounts,
+    eligibility: [
+      { accountId: 'one', eligible: true, basePath: '/v1' },
+      { accountId: 'gone', eligible: false, reason: 'account_credential_missing' },
+    ],
+    models: [
+      registered('off', false),
+      registered('blocked', true, { accountId: 'gone' }),
+      registered('alpha'),
+      registered('beta'),
+    ],
+    routers: [
+      router('router/a', ['off', 'blocked', 'removed', 'alpha', 'beta'], { maxAttempts: 2 }),
+    ],
+  });
+  await settle();
+  assert.doesNotMatch(p.text(), /Not reached|stops after/u);
+  await p.press('Split by weight');
+  assert.deepEqual(p.text().match(/\d+%/gu), ['0%', '0%', '0%', '50%', '50%']);
+  await p.press('Priority');
+  await p.press('Advanced settings');
+  await p.type('Most tries per request', '1');
+  await p.press('Jev');
+  assert.match(p.text(), /stops after 1 tries, but has 2 models/u);
+  assert.equal(p.text().split('Not reached').length - 1, 1);
+});
+
+test('a long list of unranked models can be searched without losing focus', async () => {
+  const p = panel('routing', {
+    models: Array.from({ length: 60 }, (_, index) => registered(`model-${index + 1}`)),
+    routers: [router('router/a', ['model-60'])],
+  });
+  await settle();
+  assert.match(p.text(), /9 more\. Search to narrow the list/u);
+  const search = p.labelled('Search models that are on');
+  search.focus();
+  await p.type('Search models that are on', 'model-59');
+  assert.equal(p.doc.activeElement, search);
+  assert.ok(p.has('Add model-59') && !p.has('Add model-1'));
+  await p.press('Add model-59');
+  assert.deepEqual(p.names(), ['model-60', 'model-59']);
+  assert.match(p.text(), /No models that are on match/u);
+});
+
+test('a conflicting save keeps the edits and offers the latest state', async () => {
+  const p = panel('routing', { models: three, routers: [router('router/a', ['alpha', 'beta'])] });
+  await settle();
+  await p.press('Move beta up');
+  p.state.generation = 9;
+  await p.press('Save');
+  assert.match(p.text(), /Your edits are still here/u);
+  assert.deepEqual(p.names(), ['beta', 'alpha']);
+  await p.press('Refresh');
+  assert.deepEqual(p.names(), ['beta', 'alpha']);
+  await p.press('Drop my edits and load latest');
+  assert.deepEqual(p.names(), ['alpha', 'beta']);
+});
+
+test('a new router needs a model before it can be saved', async () => {
+  const p = panel('routing', { models: three });
+  await settle();
+  await p.press('+ New router');
+  assert.equal(p.labelled('Save').disabled, true);
+  assert.match(p.text(), /Add a model to Router 1 before saving/u);
+  await p.press('Add beta');
+  await p.press('Save');
+  const created = item(p.writes('router-models/save')[0], 'routers');
+  assert.equal(created.id, 'router/custom-1');
+  assert.equal(created.maxAttempts, 32);
+});
+
+test('a write that cannot be read back is not reported as saved', async () => {
+  let saved = false;
+  const p = panel('routing', {
+    models: three,
+    routers: [router('router/a', ['alpha', 'beta'])],
+    intercept: (path) => {
+      if (path === 'router-models/save') saved = true;
+      return saved && path === 'router-models' ? { status: 503, body: {} } : undefined;
+    },
+  });
+  await settle();
+  await p.press('Move beta up');
+  await p.press('Save');
+  assert.match(p.text(), /could not be confirmed/u);
+  assert.ok(!p.text().includes('New requests use this order'));
+});
+
+test('read-only access shows rankings without changing or discovering anything', async () => {
+  const models = panel('models', { canWrite: false, models: three });
+  const routing = panel('routing', {
+    canWrite: false,
+    models: three,
+    routers: [router('router/a', ['beta', 'alpha'])],
+  });
+  await settle();
+  assert.equal(models.writes('provider-accounts/discover-models').length, 0);
+  assert.equal(models.labelled('alpha on').disabled, true);
+  assert.deepEqual(routing.names(), ['beta', 'alpha']);
+  assert.equal(routing.labelled('Move beta down').disabled, true);
+  assert.match(routing.text(), /You can view this/u);
+});
+
+test('an expired session clears the panel and signs out once', async () => {
+  const p = panel('models', { intercept: () => ({ status: 401, body: {} }) });
+  await settle();
+  assert.equal(p.root.children.length, 0);
+  assert.equal(p.signedOut(), 1);
+});
+
+test('a failed first load says so instead of loading forever', async () => {
+  for (const mode of ['models', 'routing'] as const) {
+    const p = panel(mode, { intercept: () => ({ status: 503, body: { message: 'internal' } }) });
+    assert.match(p.text(), /Loading…/u);
+    await settle();
+    assert.match(p.text(), /Something went wrong/u);
+    assert.doesNotMatch(p.text(), /Loading…|internal/u);
+  }
+});
+
+test('Korean has its own wording for every visible sentence', async () => {
+  const p = panel('models', {
+    locale: 'ko',
+    discover: () => ({ status: 503, body: { reason: 'discovery_timeout' } }),
+  });
+  const r = panel('routing', {
+    locale: 'ko',
+    models: three,
+    routers: [router('router/a', ['alpha', 'beta'], { displayName: '기본' })],
+  });
+  await settle();
+  await p.press('세부 정보');
+  await r.press('고급 설정');
+  const plain = (value: string) =>
+    value.replace(
+      /provider\.example\.com|IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|model/gu,
+      '',
+    );
+  assert.match(p.text(), /시간 초과/u);
+  assert.match(r.text(), /항상 1순위부터 시도합니다/u);
+  for (const screen of [p, r]) assert.doesNotMatch(plain(screen.text()), /[A-Za-z]{3,}/u);
+});
+
+/** A promise the test completes later, to hold one upstream catalogue open. */
+function held<T>() {
+  let release: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+const catalogue = (...ids: string[]): Reply => ({
+  status: 200,
+  body: { data: ids.map((id) => ({ id })) },
+});
+
+test('activation and manual entry save the API path of the provider account', async () => {
+  const p = panel('models', {
+    accounts: [{ accountId: 'groq', providerKind: 'groq', label: 'Groq', enabled: true }],
+    eligibility: [{ accountId: 'groq', eligible: true, basePath: '/openai/v1' }],
+  });
+  await settle();
+  await p.press('alpha on');
+  assert.equal(item(p.writes('registered-models/write')[0], 'models').basePath, '/openai/v1');
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'by-hand');
+  await p.press('Turn on model');
+  assert.equal(item(p.writes('registered-models/write')[1], 'models').basePath, '/openai/v1');
+  // A wrong saved path can be repaired without an API client.
+  await p.press('Settings for alpha');
+  await p.type('API path', '/other/v1');
+  await p.press('Save settings');
+  assert.equal(
+    (p.writes('registered-models/write')[2] as { model: Json }).model.basePath,
+    '/other/v1',
+  );
+});
+
+test('a settings draft, its focus and text selection survive background renders', async () => {
+  const slow = held<Reply>();
+  const p = panel('models', {
+    models: [registered('alpha', true, { displayName: 'Long model name' })],
+    discover: () => slow.promise,
+  });
+  await settle();
+  await p.press('Settings for Long model name');
+  await p.type('Most output tokens', '77');
+  const name = p.labelled('Display name') as FakeNode & {
+    selectionStart: number;
+    setSelectionRange(start: number, end: number, direction: string): void;
+  };
+  name.focus();
+  name.setSelectionRange(2, 6, 'backward');
+  slow.release(catalogue('alpha', 'beta'));
+  await settle();
+  const next = p.labelled('Display name');
+  assert.notEqual(next, name);
+  assert.equal(p.doc.activeElement, next);
+  assert.deepEqual(
+    ['selectionStart', 'selectionEnd', 'selectionDirection'].map((key) => Reflect.get(next, key)),
+    [2, 6, 'backward'],
+  );
+  assert.equal(p.labelled('Most output tokens').value, '77');
+  await p.check('Select all 2 from First');
+  await p.press('On');
+  assert.equal(p.labelled('Most output tokens').value, '77');
+  // Discarding starts a new draft, which never inherits the old selection.
+  await p.press('Discard edits');
+  assert.equal(p.labelled('Most output tokens').value, '4096');
+  assert.equal(Reflect.get(p.labelled('Display name'), 'selectionStart'), 0);
+});
+
+test('saving settings keeps a change another administrator made to an untouched field', async () => {
+  const p = panel('models', { models: [registered('alpha')] });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Display name', 'Mine');
+  p.state.models = [registered('alpha', false, { maxInputTokens: 2048 })];
+  await p.press('Save settings');
+  assert.deepEqual(
+    p.writes('registered-models/write').map((body) => body?.model),
+    [registered('alpha', false, { maxInputTokens: 2048, displayName: 'Mine' })],
+  );
+  assert.equal(p.state.models[0]?.enabled, false);
+});
+
+test('a field changed on both sides blocks saving until the edit is confirmed', async () => {
+  const p = panel('models', { models: [registered('alpha')] });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Most output tokens', '200');
+  p.state.models = [registered('alpha', true, { maxOutputTokens: 123 })];
+  await p.press('Save settings');
+  assert.equal(p.writes('registered-models/write').length, 0);
+  assert.equal(p.labelled('Save settings').disabled, true);
+  assert.equal(p.labelled('Most output tokens').value, '200');
+  assert.match(p.text(), /Most output tokens: saved 123, yours 200/u);
+  await p.press('Keep my values');
+  await p.press('Save settings');
+  assert.equal(
+    (p.writes('registered-models/write')[0] as { model: Json }).model.maxOutputTokens,
+    200,
+  );
+  assert.match(p.text(), /Model settings saved/u);
+});
+
+test('settings of a model that was removed elsewhere cannot be saved back', async () => {
+  const p = panel('models', { models: [registered('alpha')] });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Display name', 'Mine');
+  p.state.models = [];
+  await p.press('Save settings');
+  assert.equal(p.writes('registered-models/write').length, 0);
+  assert.match(p.text(), /was removed/u);
+});
+
+test('model writes report success only for the record that was read back', async () => {
+  const settings = panel('models', {
+    models: [registered('alpha')],
+    // Accepted, then replaced by another writer before the readback.
+    intercept: (path) => (path.endsWith('/write') ? { status: 200, body: {} } : undefined),
+  });
+  await settle();
+  await settings.press('Settings for alpha');
+  await settings.type('Most output tokens', '77');
+  await settings.press('Save settings');
+  assert.match(settings.text(), /could not be confirmed/u);
+  assert.doesNotMatch(settings.text(), /Model settings saved/u);
+  assert.equal(settings.labelled('Most output tokens').value, '77');
+  assert.equal(settings.writes('registered-models/write').length, 1);
+
+  for (const change of [
+    { accountId: 'two' },
+    { upstreamModelId: 'other' },
+    { basePath: '/elsewhere' },
+    { providerSlug: 'other' },
+    { enabled: false },
+  ]) {
+    const p: ReturnType<typeof panel> = panel('models', {
+      intercept: (path) => {
+        if (!path.endsWith('/write')) return undefined;
+        p.state.models = [
+          registered('model/one/alpha', true, { upstreamModelId: 'alpha', ...change }),
+        ];
+        if ('enabled' in change) Object.assign(p.state.models[0] ?? {}, change);
+        return { status: 200, body: {} };
+      },
+    });
+    await settle();
+    await p.press('alpha on');
+    assert.match(p.text(), /could not be confirmed/u, JSON.stringify(change));
+    assert.doesNotMatch(p.text(), /alpha is on/u);
+    assert.equal(p.writes('registered-models/write').length, 1);
+  }
+
+  let written = false;
+  const unread = panel('models', {
+    intercept: (path) => {
+      if (path.endsWith('/write')) written = true;
+      return written && path === 'registered-models' ? { status: 503, body: {} } : undefined;
+    },
+  });
+  await settle();
+  await unread.press('alpha on');
+  assert.match(unread.text(), /could not be confirmed/u);
+});
+
+test('models of an unusable account stay visible in a router but cannot be added', async () => {
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta')],
+    routers: [router('router/a', ['alpha'])],
+    eligibility: [{ accountId: 'one', eligible: false, reason: 'account_auth_unsupported' }],
+  });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha']);
+  assert.match(p.text(), /Skipped: Sign-in account/u);
+  assert.ok(!p.has('Add beta'));
+  assert.match(p.text(), /accounts cannot be used/u);
+});
+
+test('a malformed reload keeps the last valid state and exclusions', async () => {
+  const good = [{ accountId: 'one', eligible: false, reason: 'account_auth_unsupported' }];
+  for (const bad of [
+    undefined,
+    { malformed: true },
+    [{ accountId: 'one' }],
+    [{ accountId: '', eligible: true }],
+    [null],
+  ]) {
+    const p = panel('models', { models: [registered('alpha')], eligibility: good });
+    await settle();
+    await p.press('Details');
+    p.state.eligibility = bad;
+    p.state.models = [registered('changed')];
+    await p.press('Refresh');
+    assert.equal(p.writes('provider-accounts/discover-models').length, 0);
+    assert.deepEqual(
+      p.names().filter((name) => name !== 'First'),
+      ['alpha'],
+    );
+    assert.match(p.text(), /Sign-in account\. Routers need an API key/u);
+    assert.match(p.text(), /Something went wrong/u);
+  }
+  let broken = false;
+  const accounts = panel('models', {
+    eligibility: good,
+    intercept: (path) =>
+      broken && path === 'provider-accounts' ? { status: 200, body: { data: {} } } : undefined,
+  });
+  await settle();
+  broken = true;
+  await accounts.press('Refresh');
+  assert.match(accounts.text(), /1 not supported/u);
+});
+
+test('a refresh ignores late results of the previous catalogue load', async () => {
+  const first = held<Reply>();
+  let round = 0;
+  const p = panel('models', {
+    discover: () => (++round === 1 ? first.promise : catalogue('fresh')),
+  });
+  await settle();
+  await p.press('Refresh');
+  assert.deepEqual(p.names(), ['fresh']);
+  assert.equal(
+    p.calls.find((call) => call.path.endsWith('discover-models'))?.signal?.aborted,
+    true,
+  );
+  first.release(catalogue('obsolete'));
+  await settle();
+  assert.deepEqual(p.names(), ['fresh']);
+});
+
+test('a refresh stops the remaining queue of the previous load', async () => {
+  const first = held<Reply>();
+  const accounts = Array.from({ length: 20 }, (_, index) => ({
+    accountId: `a${index}`,
+    providerKind: 'custom',
+    label: `P${index}`,
+    enabled: true,
+  }));
+  let refreshed = false;
+  const p = panel('models', {
+    accounts,
+    discover: () => (refreshed ? catalogue('fresh') : first.promise),
+  });
+  await settle();
+  refreshed = true;
+  await p.press('Refresh');
+  const before = p.writes('provider-accounts/discover-models').length;
+  first.release(catalogue('obsolete'));
+  await settle();
+  assert.equal(p.writes('provider-accounts/discover-models').length, before);
+  assert.ok(!p.names().includes('obsolete'));
+});
+
+test('session rejection during loading aborts every request and suppresses late work', async () => {
+  const slow = held<Reply>();
+  const accounts = ['one', 'two'].map((accountId) => ({
+    accountId,
+    providerKind: 'custom',
+    label: accountId,
+    enabled: true,
+  }));
+  const p = panel('models', {
+    accounts,
+    discover: ({ accountId }) => (accountId === 'one' ? { status: 401, body: {} } : slow.promise),
+  });
+  await settle();
+  assert.equal(p.signedOut(), 1);
+  assert.ok(
+    p.calls
+      .filter((call) => call.path.endsWith('discover-models'))
+      .every((call) => call.signal?.aborted),
+  );
+  slow.release(catalogue('late'));
+  await settle();
+  assert.equal(p.root.children.length, 0);
+});
+
+/** Applies nothing until released, like a slow server holding one POST. */
+const holdWrite = (path: string) => {
+  const gate = held<Reply | undefined>();
+  let waiting = true;
+  return {
+    release: (reply?: Reply) => gate.release(reply),
+    first: (called: string) => {
+      if (called !== path || !waiting) return false;
+      waiting = false;
+      return true;
+    },
+    reply: gate.promise,
+  };
+};
+
+test('settings cannot be edited while their save is pending, and open again if it fails', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p = panel('models', {
+    models: [registered('alpha'), registered('beta')],
+    intercept: (path) =>
+      slow.first(path) ? slow.reply.then((reply) => reply ?? { status: 200, body: {} }) : undefined,
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Most output tokens', '77');
+  await p.press('Save settings');
+  for (const label of [
+    'Display name',
+    'Most input tokens',
+    'Most output tokens',
+    'Timeout (ms)',
+    'Cost reserved per attempt (USD)',
+    'API path',
+    'Can use tools',
+    'Discard edits',
+    'Remove',
+  ])
+    assert.equal(p.labelled(label).disabled, true, label);
+  slow.release({ status: 503, body: {} });
+  await settle();
+  assert.equal(p.labelled('Most output tokens').disabled, false);
+  assert.equal(p.labelled('Most output tokens').value, '77');
+  await p.press('Save settings');
+  assert.match(p.text(), /Model settings saved/u);
+});
+
+test('another model write does not lock or reset an open settings form', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p = panel('models', {
+    models: [registered('alpha'), registered('beta')],
+    intercept: (path) =>
+      slow.first(path)
+        ? slow.reply.then(() => {
+            p.state.models = [registered('alpha'), registered('beta', false)];
+            return { status: 200, body: {} };
+          })
+        : undefined,
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.press('beta on');
+  await p.type('Most output tokens', '88');
+  slow.release();
+  await settle();
+  assert.equal(p.labelled('Most output tokens').value, '88');
+});
+
+test('a ranking cannot be edited while its save is pending', async () => {
+  const slow = holdWrite('router-models/save');
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta'), registered('gamma')],
+    routers: [router('router/a', ['alpha', 'beta'], { strategy: 'priority' })],
+    intercept: (path) =>
+      slow.first(path) ? slow.reply.then((reply) => reply ?? { status: 200, body: {} }) : undefined,
+  });
+  await settle();
+  await p.press('Advanced settings');
+  await p.press('Move beta up');
+  await p.press('Save');
+  for (const label of [
+    'Router name',
+    'Router on',
+    'Router ID',
+    'Most tries per request',
+    'Total time limit (ms)',
+    'Jev',
+    'Move beta down',
+    'Remove beta from this router',
+    'Add gamma',
+    'Delete router',
+    '+ New router',
+    'Discard',
+  ])
+    assert.equal(p.labelled(label).disabled, true, label);
+  await p.event('Move alpha, rank 2. Drag, or press the up and down arrow keys.', 'keydown', {
+    key: 'ArrowUp',
+  });
+  assert.deepEqual(p.names().slice(0, 2), ['beta', 'alpha']);
+  slow.release({ status: 503, body: {} });
+  await settle();
+  assert.deepEqual(p.names().slice(0, 2), ['beta', 'alpha']);
+  assert.equal(p.labelled('Router name').disabled, false);
+  await p.press('Save');
+  assert.deepEqual(candidatesOf(p.writes('router-models/save')[1]), ['beta', 'alpha']);
+  assert.match(p.text(), /Saved/u);
+});
+
+test('bulk actions keep rows that were selected while they were running', async () => {
+  for (const action of ['On', 'Off'] as const) {
+    const slow = holdWrite('registered-models/write');
+    const p: ReturnType<typeof panel> = panel('models', {
+      models: [registered('alpha', action === 'Off'), registered('beta', action === 'Off')],
+      intercept: (path) =>
+        slow.first(path)
+          ? slow.reply.then(() => {
+              p.state.models = [
+                registered('alpha', action === 'On'),
+                registered('beta', action === 'Off'),
+              ];
+              return { status: 200, body: {} };
+            })
+          : undefined,
+    });
+    await settle();
+    await p.check('Select alpha');
+    await p.press(action === 'On' ? 'Turn on' : 'Turn off');
+    await p.check('Select beta');
+    slow.release();
+    await settle();
+    assert.match(p.text(), /1 selected/u, action);
+    const checked = (label: string) => Reflect.get(p.labelled(label), 'checked');
+    assert.deepEqual([checked('Select alpha'), checked('Select beta')], [false, true], action);
+    assert.deepEqual(
+      action === 'On'
+        ? [item(p.writes('registered-models/write')[0], 'models').id]
+        : p.writes('registered-models/write')[0]?.ids,
+      ['alpha'],
+    );
+  }
+});
+
+test('typing the next model ID while one is being turned on keeps the text', async () => {
+  const slow = holdWrite('registered-models/write');
+  const p: ReturnType<typeof panel> = panel('models', {
+    intercept: (path) =>
+      slow.first(path)
+        ? slow.reply.then(() => {
+            p.state.models = [registered('model/one/first', true, { upstreamModelId: 'first' })];
+            return { status: 200, body: {} };
+          })
+        : undefined,
+  });
+  await settle();
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'first');
+  await p.press('Turn on model');
+  await p.type('Model ID at the provider', 'second');
+  slow.release();
+  await settle();
+  assert.match(p.text(), /first is on/u);
+  assert.equal(p.labelled('Model ID at the provider').value, 'second');
+});
+
+test('a refresh keeps selected models that are not registered yet', async () => {
+  let ids = ['alpha', 'beta'];
+  const slow = held<Reply>();
+  let hold = false;
+  const p = panel('models', { discover: () => (hold ? slow.promise : catalogue(...ids)) });
+  await settle();
+  await p.check('Select all 2 from First');
+  hold = true;
+  await p.press('Refresh');
+  assert.match(p.text(), /2 selected/u);
+  ids = ['alpha'];
+  slow.release(catalogue(...ids));
+  await settle();
+  assert.match(p.text(), /1 selected/u);
+});
+
+test('one malformed row in any part of a reload keeps the last valid state', async () => {
+  const model = registered('changed');
+  const without = (row: Json, key: string) =>
+    Object.fromEntries(Object.entries(row).filter(([name]) => name !== key));
+  const blocked = [{ accountId: 'one', eligible: false, reason: 'account_auth_unsupported' }];
+  const usable = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  const account = {
+    accountId: 'one',
+    providerKind: 'custom',
+    label: 'First',
+    enabled: true,
+    origin: 'https://provider.example.com',
+  };
+  const ranking = router('router/b', ['changed']);
+  const entry = { modelId: 'changed', priority: 0, weight: 1 };
+  const cases: [path: string, body: Json][] = [
+    ...[
+      ...Object.keys(model).map((key) => without(model, key)),
+      ...Object.entries({
+        id: 'has space',
+        accountId: 7,
+        upstreamModelId: '',
+        basePath: 'v1',
+        enabled: 'true',
+        capabilities: ['text', 'images'],
+        maxInputTokens: 0,
+        maxOutputTokens: 1.5,
+        liabilityCeilingUsd: 1,
+        timeoutMs: '30000',
+        displayName: 5,
+        providerSlug: false,
+      }).map(([key, value]) => ({ ...model, [key]: value })),
+      { ...model, capabilities: [] },
+      { ...model, liabilityCeilingUsd: '0.00' },
+      null,
+    ].map((row): [string, Json] => [
+      'registered-models',
+      { data: [registered('fine'), row], accounts: usable },
+    ]),
+    ['registered-models', { data: [model, model], accounts: usable }],
+    ...[
+      { accountId: 'one', eligible: false },
+      { accountId: 'one', eligible: true, notice: 4 },
+      { accountId: 'one', eligible: true, basePath: 'https://elsewhere.example' },
+    ].map((row): [string, Json] => ['registered-models', { data: [model], accounts: [row] }]),
+    ['registered-models', { data: [model], accounts: [...blocked, ...usable] }],
+    ...[
+      ...Object.keys(account).map((key) => without(account, key)),
+      { ...account, enabled: 'yes' },
+      { ...account, providerKind: 3 },
+      { ...account, label: {} },
+      { ...account, origin: 3 },
+    ].map((row): [string, Json] => ['provider-accounts', { data: [row] }]),
+    ['provider-accounts', { data: [account, account] }],
+    ...[
+      ...Object.keys(ranking).map((key) => without(ranking, key)),
+      { ...ranking, strategy: 'random' },
+      { ...ranking, enabled: 1 },
+      { ...ranking, maxAttempts: 0 },
+      { ...ranking, displayName: 9 },
+      { ...ranking, unreadable: 'yes' },
+      { ...ranking, candidates: [entry, entry] },
+      { ...ranking, candidates: [{ ...entry, priority: '0' }] },
+      { ...ranking, candidates: [{ ...entry, weight: null }] },
+    ].map((row): [string, Json] => ['router-models', { generation: 5, routers: [row] }]),
+    ['router-models', { generation: 5, routers: [ranking, ranking] }],
+  ];
+  for (const [path, body] of cases) {
+    let broken = false;
+    const label = `${path} ${JSON.stringify(body)}`;
+    const options = {
+      models: [registered('alpha')],
+      routers: [router('router/a', ['alpha'])],
+      eligibility: blocked,
+      intercept: (called: string): Reply | undefined =>
+        !broken
+          ? undefined
+          : called === path
+            ? { status: 200, body }
+            : called === 'registered-models'
+              ? { status: 200, body: { data: [model], accounts: usable } }
+              : called === 'router-models'
+                ? { status: 200, body: { generation: 5, routers: [ranking] } }
+                : undefined,
+    };
+    for (const mode of ['models', 'routing'] as const) {
+      broken = false;
+      const p = panel(mode, options);
+      await settle();
+      broken = true;
+      await p.press('Refresh');
+      assert.match(p.text(), /Something went wrong/u, `${mode} ${label}`);
+      assert.deepEqual(p.names(), ['alpha'], `${mode} ${label}`);
+      assert.match(p.text(), mode === 'models' ? /router\/a #1/u : /Skipped: Sign-in/u, label);
+      assert.equal(p.writes('provider-accounts/discover-models').length, 0, label);
+      p.controller.dispose();
+    }
+  }
+});
+
+test('a malformed catalogue keeps the previous list, and malformed providers are not pinned', async () => {
+  let broken = false;
+  const p = panel('models', {
+    discover: () =>
+      broken ? { status: 200, body: { data: [{ id: 'new' }, { id: 4 }] } } : catalogue('alpha'),
+  });
+  await settle();
+  broken = true;
+  await p.press('Refresh');
+  assert.deepEqual(p.names(), ['alpha']);
+  assert.match(p.text(), /Unreadable list/u);
+
+  const pinned = panel('models', {
+    accounts: [{ accountId: 'or', providerKind: 'openrouter', label: 'OR', enabled: true }],
+    discover: ({ modelId }) =>
+      modelId ? { status: 200, body: { data: [{ id: 'groq' }, {}] } } : catalogue('alpha'),
+  });
+  await settle();
+  await pinned.press('alpha on');
+  assert.equal(pinned.writes('registered-models/write').length, 0);
+});
+
+test('a failed account read keeps router labels, while a reader without access still loads', async () => {
+  let status = 200;
+  const options = {
+    models: [registered('alpha')],
+    routers: [router('router/a', ['alpha'])],
+    intercept: (path: string): Reply | undefined =>
+      path === 'provider-accounts' && status !== 200 ? { status, body: {} } : undefined,
+  };
+  const p = panel('routing', options);
+  await settle();
+  status = 503;
+  await p.press('Refresh');
+  assert.match(p.text(), /First/u);
+  status = 403;
+  const reader = panel('routing', { ...options, canWrite: false });
+  await settle();
+  assert.deepEqual(reader.names(), ['alpha']);
+});
+
+test('rankings from an older server with switched-off entries are refused, not reactivated', async () => {
+  for (const enabled of [false, true]) {
+    const old = router('router/a', ['alpha', 'beta']);
+    const entries = old.candidates as Record<string, unknown>[];
+    Object.assign(entries[0] as object, { enabled });
+    for (const screen of ['routing', 'models'] as const) {
+      const p = panel(screen, {
+        models: [registered('alpha'), registered('beta')],
+        routers: [old],
+      });
+      await settle();
+      assert.match(p.text(), /server runs an older version/u, `${screen} ${enabled}`);
+      assert.ok(!p.has('Save'));
+      assert.ok(!p.has('Move beta up'));
+      assert.equal(p.writes('router-models/save').length, 0);
+    }
+  }
+});
+
+test('no ranking is saved after an older server was seen, until a compatible reload', async () => {
+  const start = async (when: 'load' | 'refresh' | 'readback') => {
+    let old = when === 'load';
+    const p = panel('routing', {
+      models: [registered('alpha'), registered('beta')],
+      routers: [router('router/a', ['alpha', 'beta'])],
+      intercept: (path) => {
+        if (path === 'router-models/save' && when === 'readback') old = true;
+        if (path !== 'router-models' || !old) return undefined;
+        const row = router('router/a', ['alpha', 'beta']);
+        Object.assign((row.candidates as object[])[0] as object, { enabled: false });
+        return { status: 200, body: { generation: 4, routers: [row] } };
+      },
+    });
+    await settle();
+    return {
+      p,
+      saves: () => p.writes('router-models/save').length,
+      update: () => (old = false),
+      downgrade: () => (old = true),
+    };
+  };
+  const first = await start('load');
+  assert.ok(!first.p.has('Save'));
+  assert.equal(first.saves(), 0);
+
+  for (const when of ['refresh', 'readback'] as const) {
+    const { p, saves, update, downgrade } = await start(when);
+    if (when === 'refresh') {
+      downgrade();
+      await p.press('Refresh');
+      assert.match(p.text(), /server runs an older version/u);
+    }
+    await p.press('Move beta up');
+    if (when === 'readback') await p.press('Save');
+    const sent = when === 'readback' ? 1 : 0;
+    assert.equal(saves(), sent, when);
+    // The draft stays, the reason is shown, and even a click that still arrives sends nothing.
+    assert.deepEqual(p.names(), ['beta', 'alpha'], when);
+    assert.match(p.text(), /Update the server and refresh before saving/u, when);
+    assert.equal(p.labelled('Save').disabled, true, when);
+    p.labelled('Save').disabled = false;
+    await p.press('Save');
+    assert.equal(saves(), sent, when);
+    // Another old answer changes nothing; a compatible one releases the draft for saving.
+    await p.press('Refresh');
+    assert.equal(p.labelled('Save').disabled, true, when);
+    update();
+    await p.press('Refresh');
+    assert.deepEqual(p.names(), ['beta', 'alpha'], when);
+    assert.equal(p.labelled('Save').disabled, false, when);
+    if (when === 'refresh') {
+      await p.press('Save');
+      assert.equal(saves(), 1);
+      assert.match(p.text(), /Saved/u);
+    }
+  }
+});
+
+test('a router without usable stored entries opens, explains itself and is repaired by saving', async () => {
+  const p = panel('routing', {
+    models: [registered('alpha'), registered('beta')],
+    routers: [
+      router('router/a', ['alpha']),
+      router('router/off', []),
+      router('router/bad', [], { enabled: false, unreadable: true }),
+    ],
+  });
+  await settle();
+  assert.deepEqual(p.names(), ['alpha']);
+  assert.ok(!p.has('Save'));
+  assert.doesNotMatch(p.text(), /could not be read/u);
+  await p.press('router/off');
+  assert.match(p.text(), /Add at least one model below/u);
+  await p.press('Add beta');
+  // The unreadable router blocks saving instead of being dropped silently.
+  assert.match(p.text(), /Add a model to router\/bad before saving/u);
+  assert.equal(p.labelled('Save').disabled, true);
+  await p.press('router/bad');
+  assert.match(p.text(), /saved settings of this router could not be read/u);
+  await p.press('Add alpha');
+  await p.press('Router on');
+  await p.press('Save');
+  const saved = p.writes('router-models/save')[0];
+  assert.deepEqual(
+    [0, 1, 2].map((at) => candidatesOf(saved, at)),
+    [['alpha'], ['beta'], ['alpha']],
+  );
+  assert.ok(!('unreadable' in item(saved, 'routers', 2)));
+  assert.match(p.text(), /Saved/u);
+  assert.doesNotMatch(p.text(), /could not be read/u);
+});

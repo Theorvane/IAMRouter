@@ -5,14 +5,35 @@ import { isIP } from 'node:net';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { capturePublicEndpointTarget } from './administrator-endpoint-binding.ts';
 
+/** Closed classification only; the message never carries resolver, socket or response detail. */
+export type EndpointFailureReason =
+  | 'invalid'
+  | 'aborted'
+  | 'dns'
+  | 'blocked'
+  | 'tls'
+  | 'connection'
+  | 'too-large';
+
 export class PublicEndpointUnavailable extends Error {
-  constructor() {
+  readonly reason: EndpointFailureReason;
+  constructor(reason: EndpointFailureReason = 'invalid') {
     super('Provider endpoint unavailable');
     this.name = 'PublicEndpointUnavailable';
+    this.reason = reason;
   }
 }
-function fail(): never {
-  throw new PublicEndpointUnavailable();
+function fail(reason: EndpointFailureReason = 'invalid'): never {
+  throw new PublicEndpointUnavailable(reason);
+}
+function transportReason(error: unknown): EndpointFailureReason {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' &&
+    /^(?:ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|EPROTO$)/u.test(
+      code,
+    )
+    ? 'tls'
+    : 'connection';
 }
 function addressNumber(address: string): bigint | undefined {
   if (address.includes('%')) return undefined;
@@ -90,7 +111,14 @@ export interface PublicEndpointPin {
 }
 const pins = new WeakMap<
   object,
-  Readonly<{ hostname: string; path: string; address: string; family: 4 | 6; method?: 'GET' }>
+  Readonly<{
+    hostname: string;
+    path: string;
+    address: string;
+    family: 4 | 6;
+    method?: 'GET';
+    authHeader?: 'authorization' | 'x-goog-api-key';
+  }>
 >();
 
 /** A network pin is not IAM/approval. The adapter must obtain its admitted binding first. */
@@ -100,18 +128,21 @@ export async function resolvePublicEndpoint(
   resolver: ProviderAddressResolver = (hostname) => lookup(hostname, { all: true, verbatim: true }),
 ): Promise<PublicEndpointPin> {
   try {
-    if (signal.aborted) return fail();
+    if (signal.aborted) return fail('aborted');
     const target = capturePublicEndpointTarget(endpoint);
     const hostname = new URL(target.origin).hostname;
-    const answers = await waitForStreamOperation(
-      Promise.resolve().then(() => resolver(hostname)),
-      signal,
-    );
+    let answers: readonly ProviderAddress[];
+    try {
+      answers = await waitForStreamOperation(
+        Promise.resolve().then(() => resolver(hostname)),
+        signal,
+      );
+    } catch {
+      return fail(signal.aborted ? 'aborted' : 'dns');
+    }
+    if (signal.aborted) return fail('aborted');
+    if (!Array.isArray(answers) || !answers.length || answers.length > 64) return fail('dns');
     if (
-      signal.aborted ||
-      !Array.isArray(answers) ||
-      !answers.length ||
-      answers.length > 64 ||
       answers.some(
         (answer) =>
           !answer ||
@@ -120,7 +151,7 @@ export async function resolvePublicEndpoint(
           !isPublicProviderAddress(answer.address),
       )
     )
-      return fail();
+      return fail('blocked');
     const selected = answers.find((answer) => answer.family === 4) ?? answers[0];
     if (!selected || (selected.family !== 4 && selected.family !== 6)) return fail();
     const pin: PublicEndpointPin = Object.freeze({ [brand]: true as const });
@@ -134,8 +165,8 @@ export async function resolvePublicEndpoint(
       }),
     );
     return pin;
-  } catch {
-    return fail();
+  } catch (error) {
+    return fail(error instanceof PublicEndpointUnavailable ? error.reason : 'invalid');
   }
 }
 export type HttpsRequestPort = (
@@ -143,27 +174,47 @@ export type HttpsRequestPort = (
   receive: (response: IncomingMessage) => void,
 ) => ClientRequest;
 
-/** GET discovery shares the same DNS/address pinning; callers cannot supply an arbitrary path. */
-export async function resolvePublicModelsEndpoint(
-  endpoint: { readonly origin: string; readonly basePath: string },
-  signal: AbortSignal,
-  resolver?: ProviderAddressResolver,
-): Promise<PublicEndpointPin> {
-  const pin = await resolvePublicEndpoint(
-    { origin: endpoint.origin, path: `${endpoint.basePath}/chat/completions` },
-    signal,
-    resolver,
-  );
+/**
+ * Rebinds a validated pin to a request that a provider adapter built. Only the path, method and
+ * authentication header change; hostname and resolved address stay fixed. Never pass caller input.
+ */
+export function bindAdapterRequest(
+  pin: PublicEndpointPin,
+  request: {
+    readonly path: string;
+    readonly method: 'GET' | 'POST';
+    readonly authHeader: 'authorization' | 'x-goog-api-key';
+  },
+): PublicEndpointPin {
   const target = pins.get(pin);
-  if (!target) return fail();
-  pins.set(pin, Object.freeze({ ...target, path: `${endpoint.basePath}/models`, method: 'GET' }));
-  return pin;
+  if (
+    !target ||
+    request.path.length > 2048 ||
+    !/^(?:\/[A-Za-z0-9._~@:+-]+)+(?:\?[A-Za-z0-9=&_-]+)?$/u.test(request.path) ||
+    request.path.split(/[/?]/u).some((part) => part === '.' || part === '..')
+  )
+    return fail();
+  const bound: PublicEndpointPin = Object.freeze({ [brand]: true as const });
+  const { method: _method, ...rest } = target;
+  pins.set(
+    bound,
+    Object.freeze({
+      ...rest,
+      path: request.path,
+      authHeader: request.authHeader,
+      ...(request.method === 'GET' ? { method: 'GET' as const } : {}),
+    }),
+  );
+  return bound;
 }
 export interface PinnedJsonResponse {
   readonly status: number;
   readonly body: Uint8Array;
   readonly retryAfter?: string;
 }
+
+/** Public catalogues exceed the chat bound: Requesty returned 1.3 MB on 2026-12-23. */
+export const MAX_CATALOG_BYTES = 8 * 1024 * 1024;
 
 /** Exactly one HTTPS request, using only the validated address and original TLS hostname. */
 export async function sendPinnedJson(
@@ -185,7 +236,7 @@ export async function sendPinnedJson(
     /[\s\p{Cc}]/u.test(key) ||
     !Number.isSafeInteger(ports.maxResponseBytes) ||
     ports.maxResponseBytes <= 0 ||
-    ports.maxResponseBytes > 1048576
+    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576)
   )
     return fail();
   // Own request bytes, callbacks and pin: mutation during async I/O cannot redirect credentials.
@@ -197,14 +248,14 @@ export async function sendPinnedJson(
     let settled = false;
     let outgoing: ClientRequest | undefined;
     let incoming: IncomingMessage | undefined;
-    const abort = () => failure();
-    const failure = () => {
+    const abort = () => failure('aborted');
+    const failure = (reason: EndpointFailureReason = 'connection') => {
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', abort);
       outgoing?.destroy();
       incoming?.destroy();
-      reject(new PublicEndpointUnavailable());
+      reject(new PublicEndpointUnavailable(signal.aborted ? 'aborted' : reason));
     };
     const complete = (value: PinnedJsonResponse) => {
       if (settled) return;
@@ -231,14 +282,19 @@ export async function sendPinnedJson(
             else callback(null, target.address, target.family);
           },
           headers: {
-            'content-type': 'application/json',
-            'content-length': payload.length,
-            authorization: `Bearer ${key}`,
+            accept: 'application/json',
+            'user-agent': 'IAMRouter',
+            ...(target.method === 'GET'
+              ? {}
+              : { 'content-type': 'application/json', 'content-length': payload.length }),
+            ...(target.authHeader === 'x-goog-api-key'
+              ? { 'x-goog-api-key': key }
+              : { authorization: `Bearer ${key}` }),
           },
         },
         (response) => {
           incoming = response;
-          response.on('error', failure);
+          response.on('error', (error) => failure(transportReason(error)));
           if (settled || signal.aborted) {
             response.destroy();
             return failure();
@@ -263,17 +319,18 @@ export async function sendPinnedJson(
           let size = 0;
           response.on('data', (chunk: unknown) => {
             if (settled) return;
-            if (!Buffer.isBuffer(chunk) || size + chunk.length > limit) return failure();
+            if (!Buffer.isBuffer(chunk)) return failure();
+            if (size + chunk.length > limit) return failure('too-large');
             size += chunk.length;
             chunks.push(Buffer.from(chunk));
           });
-          response.on('aborted', failure);
+          response.on('aborted', () => failure());
           response.on('end', () =>
             complete({ status, body: Buffer.concat(chunks, size), ...metadata }),
           );
         },
       );
-      outgoing.on('error', failure);
+      outgoing.on('error', (error) => failure(transportReason(error)));
       if (signal.aborted) return failure();
       outgoing.end(payload);
     } catch {

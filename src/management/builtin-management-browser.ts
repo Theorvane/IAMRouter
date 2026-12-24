@@ -4,6 +4,7 @@ import { managementStylesheet } from './builtin-management-css.ts';
 import { mountManagementDashboard } from './builtin-management-dashboard.ts';
 import { DICTIONARIES, LOCALE_STORAGE_KEY } from './i18n/index.ts';
 import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
+import { mountModelRouterPanel } from './model-router-panel.ts';
 import { createProviderDiscoverySession, mountSelfServicePanel } from './self-service-panel.ts';
 import { THEME_STORAGE_KEY } from './theme/index.ts';
 
@@ -22,6 +23,7 @@ const script = `(function () {
   const THEME_KEY = ${JSON.stringify(THEME_STORAGE_KEY)};
   const mountManagementDashboard = ${dashboardSource};
   const mountSelfServicePanel = ${mountSelfServicePanel.toString()};
+  const mountModelRouterPanel = ${mountModelRouterPanel.toString()};
   const createProviderDiscoverySession = ${createProviderDiscoverySession.toString()};
 
   function normalizeLocale(val) {
@@ -645,7 +647,7 @@ const script = `(function () {
   let providerDiscoveryPrincipal = '';
   const dashboard = mountManagementDashboard({
     mountSelfService: function (root, mode, canWrite) {
-      return mountSelfServicePanel({ root: root, document: document, mode: mode, canWrite: canWrite,
+      return (mode === 'playground' ? mountSelfServicePanel : mountModelRouterPanel)({ root: root, heading: false, document: document, mode: mode, canWrite: canWrite,
         providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
         locale: i18n.getLocale(), request: dashboardRequest,
         discoverySession: providerDiscovery,

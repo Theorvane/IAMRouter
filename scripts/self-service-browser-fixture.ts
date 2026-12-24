@@ -98,8 +98,91 @@ await accounts.write(
     credential: 'synthetic-browser-provider-credential',
   },
 );
+for (const [accountId, providerKind, label, origin, credential] of [
+  ['groq-main', 'groq', 'Groq', 'https://api.groq.com', 'synthetic-groq-credential'],
+  ['mistral-main', 'mistral', 'Mistral', 'https://api.mistral.ai', 'synthetic-mistral-credential'],
+  [
+    'google-main',
+    'google',
+    'Google',
+    'https://generativelanguage.googleapis.com',
+    'synthetic-google-credential',
+  ],
+  [
+    'openrouter-main',
+    'openrouter',
+    'OpenRouter',
+    'https://openrouter.ai',
+    'synthetic-openrouter-credential',
+  ],
+  [
+    'workers-main',
+    'cloudflare',
+    'Workers AI',
+    'https://api.cloudflare.com',
+    'cf-account-0001:synthetic-cloudflare-token',
+  ],
+  [
+    'slow-provider',
+    'custom',
+    'Unreachable provider',
+    'https://timeout.example.com',
+    'synthetic-timeout-credential',
+  ],
+  [
+    'old-key',
+    'custom',
+    'Expired key provider',
+    'https://expired.example.com',
+    'synthetic-expired-credential',
+  ],
+  [
+    'claude',
+    'anthropic',
+    'Anthropic',
+    'https://api.anthropic.com',
+    'synthetic-anthropic-credential',
+  ],
+] as const) {
+  const created = await accounts.write(
+    { actorId: 'user:fixture', requestId: `fixture-${accountId}`, policyVersions: [] },
+    { action: 'create', accountId, providerKind, label, enabled: true, origin, credential },
+  );
+  assert.equal(created.status, 'ok', `${accountId}: ${created.status}`);
+}
+/** Synthetic catalogues in each provider's own list shape, keyed by pinned host. */
+const catalogues: Record<string, unknown> = {
+  'api.groq.com': {
+    data: ['llama-3.3-70b', 'qwen3-32b', 'gpt-oss-120b', 'whisper-large-v3'].map((id) => ({ id })),
+  },
+  'api.mistral.ai': {
+    data: Array.from({ length: 24 }, (_, index) => ({ id: `mistral-model-${index + 1}` })),
+  },
+  'generativelanguage.googleapis.com': {
+    models: ['gemini-3-flash', 'gemini-3-pro'].map((name) => ({
+      name: `models/${name}`,
+      supportedGenerationMethods: ['generateContent'],
+    })),
+  },
+  'openrouter.ai': {
+    data: ['meta-llama/llama-3.3-70b', 'qwen/qwen3-32b'].map((id) => ({
+      id,
+      architecture: { output_modalities: ['text'] },
+    })),
+  },
+  'api.cloudflare.com': {
+    result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { name: 'Text Generation' } }],
+  },
+};
+/** Chat answers only at the path each provider really uses, so a wrong saved path is visible. */
+const chatPaths: Record<string, string> = {
+  'api.groq.com': '/openai/v1/chat/completions',
+  'openrouter.ai': '/api/v1/chat/completions',
+  'api.cloudflare.com': '/client/v4/accounts/cf-account-0001/ai/v1/chat/completions',
+};
 const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, now: Date.now });
-const contacts: { path: string; model: string; status: number }[] = [];
+const contacts: { path: string; host: string; model: string; status: number }[] = [];
+const failing = new Set<string>();
 const browserAborts: string[] = [];
 let failPrimary = false;
 let catalogMode = 'normal';
@@ -108,7 +191,26 @@ const heldCatalogResponses = new Set<() => void>();
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
-  const body = raw ? (JSON.parse(raw) as { model?: string }) : {};
+  const parsed = raw ? (JSON.parse(raw) as { model?: string }) : {};
+  const host = String(req.headers['x-fixture-provider'] ?? '');
+  const google = /\/models\/([^:/]+):generateContent$/u.exec(req.url ?? '')?.[1];
+  const body = google ? { model: google } : parsed;
+  const catalogue = req.method === 'GET' ? catalogues[host] : undefined;
+  if (host === 'expired.example.com' || catalogue) {
+    const listed = (req.url ?? '').endsWith('/endpoints')
+      ? { data: { endpoints: [{ tag: 'groq' }, { tag: 'deepinfra/fp8' }] } }
+      : catalogue;
+    contacts.push({ path: req.url ?? '', host, model: '', status: catalogue ? 200 : 401 });
+    res.writeHead(catalogue ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(listed ?? { error: 'synthetic expired key' }));
+    return;
+  }
+  if (req.method === 'POST' && !google && req.url !== (chatPaths[host] ?? '/v1/chat/completions')) {
+    contacts.push({ path: req.url ?? '', host, model: body.model ?? '', status: 404 });
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'synthetic unknown path' }));
+    return;
+  }
   if (
     req.url === '/v1/models' &&
     catalogMode === 'slow' &&
@@ -125,10 +227,11 @@ const upstream = createServer(async (req, res) => {
   }
   const status =
     (req.url === '/v1/models' && catalogMode === 'error') ||
+    failing.has(body.model ?? '') ||
     (failPrimary && body.model === 'upstream-a')
       ? 503
       : 200;
-  contacts.push({ path: req.url ?? '', model: body.model ?? '', status });
+  contacts.push({ path: req.url ?? '', host, model: body.model ?? '', status });
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(
     JSON.stringify(
@@ -136,20 +239,29 @@ const upstream = createServer(async (req, res) => {
         ? { data: catalogMode === 'empty' ? [] : [{ id: 'upstream-a' }, { id: 'upstream-b' }] }
         : status === 503
           ? { error: 'synthetic failure' }
-          : {
-              id: randomUUID(),
-              object: 'chat.completion',
-              created: 1,
-              model: body.model,
-              choices: [
-                {
-                  index: 0,
-                  message: { role: 'assistant', content: `Local response from ${body.model}` },
-                  finish_reason: 'stop',
-                },
-              ],
-              usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
-            },
+          : google
+            ? {
+                candidates: [
+                  {
+                    content: { role: 'model', parts: [{ text: `Local response from ${google}` }] },
+                    finishReason: 'STOP',
+                  },
+                ],
+              }
+            : {
+                id: randomUUID(),
+                object: 'chat.completion',
+                created: 1,
+                model: body.model,
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: 'assistant', content: `Local response from ${body.model}` },
+                    finish_reason: 'stop',
+                  },
+                ],
+                usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+              },
     ),
   );
 });
@@ -161,10 +273,18 @@ const runtime = createSelfServiceRuntime({
   models,
   wrappingKeyFile: keyFile,
   now: Date.now,
-  resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+  resolveHost: async (host) =>
+    host === 'timeout.example.com' ? new Promise(() => {}) : [{ address: '8.8.8.8', family: 4 }],
+  discoveryTimeoutMs: 1500,
+  log: (entry) => console.log(JSON.stringify(entry)),
   httpsRequest: (options, receive) => {
     assert.ok(
-      ['provider.example.com', 'integrate.api.nvidia.com'].includes(String(options.servername)),
+      [
+        'provider.example.com',
+        'integrate.api.nvidia.com',
+        'expired.example.com',
+        ...Object.keys(catalogues),
+      ].includes(String(options.servername)),
     );
     assert.equal(options.rejectUnauthorized, true);
     return httpRequest(
@@ -253,6 +373,7 @@ import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ManagementShadcnApp} from './src/management/shadcn/App.tsx';
 import {mountManagementDashboard} from './src/management/builtin-management-dashboard.ts';
 import {createProviderDiscoverySession,mountSelfServicePanel} from './src/management/self-service-panel.ts';
+import {mountModelRouterPanel} from './src/management/model-router-panel.ts';
 import {PROVIDER_CATALOG} from './src/providers/provider-catalog.ts';
 import {createI18n} from './src/management/i18n/index.ts';
 const params=new URLSearchParams(location.search); const locale=params.get('locale')==='ko'?'ko':'en';
@@ -263,7 +384,7 @@ if(params.get('surface')==='builtin') {
  const discoverySession=createProviderDiscoverySession(Date.now,session.principalId);
  const privateRequest=(path,init)=>request(path,{method:init?.method||'GET',headers:{'content-type':'application/json','x-csrf-token':session.csrf},...(init?{body:JSON.stringify(init.body),signal:init.signal}:{})});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n:createI18n({initialLocale:locale}),
- request:privateRequest,mountSelfService:(root,mode,canWrite)=>mountSelfServicePanel({root,document,mode,canWrite,locale,discoverySession,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite)=>(mode==='playground'?mountSelfServicePanel:mountModelRouterPanel)({root,heading:false,document,mode,canWrite,locale,discoverySession,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);
@@ -299,6 +420,12 @@ const server = createServer(async (req, res) => {
       res.end(
         `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css?surface=${url.searchParams.get('surface') === 'builtin' ? 'builtin' : 'workspace'}"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
       );
+      return;
+    }
+    if (url.pathname === '/fixture/failing' && req.method === 'POST') {
+      failing.clear();
+      for (const id of url.searchParams.getAll('model')) failing.add(id);
+      reply({ failing: [...failing] });
       return;
     }
     if (url.pathname === '/fixture/failure' && req.method === 'POST') {

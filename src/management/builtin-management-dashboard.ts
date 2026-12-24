@@ -12476,10 +12476,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
         selfServicePanel = { node, key: panelKey, dispose: () => panel.dispose() };
       }
-      if (selfServiceMode === 'routing') {
+      if (selfServiceMode !== 'playground') {
         const other = doc.createElement('details');
         const summary = doc.createElement('summary');
-        summary.textContent = tr('routing.settings.other', 'Other routing and Jev settings');
+        summary.textContent =
+          selfServiceMode === 'models'
+            ? tr('models.approvedCatalog', 'Models from approved configuration')
+            : tr('routing.settings.other', 'Other routing and Jev settings');
         other.append(summary, ...nodes);
         content.replaceChildren(selfServicePanel.node, other);
       } else content.replaceChildren(selfServicePanel.node, ...nodes);

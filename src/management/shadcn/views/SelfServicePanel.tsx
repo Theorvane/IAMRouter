@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { PROVIDER_CATALOG } from '../../../providers/provider-catalog.ts';
 import type { DashboardDocument, DashboardNode } from '../../builtin-management-dashboard.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
+import { mountModelRouterPanel } from '../../model-router-panel.ts';
 import {
   type createProviderDiscoverySession,
   mountSelfServicePanel,
@@ -27,18 +28,20 @@ export function SelfServicePanel({
   useEffect(() => {
     if (!root.current) return;
     const abort = new AbortController();
-    const controller = mountSelfServicePanel({
+    const shared = {
       root: root.current as unknown as DashboardNode,
       document: document as unknown as DashboardDocument,
-      mode,
       canWrite,
       locale,
       providerCatalog: PROVIDER_CATALOG,
-      discoverySession,
       unauthorized: onUnauthenticated,
-      copy: (text) => navigator.clipboard.writeText(text),
+      copy: (text: string) => navigator.clipboard.writeText(text),
       request: createSelfServicePanelRequest(request, abort.signal),
-    });
+    };
+    const controller =
+      mode === 'playground'
+        ? mountSelfServicePanel({ ...shared, mode, discoverySession })
+        : mountModelRouterPanel({ ...shared, mode });
     return () => {
       abort.abort();
       controller.dispose();

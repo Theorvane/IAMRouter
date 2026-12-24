@@ -1,3 +1,7 @@
+## Model activation and per-router ranking (#1217 / THE-228)
+
+An administrator turns models on in Models, then ranks those models separately inside each router. Whether a model is used is set only in Models, and how requests are routed only in Routing & Fallback. Activated models appear under each router's ranking for the administrator to add; they are never ranked automatically. In priority mode the saved ranking is the real execution and fallback order. Other modes state how the order is used. Every eligible account loads its catalogue without using live-test capacity, and OpenRouter, Google, Cloudflare Workers AI, Ollama Cloud and SEA-LION accounts take part. When a provider has no usable list, model IDs can be entered by hand. Account problems are summarized once, with a short reason and a retry. This replaces the shared discovery quota, the flat checkbox list and the stage-number editor described in the #1211 sections. See the [plan](plans/1217-model-activation-and-router-ranking.md).
+
 ## Self-service registered models and callable routers (#1211 / THE-224)
 
 Registration shows only eligible provider accounts and actionable localized reasons for excluded accounts and discovery failures. Existing compatible accounts remain usable after migration 021 without key rotation. See the [repair plan](plans/1211-self-service-registration-repair.md).

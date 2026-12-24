@@ -1738,7 +1738,12 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             else {
               let body: Record<string, unknown>;
               try {
-                body = await json(request, domain === 'router-models-save' ? 262144 : 32768);
+                body = await json(
+                  request,
+                  domain === 'router-models-save' || domain === 'registered-models-write'
+                    ? 262144
+                    : 32768,
+                );
               } catch {
                 throw new SelfServiceError(400);
               }
@@ -1767,16 +1772,21 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               } else if (domain === 'provider-models-discover') {
                 service.runtime.admitDiscovery(principalId);
                 if (
-                  Object.keys(body).some((key) => !['accountId', 'basePath'].includes(key)) ||
+                  Object.keys(body).some(
+                    (key) => !['accountId', 'basePath', 'modelId', 'refresh'].includes(key),
+                  ) ||
                   typeof body.accountId !== 'string' ||
-                  (body.basePath !== undefined && typeof body.basePath !== 'string')
+                  (body.basePath !== undefined && typeof body.basePath !== 'string') ||
+                  (body.modelId !== undefined && typeof body.modelId !== 'string') ||
+                  (body.refresh !== undefined && typeof body.refresh !== 'boolean')
                 )
                   throw new SelfServiceError(400);
-                data = await service.runtime.discover(
-                  body.accountId,
-                  body.basePath as string | undefined,
-                  request.signal,
-                );
+                data = await service.runtime.discover(body.accountId, {
+                  basePath: body.basePath as string | undefined,
+                  modelId: body.modelId as string | undefined,
+                  refresh: body.refresh as boolean | undefined,
+                  signal: request.signal,
+                });
               } else {
                 service.runtime.admitManagement(principalId);
                 const result = await service.runtime.playground(
