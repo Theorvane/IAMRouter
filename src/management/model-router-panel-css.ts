@@ -117,6 +117,16 @@ export const modelRouterPanelStylesheet = `
   background: var(--ds-surface);
 }
 .mr-groups { display: flex; flex-direction: column; gap: 12px; }
+.mr-model-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--ds-line); border-radius: 12px; background: var(--ds-surface); }
+.mr-model-table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: left; }
+.mr-model-table caption { text-align: left; padding: 12px 16px; font-weight: 600; }
+.mr-model-table th, .mr-model-table td { padding: 10px 12px; vertical-align: middle; border-top: 1px solid var(--ds-line-soft); }
+.mr-model-table thead { background: var(--ds-surface-track); }
+.mr-model-table th { font-size: 12px; color: var(--ds-ink-muted); }
+.mr-model-table .mr-model-name { min-width: 200px; overflow-wrap: anywhere; }
+.mr-model-name > .mr-name, .mr-model-name > .mr-meta { display: block; }
+.mr-model-row[data-state="selected"] { background: var(--ds-brand-soft); }
+.mr-model-table .mr-settings { padding: 8px; }
 .mr-group-head { padding: 8px 16px; border-bottom: 1px solid var(--ds-line-soft); }
 .mr-group-title { font-size: 14px; font-weight: 600; }
 .mr-group-head .mr-sub { margin-left: auto; }

@@ -76,6 +76,8 @@ type PanelNode = DashboardNode & {
   setPointerCapture?(pointerId: number): void;
   scrollIntoView?(options: { block: 'nearest' }): void;
   getBoundingClientRect?(): { top: number; bottom: number };
+  indeterminate?: boolean;
+  scrollLeft?: number;
   readonly selectionStart?: number | null;
   readonly selectionEnd?: number | null;
   readonly selectionDirection?: string | null;
@@ -924,7 +926,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     card: el('div'),
     save: el('div'),
   };
-  const groupNodes = new Map<string, PanelNode>();
+  const tableSelection = el('p', 'mr-sub');
+  tableSelection.setAttribute('role', 'status');
+  tableSelection.setAttribute('aria-live', 'polite');
   const groupKey = (account: Account | undefined, accountId: string) =>
     !account ? 'missing' : account.kind === 'custom' ? `custom:${accountId}` : account.kind;
   function groupsInOrder() {
@@ -980,7 +984,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (providerFilter && groupKey(row.account, row.accountId) !== providerFilter) return false;
     if (!row.chat && !includeOther) return false;
     const text =
-      `${row.upstreamId} ${row.model?.id ?? ''} ${row.model?.displayName ?? ''} ${row.account?.provider ?? ''} ${row.account?.label ?? ''}`.toLowerCase();
+      `${row.upstreamId} ${row.model?.id ?? ''} ${row.model?.displayName ?? ''} ${row.account?.provider ?? ''} ${row.account?.label ?? ''} ${row.accountId}`.toLowerCase();
     return search
       .toLowerCase()
       .split(/\s+/u)
@@ -1107,6 +1111,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }`,
       'ok',
     );
+    return ids;
   }
   const slugOptions = new Map<string, string[]>();
   async function saveSettings(id: string) {
@@ -1350,8 +1355,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return box;
   }
   function modelRow(row: ModelRow, showAccount: boolean, repaint: () => void) {
-    const item = el('li', 'mr-item');
-    const line = el('div', 'mr-row');
+    const line = el('tr', 'mr-model-row');
+    line.setAttribute('data-state', selected.has(row.key) ? 'selected' : '');
     const name = rowName(row);
     const on = row.model?.enabled === true;
     const blocked = row.account ? row.account.blocked : 'account_disabled';
@@ -1362,10 +1367,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       (checked) => {
         if (checked) selected.set(row.key, row);
         else selected.delete(row.key);
+        line.setAttribute('data-state', checked ? 'selected' : '');
         paintBulk();
+        paintTableSelection();
       },
     );
-    const main = el('div', 'mr-main');
+    const main = el('td', 'mr-model-name');
     main.append(el('span', 'mr-name', name));
     const meta = [
       ...(row.model?.displayName ? [row.upstreamId] : []),
@@ -1417,91 +1424,142 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       node.setAttribute('aria-expanded', String(expanded.has(settingsKey)));
       actions.append(node);
     }
-    actions.append(
+    const enabled = el('td');
+    enabled.append(
       toggle(
         `switch:${row.key}`,
         tr(`${name} on`, `${name} 켜기`),
         on,
-        () => void act(() => (on ? turnOff([row]) : turnOn([row]).then(() => {})), paintModels),
+        () => void act(() => (on ? turnOff([row]) : turnOn([row])).then(() => {}), paintModels),
         writing > 0 || (!on && blocked !== undefined),
       ),
     );
-    line.append(select, main, actions);
-    item.append(line);
-    if (row.model && expanded.has(settingsKey)) item.append(settings(row, row.model, repaint));
-    return item;
-  }
-  function paintGroup(key: string) {
-    const region = groupNodes.get(key);
-    const group = groupsInOrder().find(([entry]) => entry === key)?.[1];
-    if (!region || !group) return 0;
-    const every = rowsOf(key).filter((row) => row.chat || includeOther);
-    const rows = every.filter(matches);
-    if (!rows.length) {
-      paint(region);
-      region.setAttribute('class', 'mr-hidden');
-      return 0;
+    const selection = el('td');
+    selection.append(select);
+    const tools = el('td');
+    tools.append(actions);
+    line.append(
+      selection,
+      main,
+      el('td', '', row.account?.provider ?? tr('Removed account', '삭제된 계정')),
+      el('td', '', row.account?.label ?? row.accountId),
+      enabled,
+      tools,
+    );
+    const result = [line];
+    if (row.model && expanded.has(settingsKey)) {
+      const detail = el('tr');
+      const cell = el('td');
+      cell.setAttribute('colspan', '6');
+      cell.append(settings(row, row.model, repaint));
+      detail.append(cell);
+      result.push(detail);
     }
-    region.setAttribute('class', 'mr-group');
-    const limit = expanded.has(`all:${key}`) ? rows.length : 6;
-    const head = el('div', 'mr-group-head');
-    const chosen = rows.filter((row) => selected.has(row.key)).length;
-    const all = checkbox(
-      `group:${key}`,
-      tr(
-        `Select all ${rows.length} from ${group.name}`,
-        `${group.name} 모델 ${rows.length}개 모두 선택`,
-      ),
-      chosen === rows.length,
+    return result;
+  }
+  function allModelRows() {
+    return groupsInOrder()
+      .flatMap(([key]) => rowsOf(key))
+      .sort(
+        (a, b) =>
+          Number(pinned.has(b.accountId + '\n' + b.upstreamId)) -
+            Number(pinned.has(a.accountId + '\n' + a.upstreamId)) ||
+          a.upstreamId.localeCompare(b.upstreamId, 'en', { numeric: true }) ||
+          a.key.localeCompare(b.key),
+      );
+  }
+  let filteredSelect: PanelNode | undefined;
+  function paintTableSelection() {
+    const rows = allModelRows();
+    const matching = rows.filter(matches);
+    const chosen = matching.filter((row) => selected.has(row.key)).length;
+    if (filteredSelect) {
+      filteredSelect.checked = matching.length > 0 && chosen === matching.length;
+      filteredSelect.indeterminate = chosen > 0 && chosen < matching.length;
+      filteredSelect.setAttribute(
+        'aria-checked',
+        filteredSelect.indeterminate ? 'mixed' : String(filteredSelect.checked),
+      );
+      filteredSelect.disabled = locked() || matching.length === 0;
+    }
+    tableSelection.textContent = tr(
+      selected.size + ' selected · ' + matching.length + ' matching · ' + rows.length + ' total',
+      selected.size + '개 선택됨 · ' + matching.length + '개 일치 · 전체 ' + rows.length + '개',
+    );
+  }
+  function paintModelTable() {
+    const rows = allModelRows().filter(matches);
+    const table = el('table', 'mr-model-table');
+    table.append(el('caption', '', tr('Available models', '사용 가능한 모델')));
+    const head = el('thead');
+    const header = el('tr');
+    const selection = el('th');
+    selection.setAttribute('scope', 'col');
+    const wrapper = checkbox(
+      'select:filtered',
+      tr('Select all filtered models', '필터된 모델 모두 선택'),
+      false,
       (checked) => {
-        for (const row of rows)
+        for (const row of allModelRows().filter(matches))
           if (checked) selected.set(row.key, row);
           else selected.delete(row.key);
-        paintGroup(key);
+        paintGroups();
         paintBulk();
       },
     );
-    head.append(
-      all,
-      el('h3', 'mr-group-title', group.name),
+    filteredSelect = keyed.get('select:filtered');
+    selection.append(wrapper);
+    header.append(selection);
+    for (const label of [
+      tr('Model', '모델'),
+      tr('Provider', '공급자'),
+      tr('Account', '계정'),
+      tr('Enabled', '활성화'),
+      tr('Actions', '작업'),
+    ]) {
+      const cell = el('th', '', label);
+      cell.setAttribute('scope', 'col');
+      header.append(cell);
+    }
+    head.append(header);
+    const body = el('tbody');
+    const limit = expanded.has('table:all') ? rows.length : 50;
+    for (const row of rows.slice(0, limit)) body.append(...modelRow(row, false, paintGroups));
+    table.append(head, body);
+    const scrollLeft = keyed.get('table:scroll')?.scrollLeft ?? 0;
+    const scroll = track(el('div', 'mr-model-table-scroll'), 'table:scroll');
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', tr('Model table', '모델 표'));
+    scroll.setAttribute('tabindex', '0');
+    scroll.append(table);
+    const nodes = [
+      tableSelection,
       el(
-        'span',
-        'mr-sub',
+        'p',
+        'mr-hint',
         tr(
-          `${every.filter((row) => row.model?.enabled).length} on of ${every.length}`,
-          `${every.length}개 중 ${every.filter((row) => row.model?.enabled).length}개 켜짐`,
+          'Select-all applies to filter matches. Bulk actions apply to all selected rows, including hidden selections.',
+          '전체 선택은 필터에 일치하는 모델에 적용됩니다. 일괄 작업은 필터에 숨겨진 선택을 포함해 선택한 모든 모델에 적용됩니다.',
         ),
       ),
-    );
-    const list = el('ul', 'mr-list');
-    list.setAttribute('aria-label', group.name);
-    for (const row of rows.slice(0, limit))
-      list.append(modelRow(row, group.accounts.length > 1, () => void paintGroup(key)));
-    const nodes = [head, list];
-    if (rows.length > 6)
+      scroll,
+    ];
+    if (rows.length > 50)
       nodes.push(
         button(
-          `all:${key}`,
-          limit < rows.length
-            ? tr(`Show all ${rows.length}`, `${rows.length}개 모두 보기`)
-            : tr('Show fewer', '접기'),
+          'table:all',
+          expanded.has('table:all')
+            ? tr('Show fewer', '접기')
+            : tr('Show all ' + rows.length, rows.length + '개 모두 보기'),
           () => {
-            if (!expanded.delete(`all:${key}`)) expanded.add(`all:${key}`);
-            paintGroup(key);
-          },
-          {
-            className: 'mr-btn mr-btn-quiet mr-show',
-            label:
-              limit < rows.length
-                ? tr(
-                    `Show all ${rows.length} from ${group.name}`,
-                    `${group.name} ${rows.length}개 모두 보기`,
-                  )
-                : tr(`Show fewer from ${group.name}`, `${group.name} 접기`),
+            if (!expanded.delete('table:all')) expanded.add('table:all');
+            paintGroups();
           },
         ),
       );
-    paint(region, ...nodes);
+    paint(regions.groups, ...nodes);
+    scroll.scrollLeft = scrollLeft;
+    paintTableSelection();
     return rows.length;
   }
   function paintBulk() {
@@ -1516,11 +1574,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const bar = el('div', 'mr-actions');
     const usable = rows().filter((row) => row.account && !row.account.blocked);
     // Rows picked while the action is running were not part of it and stay selected.
-    const run = (task: (rows: ModelRow[]) => Promise<unknown>) => {
+    const run = (task: (rows: ModelRow[]) => Promise<readonly string[]>) => {
       const all = rows();
       void act(async () => {
-        await task(all);
-        for (const row of all) selected.delete(row.key);
+        const confirmed = await task(all);
+        for (const row of all)
+          if (confirmed.includes(row.model?.id ?? newModelId(row.accountId, row.upstreamId)))
+            selected.delete(row.key);
       }, paintModels);
     };
     bar.append(
@@ -1714,9 +1774,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
   }
   function paintGroups() {
-    let visible = 0;
-    for (const key of groupNodes.keys()) visible += paintGroup(key);
-    paintEmpty(visible);
+    paintEmpty(paintModelTable());
   }
   const manual = { accountId: '', modelId: '', slug: '' };
   function paintMore() {
@@ -1856,12 +1914,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function paintModels() {
     if (!alive || !loaded) return;
     syncSelection();
-    const order = groupsInOrder().map(([key]) => key);
-    if (order.join('\n') !== [...groupNodes.keys()].join('\n')) {
-      groupNodes.clear();
-      for (const key of order) groupNodes.set(key, el('section', 'mr-group'));
-      regions.groups.replaceChildren(...groupNodes.values());
-    }
     paintSummary();
     paintIssues();
     paintBulk();
@@ -1887,7 +1939,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     paintSummary();
     paintIssues();
-    if (!groupNodes.size) paintModels();
+    paintModels();
     await pool(list, 6, async (account) => {
       const scan = own.get(account.id);
       const obsolete = () => !alive || !scan || scans.get(account.id) !== scan;
@@ -1915,17 +1967,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               : 'unknown',
         });
       }
-      // Only this provider is repainted, so a click elsewhere is never lost while loading.
-      paintGroup(groupKey(account, account.id));
       syncSelection();
+      paintGroups();
       paintBulk();
       paintSummary();
       paintIssues();
     });
-    if (alive)
-      paintEmpty(
-        [...groupNodes.keys()].reduce((n, key) => n + rowsOf(key).filter(matches).length, 0),
-      );
+    if (alive) paintEmpty(allModelRows().filter(matches).length);
   }
   /** Reads the saved state after running writes, so an old answer never replaces a newer one. */
   function readInTurn<T>(read: () => Promise<T>): Promise<T> {

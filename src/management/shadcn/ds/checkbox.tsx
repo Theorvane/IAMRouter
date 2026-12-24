@@ -1,4 +1,4 @@
-import { CheckIcon } from 'lucide-react';
+import { CheckIcon, MinusIcon } from 'lucide-react';
 import { Checkbox as CheckboxPrimitive } from 'radix-ui';
 import type * as React from 'react';
 import { cn } from '../lib/utils.ts';
@@ -15,9 +15,17 @@ function Checkbox({ className, ...props }: React.ComponentProps<typeof CheckboxP
     >
       <CheckboxPrimitive.Indicator
         data-slot="checkbox-indicator"
-        className="grid place-content-center text-current"
+        className="group grid place-content-center text-current"
       >
-        <CheckIcon className="size-3.5" aria-hidden="true" />
+        <CheckIcon
+          className="size-3.5 group-data-[state=indeterminate]:hidden"
+          aria-hidden="true"
+        />
+        <MinusIcon
+          data-slot="checkbox-mixed-icon"
+          className="hidden size-3.5 group-data-[state=indeterminate]:block"
+          aria-hidden="true"
+        />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   );

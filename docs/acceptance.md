@@ -1,5 +1,11 @@
 # Acceptance and Verification Scenarios
 
+## Accessible model selection (#1222)
+
+Both management surfaces present one semantic model table with caption, scoped column headers and provider/account metadata. Row selection does not change enablement. Select-all affects only filter-matching rows, exposes native mixed state, and includes matches beyond the initial 50 rendered rows. Hidden selections remain counted; Clear removes them. Keyboard Space operates the native checkbox and focus survives catalog completion and filtering.
+
+Bulk activation/deactivation uses existing 128-model batches and permissions. Existing bounds survive, ineligible rows are skipped and remain selected, and partial failures retain confirmed state plus explicit recovery. Read-only controls cannot write; a 401 cancels the panel. Shared React buttons default to non-submit actions while explicit submit and Radix Slot composition remain intact; shared table headers default to column scope and the Radix checkbox distinguishes its mixed indicator.
+
 ## Model activation and per-router ranking (#1217)
 
 - Given 34 accounts, opening Models loads every eligible catalogue in one minute with at most six upstream requests at once, and all twelve live tests remain available.
