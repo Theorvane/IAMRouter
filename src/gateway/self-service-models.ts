@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
-import { ROUTER_MODELS_MAX_BYTES } from '../configuration/routing-payload-limits.ts';
+import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';

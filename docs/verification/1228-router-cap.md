@@ -41,3 +41,5 @@ Jev regressions cover explicit candidate-limit fallback at 256 and 1024, state-l
 Independent review also found bulk focus loss; a failing focus regression now passes with focus on the strategy control and an announced model count. Runtime model and rank lookups use snapshot maps. The weighted sampling algorithm retains its existing bounded quadratic work to preserve selection behavior; this minor performance observation is not claimed resolved.
 
 Rollback requires a compatible revision first: an older build closes any self-service router above 32 candidates, while an owned route above the old 128-candidate boundary makes the entire owned revision unreadable. New larger envelopes may also be refused by old transports. No rollback, merge or deployment was performed.
+
+The first maximum-identifier full run caught the fixed browser public-source closure rejecting a server-directory constants import. The pure envelope constants were moved into the permitted public management source tree; the allowlist was not widened. All three canonical browser-artifact build regressions then passed.

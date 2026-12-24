@@ -4,7 +4,7 @@ import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import {
   ROUTER_MODELS_MAX_BYTES,
   ROUTING_CONFIGURATION_MAX_BYTES,
-} from '../configuration/routing-payload-limits.ts';
+} from '../management/routing-payload-limits.ts';
 import {
   hashManagementPassword,
   validManagementPassword,

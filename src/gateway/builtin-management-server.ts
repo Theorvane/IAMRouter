@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import {
   ROUTER_MODELS_MAX_BYTES,
   ROUTING_CONFIGURATION_MAX_BYTES,
-} from '../configuration/routing-payload-limits.ts';
+} from '../management/routing-payload-limits.ts';
 import { managementOrigin } from './builtin-management-http.ts';
 
 interface RouteLimit {

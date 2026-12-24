@@ -1,5 +1,5 @@
-import { ROUTING_CONFIGURATION_MAX_BYTES } from '../configuration/routing-payload-limits.ts';
 import type { CatalogRequest } from './catalog-client.ts';
+import { ROUTING_CONFIGURATION_MAX_BYTES } from './routing-payload-limits.ts';
 
 export interface ConfigurationPublication {
   readonly revision: number | null;
