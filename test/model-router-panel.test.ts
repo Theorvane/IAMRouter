@@ -282,6 +282,31 @@ test('model filtering includes the stable provider account ID as well as its lab
   assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
 });
 
+test('provider filtering retains search and explicitly explains hidden bulk targets', async () => {
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+      { accountId: 'two', providerKind: 'nvidia', label: 'Second', enabled: true },
+    ],
+    discover: ({ accountId }) => catalogue(accountId === 'one' ? 'alpha' : 'beta'),
+  });
+  await settle();
+  await p.check('Select alpha');
+  await p.type('Search models', 'beta');
+  await p.type('Provider', 'nvidia');
+  assert.deepEqual(p.names(), ['beta']);
+  assert.equal(p.labelled('Search models').value, 'beta');
+  await p.check('Select all filtered models');
+  assert.match(p.text(), /2 selected · 1 matching · 2 total/u);
+  assert.match(p.text(), /Select-all applies to filter matches/u);
+  assert.match(p.text(), /Bulk actions apply to all selected rows, including hidden selections/u);
+  await p.press('Turn on');
+  assert.deepEqual(p.state.models.map((model) => model.id).sort(), [
+    'model/one/alpha',
+    'model/two/beta',
+  ]);
+});
+
 test('bulk enable retains skipped blocked rows for an explicit later action', async () => {
   const p = panel('models', {
     accounts: [

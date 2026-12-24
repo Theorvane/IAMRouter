@@ -1532,7 +1532,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     scroll.setAttribute('aria-label', tr('Model table', '모델 표'));
     scroll.setAttribute('tabindex', '0');
     scroll.append(table);
-    const nodes = [tableSelection, scroll];
+    const nodes = [
+      tableSelection,
+      el(
+        'p',
+        'mr-hint',
+        tr(
+          'Select-all applies to filter matches. Bulk actions apply to all selected rows, including hidden selections.',
+          '전체 선택은 필터에 일치하는 모델에 적용됩니다. 일괄 작업은 필터에 숨겨진 선택을 포함해 선택한 모든 모델에 적용됩니다.',
+        ),
+      ),
+      scroll,
+    ];
     if (rows.length > 50)
       nodes.push(
         button(

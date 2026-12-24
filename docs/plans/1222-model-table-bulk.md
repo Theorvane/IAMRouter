@@ -43,3 +43,5 @@ Risks: a server admission window can reject a bulk operation partway through; th
 ## Review follow-up 6489307338
 
 Reproduce the two P3 findings before changing production code: replace a selected catalog-only row and require zero selection in both the live count and action bar; finish a held discovery while the table scroll region owns keyboard focus and require focus and horizontal position to survive. Synchronize selection before publishing the table and reuse the existing keyed-focus mechanism for the scroll region. Verify successful and failed background discovery, outside-focus protection, and both native browser surfaces, then rerun the full gate and request exact-head re-review.
+
+The owner reiterated the flat table and provider filter requirement during this follow-up. Retain the existing single table, provider column, provider filter, search and on/off filters. Add visible bilingual guidance that filtered select-all affects matches while bulk actions affect all selected rows, including hidden selections, and verify the combined provider/search/hidden-selection flow before final re-review.
