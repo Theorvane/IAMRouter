@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createConfiguredJevChoiceClient } from '../src/gateway/builtin-management-jev-custody.ts';
 import { createPostgresOwnedChatHandler } from '../src/gateway/postgres-owned-chat-handler.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
@@ -730,6 +731,52 @@ test('weighted strategy can choose candidate 33 on the first bounded request att
     const answer = await gateway.chat('router/large-weighted');
     assert.equal(answer.status, 200, answer.text);
     assert.deepEqual(answer.calls, [ids[32]]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('large Jev routes retain full local fallback and apply eligibility before Jev limits', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    const ids = Array.from({ length: 1024 }, (_, i) => `jev-full-${String(i).padStart(4, '0')}`);
+    for (let start = 0; start < ids.length; start += 256)
+      await f.service.writeModel(actor, {
+        action: 'activate',
+        models: ids.slice(start, start + 256).map((id) => model(id)),
+      });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/large-jev', strategy: 'jev', maxAttempts: 2, candidates: ranked(...ids) },
+      ],
+    });
+    let secrets = 0;
+    let network = 0;
+    const jevChoice = createConfiguredJevChoiceClient({
+      endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+      resolveToken: async () => {
+        secrets++;
+        return 'synthetic-only';
+      },
+      fetcher: async () => {
+        network++;
+        return new Response('{}');
+      },
+    });
+    const gateway = await externalGateway(f, ok, { jevChoice });
+    assert.deepEqual((await gateway.chat('router/large-jev')).calls, [ids[0]]);
+    for (let start = 0; start < ids.length - 1; start += 256)
+      await f.service.writeModel(actor, {
+        action: 'deactivate',
+        ids: ids.slice(start, Math.min(start + 256, ids.length - 1)),
+      });
+    const filtered = await gateway.chat('router/large-jev');
+    assert.equal(filtered.status, 200, filtered.text);
+    assert.deepEqual(filtered.calls, [ids.at(-1)]);
+    assert.equal(secrets, 0);
+    assert.equal(network, 0);
   } finally {
     await f.close();
   }

@@ -1,3 +1,4 @@
+import { ROUTING_CONFIGURATION_MAX_BYTES } from '../configuration/routing-payload-limits.ts';
 import type { CatalogRequest } from './catalog-client.ts';
 
 export interface ConfigurationPublication {
@@ -357,7 +358,7 @@ async function execute<T>(
         }
         size += next.value.byteLength;
         // Provider/mapping fields can make a valid saved revision larger than its create envelope.
-        if (size > 1048576) return { state: 'unavailable' };
+        if (size > ROUTING_CONFIGURATION_MAX_BYTES) return { state: 'unavailable' };
         text += decoder.decode(next.value, { stream: true });
       }
       return { state: 'unavailable' };

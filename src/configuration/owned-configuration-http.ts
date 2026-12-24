@@ -8,6 +8,7 @@ import {
   type ConfigurationOperation,
   createOwnedConfigurationService,
 } from './owned-configuration-service.ts';
+import { ROUTING_CONFIGURATION_MAX_BYTES } from './routing-payload-limits.ts';
 
 type Service = ReturnType<typeof createOwnedConfigurationService>;
 const operations = new Set(['create', 'read', 'publish', 'import', 'save']);
@@ -72,7 +73,7 @@ async function readInput(request: Request): Promise<unknown> {
         break;
       }
       size += next.value.byteLength;
-      if (size > 262144) return undefined;
+      if (size > ROUTING_CONFIGURATION_MAX_BYTES) return undefined;
       text += decoder.decode(next.value, { stream: true });
     }
     if (!complete || request.signal.aborted) return undefined;

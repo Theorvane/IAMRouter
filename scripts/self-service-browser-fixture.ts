@@ -509,7 +509,14 @@ const server = createServer(async (req, res) => {
       const size = Math.min(1024, Math.max(0, Number(url.searchParams.get('fill')) || 0));
       await db.query('DELETE FROM self_service_registered_models');
       const context = { actorId: 'user:fixture', requestId: 'fixture-store', policyVersions: [] };
-      const ids = Array.from({ length: size }, (_, index) => `filler-${index + 1}`);
+      const ids = Array.from({ length: size }, (_, index) =>
+        url.searchParams.has('idWidth') || url.searchParams.get('longIds') === '1'
+          ? `filler-${index + 1}`.padEnd(
+              Math.min(256, Math.max(12, Number(url.searchParams.get('idWidth')) || 256)),
+              'x',
+            )
+          : `filler-${index + 1}`,
+      );
       for (let start = 0; start < size; start += 256)
         await models.writeModel(context, {
           action: 'activate',
@@ -521,14 +528,18 @@ const server = createServer(async (req, res) => {
       await models.saveRouters(context, {
         expectedGeneration: generation,
         routers: size
-          ? [
-              {
-                id: 'router/main',
-                displayName: 'Main router',
+          ? Array.from(
+              { length: Math.min(128, Math.max(1, Number(url.searchParams.get('routers')) || 1)) },
+              (_, at) => ({
+                id: at ? `router/extra-${at}` : 'router/main',
+                displayName: at ? `Extra router ${at}` : 'Main router',
                 strategy: 'priority',
-                candidates: [{ modelId: 'filler-1' }],
-              },
-            ]
+                candidates:
+                  url.searchParams.get('rankAll') === '1'
+                    ? ids.map((modelId) => ({ modelId }))
+                    : [{ modelId: ids[0] }],
+              }),
+            )
           : [],
       });
       reply({ saved: size });

@@ -2,6 +2,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { performance } from 'node:perf_hooks';
 import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import {
+  ROUTER_MODELS_MAX_BYTES,
+  ROUTING_CONFIGURATION_MAX_BYTES,
+} from '../configuration/routing-payload-limits.ts';
+import {
   hashManagementPassword,
   validManagementPassword,
   verifyManagementPassword,
@@ -1742,11 +1746,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 body = await json(
                   request,
                   // Playground conversations carry their whole history; model limits still apply.
-                  domain === 'router-models-save' ||
-                    domain === 'registered-models-write' ||
-                    domain === 'playground-test'
-                    ? 262144
-                    : 32768,
+                  domain === 'router-models-save'
+                    ? ROUTER_MODELS_MAX_BYTES
+                    : domain === 'registered-models-write' || domain === 'playground-test'
+                      ? 262144
+                      : 32768,
                 );
               } catch {
                 throw new SelfServiceError(400);
@@ -2394,7 +2398,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         if (domain === 'routing-dry-run') {
           try {
-            preReadDryRunBody = await json(request, 262144);
+            preReadDryRunBody = await json(request, ROUTING_CONFIGURATION_MAX_BYTES);
           } catch {
             preReadDryRunBody = undefined;
           }
@@ -2594,7 +2598,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             () =>
               json(
                 request,
-                domain === 'routing-create' || domain === 'routing-save' ? 262144 : 4096,
+                domain === 'routing-create' || domain === 'routing-save'
+                  ? ROUTING_CONFIGURATION_MAX_BYTES
+                  : 4096,
               ).catch(() => undefined),
           );
         }

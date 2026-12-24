@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
+import { ROUTER_MODELS_MAX_BYTES } from '../configuration/routing-payload-limits.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
@@ -140,6 +141,7 @@ export const MODEL_LIMIT = 1024;
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'
   | 'management_audit_unavailable'
+  | 'router_payload_too_large'
   | 'model_limit_reached'
   | 'model_in_router'
   | 'account_not_found'
@@ -521,6 +523,17 @@ export function createSelfServiceModels(
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const { expectedGeneration, routers } = parsed.data;
+    // Editors include defaults and regenerate ranked priorities. Reserve their widest legal
+    // priority and generation spellings so every accepted set remains editable on reread.
+    const editable = {
+      expectedGeneration: Number.MAX_SAFE_INTEGER,
+      routers: routers.map((router) => ({
+        ...router,
+        candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 1023 })),
+      })),
+    };
+    if (Buffer.byteLength(JSON.stringify(editable)) > ROUTER_MODELS_MAX_BYTES)
+      throw new SelfServiceError(400, 'router_payload_too_large');
     return durable.transaction(async (tx) => {
       await lock(tx);
       if ((await listRouters(tx)).generation !== expectedGeneration)

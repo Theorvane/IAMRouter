@@ -49,7 +49,8 @@ export const ko: LocaleDictionary = {
   'routing.settings.modelHint':
     '클라이언트에서 이 ID를 사용하세요. 호출자는 이 ID와 승인된 소스에 모두 접근 권한이 있어야 합니다.',
   'routing.settings.mode': '라우팅 모드',
-  'routing.settings.jevHint': 'Jev Choice가 적격 대상을 선택하며 폴백 체인이 계속 적용됩니다.',
+  'routing.settings.jevHint':
+    'Jev Choice는 사용 가능한 대상 255개와 완전한 판단 상태 32,768자 이내에서 선택합니다. 한도를 넘으면 사용 가능한 전체 대상에 설정된 폴백을 적용합니다.',
   'routing.settings.customHint': '전략을 선택하고 승인된 대상의 순서를 직접 설정합니다.',
   'routing.settings.strategy': '선택 전략',
   'routing.settings.jevSettings': 'Jev 라우트 설정',

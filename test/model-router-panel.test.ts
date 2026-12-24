@@ -1960,6 +1960,7 @@ test('router bulk addition includes all 1024 eligible enabled models and saves t
   });
   await settle();
   await p.press('Add all matching models');
+  assert.equal(p.doc.activeElement, p.labelled('Priority'));
   assert.equal(p.has('Allow all'), false);
   await p.press('Allow up to 32 tries');
   await p.press('Save');
@@ -1995,4 +1996,36 @@ test('filtered bulk addition skips disabled models and ineligible accounts and p
     (saved.candidates as Json[]).map((c) => c.modelId),
     ['first', 'match-one'],
   );
+});
+
+test('Jev displays its full-set decision boundary without reducing saved router capacity', async () => {
+  const ids = Array.from({ length: 1024 }, (_, i) => `long-${i}`.padEnd(256, 'x'));
+  const p = panel('routing', {
+    models: ids.map((id) => registered(id)),
+    routers: [router('router/jev-large', ids)],
+  });
+  await settle();
+  await p.press('Jev');
+  assert.match(p.text(), /255 eligible models/u);
+  assert.match(p.text(), /32,768 characters/u);
+  assert.match(p.text(), /complete eligible set/u);
+  await p.press('Save');
+  const saved = item(p.writes('router-models/save')[0], 'routers');
+  assert.equal((saved.candidates as Json[]).length, 1024);
+});
+
+test('router payload validation is visible and retains unsaved edits', async () => {
+  const p = panel('routing', {
+    models: three,
+    routers: [router('router/a', ['alpha'])],
+    intercept: (path) =>
+      path === 'router-models/save'
+        ? { status: 400, body: { reason: 'router_payload_too_large', error: 'invalid_request' } }
+        : undefined,
+  });
+  await settle();
+  await p.press('Add beta');
+  await p.press('Save');
+  assert.match(p.text(), /exceed the 1 MiB save limit/u);
+  assert.deepEqual(p.names(), ['alpha', 'beta']);
 });

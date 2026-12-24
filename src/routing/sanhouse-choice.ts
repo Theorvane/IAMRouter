@@ -1,3 +1,7 @@
+import { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
+
+export { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
+
 import { lookup } from 'node:dns/promises';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { request as nativeHttpsRequest } from 'node:https';
@@ -16,7 +20,6 @@ export const SANHOUSE_DECISIONS_URL = 'https://jev.sanhouse.kr/v1/decisions';
 export const DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES = 65536;
 export const DEFAULT_SANHOUSE_MIN_PROBABILITY = 0.7;
 export const DEFAULT_SANHOUSE_MIN_MARGIN = 0.2;
-export const MAX_JEV_WIRE_STATE_CHARS = 32768;
 
 function boundJevWireState(value: string): string {
   if (value.length <= MAX_JEV_WIRE_STATE_CHARS) return value;
@@ -40,6 +43,8 @@ export function serializeJevDecisionWireBody(
 ): string {
   const rawState =
     typeof request.state === 'string' ? request.state : JSON.stringify(request.state);
+  if (typeof request.state !== 'string' && rawState.length > MAX_JEV_WIRE_STATE_CHARS)
+    throw new RangeError('Jev state exceeds limit');
   const state = boundJevWireState(rawState);
   const trimmedModel =
     typeof request.model === 'string' && request.model.trim().length > 0

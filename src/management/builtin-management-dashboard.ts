@@ -4520,6 +4520,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           });
           jevFields.push(
             field(tr('routing.settings.enableJev', 'Enable Jev selection for this route'), enabled),
+            el(
+              'p',
+              'management-muted',
+              tr(
+                'routing.settings.jevHint',
+                'Jev supports 255 eligible targets and 32,768 characters of complete state; larger sets use the configured fallback over all eligible targets.',
+              ),
+            ),
           );
           const questionInput = input(route.question ?? '', '');
           questionInput.setAttribute('maxlength', '512');

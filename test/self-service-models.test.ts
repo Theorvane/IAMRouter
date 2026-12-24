@@ -32,6 +32,7 @@ import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-
 import type { MigrationConnection } from '../src/storage/postgres-migrations.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
+import { privateManagementSocket } from './helpers/private-management-socket.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
 test('credential metadata denies unsupported keyless mode and preserves genuine supported keyless accounts', async () => {
@@ -254,6 +255,7 @@ async function managementFixture(
     models?: typeof f.service;
     runtime?: ReturnType<typeof f.runtime>;
     send?: (request: Request) => Promise<Response>;
+    socket?: boolean;
   } = {},
 ) {
   await f.db.query(
@@ -261,15 +263,15 @@ async function managementFixture(
     [await hashManagementPassword('StrongPass!2026#Review')],
   );
   const origin = 'https://management.example.com';
-  const send =
-    options.send ??
-    createBuiltinManagementHandler({
-      client: f.connection,
-      connection: f.connection,
-      origin,
-      now: () => 1000,
-      selfService: { models: options.models ?? f.service, runtime: options.runtime ?? f.runtime() },
-    });
+  const handler = createBuiltinManagementHandler({
+    client: f.connection,
+    connection: f.connection,
+    origin,
+    now: () => 1000,
+    selfService: { models: options.models ?? f.service, runtime: options.runtime ?? f.runtime() },
+  });
+  const socket = options.socket ? await privateManagementSocket(origin, handler) : undefined;
+  const send = socket?.send ?? options.send ?? handler;
   const headers = {
     host: 'management.example.com',
     origin,
@@ -305,6 +307,9 @@ async function managementFixture(
     'content-type': 'application/json',
   };
   return {
+    close: async () => {
+      await socket?.close();
+    },
     post: (path: string, body: unknown) =>
       send(
         new Request(`${origin}${path}`, {
@@ -2377,15 +2382,21 @@ test('the management API reports the model limit and named refusals, and denies 
   }
 });
 
-for (const count of [33, 1024])
-  test(`authenticated router API saves and reads ${count} candidates`, async () => {
+for (const { count, width, routerCount } of [
+  { count: 33, width: 256, routerCount: 1 },
+  { count: 1024, width: 256, routerCount: 1 },
+  { count: 1024, width: 36, routerCount: 4 },
+])
+  test(`authenticated router API saves, reads and edits ${routerCount} routers of ${count} candidates at width ${width}`, async () => {
     const f = await executionFixture();
+    let close = async () => {};
     try {
       const initial = await f.service.listRouters();
       await f.service.saveRouters(actor, { expectedGeneration: initial.generation, routers: [] });
       await f.service.writeModel(actor, { action: 'remove', ids: ['a', 'b'] });
-      const session = await managementFixture(f);
-      const ids = Array.from({ length: count }, (_, i) => `api-capacity-${i}`);
+      const session = await managementFixture(f, { socket: true });
+      close = session.close;
+      const ids = Array.from({ length: count }, (_, i) => `api-capacity-${i}`.padEnd(width, 'x'));
       for (let start = 0; start < count; start += 256) {
         const result = await session.post('/management/v1/registered-models/write', {
           action: 'activate',
@@ -2399,26 +2410,72 @@ for (const count of [33, 1024])
       const { generation } = (await before.json()) as { generation: number };
       const saved = await session.post('/management/v1/router-models/save', {
         expectedGeneration: generation,
-        routers: [
-          {
-            id: 'router/api-capacity',
-            strategy: 'priority',
-            candidates: ids.map((modelId, priority) => ({ modelId, priority })),
-            maxAttempts: 2,
-          },
-        ],
+        routers: Array.from({ length: routerCount }, (_, index) => ({
+          id: `router/api-capacity-${index}`,
+          strategy: 'priority',
+          candidates: ids.map((modelId) => ({ modelId })),
+          maxAttempts: 2,
+        })),
       });
       assert.equal(saved.status, 200, await saved.text());
       const read = await session.get('/management/v1/router-models');
       const body = (await read.json()) as {
-        routers: { candidates: { modelId: string }[]; maxAttempts: number }[];
+        generation: number;
+        routers: {
+          id: string;
+          strategy: string;
+          displayName?: string;
+          candidates: { modelId: string; priority: number; weight: number }[];
+          maxAttempts: number;
+        }[];
       };
       assert.deepEqual(
         body.routers[0]?.candidates.map((c) => c.modelId),
         ids,
       );
       assert.equal(body.routers[0]?.maxAttempts, 2);
+      assert.equal(body.routers.length, routerCount);
+      const edited = body.routers.map((router) => ({
+        ...router,
+        displayName: 'Edited',
+        candidates: router.candidates.map((entry, priority) => ({ ...entry, priority })),
+      }));
+      const again = await session.post('/management/v1/router-models/save', {
+        expectedGeneration: body.generation,
+        routers: edited,
+      });
+      assert.equal(again.status, 200, await again.text());
+      const confirmed = (await (
+        await session.get('/management/v1/router-models')
+      ).json()) as typeof body;
+      assert.equal(confirmed.routers[0]?.displayName, 'Edited');
+      assert.deepEqual(
+        confirmed.routers.map((router) => router.candidates.map((c) => c.modelId)),
+        Array.from({ length: routerCount }, () => ids),
+      );
+      if (width === 36) {
+        const compact = {
+          expectedGeneration: confirmed.generation,
+          routers: Array.from({ length: 20 }, (_, i) => ({
+            id: `router/compact-${i}`,
+            strategy: 'priority',
+            candidates: ids.map((modelId) => ({ modelId })),
+          })),
+        };
+        assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 1048576);
+        const refused = await session.post('/management/v1/router-models/save', compact);
+        assert.equal(refused.status, 400);
+        assert.equal(
+          ((await refused.json()) as { reason: string }).reason,
+          'router_payload_too_large',
+        );
+        const unchanged = (await (
+          await session.get('/management/v1/router-models')
+        ).json()) as typeof body;
+        assert.equal(unchanged.generation, confirmed.generation);
+      }
     } finally {
+      await close();
       await f.close();
     }
   });

@@ -29,3 +29,15 @@ No live provider, production data, production PostgreSQL, rollout, merge or depl
 The first full npm run check passed: 12,388 tests, 12,351 passed, 37 skipped, zero failed; type checking, lint, planning/contract checks and all six pinned OpenRouter schema integrity checks passed. After the additional dry-run byte-bound regression and fix, the full gate is rerun on the integrated head before readiness.
 
 Final UI review reproduced the old Allow all label on a 1,024-candidate router. Its regression failed before the label was changed to Allow up to 32 tries; the control is disabled at 32 attempts and the Save test verifies that bound.
+
+## Maximum identifiers and independent review follow-up
+
+Supersedes the earlier byte-bound caveat: a measured self-service Save of 1024 256-character IDs is 304136 bytes, above the old 262144-byte bound; a representative owned candidate array with maximum-length identifiers is 1169338 bytes, above the former UI response bound. New authenticated socket regressions save/read/edit/save again for one 1024-by-256 router and four 1024-by-36 routers, using compact initial input and fully expanded editor resubmission. A compact 20-router request under 1 MiB is rejected before mutation when its expanded editable form would exceed the bound. Its first red result was an accepted write followed by a 503 response, proving why transport increases alone were insufficient. Visible error reason is router_payload_too_large.
+
+Router Save is now bounded at 1 MiB, with precommit expanded-form validation; owned configuration/dry-run requests and routing/catalog responses are bounded at 4 MiB. Response and Content-Length admission remain bounded, and unrelated API request/response limits are preserved. The larger control-plane envelopes increase bounded memory per admitted request; the existing 64-request admission ceiling and deadlines remain.
+
+Jev regressions cover explicit candidate-limit fallback at 256 and 1024, state-limit fallback for long metadata below the option-count boundary, zero transport/secret contact, 255 complete supported options, and full local fallback after eligibility filtering. Structured serialization throws instead of slicing candidate metadata. UI displays 255 eligible models and 32768 complete-state characters; existing configurations remain valid. Official TypeSafe docs were unavailable during this follow-up; no remote Jev capability was inferred and no live request was made.
+
+Independent review also found bulk focus loss; a failing focus regression now passes with focus on the strategy control and an announced model count. Runtime model and rank lookups use snapshot maps. The weighted sampling algorithm retains its existing bounded quadratic work to preserve selection behavior; this minor performance observation is not claimed resolved.
+
+Rollback requires a compatible revision first: an older build closes any self-service router above 32 candidates, while an owned route above the old 128-candidate boundary makes the entire owned revision unreadable. New larger envelopes may also be refused by old transports. No rollback, merge or deployment was performed.

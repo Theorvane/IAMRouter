@@ -1706,32 +1706,49 @@ for (const count of [33, 1024])
     const f = await fixture();
     try {
       const config = configuration();
+      config.providers[0]!.id = 'p'.repeat(256);
       config.routes[0]!.candidates = Array.from({ length: count }, (_, i) => ({
         ...config.routes[0]!.candidates[0]!,
-        id: `capacity-${i}`,
-        upstreamModelId: `capacity-${i}`,
+        id: `capacity-${i}`.padEnd(256, 'x'),
+        upstreamModelId: `capacity-${i}`.padEnd(256, 'x'),
         priority: i,
+        transportProviderId: config.providers[0]!.id,
+        providerId: config.providers[0]!.id,
       }));
       f.setRegistry({
         ...f.registry(),
+        providers: config.providers,
         mappings: config.routes[0]!.candidates.map((c) => ({
           ...mapping,
           upstreamModelId: c.upstreamModelId,
+          providerId: c.providerId,
+          transportProviderId: c.transportProviderId,
         })),
       });
-      const result = await f.call('create', {
-        configuration: {
-          ...config,
-          routes: config.routes.map((route) => ({ ...route, policy: { maxAttempts: 2 } })),
-        },
+      const handler = createOwnedConfigurationHandler({
+        service: f.service,
+        newRequestId: () => 'capacity-http',
       });
+      const response = await handler(
+        new Request('http://management.local/management/v1/routing-configurations/create', {
+          method: 'POST',
+          headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            configuration: {
+              ...config,
+              routes: config.routes.map((route) => ({ ...route, policy: { maxAttempts: 2 } })),
+            },
+          }),
+        }),
+      );
+      const result = {
+        status: response.status,
+        body: (await response.json()) as { revision?: number },
+      };
       assert.equal(result.status, 201, JSON.stringify(result));
       const revision = result.body.revision;
       assert.ok(revision);
-      const handler = createOwnedConfigurationHandler({
-        service: f.service,
-        newRequestId: () => 'capacity-read',
-      });
+
       const ui = await readOwnedConfiguration(
         (path, init) =>
           handler(

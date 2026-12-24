@@ -341,10 +341,10 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
       strategy: 'priority',
       policy: { maxAttempts: 2 },
       candidates: Array.from({ length: 1024 }, (_, i) => ({
-        id: `large-${i}`,
-        transportProviderId: 'openai',
-        providerId: 'openai',
-        upstreamModelId: `large-model-${i}`,
+        id: `large-${i}`.padEnd(256, 'x'),
+        transportProviderId: 'p'.repeat(256),
+        providerId: 'p'.repeat(256),
+        upstreamModelId: `large-model-${i}`.padEnd(256, 'x'),
         providerSlug: null,
         priority: i,
       })),
@@ -356,6 +356,7 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
     assert.equal(largePreview.status, 200);
     const largePlan = (await largePreview.json()) as { attemptsPlanned: unknown[] };
     assert.equal(largePlan.attemptsPlanned.length, 2);
+    assert.ok(Buffer.byteLength(JSON.stringify(largePlan)) > 1048576);
     assert.equal(
       (await mgmt(viewer, '/management/v1/routing/dry-run', 'POST', { draftRoute: largeDraft }))
         .status,
@@ -365,7 +366,7 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
       (
         await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
           draftRoute: largeDraft,
-          padding: 'x'.repeat(262144),
+          padding: 'x'.repeat(4194304),
         })
       ).status,
       403,

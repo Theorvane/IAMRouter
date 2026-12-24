@@ -515,6 +515,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         `저장할 수 있는 모델은 최대 ${most}개이고 현재 ${now}개가 저장되어 있습니다. 모델을 꺼도 자리가 생기지 않으니 필요 없는 모델을 제거하세요.`,
       );
     }
+    if (code === 'reason:router_payload_too_large')
+      return tr(
+        'These router settings exceed the 1 MiB save limit after ranks and defaults are included. Save fewer routers or shorten their names.',
+        '순위와 기본값을 포함한 라우터 설정이 저장 한도 1 MiB를 넘습니다. 라우터 수를 줄이거나 이름을 줄이세요.',
+      );
     if (code === 'reason:model_in_router')
       return tr(
         'A model used in a router cannot be removed. Take it out of the ranking first.',
@@ -596,7 +601,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     // Only reviewed text for closed codes is rendered, never a server or upstream message.
     const reason = str(obj(await response.json().catch(() => undefined))?.reason);
     if (
-      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router)$/u.test(
+      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|router_payload_too_large)$/u.test(
         reason,
       )
     )
@@ -2504,8 +2509,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev picks a model for each request. Your ranking is the backup order: it is used when the pick fails or Jev is unavailable.',
-        '요청마다 Jev가 모델을 고릅니다. 순위는 예비 순서이며, 고른 모델이 실패하거나 Jev를 사용할 수 없을 때 쓰입니다.',
+        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Above either limit, your ranking selects from the complete eligible set. Your ranking is also the backup order when Jev is unavailable.',
+        'Jev는 사용 가능한 모델 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 한도를 넘거나 Jev를 사용할 수 없으면 사용 가능한 전체 모델에서 순위대로 선택합니다.',
       ),
     },
     {
@@ -2894,6 +2899,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 .toLowerCase();
               if (words.every((word) => text.includes(word))) addEntry(router, model.id);
             }
+            nextFocus = `mode:${router.strategy}`;
+            live.textContent = tr(
+              `${router.candidates.length} models in this router`,
+              `라우터에 모델 ${router.candidates.length}개`,
+            );
             changed();
             paintCard();
           },
