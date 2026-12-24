@@ -2,10 +2,6 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { performance } from 'node:perf_hooks';
 import type { EvidenceCorrelation } from '../audit/evidence-correlation.ts';
 import {
-  ROUTER_MODELS_MAX_BYTES,
-  ROUTING_CONFIGURATION_MAX_BYTES,
-} from '../management/routing-payload-limits.ts';
-import {
   hashManagementPassword,
   validManagementPassword,
   verifyManagementPassword,
@@ -26,6 +22,10 @@ import {
   createPostgresSsoIdentityBindingReader,
   SsoIdentityBindingUnavailable,
 } from '../identity/postgres-sso-identity-bindings.ts';
+import {
+  ROUTER_MODELS_MAX_BYTES,
+  ROUTING_CONFIGURATION_MAX_BYTES,
+} from '../management/routing-payload-limits.ts';
 import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { authorizeCandidates } from '../routing/authorize-candidates.ts';
