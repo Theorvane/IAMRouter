@@ -125,7 +125,9 @@ A provider limit in credits or neurons cannot be bounded by a request, so calls 
 
 ## Models and ranking screens (#1217)
 
-Both consoles mount `mountModelRouterPanel`. Models shows one list grouped by provider with search, on/off and provider filters, switches, bulk actions and manual model IDs. It shows each model's rank in every router but cannot change a router. Account problems are one summary with reasons on demand and "Retry all". Limits are per-model settings.
+Both consoles mount `mountModelRouterPanel`. Models shows one flat semantic table with provider and account columns, search, on/off and provider filters, switches, bulk actions and manual model IDs. It shows each model's rank in every router but cannot change a router. Account problems are one summary with reasons on demand and "Retry all". Limits are per-model settings.
+
+Row checkboxes select an action target without changing saved enablement. The header checkbox selects or clears all filter-matching models, including matches beyond the initial 50 rendered rows; it exposes native indeterminate and ARIA mixed state for a partial selection. Hidden selections remain selected and the live count distinguishes selected, matching and total rows. Show all and Clear are explicit. Bulk actions retain the existing atomic 128-model request batches, serialized writes and authoritative readback. Existing model bounds are preserved and new registrations use server defaults. Ineligible accounts are never activated; skipped rows remain selected. A failed batch stops subsequent writes, reads confirmed state and retains selection for explicit recovery; no automatic write retry is introduced.
 
 The two screens do not overlap: Models alone decides whether a model is used, and Routing & Fallback alone decides how requests are routed. Turning a model off makes every router skip it from the next request without editing any router; its place is kept and applies again when it is turned on.
 

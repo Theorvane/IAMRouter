@@ -233,6 +233,98 @@ const item = (body: Json | undefined, list: string, index = 0): Json => {
 const candidatesOf = (body: Json | undefined, index = 0) =>
   (item(body, 'routers', index).candidates as Json[]).map((entry) => entry.modelId);
 
+test('Models uses one semantic table with provider metadata and scoped headers', async () => {
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+      { accountId: 'two', providerKind: 'nvidia', label: 'Second', enabled: true },
+    ],
+  });
+  await settle();
+  const tables = all(p.root).filter((node) => node.tag === 'table');
+  assert.equal(tables.length, 1);
+  assert.equal(all(tables[0]!).filter((node) => node.tag === 'caption').length, 1);
+  const headers = all(tables[0]!).filter((node) => node.tag === 'th');
+  assert.ok(headers.length >= 5);
+  assert.ok(headers.every((node) => node.attributes.scope === 'col'));
+  assert.match(text(tables[0]!), /First/u);
+  assert.match(text(tables[0]!), /Second/u);
+  assert.match(text(tables[0]!), /NVIDIA/u);
+});
+
+test('filtered select-all exposes mixed state and preserves hidden selections', async () => {
+  const p = panel('models');
+  await settle();
+  await p.check('Select alpha');
+  assert.equal(p.labelled('Select all filtered models').attributes['aria-checked'], 'mixed');
+  assert.equal(Reflect.get(p.labelled('Select all filtered models'), 'indeterminate'), true);
+  assert.match(p.text(), /1 selected.*3 matching.*3 total/u);
+  await p.type('Search models', 'beta');
+  assert.equal(p.labelled('Select all filtered models').attributes['aria-checked'], 'false');
+  await p.check('Select all filtered models');
+  assert.match(p.text(), /2 selected.*1 matching.*3 total/u);
+  await p.check('Select all filtered models', false);
+  await p.type('Search models', '');
+  assert.equal(Reflect.get(p.labelled('Select alpha'), 'checked'), true);
+  assert.equal(Reflect.get(p.labelled('Select beta'), 'checked'), false);
+  await p.press('Clear');
+  assert.equal(p.labelled('Select all filtered models').attributes['aria-checked'], 'false');
+});
+
+test('model filtering includes the stable provider account ID as well as its label', async () => {
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'needle-account', providerKind: 'custom', label: 'Friendly', enabled: true },
+    ],
+  });
+  await settle();
+  await p.type('Search models', 'needle-account');
+  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+});
+
+test('bulk enable retains skipped blocked rows for an explicit later action', async () => {
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'one', providerKind: 'custom', label: 'First', enabled: true },
+      { accountId: 'two', providerKind: 'custom', label: 'Disabled', enabled: false },
+    ],
+    models: [registered('blocked', false, { accountId: 'two' })],
+  });
+  await settle();
+  await p.check('Select alpha');
+  await p.check('Select blocked');
+  await p.press('Turn on');
+  assert.equal(Reflect.get(p.labelled('Select blocked'), 'checked'), true);
+  assert.equal(Reflect.get(p.labelled('Select alpha'), 'checked'), false);
+  assert.match(p.text(), /1 selected/u);
+  assert.equal(p.state.models.find((model) => model.id === 'blocked')?.enabled, false);
+});
+
+test('filtered bulk enable retains the 128-row bound and recovers confirmed partial state', async () => {
+  let count = 0;
+  const p = panel('models', {
+    discover: () => ({
+      status: 200,
+      body: { data: Array.from({ length: 130 }, (_, i) => ({ id: 'bulk-' + i })) },
+    }),
+    intercept: (path) =>
+      path === 'registered-models/write' && ++count === 2 ? { status: 429, body: {} } : undefined,
+  });
+  await settle();
+  await p.check('Select all filtered models');
+  await p.press('Turn on');
+  assert.deepEqual(
+    p.writes('registered-models/write').map((body) => ((body?.models ?? []) as unknown[]).length),
+    [128, 2],
+  );
+  assert.equal(p.state.models.filter((model) => model.enabled).length, 128);
+  assert.match(p.text(), /130 selected/u);
+  assert.match(p.text(), /Too many requests|limit|later/iu);
+  await p.press('Turn on');
+  assert.equal(p.state.models.filter((model) => model.enabled).length, 130);
+  assert.equal(p.labelled('Select all filtered models').attributes['aria-checked'], 'false');
+});
+
 test('34 accounts list once each, and problems collapse into one short summary', async () => {
   const failures = new Set([3, 4, 5]);
   const accounts = Array.from({ length: 34 }, (_, index) => ({
@@ -340,7 +432,7 @@ test('switching, searching, filtering and bulk activation use confirmed state', 
   await p.type('Search models', '');
   await p.press('Off');
   assert.deepEqual(p.names(), ['beta', 'gamma']);
-  await p.check('Select all 2 from First');
+  await p.check('Select all filtered models');
   await p.press('Turn on');
   assert.deepEqual(
     [0, 1].map((at) => item(p.writes('registered-models/write')[1], 'models', at).id),
@@ -362,7 +454,7 @@ test('Models shows ranks but has no control that changes a router', async () => 
   await settle();
   assert.match(p.text(), /Main #2/u);
   await p.press('Settings for x');
-  await p.check('Select all 5 from First');
+  await p.check('Select all filtered models');
   const controls = all(p.root)
     .filter((node) => ['button', 'input', 'select'].includes(node.tag))
     .map((node) => node.attributes['aria-label'] ?? node.textContent ?? '');
@@ -770,7 +862,7 @@ test('a settings draft, its focus and text selection survive background renders'
     [2, 6, 'backward'],
   );
   assert.equal(p.labelled('Most output tokens').value, '77');
-  await p.check('Select all 2 from First');
+  await p.check('Select all filtered models');
   await p.press('On');
   assert.equal(p.labelled('Most output tokens').value, '77');
   // Discarding starts a new draft, which never inherits the old selection.
@@ -1157,7 +1249,7 @@ test('a refresh keeps selected models that are not registered yet', async () => 
   let hold = false;
   const p = panel('models', { discover: () => (hold ? slow.promise : catalogue(...ids)) });
   await settle();
-  await p.check('Select all 2 from First');
+  await p.check('Select all filtered models');
   hold = true;
   await p.press('Refresh');
   assert.match(p.text(), /2 selected/u);

@@ -46,11 +46,13 @@ function Button({
   variant = 'default',
   size = 'default',
   asChild = false,
+  type,
   ...props
 }: ButtonProps) {
   const Comp = asChild ? Slot.Root : 'button';
   return (
     <Comp
+      type={type ?? (asChild ? undefined : 'button')}
       data-slot="button"
       data-variant={variant}
       data-size={size}
