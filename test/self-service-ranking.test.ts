@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createConfiguredJevChoiceClient } from '../src/gateway/builtin-management-jev-custody.ts';
 import { createPostgresOwnedChatHandler } from '../src/gateway/postgres-owned-chat-handler.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
@@ -26,6 +27,7 @@ async function externalGateway(
     readonly statements?: Parameters<Fixture['principal']>[1];
     readonly jevChoice?: SelfServiceRuntimePorts['jevChoice'];
     readonly reader?: string;
+    readonly random?: () => number;
   } = {},
 ) {
   const principalId = options.reader ?? 'user:reader';
@@ -53,7 +55,7 @@ async function externalGateway(
       models: f.service,
       wrappingKeyFile: f.keyFile,
       now: () => 1000,
-      random: () => 0,
+      random: options.random ?? (() => 0),
       resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
       ...(options.jevChoice ? { jevChoice: options.jevChoice } : {}),
       httpsRequest: syntheticUpstream(({ options: sent, body }) => {
@@ -642,6 +644,169 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
     const after = await externalGateway(f, ok, { reader: 'user:after' });
     assert.deepEqual((await after.chat('router/flag')).calls, ['beta']);
     assert.ok((await f.service.listRouters()).routers.every((router) => !router.unreadable));
+  } finally {
+    await f.close();
+  }
+});
+
+for (const count of [33, 1024])
+  test(`router capacity round-trips ${count} models and filters before bounded execution`, async () => {
+    const f = await selfServiceFixture();
+    try {
+      await f.addAccount({ accountId: 'one' });
+      const ids = Array.from({ length: count }, (_, i) => `capacity-${String(i).padStart(4, '0')}`);
+      for (let start = 0; start < count; start += 256)
+        await f.service.writeModel(actor, {
+          action: 'activate',
+          models: ids.slice(start, start + 256).map((id) => model(id)),
+        });
+      await f.service.saveRouters(actor, {
+        expectedGeneration: 0,
+        routers: [
+          {
+            id: 'router/capacity',
+            strategy: 'priority',
+            maxAttempts: 2,
+            candidates: ranked(...ids),
+          },
+        ],
+      });
+      const stored = await f.service.listRouters();
+      assert.deepEqual(
+        stored.routers[0]?.candidates.map((c) => c.modelId),
+        ids,
+      );
+      assert.equal(stored.routers[0]?.maxAttempts, 2);
+      const failing = await externalGateway(f, () => ({ status: 503, body: '{}' }), {
+        reader: 'user:bounded',
+      });
+      const bounded = await failing.chat('router/capacity');
+      assert.notEqual(bounded.status, 200);
+      assert.deepEqual(bounded.calls, ids.slice(0, 2));
+      for (let start = 0; start < count - 1; start += 256)
+        await f.service.writeModel(actor, {
+          action: 'deactivate',
+          ids: ids.slice(start, Math.min(start + 256, count - 1)),
+        });
+      const gateway = await externalGateway(f, ok);
+      const answer = await gateway.chat('router/capacity');
+      assert.equal(answer.status, 200, answer.text);
+      assert.deepEqual(answer.calls, [ids[count - 1]]);
+      await assert.rejects(
+        f.service.saveRouters(actor, {
+          expectedGeneration: stored.generation,
+          routers: [
+            {
+              id: 'router/overflow',
+              strategy: 'priority',
+              candidates: ranked(...Array.from({ length: 1025 }, (_, i) => `overflow-${i}`)),
+            },
+          ],
+        }),
+        { status: 400 },
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
+test('weighted strategy can choose candidate 33 on the first bounded request attempt', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    const ids = Array.from({ length: 33 }, (_, i) => `weighted-${String(i).padStart(3, '0')}`);
+    await f.service.writeModel(actor, { action: 'activate', models: ids.map((id) => model(id)) });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/large-weighted',
+          strategy: 'weighted',
+          maxAttempts: 1,
+          candidates: ids.map((modelId) => ({ modelId, priority: 0, weight: 1 })),
+        },
+      ],
+    });
+    const gateway = await externalGateway(f, ok, { random: () => 0.999999 });
+    const answer = await gateway.chat('router/large-weighted');
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.calls, [ids[32]]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('large Jev routes retain full local fallback and apply eligibility before Jev limits', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    const ids = Array.from({ length: 1024 }, (_, i) => `jev-full-${String(i).padStart(4, '0')}`);
+    for (let start = 0; start < ids.length; start += 256)
+      await f.service.writeModel(actor, {
+        action: 'activate',
+        models: ids.slice(start, start + 256).map((id) => model(id)),
+      });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/large-jev', strategy: 'jev', maxAttempts: 2, candidates: ranked(...ids) },
+      ],
+    });
+    let secrets = 0;
+    let network = 0;
+    const jevChoice = createConfiguredJevChoiceClient({
+      endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+      resolveToken: async () => {
+        secrets++;
+        return 'synthetic-only';
+      },
+      fetcher: async () => {
+        network++;
+        return new Response('{}');
+      },
+    });
+    const gateway = await externalGateway(f, ok, { jevChoice });
+    assert.deepEqual((await gateway.chat('router/large-jev')).calls, [ids[0]]);
+    for (let start = 0; start < ids.length - 1; start += 256)
+      await f.service.writeModel(actor, {
+        action: 'deactivate',
+        ids: ids.slice(start, Math.min(start + 256, ids.length - 1)),
+      });
+    const filtered = await gateway.chat('router/large-jev');
+    assert.equal(filtered.status, 200, filtered.text);
+    assert.deepEqual(filtered.calls, [ids.at(-1)]);
+    assert.equal(secrets, 0);
+    assert.equal(network, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('damaged duplicate model definition IDs preserve first-match routing', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [
+        { ...model('a-row'), upstreamModelId: 'first-upstream' },
+        { ...model('b-row'), upstreamModelId: 'second-upstream' },
+      ],
+    });
+    await f.connection.query(
+      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{id}',to_jsonb($1::text))",
+      ['duplicate'],
+    );
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/duplicate', strategy: 'priority', candidates: [{ modelId: 'duplicate' }] },
+      ],
+    });
+    const gateway = await externalGateway(f, ok);
+    const answer = await gateway.chat('router/duplicate');
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.calls, ['first-upstream']);
   } finally {
     await f.close();
   }

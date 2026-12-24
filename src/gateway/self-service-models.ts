@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
+import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
@@ -53,7 +54,7 @@ export const registeredModelSchema = z.strictObject({
 });
 const routerCandidateSchema = z.strictObject({
   modelId: id,
-  priority: z.number().int().min(0).max(128).default(0),
+  priority: z.number().int().min(0).max(1023).default(0),
   weight: z.number().int().min(1).max(1000).default(1),
 });
 export const routerModelSchema = z.strictObject({
@@ -61,7 +62,7 @@ export const routerModelSchema = z.strictObject({
   displayName: displayName.optional(),
   enabled: z.boolean().default(true),
   strategy: z.enum(['priority', 'weighted', 'latency', 'jev']),
-  candidates: z.array(routerCandidateSchema).min(1).max(32),
+  candidates: z.array(routerCandidateSchema).min(1).max(1024),
   maxAttempts: z.number().int().min(1).max(32).default(4),
   totalTimeoutMs: z.number().int().min(500).max(120000).default(60000),
   sharePrompt: z.boolean().default(false),
@@ -79,7 +80,7 @@ const storedRouterSchema = routerModelSchema.extend({
   candidates: z
     .array(routerCandidateSchema.extend({ enabled: z.boolean().optional() }))
     .min(1)
-    .max(32),
+    .max(1024),
 });
 /**
  * Reads stored routers separately from Save validation, so one old or damaged row cannot make every
@@ -140,6 +141,7 @@ export const MODEL_LIMIT = 1024;
 export type SelfServiceErrorCode =
   | 'self_service_unavailable'
   | 'management_audit_unavailable'
+  | 'router_payload_too_large'
   | 'model_limit_reached'
   | 'model_in_router'
   | 'account_not_found'
@@ -521,6 +523,17 @@ export function createSelfServiceModels(
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const { expectedGeneration, routers } = parsed.data;
+    // Editors include defaults and regenerate ranked priorities. Reserve their widest legal
+    // priority and generation spellings so every accepted set remains editable on reread.
+    const editable = {
+      expectedGeneration: Number.MAX_SAFE_INTEGER,
+      routers: routers.map((router) => ({
+        ...router,
+        candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 1023 })),
+      })),
+    };
+    if (Buffer.byteLength(JSON.stringify(editable)) > ROUTER_MODELS_MAX_BYTES)
+      throw new SelfServiceError(400, 'router_payload_too_large');
     return durable.transaction(async (tx) => {
       await lock(tx);
       if ((await listRouters(tx)).generation !== expectedGeneration)

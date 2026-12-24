@@ -643,3 +643,63 @@ test('Sanhouse and validated Jev transports serialize state as bounded JSON stri
   ) as { state: string };
   assert.equal(oversized.state.length, MAX_JEV_WIRE_STATE_CHARS - 1);
 });
+
+test('Jev rejects oversized candidate sets explicitly without dropping candidates or contacting transport', async () => {
+  let calls = 0;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: async () => {
+      calls++;
+      return observed;
+    },
+  });
+  for (const count of [256, 1024]) {
+    const result = await strategy.selectDetailed?.(
+      Array.from({ length: count }, (_, i) => ({ ...candidates[0]!, id: `candidate-${i}` })),
+    );
+    assert.equal(result?.jevDecision?.fallbackReason, 'candidate-limit');
+  }
+  const long = Array.from({ length: 100 }, (_, i) => ({
+    ...candidates[0]!,
+    id: `candidate-${i}`.padEnd(256, 'x'),
+    upstreamModelId: 'm'.repeat(256),
+  }));
+  const result = await strategy.selectDetailed?.(long);
+  assert.equal(result?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(calls, 0);
+  assert.throws(
+    () =>
+      serializeJevDecisionWireBody({
+        state: { candidates: long },
+        instruction: 'Choose',
+        options: long.map((c) => c.id),
+      }),
+    /Jev state exceeds limit/u,
+  );
+});
+
+test('Jev forwards all 255 supported options with complete structured candidate state', async () => {
+  const entries = Array.from({ length: 255 }, (_, i) => ({
+    ...candidates[0]!,
+    id: `supported-${i}`,
+  }));
+  let calls = 0;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    decode: (_body, options) => options.at(-1),
+    fetchDecision: async (request) => {
+      calls++;
+      assert.deepEqual(
+        request.options,
+        entries.map((c) => c.id),
+      );
+      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as { state: string };
+      assert.deepEqual((JSON.parse(wire.state) as { candidates: unknown[] }).candidates, entries);
+      return {};
+    },
+  });
+  assert.equal((await strategy.selectDetailed?.(entries))?.candidateId, entries.at(-1)?.id);
+  assert.equal(calls, 1);
+});

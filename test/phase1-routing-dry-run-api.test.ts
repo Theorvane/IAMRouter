@@ -335,6 +335,51 @@ test('management HTTP exposes dry-run, state, state/reset, and traces with IAM, 
     const admin = await login('admin');
     const viewer = await login('viewer');
 
+    const largeDraft = {
+      id: 'large-draft',
+      alias: 'auto',
+      strategy: 'priority',
+      policy: { maxAttempts: 2 },
+      candidates: Array.from({ length: 1024 }, (_, i) => ({
+        id: `large-${i}`.padEnd(256, 'x'),
+        transportProviderId: 'p'.repeat(256),
+        providerId: 'p'.repeat(256),
+        upstreamModelId: `large-model-${i}`.padEnd(256, 'x'),
+        providerSlug: null,
+        priority: i,
+      })),
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify({ draftRoute: largeDraft })) > 65536);
+    const largePreview = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+      draftRoute: largeDraft,
+    });
+    assert.equal(largePreview.status, 200);
+    const largePlan = (await largePreview.json()) as { attemptsPlanned: unknown[] };
+    assert.equal(largePlan.attemptsPlanned.length, 2);
+    assert.ok(Buffer.byteLength(JSON.stringify(largePlan)) > 1048576);
+    assert.equal(
+      (await mgmt(viewer, '/management/v1/routing/dry-run', 'POST', { draftRoute: largeDraft }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await rawRequest(
+          '/management/v1/routing/dry-run',
+          'POST',
+          {
+            cookie: admin.cookie,
+            origin,
+            'x-csrf-token': admin.csrf,
+            'content-type': 'application/json',
+            'content-length': '4194305',
+          },
+          '{}',
+        )
+      ).status,
+      403,
+    );
+
     // 1. Admin runs dry-run on published route: sees oa-primary in cooldown and an-secondary planned
     const dryRes = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
       alias: 'auto',

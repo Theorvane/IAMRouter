@@ -49,7 +49,7 @@ export const en = {
     'Use this exact ID in clients. Callers need access to this ID and its approved source.',
   'routing.settings.mode': 'Routing mode',
   'routing.settings.jevHint':
-    'Jev Choice selects an eligible target; the fallback chain remains in control.',
+    'Jev Choice supports at most 255 eligible targets and 32,768 characters of complete decision state. Above either local limit, the configured fallback uses the complete eligible set.',
   'routing.settings.customHint':
     'Choose a strategy and set the order of approved targets yourself.',
   'routing.settings.strategy': 'Selection strategy',

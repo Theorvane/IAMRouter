@@ -1900,3 +1900,12 @@ remain unresolved; PR1161 stays storage-only. See the
 The #1211 model-selection UI reuses authenticated discovery and registration boundaries instead of creating a second catalog or inference path. Provider catalog metadata supplies supported direct adapter API paths to both consoles; server-side account eligibility, egress, audit and IAM checks remain authoritative. Automatic discovery never enables inference implicitly. Existing registered definitions retain their explicit IDs and cost bounds during checkbox enablement changes.
 
 Discovery consumes a stricter eight-request subset of the existing twelve-request per-principal management runtime window, reserving four admissions for Playground independently of browser remounts/reloads. The browser caches revision-bound catalog results in memory for five minutes and paces automatic requests; its admission state is advisory and the server remains authoritative. Existing browser-storage restrictions are preserved.
+
+
+## Router capacity (#1228)
+
+Routers support up to 1,024 configured model candidates with ranking priorities 0–1,023, independent of request attempts (still 1–32), deadlines and liability admission. Save and stored reads round-trip 33 and 1,024 candidates. Existing configurations remain valid. Eligibility is evaluated before strategy selection and attempt truncation, so an eligible destination beyond position 32 can execute while attempts stay bounded. Both management surfaces support filtered bulk addition of eligible enabled models without changing account or model activation. See [plan](plans/1228-router-model-cap.md) and [contract](../contracts/self-service-models.md).
+
+The #1228 maximum-identifier follow-up validates the expanded editable router envelope before committing under a 1 MiB Save bound; owned configuration/dry-run and routing/catalog reads use 4 MiB bounds. Jev locally limits actual selection to 255 eligible options and 32768 complete-state characters, with explicit whole-pool fallback instead of sliced metadata. See the updated self-service contract and verification.
+
+The second #1228 review adds prewrite owned read/edit-envelope validation at 4 MiB and a 16 MiB aggregate preauthentication request-body reservation cap per private management listener. Boundary rejection stores no revision or publication change; reservations release on failure, and damaged duplicate model IDs preserve first-match behavior.

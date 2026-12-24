@@ -1803,3 +1803,12 @@ Management-only startup remains separate. See
 [contract](../contracts/signed-credential-admission.md).
 
 The #1211 provider workflow automatically loads supported enabled account catalogs when Models opens after account save or enable. Administrators select persistent model enablement by checkbox; advanced direct registration and bounds remain in Models. Router identity, strategy, ordered/weighted candidates and fallback are configured in Routing & Fallback. Failed and empty catalogs remain distinguishable and existing registrations remain manageable.
+
+
+## Router capacity (#1228)
+
+Routers support up to 1,024 configured model candidates with ranking priorities 0–1,023, independent of request attempts (still 1–32), deadlines and liability admission. Save and stored reads round-trip 33 and 1,024 candidates. Existing configurations remain valid. Eligibility is evaluated before strategy selection and attempt truncation, so an eligible destination beyond position 32 can execute while attempts stay bounded. Both management surfaces support filtered bulk addition of eligible enabled models without changing account or model activation. See [plan](plans/1228-router-model-cap.md) and [contract](../contracts/self-service-models.md).
+
+The #1228 maximum-identifier follow-up validates the expanded editable router envelope before committing under a 1 MiB Save bound; owned configuration/dry-run and routing/catalog reads use 4 MiB bounds. Jev locally limits actual selection to 255 eligible options and 32768 complete-state characters, with explicit whole-pool fallback instead of sliced metadata. See the updated self-service contract and verification.
+
+The second #1228 review adds prewrite owned read/edit-envelope validation at 4 MiB and a 16 MiB aggregate preauthentication request-body reservation cap per private management listener. Boundary rejection stores no revision or publication change; reservations release on failure, and damaged duplicate model IDs preserve first-match behavior.

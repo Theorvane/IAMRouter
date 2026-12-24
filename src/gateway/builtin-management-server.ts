@@ -1,4 +1,8 @@
 import { createServer, type Server } from 'node:http';
+import {
+  ROUTER_MODELS_MAX_BYTES,
+  ROUTING_CONFIGURATION_MAX_BYTES,
+} from '../management/routing-payload-limits.ts';
 import { managementOrigin } from './builtin-management-http.ts';
 
 interface RouteLimit {
@@ -12,6 +16,8 @@ interface RouteLimit {
 }
 
 const maxQueryBytes = 2048;
+// Preserve the original 64 * 256 KiB maximum before any header authentication occurs.
+const maxBufferedRequestBytes = 16 * 1024 * 1024;
 const modelDetail: RouteLimit = { method: 'GET', maxBytes: 0 };
 const modelDetailPattern = /^\/management\/v1\/models\/[^/?#]{1,768}$/u;
 
@@ -20,7 +26,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/registered-models/registry', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/registered-models/write', { method: 'POST', maxBytes: 262144 }],
   ['/management/v1/router-models', { method: 'GET', maxBytes: 0 }],
-  ['/management/v1/router-models/save', { method: 'POST', maxBytes: 262144 }],
+  ['/management/v1/router-models/save', { method: 'POST', maxBytes: ROUTER_MODELS_MAX_BYTES }],
   ['/management/v1/provider-accounts/discover-models', { method: 'POST', maxBytes: 32768 }],
   ['/management/v1/playground/test', { method: 'POST', maxBytes: 262144, deadlineMs: 125000 }],
   ['/management', { method: 'GET', maxBytes: 0 }],
@@ -37,10 +43,19 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/reservations', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/audit', { method: 'GET', maxBytes: 0, query: true }],
   ['/management/v1/routing-configurations/read', { method: 'POST', maxBytes: 4096 }],
-  ['/management/v1/routing-configurations/create', { method: 'POST', maxBytes: 262144 }],
+  [
+    '/management/v1/routing-configurations/create',
+    { method: 'POST', maxBytes: ROUTING_CONFIGURATION_MAX_BYTES },
+  ],
   ['/management/v1/routing-configurations/publish', { method: 'POST', maxBytes: 4096 }],
-  ['/management/v1/routing-configurations/save', { method: 'POST', maxBytes: 262144 }],
-  ['/management/v1/routing/dry-run', { method: 'POST', maxBytes: 65536, deadlineMs: 35000 }],
+  [
+    '/management/v1/routing-configurations/save',
+    { method: 'POST', maxBytes: ROUTING_CONFIGURATION_MAX_BYTES },
+  ],
+  [
+    '/management/v1/routing/dry-run',
+    { method: 'POST', maxBytes: ROUTING_CONFIGURATION_MAX_BYTES, deadlineMs: 35000 },
+  ],
   ['/management/v1/routing/state', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/routing/state/reset', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/routing/traces', { method: 'GET', maxBytes: 0, query: true }],
@@ -146,10 +161,12 @@ export function createBuiltinManagementServer(
   const origin = managementOrigin(originInput);
   const host = new URL(origin).host;
   let pending = 0;
+  let bufferedRequestBytes = 0;
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 35000, headersTimeout: 10000 },
     async (incoming, outgoing) => {
       let counted = false;
+      let reservedBodyBytes = 0;
       const abort = new AbortController();
       const cancel = () => abort.abort();
       outgoing.once('close', cancel);
@@ -181,7 +198,7 @@ export function createBuiltinManagementServer(
             expectedBytes = 0;
           } else if (
             typeof length === 'string' &&
-            /^[1-9][0-9]{0,5}$/u.test(length) &&
+            /^[1-9][0-9]{0,6}$/u.test(length) &&
             Number(length) <= route.maxBytes &&
             validContentType(route.bodyKind ?? 'json', contentType)
           ) {
@@ -192,6 +209,7 @@ export function createBuiltinManagementServer(
 
         if (
           pending >= 64 ||
+          expectedBytes > maxBufferedRequestBytes - bufferedRequestBytes ||
           !route ||
           !bodyValid ||
           incoming.headers.host !== host ||
@@ -210,6 +228,8 @@ export function createBuiltinManagementServer(
         }
         pending++;
         counted = true;
+        reservedBodyBytes = expectedBytes;
+        bufferedRequestBytes += reservedBodyBytes;
         const chunks: Buffer[] = [];
         let size = 0;
         if (mutation && expectedBytes > 0) {
@@ -235,9 +255,19 @@ export function createBuiltinManagementServer(
             ...(mutation && expectedBytes > 0 ? { body: Buffer.concat(chunks, size) } : {}),
           }),
         );
-        // Every supported response is deliberately small, non-streaming and private.
+        // Keep expanded routing/catalog envelopes bounded; unrelated responses retain 1 MiB.
+        const routingResponse =
+          path.startsWith('/management/v1/routing-configurations/') ||
+          path === '/management/v1/routing/dry-run' ||
+          path === '/management/v1/registered-models' ||
+          path === '/management/v1/router-models';
+        const maxResponseBytes = routingResponse ? ROUTING_CONFIGURATION_MAX_BYTES : 1024 * 1024;
         const body = await result.text();
-        if (abort.signal.aborted || Buffer.byteLength(body) > 1024 * 1024 || !canCommit(result))
+        if (
+          abort.signal.aborted ||
+          Buffer.byteLength(body) > maxResponseBytes ||
+          !canCommit(result)
+        )
           throw new Error();
         outgoing.statusCode = result.status;
         const setCookies = result.headers.getSetCookie();
@@ -262,7 +292,10 @@ export function createBuiltinManagementServer(
       } finally {
         clearTimeout(deadline);
         outgoing.removeListener('close', cancel);
-        if (counted) pending--;
+        if (counted) {
+          pending--;
+          bufferedRequestBytes -= reservedBodyBytes;
+        }
       }
     },
   );

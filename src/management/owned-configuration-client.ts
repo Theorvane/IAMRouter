@@ -1,4 +1,5 @@
 import type { CatalogRequest } from './catalog-client.ts';
+import { ROUTING_CONFIGURATION_MAX_BYTES } from './routing-payload-limits.ts';
 
 export interface ConfigurationPublication {
   readonly revision: number | null;
@@ -192,7 +193,7 @@ function display(value: unknown, referencesRedacted = false): ConfigurationDispl
           : { firstTokenTimeoutMs: integer(p.firstTokenTimeoutMs, 500) }),
       };
     }
-    const candidates = list(route.candidates).map((value) => {
+    const candidates = list(route.candidates, 1024).map((value) => {
       const candidate = object(value);
       let description: string | undefined;
       if (candidate.description !== undefined) {
@@ -357,7 +358,7 @@ async function execute<T>(
         }
         size += next.value.byteLength;
         // Provider/mapping fields can make a valid saved revision larger than its create envelope.
-        if (size > 1048576) return { state: 'unavailable' };
+        if (size > ROUTING_CONFIGURATION_MAX_BYTES) return { state: 'unavailable' };
         text += decoder.decode(next.value, { stream: true });
       }
       return { state: 'unavailable' };

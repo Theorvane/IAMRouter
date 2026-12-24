@@ -866,7 +866,7 @@ export function RoutingView(props: RoutingViewProps) {
                       className="self-start"
                       disabled={
                         saving ||
-                        route.candidates.length >= 128 ||
+                        route.candidates.length >= 1024 ||
                         !targets.some(
                           (mapping) =>
                             !route.candidates.some(

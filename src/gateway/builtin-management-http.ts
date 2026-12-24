@@ -22,6 +22,10 @@ import {
   createPostgresSsoIdentityBindingReader,
   SsoIdentityBindingUnavailable,
 } from '../identity/postgres-sso-identity-bindings.ts';
+import {
+  ROUTER_MODELS_MAX_BYTES,
+  ROUTING_CONFIGURATION_MAX_BYTES,
+} from '../management/routing-payload-limits.ts';
 import { evaluate, evaluateAnyAllowed } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { authorizeCandidates } from '../routing/authorize-candidates.ts';
@@ -1742,11 +1746,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 body = await json(
                   request,
                   // Playground conversations carry their whole history; model limits still apply.
-                  domain === 'router-models-save' ||
-                    domain === 'registered-models-write' ||
-                    domain === 'playground-test'
-                    ? 262144
-                    : 32768,
+                  domain === 'router-models-save'
+                    ? ROUTER_MODELS_MAX_BYTES
+                    : domain === 'registered-models-write' || domain === 'playground-test'
+                      ? 262144
+                      : 32768,
                 );
               } catch {
                 throw new SelfServiceError(400);
@@ -2394,7 +2398,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         }
         if (domain === 'routing-dry-run') {
           try {
-            preReadDryRunBody = await json(request, 65536);
+            preReadDryRunBody = await json(request, ROUTING_CONFIGURATION_MAX_BYTES);
           } catch {
             preReadDryRunBody = undefined;
           }
@@ -2594,7 +2598,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             () =>
               json(
                 request,
-                domain === 'routing-create' || domain === 'routing-save' ? 262144 : 4096,
+                domain === 'routing-create' || domain === 'routing-save'
+                  ? ROUTING_CONFIGURATION_MAX_BYTES
+                  : 4096,
               ).catch(() => undefined),
           );
         }

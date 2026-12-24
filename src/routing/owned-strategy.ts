@@ -1,3 +1,4 @@
+import { MAX_JEV_OPTIONS, MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
 import {
   DEFAULT_MAX_JEV_TOTAL_CHARS,
   type JevRequestMessage,
@@ -141,9 +142,14 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       };
     }
     const options = candidates.map((candidate) => candidate.id);
-    if (new Set(options).size !== options.length || options.length > 255) {
+    if (new Set(options).size !== options.length || options.length > MAX_JEV_OPTIONS) {
       return {
-        jevDecision: { outcome: 'error', choice: null, fallbackStrategy },
+        jevDecision: {
+          outcome: 'error',
+          choice: null,
+          fallbackStrategy,
+          fallbackReason: options.length > MAX_JEV_OPTIONS ? 'candidate-limit' : 'invalid-options',
+        },
       };
     }
     const effectiveState = requestState ?? resolveRequestState?.();
@@ -209,6 +215,15 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                 }
               : {}),
         };
+        if (JSON.stringify(state).length > MAX_JEV_WIRE_STATE_CHARS)
+          return {
+            jevDecision: {
+              outcome: 'error',
+              choice: null,
+              fallbackStrategy,
+              fallbackReason: 'state-limit',
+            },
+          };
         const response = await fetchDecision(
           {
             ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),

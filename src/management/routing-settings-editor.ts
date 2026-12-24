@@ -10,7 +10,7 @@ export function addNamedRoutingRoute(
   sourceAlias: string,
 ): ConfigurationDisplay {
   const mappings = choices.mappings.filter((mapping) => mapping.alias === sourceAlias);
-  if (mappings.length === 0 || mappings.length > 128 || configuration.routes.length >= 128)
+  if (mappings.length === 0 || mappings.length > 1024 || configuration.routes.length >= 128)
     throw new Error('Invalid route source');
   const reserved = new Set([
     ...choices.mappings.map((mapping) => mapping.alias),

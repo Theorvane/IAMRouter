@@ -515,6 +515,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         `저장할 수 있는 모델은 최대 ${most}개이고 현재 ${now}개가 저장되어 있습니다. 모델을 꺼도 자리가 생기지 않으니 필요 없는 모델을 제거하세요.`,
       );
     }
+    if (code === 'reason:router_payload_too_large')
+      return tr(
+        'These router settings exceed the 1 MiB save limit after ranks and defaults are included. Save fewer routers or shorten their names.',
+        '순위와 기본값을 포함한 라우터 설정이 저장 한도 1 MiB를 넘습니다. 라우터 수를 줄이거나 이름을 줄이세요.',
+      );
     if (code === 'reason:model_in_router')
       return tr(
         'A model used in a router cannot be removed. Take it out of the ranking first.',
@@ -596,7 +601,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     // Only reviewed text for closed codes is rendered, never a server or upstream message.
     const reason = str(obj(await response.json().catch(() => undefined))?.reason);
     if (
-      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router)$/u.test(
+      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|router_payload_too_large)$/u.test(
         reason,
       )
     )
@@ -698,7 +703,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           row.candidates,
           'modelId',
           (entry) =>
-            isId(entry.modelId) && inside(entry.priority, 0, 128) && inside(entry.weight, 1, 1000),
+            isId(entry.modelId) && inside(entry.priority, 0, 1023) && inside(entry.weight, 1, 1000),
         );
         // Servers before this format had a switch on each entry. Saving without it would turn
         // switched-off models back on, so nothing from such a server is shown or saved.
@@ -707,7 +712,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           throw new Error('old-server');
         }
         // A stored router can have lost every entry; it is shown empty so it can be repaired.
-        if (candidates.length > 32) throw new Error('unavailable');
+        if (candidates.length > 1024) throw new Error('unavailable');
         const router = {
           ...row,
           candidates: candidates.map((entry) => ({
@@ -961,7 +966,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
   function addEntry(router: Router, modelId: string) {
-    if (router.candidates.length >= 32 || rankOf(router, modelId)) return;
+    if (router.candidates.length >= 1024 || rankOf(router, modelId)) return;
     router.candidates.push({
       modelId,
       // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
@@ -2504,8 +2509,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev picks a model for each request. Your ranking is the backup order: it is used when the pick fails or Jev is unavailable.',
-        '요청마다 Jev가 모델을 고릅니다. 순위는 예비 순서이며, 고른 모델이 실패하거나 Jev를 사용할 수 없을 때 쓰입니다.',
+        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Above either limit, your ranking selects from the complete eligible set. Your ranking is the backup order when Jev is unavailable.',
+        'Jev는 사용 가능한 모델 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 한도를 넘거나 Jev를 사용할 수 없으면 사용 가능한 전체 모델에서 순위대로 선택합니다.',
       ),
     },
     {
@@ -2766,7 +2771,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
-    const full = router.candidates.length >= 32;
+    const full = router.candidates.length >= 1024;
     const list = el('ul', 'mr-list');
     list.setAttribute('aria-label', title);
     const row = (model: RegisteredModel, next: RegisteredModel | undefined) => {
@@ -2849,7 +2854,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           'span',
           'mr-hint',
           full
-            ? tr('This router is full (32 models).', '이 라우터가 가득 찼습니다(모델 32개).')
+            ? tr('This router is full (1024 models).', '이 라우터가 가득 찼습니다(모델 1024개).')
             : ranked
               ? tr(
                   'Not used by this router until you add them. Added models go last.',
@@ -2873,6 +2878,36 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             paint(list, ...rows());
           },
           { type: 'search', write: false },
+        ),
+      );
+    if (offered.length)
+      box.append(
+        button(
+          'add-matching',
+          tr('Add all matching models', '검색 결과 모두 추가'),
+          () => {
+            const words = modelSearch.toLowerCase().split(/\s+/u);
+            for (const model of offered) {
+              const account = accounts.find((entry) => entry.id === model.accountId);
+              const text = [
+                model.id,
+                model.displayName ?? '',
+                account?.provider ?? '',
+                account?.label ?? '',
+              ]
+                .join(' ')
+                .toLowerCase();
+              if (words.every((word) => text.includes(word))) addEntry(router, model.id);
+            }
+            nextFocus = `mode:${router.strategy}`;
+            live.textContent = tr(
+              `${router.candidates.length} models in this router`,
+              `라우터에 모델 ${router.candidates.length}개`,
+            );
+            changed();
+            paintCard();
+          },
+          { write: true, disabled: full },
         ),
       );
     const items = rows();
@@ -3056,14 +3091,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
         button(
           'try-all',
-          tr('Allow all', '모두 시도하도록 변경'),
+          active > 32
+            ? tr('Allow up to 32 tries', '최대 32번 시도하도록 변경')
+            : tr('Allow all', '모두 시도하도록 변경'),
           () => {
             router.maxAttempts = 32;
             nextFocus = `mode:${router.strategy}`;
             changed();
             paintCard();
           },
-          { className: 'mr-btn mr-btn-small', write: true },
+          { className: 'mr-btn mr-btn-small', write: true, disabled: router.maxAttempts >= 32 },
         ),
       );
       nodes.push(limit);

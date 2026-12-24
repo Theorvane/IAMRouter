@@ -109,9 +109,9 @@ export function mountConfigurationRegistration(
           if (!registry || !aliases.includes(select.value ?? '')) return;
           const alias = select.value ?? '';
           const mappings = registry.mappings.filter((mapping) => mapping.alias === alias);
-          if (routes.length >= 128 || mappings.length > 128) {
+          if (routes.length >= 128 || mappings.length > 1024) {
             render(
-              'This route exceeds the editor limit of 128 candidates or routes. Select a smaller approved route; registry provisioning is separate.',
+              'This route exceeds the editor limit of 1024 candidates or 128 routes. Select a smaller approved route; registry provisioning is separate.',
               true,
             );
             return;

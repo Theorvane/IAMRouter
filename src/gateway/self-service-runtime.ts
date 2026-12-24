@@ -228,8 +228,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       routers: stored.routers.filter((router) => !router.repairId),
     };
     const loaded = new Map<string, ReturnType<SelfServiceModels['account']>>();
+    // Preserve Array.find first-match behavior if damaged definitions repeat an ID.
+    const modelById = new Map<string, RegisteredModel>();
+    for (const model of all) if (!modelById.has(model.id)) modelById.set(model.id, model);
     return {
       all,
+      modelById,
+      routerById: new Map(configuration.routers.map((router) => [router.id, router])),
       configuration,
       account: (accountId: string) => {
         const known = loaded.get(accountId) ?? models.account(accountId);
@@ -246,10 +251,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       readonly reserved: ReadonlySet<string>;
     },
   ): Promise<Resolved | undefined> {
-    const { all, configuration, account: loadAccount } = definitions ?? (await loadDefinitions());
-    const direct = all.find((m) => m.id === alias);
+    const {
+      modelById,
+      routerById,
+      configuration,
+      account: loadAccount,
+    } = definitions ?? (await loadDefinitions());
+    const direct = modelById.get(alias);
     const router =
-      configuration.routers.find((r) => r.id === alias) ??
+      routerById.get(alias) ??
       (direct
         ? {
             id: alias,
@@ -269,7 +279,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const accounts = [];
     if (router.enabled && permitted(principal, 'llm:InvokeModel', `model:${alias}`)) {
       for (const candidate of router.candidates) {
-        const model = all.find((m) => m.id === candidate.modelId);
+        const model = modelById.get(candidate.modelId);
         if (
           !model?.enabled ||
           !permitted(principal, 'llm:InvokeModel', `model:${model.id}`) ||
@@ -602,6 +612,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             }
           : undefined;
+      const rankingByModelId = new Map(
+        router.candidates.map((candidate) => [candidate.modelId, candidate]),
+      );
       const result = await invokeOwnedRoute<ChatCompletion>({
         principalId: principal.id,
         credentialId: principal.credentialId,
@@ -624,8 +637,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           providerId: m.providerSlug ?? m.accountId,
           ...(m.providerSlug === undefined ? {} : { providerSlug: m.providerSlug }),
           upstreamModelId: m.upstreamModelId,
-          priority: router.candidates.find((c) => c.modelId === m.id)?.priority ?? 0,
-          weight: router.candidates.find((c) => c.modelId === m.id)?.weight ?? 1,
+          priority: rankingByModelId.get(m.id)?.priority ?? 0,
+          weight: rankingByModelId.get(m.id)?.weight ?? 1,
           capabilityEligible: true,
           healthy: true,
           quotaEligible: true,

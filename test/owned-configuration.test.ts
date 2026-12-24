@@ -3,11 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import type { ApprovedConfigurationRegistry } from '../src/configuration/owned-configuration.ts';
+import { parseOwnedConfiguration } from '../src/configuration/owned-configuration.ts';
 import {
   createOwnedConfigurationHandler,
   createPostgresRfc9068OwnedConfigurationHandler,
 } from '../src/configuration/owned-configuration-http.ts';
 import { createOwnedConfigurationService } from '../src/configuration/owned-configuration-service.ts';
+import { readOwnedConfiguration } from '../src/management/owned-configuration-client.ts';
 import { mountOwnedConfigurationPanel } from '../src/management/owned-configuration-panel.ts';
 import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
 import { Element, nodes, text } from './canonical-catalog-dom-fixture.ts';
@@ -35,7 +37,7 @@ const mapping = {
 };
 const configuration = () => ({
   schemaVersion: 1,
-  providers: [provider],
+  providers: [{ ...provider }],
   routes: [
     {
       id: 'owned-chat',
@@ -1699,3 +1701,271 @@ test('schemaVersion 1 supports backward-compatible jev-research strategy with at
     await f.db.close();
   }
 });
+
+for (const count of [33, 1024])
+  test(`owned configuration persists ${count} candidates without raising attempt budgets`, async () => {
+    const f = await fixture();
+    try {
+      const config = configuration();
+      config.providers[0]!.id = 'p'.repeat(256);
+      config.routes[0]!.candidates = Array.from({ length: count }, (_, i) => ({
+        ...config.routes[0]!.candidates[0]!,
+        id: `capacity-${i}`.padEnd(256, 'x'),
+        upstreamModelId: `capacity-${i}`.padEnd(256, 'x'),
+        priority: i,
+        transportProviderId: config.providers[0]!.id,
+        providerId: config.providers[0]!.id,
+      }));
+      f.setRegistry({
+        ...f.registry(),
+        providers: config.providers,
+        mappings: config.routes[0]!.candidates.map((c) => ({
+          ...mapping,
+          upstreamModelId: c.upstreamModelId,
+          providerId: c.providerId,
+          transportProviderId: c.transportProviderId,
+        })),
+      });
+      const handler = createOwnedConfigurationHandler({
+        service: f.service,
+        newRequestId: () => 'capacity-http',
+      });
+      const response = await handler(
+        new Request('http://management.local/management/v1/routing-configurations/create', {
+          method: 'POST',
+          headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            configuration: {
+              ...config,
+              routes: config.routes.map((route) => ({ ...route, policy: { maxAttempts: 2 } })),
+            },
+          }),
+        }),
+      );
+      const result = {
+        status: response.status,
+        body: (await response.json()) as { revision?: number },
+      };
+      assert.equal(result.status, 201, JSON.stringify(result));
+      const revision = result.body.revision;
+      assert.ok(revision);
+
+      const ui = await readOwnedConfiguration(
+        (path, init) =>
+          handler(
+            new Request(`http://management.local${path}`, {
+              ...init,
+              headers: { ...init.headers, authorization: 'Bearer admin' },
+            }),
+          ),
+        revision,
+        new AbortController().signal,
+      );
+      assert.ok(ui.state === 'ready');
+      assert.equal(ui.data.configuration?.routes[0]?.candidates.length, count);
+      assert.equal(ui.data.configuration?.routes[0]?.policy?.maxAttempts, 2);
+      const read = await f.call('read', { revision });
+      assert.equal(read.status, 200);
+      assert.deepEqual(
+        read.body.configuration?.routes[0]?.candidates.map((c) => c.upstreamModelId),
+        config.routes[0]!.candidates.map((c) => c.upstreamModelId),
+      );
+    } finally {
+      await f.db.close();
+    }
+  });
+
+for (const delta of [-1, 0, 1])
+  test(`owned revision expanded envelope boundary ${delta} stores only editable configurations`, async () => {
+    const f = await fixture();
+    try {
+      const base = configuration();
+      const config = parseOwnedConfiguration({
+        ...base,
+        routes: Array.from({ length: 16 }, (_, r) => ({
+          ...base.routes[0],
+          id: `boundary-${r}`,
+          alias: `boundary-${r}`,
+          sourceAlias: 'chat',
+          candidates: Array.from({ length: 1024 }, (_, i) => ({
+            ...base.routes[0]!.candidates[0],
+            id: `candidate-${i}`,
+            upstreamModelId: `model-${i}`,
+            description: 'x',
+          })),
+        })),
+      });
+      f.setRegistry({
+        ...f.registry(),
+        mappings: config.routes[0]!.candidates.map((c) => ({
+          ...mapping,
+          upstreamModelId: c.upstreamModelId,
+        })),
+      });
+      const publication = {
+        revision: Number.MAX_SAFE_INTEGER,
+        generation: Number.MAX_SAFE_INTEGER,
+      };
+      const bytes = () =>
+        Math.max(
+          Buffer.byteLength(
+            JSON.stringify({ publication, configuration: config, provenance: null }),
+          ),
+          Buffer.byteLength(
+            JSON.stringify({
+              configuration: config,
+              expectedRevision: publication.revision,
+              expectedGeneration: publication.generation,
+            }),
+          ),
+        );
+      let remaining = 4194304 + delta - bytes();
+      assert.ok(remaining > 0);
+      for (const route of config.routes)
+        for (const candidate of route.candidates) {
+          const add = Math.min(255, remaining);
+          candidate.description = 'x'.repeat(1 + add);
+          remaining -= add;
+        }
+      assert.equal(remaining, 0);
+      assert.equal(bytes(), 4194304 + delta);
+      const body = JSON.stringify({ configuration: config });
+      assert.ok(Buffer.byteLength(body) < 4194304);
+      let request = 0;
+      const handler = createOwnedConfigurationHandler({
+        service: f.service,
+        newRequestId: () => `boundary-${++request}`,
+      });
+      const response = await handler(
+        new Request('https://management.example/management/v1/routing-configurations/create', {
+          method: 'POST',
+          headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+          body,
+        }),
+      );
+      if (delta > 0) {
+        assert.equal(response.status, 400, await response.text());
+        assert.equal(
+          (
+            await f.db.query<{ count: number }>(
+              'SELECT COUNT(*)::int AS count FROM owned_configuration_revisions',
+            )
+          ).rows[0]?.count,
+          0,
+        );
+        assert.deepEqual(
+          (await f.db.query('SELECT revision_id,generation FROM owned_configuration_publication'))
+            .rows,
+          [{ revision_id: null, generation: 0 }],
+        );
+        // Reproduce a compact accepted body whose normalized read exceeds even current metadata.
+        let extra = 300;
+        for (const route of config.routes)
+          for (const candidate of route.candidates) {
+            const add = Math.min(extra, 256 - (candidate.description?.length ?? 0));
+            candidate.description = (candidate.description ?? '') + 'x'.repeat(add);
+            extra -= add;
+          }
+        assert.equal(extra, 0);
+        const compact = {
+          ...config,
+          routes: config.routes.map(({ research: _research, ...route }) => route),
+        };
+        const compactBody = JSON.stringify({ configuration: compact });
+        assert.ok(Buffer.byteLength(compactBody) < 4194304);
+        assert.ok(
+          Buffer.byteLength(
+            JSON.stringify({
+              publication: { revision: null, generation: 0 },
+              configuration: config,
+              provenance: null,
+            }),
+          ) > 4194304,
+        );
+        const compactResult = await handler(
+          new Request('https://management.example/management/v1/routing-configurations/create', {
+            method: 'POST',
+            headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+            body: compactBody,
+          }),
+        );
+        assert.equal(compactResult.status, 400, await compactResult.text());
+        assert.equal(
+          (
+            await f.db.query<{ count: number }>(
+              'SELECT COUNT(*)::int AS count FROM owned_configuration_revisions',
+            )
+          ).rows[0]?.count,
+          0,
+        );
+        const small = {
+          ...config,
+          routes: [
+            {
+              ...config.routes[0]!,
+              candidates: [{ ...config.routes[0]!.candidates[0]!, description: 'small' }],
+            },
+          ],
+        };
+        const retry = await f.call('create', { configuration: small });
+        assert.equal(retry.status, 201);
+        assert.equal(retry.body.revision, 1);
+        // A preexisting oversized revision must not be made active by publishing its pointer.
+        await f.db.query(
+          'UPDATE owned_configuration_revisions SET configuration=$1::jsonb WHERE revision_id=1',
+          [JSON.stringify(config)],
+        );
+        const published = await f.call('publish', {
+          revision: 1,
+          expectedRevision: null,
+          expectedGeneration: 0,
+        });
+        assert.equal(published.status, 400);
+        assert.deepEqual(
+          (await f.db.query('SELECT revision_id,generation FROM owned_configuration_publication'))
+            .rows,
+          [{ revision_id: null, generation: 0 }],
+        );
+        return;
+      }
+      assert.equal(response.status, 201, await response.clone().text());
+      const { revision } = (await response.json()) as { revision: number };
+      const requestPort = (path: string, init: RequestInit) =>
+        handler(
+          new Request(`https://management.example${path}`, {
+            ...init,
+            headers: { ...init.headers, authorization: 'Bearer admin' },
+          }),
+        );
+      const read = await readOwnedConfiguration(
+        requestPort,
+        revision,
+        new AbortController().signal,
+      );
+      assert.ok(read.state === 'ready');
+      assert.ok(read.data.configuration);
+      assert.equal(read.data.configuration.routes.length, 16);
+      const entry = config.routes[0]!.candidates[0]!;
+      entry.description = 'y' + (entry.description ?? '').slice(1);
+      const saved = await requestPort('/management/v1/routing-configurations/save', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          configuration: config,
+          expectedRevision: read.data.publication.revision,
+          expectedGeneration: read.data.publication.generation,
+        }),
+      });
+      assert.equal(saved.status, 200, await saved.clone().text());
+      const savedBody = (await saved.json()) as { revision: number };
+      const reread = await readOwnedConfiguration(
+        requestPort,
+        savedBody.revision,
+        new AbortController().signal,
+      );
+      assert.ok(reread.state === 'ready');
+      assert.equal(reread.data.configuration?.routes[0]?.candidates.length, 1024);
+    } finally {
+      await f.db.close();
+    }
+  });
