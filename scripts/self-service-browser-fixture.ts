@@ -541,11 +541,9 @@ const server = createServer(async (req, res) => {
       for (let start = 0; start < size; start += 256)
         await models.writeModel(context, {
           action: 'activate',
-          models: ids.slice(start, start + 256).map((id) => ({
-            id,
-            accountId: 'local-provider',
-            upstreamModelId: `chat-${id}`.slice(0, 256),
-          })),
+          models: ids
+            .slice(start, start + 256)
+            .map((id) => ({ id, accountId: 'local-provider', upstreamModelId: id })),
         });
       const { generation } = await models.listRouters();
       await models.saveRouters(context, {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
-import { classifyModelId } from '../src/providers/model-modality.ts';
+import { classifyCatalogEntry, classifyModelId } from '../src/providers/model-modality.ts';
 
 test('OpenRouter provider-declared modalities classify chat, dual-output image/video, embeddings, audio, rerank, and moderation', () => {
   const parsed = parseModelCatalog('openrouter', {
@@ -360,10 +360,170 @@ test('bare-ID heuristics classify LLM families, multimodal-input LLMs, non-chat 
   }
 
   // Explicit unknown — NEVER blindly classified as chat
-  for (const id of ['opaque-model-xyz', 'acme/internal-v2', 'custom-001', 'ok']) {
+  for (const id of [
+    'opaque-model-xyz',
+    'acme/internal-v2',
+    'custom-001',
+    'ok',
+    'my-finetune:latest',
+    'support-assistant-v3',
+  ]) {
     const result = classifyModelId(id);
     assert.equal(result.modality, 'unknown', `${id} should classify as unknown`);
     assert.equal(result.classificationSource, 'unknown', id);
     assert.deepEqual(result.supportedEndpoints, [], id);
   }
+});
+
+test('P2-1: base-recognized image models never regress to chat and provider metadata precedence holds', () => {
+  // Image models that must classify as image (never chat)
+  for (const id of [
+    'Qwen/Qwen-Image-Edit',
+    'Qwen/Qwen-Image-Edit-2509',
+    'qwen-image-plus',
+    'qwen-image-max',
+    'grok-2-image-1212',
+    'tencent/hunyuan-image-3',
+    'longcat-image-edit',
+    'gpt-5-image-mini',
+    'gpt-5.4-image-2',
+    'gemini-3.1-flash-image-001',
+  ]) {
+    const bare = classifyModelId(id);
+    assert.equal(bare.modality, 'image', `${id} must classify as image`);
+    assert.deepEqual(bare.supportedEndpoints, [], id);
+  }
+
+  // Google dialect with generateContent must still classify gemini-3.1-flash-image-001 as image
+  const googleImg = classifyCatalogEntry('google', 'gemini-3.1-flash-image-001', {
+    name: 'models/gemini-3.1-flash-image-001',
+    supportedGenerationMethods: ['generateContent'],
+  });
+  assert.equal(googleImg.modality, 'image');
+  assert.equal(googleImg.classificationSource, 'provider');
+
+  // supported_endpoint_types with image-generation wins over openai
+  const epBoth = classifyCatalogEntry('openai', 'vendor/dual-ep', {
+    id: 'vendor/dual-ep',
+    supported_endpoint_types: ['image-generation', 'openai'],
+  });
+  assert.equal(epBoth.modality, 'image');
+  assert.equal(epBoth.classificationSource, 'provider');
+
+  const epSingle = classifyCatalogEntry('openai', 'qwen-image-edit', {
+    id: 'qwen-image-edit',
+    supported_endpoint_types: ['image-generation'],
+  });
+  assert.equal(epSingle.modality, 'image');
+  assert.equal(epSingle.classificationSource, 'provider');
+
+  // Object-form modalities: { input, output }
+  const objMod = classifyCatalogEntry('openai', 'vendor/llama-paint', {
+    id: 'vendor/llama-paint',
+    modalities: { input: ['text'], output: ['image'] },
+  });
+  assert.equal(objMod.modality, 'image');
+  assert.equal(objMod.classificationSource, 'provider');
+  assert.deepEqual(objMod.inputModalities, ['text']);
+  assert.deepEqual(objMod.outputModalities, ['image']);
+
+  // capabilities: { completion_chat: false } must NOT classify as chat
+  const disabledChat = classifyCatalogEntry('openai', 'mistral-x', {
+    id: 'mistral-x',
+    capabilities: { completion_chat: false },
+  });
+  assert.notEqual(disabledChat.modality, 'chat');
+
+  // Explicit chat flag wins over input media capabilities
+  const capObj = classifyCatalogEntry('openai', 'gpt-4o', {
+    id: 'gpt-4o',
+    capabilities: { chat: true, image: true },
+  });
+  assert.equal(capObj.modality, 'chat');
+  assert.equal(capObj.classificationSource, 'provider');
+  assert.deepEqual(capObj.inputModalities, ['text', 'image']);
+
+  const capArr = classifyCatalogEntry('openai', 'gemini-3-flash', {
+    id: 'gemini-3-flash',
+    capabilities: ['chat', 'video', 'vision'],
+  });
+  assert.equal(capArr.modality, 'chat');
+  assert.equal(capArr.classificationSource, 'provider');
+  assert.deepEqual(capArr.inputModalities, ['text', 'image', 'video']);
+
+  // type: "language" and model_type: "chat" on opaque IDs
+  const langType = classifyCatalogEntry('openai', 'opaque-001', {
+    id: 'opaque-001',
+    type: 'language',
+  });
+  assert.equal(langType.modality, 'chat');
+  assert.equal(langType.classificationSource, 'provider');
+
+  const modelType = classifyCatalogEntry('openai', 'opaque-002', {
+    id: 'opaque-002',
+    model_type: 'chat',
+  });
+  assert.equal(modelType.modality, 'chat');
+  assert.equal(modelType.classificationSource, 'provider');
+});
+
+test('P1-2: chat-style model IDs classify as chat without false non-chat blocks', () => {
+  for (const id of [
+    'gpt-35-turbo',
+    'groq/compound',
+    'phi4',
+    'mistralai/voxtral-small-24b-2507',
+    'gpt-audio',
+    'gpt-6',
+    'o5-mini',
+    'codex-mini-latest',
+    'allam-2-7b',
+    'perplexity/r1-1776',
+    'microsoft/mai-ds-r1',
+    'minimax/minimax-01',
+    'openchat-3.5',
+    'prime-intellect/intellect-3',
+    'google/codegemma-7b',
+    'openai/gpt-oss-safeguard-20b',
+    'qwen2-audio-7b-instruct',
+  ]) {
+    const result = classifyModelId(id);
+    assert.equal(result.modality, 'chat', `${id} should classify as chat`);
+    assert.deepEqual(result.supportedEndpoints, ['/v1/chat/completions'], id);
+  }
+});
+
+test('P2-2: modality labels enforce closed-set allow-list and drop credentials or control chars', () => {
+  const secretHex = 'deadbeef0123456789abcdef0123456789abcdef';
+  const catalog = parseModelCatalog('openrouter', {
+    data: [
+      {
+        id: 'openai/gpt-4o',
+        architecture: {
+          input_modalities: ['text', secretHex, 'IMAGE', 'embedding', 'bad\u0000\u0007label'],
+          output_modalities: ['text', 'sk-secret-key-1234', '\u001b[31mred'],
+          modality: `text+${secretHex}->text+garbage`,
+        },
+      },
+      {
+        id: 'vendor/custom',
+        modalities: {
+          input: ['audio', secretHex],
+          output: ['decisions', 'arbitrary_string'],
+        },
+      },
+    ],
+  });
+  assert.ok(catalog);
+  const serialized = JSON.stringify(catalog);
+  assert.ok(!serialized.includes(secretHex));
+  assert.ok(!serialized.includes('sk-secret-key'));
+  assert.ok(!serialized.includes('bad\u0000'));
+  assert.ok(!serialized.includes('arbitrary_string'));
+  assert.deepEqual(catalog.models[0]?.inputModalities, ['text', 'image', 'embeddings']);
+  assert.deepEqual(catalog.models[0]?.outputModalities, ['text']);
+  assert.deepEqual(catalog.models[1]?.inputModalities, ['audio']);
+  assert.deepEqual(catalog.models[1]?.outputModalities, ['decisions']);
+  assert.equal(catalog.models[1]?.modality, 'moderation');
+  assert.equal(catalog.models[1]?.subModality, 'decision');
 });

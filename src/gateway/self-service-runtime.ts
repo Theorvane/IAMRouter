@@ -10,6 +10,7 @@ import {
   parseOpenRouterProviders,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
+import { isNonChatModality } from '../providers/model-modality.ts';
 import {
   createOpenRouterChatInvoker,
   OpenRouterChatFailure,
@@ -222,6 +223,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   async function loadDefinitions() {
     const all = await models.listModels();
+    await models.loadClassifications(all);
     const stored = await models.listRouters();
     // A generated repair ID is for administrators only, so it can never hide a callable alias.
     const configuration = {
@@ -292,7 +294,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           continue;
         const account = await loadAccount(model.accountId);
         if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
-          if (models.classifyModel(model.accountId, model.upstreamModelId).modality !== 'chat') {
+          if (
+            isNonChatModality(models.classifyModel(model.accountId, model.upstreamModelId).modality)
+          ) {
             skippedNonChat++;
             continue;
           }
@@ -990,7 +994,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(503, 'discovery_response_invalid');
     if (modelId === undefined)
-      models.recordClassifications(accountId, catalog.models as readonly CatalogEntry[]);
+      await models.recordClassifications(accountId, catalog.models as readonly CatalogEntry[]);
     return {
       object: 'list',
       data: catalog.models,

@@ -1076,7 +1076,7 @@ test('hostile Markdown stays fast', () => {
   assert.ok(performance.now() - started < 3000);
 });
 
-test('Playground excludes non-chat and unknown models from the chat target picker', async () => {
+test('Playground excludes positively identified non-chat models and keeps explicitly enabled unclassified models with badge', async () => {
   const f = fixture({
     models: [
       model('chat-1', { modality: 'chat' }),
@@ -1091,8 +1091,9 @@ test('Playground excludes non-chat and unknown models from the chat target picke
   f.click('target');
   assert.ok(f.find('target:router/mixed'));
   assert.ok(f.find('target:chat-1'));
+  assert.ok(f.find('target:unk-1'));
+  assert.match(f.text(), /Unclassified/u);
   assert.equal(f.find('target:img-1'), undefined);
   assert.equal(f.find('target:vid-1'), undefined);
-  assert.equal(f.find('target:unk-1'), undefined);
   assert.equal(f.find('target:router/only-image'), undefined);
 });

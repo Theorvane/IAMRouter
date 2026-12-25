@@ -17,6 +17,22 @@ export const MODEL_SUB_MODALITIES = ['speech', 'transcription', 'decision'] as c
 
 export type ModelSubModality = (typeof MODEL_SUB_MODALITIES)[number];
 
+export const CANONICAL_IO_MODALITIES = [
+  'text',
+  'image',
+  'video',
+  'audio',
+  'speech',
+  'transcription',
+  'embeddings',
+  'rerank',
+  'decisions',
+  'moderation',
+  'file',
+] as const;
+
+export type CanonicalIoModality = (typeof CANONICAL_IO_MODALITIES)[number];
+
 export type ClassificationSource = 'provider' | 'heuristic' | 'unknown';
 
 export type InvocationEndpoint = '/v1/chat/completions';
@@ -24,8 +40,8 @@ export type InvocationEndpoint = '/v1/chat/completions';
 export interface ModelClassification {
   readonly modality: ModelModality;
   readonly subModality?: ModelSubModality;
-  readonly inputModalities?: readonly string[];
-  readonly outputModalities?: readonly string[];
+  readonly inputModalities?: readonly CanonicalIoModality[];
+  readonly outputModalities?: readonly CanonicalIoModality[];
   readonly supportedEndpoints: readonly InvocationEndpoint[];
   readonly classificationSource: ClassificationSource;
 }
@@ -33,9 +49,49 @@ export interface ModelClassification {
 const CHAT_ENDPOINTS: readonly InvocationEndpoint[] = Object.freeze(['/v1/chat/completions']);
 const NO_ENDPOINTS: readonly InvocationEndpoint[] = Object.freeze([]);
 const KNOWN_MODALITIES = new Set<string>(MODEL_MODALITIES);
+const KNOWN_SUB_MODALITIES = new Set<string>(MODEL_SUB_MODALITIES);
+const IO_MODALITY_MAP: ReadonlyMap<string, CanonicalIoModality> = new Map([
+  ['text', 'text'],
+  ['image', 'image'],
+  ['images', 'image'],
+  ['video', 'video'],
+  ['videos', 'video'],
+  ['audio', 'audio'],
+  ['speech', 'speech'],
+  ['tts', 'speech'],
+  ['transcription', 'transcription'],
+  ['transcriptions', 'transcription'],
+  ['stt', 'transcription'],
+  ['asr', 'transcription'],
+  ['embedding', 'embeddings'],
+  ['embeddings', 'embeddings'],
+  ['rerank', 'rerank'],
+  ['reranker', 'rerank'],
+  ['reranking', 'rerank'],
+  ['decision', 'decisions'],
+  ['decisions', 'decisions'],
+  ['moderation', 'moderation'],
+  ['moderations', 'moderation'],
+  ['file', 'file'],
+  ['files', 'file'],
+]);
 
 export function isModelModality(value: unknown): value is ModelModality {
   return typeof value === 'string' && KNOWN_MODALITIES.has(value);
+}
+
+export function isModelSubModality(value: unknown): value is ModelSubModality {
+  return typeof value === 'string' && KNOWN_SUB_MODALITIES.has(value);
+}
+
+/** True when a model is positively identified as a non-chat modality. */
+export function isNonChatModality(modality: ModelModality): boolean {
+  return modality !== 'chat' && modality !== 'unknown';
+}
+
+/** True when a model may run on chat endpoints (confirmed chat or operator-enabled unknown). */
+export function isChatExecutableModality(modality: ModelModality): boolean {
+  return modality === 'chat' || modality === 'unknown';
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -44,34 +100,60 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function normalizeStringList(value: unknown): readonly string[] | undefined {
+function sanitizeIoModality(raw: unknown): CanonicalIoModality | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (/[\p{Cc}\p{Cf}]/u.test(raw)) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized.length > 32) return undefined;
+  return IO_MODALITY_MAP.get(normalized);
+}
+
+/**
+ * Closed-set allow-list sanitizer for input/output modality lists.
+ * Drops unknown labels, credentials, and control characters so arbitrary upstream
+ * strings are never echoed in discovery, management APIs, or stored metadata.
+ */
+export function sanitizeIoModalityList(value: unknown): readonly CanonicalIoModality[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const seen = new Set<string>();
-  const out: string[] = [];
+  const seen = new Set<CanonicalIoModality>();
+  const out: CanonicalIoModality[] = [];
   for (const item of value) {
-    if (typeof item !== 'string') continue;
-    const normalized = item.trim().toLowerCase();
-    if (!normalized || normalized.length > 64 || seen.has(normalized)) continue;
-    seen.add(normalized);
-    out.push(normalized);
-    if (out.length >= 16) break;
+    const canonical = sanitizeIoModality(item);
+    if (!canonical || seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
   }
   return out.length > 0 ? Object.freeze(out) : undefined;
 }
 
-function parseModalityArrow(
-  value: unknown,
-): { readonly input?: readonly string[]; readonly output?: readonly string[] } | undefined {
-  if (typeof value !== 'string') return undefined;
+/** Internal token normalizer for capabilities/endpoints; never returned in API payloads. */
+function normalizeInternalTokenList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
+    const normalized = item.trim().toLowerCase();
+    if (!normalized || normalized.length > 64 || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 32) break;
+  }
+  return out.length > 0 ? Object.freeze(out) : undefined;
+}
+
+function parseModalityArrow(value: unknown):
+  | {
+      readonly input?: readonly CanonicalIoModality[];
+      readonly output?: readonly CanonicalIoModality[];
+    }
+  | undefined {
+  if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) return undefined;
   const parts = value.split('->');
   if (parts.length !== 2) return undefined;
   const parseSide = (raw: string | undefined) => {
     if (!raw) return undefined;
-    const items = raw
-      .split(/[+,]/u)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => s.length > 0 && s.length <= 64);
-    return items.length > 0 ? Object.freeze([...new Set(items)]) : undefined;
+    return sanitizeIoModalityList(raw.split(/[+,]/u));
   };
   const input = parseSide(parts[0]);
   const output = parseSide(parts[1]);
@@ -87,8 +169,8 @@ function buildClassification(
   classificationSource: ClassificationSource,
   options: {
     readonly subModality?: ModelSubModality;
-    readonly inputModalities?: readonly string[];
-    readonly outputModalities?: readonly string[];
+    readonly inputModalities?: readonly CanonicalIoModality[];
+    readonly outputModalities?: readonly CanonicalIoModality[];
   } = {},
 ): ModelClassification {
   return Object.freeze({
@@ -104,8 +186,8 @@ function buildClassification(
 }
 
 function classifyFromModalities(
-  inputModalities: readonly string[] | undefined,
-  outputModalities: readonly string[],
+  inputModalities: readonly CanonicalIoModality[] | undefined,
+  outputModalities: readonly CanonicalIoModality[],
   source: ClassificationSource,
 ): ModelClassification {
   const outputs = new Set(outputModalities);
@@ -118,12 +200,10 @@ function classifyFromModalities(
   // image/video so they are never blindly routed through text-only chat completions.
   if (outputs.has('video')) return buildClassification('video', source, io);
   if (outputs.has('image')) return buildClassification('image', source, io);
-  if (outputs.has('embeddings') || outputs.has('embedding'))
-    return buildClassification('embeddings', source, io);
-  if (outputs.has('rerank') || outputs.has('reranker'))
-    return buildClassification('rerank', source, io);
+  if (outputs.has('embeddings')) return buildClassification('embeddings', source, io);
+  if (outputs.has('rerank')) return buildClassification('rerank', source, io);
   if (outputs.has('moderation')) return buildClassification('moderation', source, io);
-  if (outputs.has('decision') || outputs.has('decisions'))
+  if (outputs.has('decisions'))
     return buildClassification('moderation', source, { ...io, subModality: 'decision' });
   if (outputs.has('speech'))
     return buildClassification('audio', source, { ...io, subModality: 'speech' });
@@ -142,9 +222,10 @@ function classifyFromModalities(
 
 function classifyDeclaredLabel(
   raw: string,
-  inputModalities?: readonly string[],
-  outputModalities?: readonly string[],
+  inputModalities?: readonly CanonicalIoModality[],
+  outputModalities?: readonly CanonicalIoModality[],
 ): ModelClassification | undefined {
+  if (/[\p{Cc}\p{Cf}]/u.test(raw)) return undefined;
   const value = raw
     .trim()
     .toLowerCase()
@@ -156,9 +237,14 @@ function classifyDeclaredLabel(
   };
   if (
     value === 'chat' ||
+    value === 'chat-model' ||
     value === 'llm' ||
+    value === 'language' ||
+    value === 'language-model' ||
     value === 'text' ||
     value === 'text-generation' ||
+    value === 'text-to-text' ||
+    value === 'conversational' ||
     value === 'chat-completion' ||
     value === 'chat-completions' ||
     value === 'image-text-to-text' ||
@@ -168,8 +254,8 @@ function classifyDeclaredLabel(
     value === 'vlm'
   ) {
     return buildClassification('chat', 'provider', {
-      inputModalities: inputModalities ?? Object.freeze(['text']),
-      outputModalities: outputModalities ?? Object.freeze(['text']),
+      inputModalities: inputModalities ?? Object.freeze(['text'] as const),
+      outputModalities: outputModalities ?? Object.freeze(['text'] as const),
     });
   }
   if (
@@ -180,7 +266,7 @@ function classifyDeclaredLabel(
   ) {
     return buildClassification('video', 'provider', {
       ...io,
-      outputModalities: outputModalities ?? Object.freeze(['video']),
+      outputModalities: outputModalities ?? Object.freeze(['video'] as const),
     });
   }
   if (
@@ -193,7 +279,7 @@ function classifyDeclaredLabel(
   ) {
     return buildClassification('image', 'provider', {
       ...io,
-      outputModalities: outputModalities ?? Object.freeze(['image']),
+      outputModalities: outputModalities ?? Object.freeze(['image'] as const),
     });
   }
   if (
@@ -207,7 +293,7 @@ function classifyDeclaredLabel(
     return buildClassification('audio', 'provider', {
       ...io,
       subModality: 'speech',
-      outputModalities: outputModalities ?? Object.freeze(['audio']),
+      outputModalities: outputModalities ?? Object.freeze(['audio'] as const),
     });
   }
   if (
@@ -221,8 +307,8 @@ function classifyDeclaredLabel(
     return buildClassification('audio', 'provider', {
       ...io,
       subModality: 'transcription',
-      inputModalities: inputModalities ?? Object.freeze(['audio']),
-      outputModalities: outputModalities ?? Object.freeze(['text']),
+      inputModalities: inputModalities ?? Object.freeze(['audio'] as const),
+      outputModalities: outputModalities ?? Object.freeze(['text'] as const),
     });
   }
   if (value === 'audio') {
@@ -237,7 +323,7 @@ function classifyDeclaredLabel(
   ) {
     return buildClassification('embeddings', 'provider', {
       ...io,
-      outputModalities: outputModalities ?? Object.freeze(['embeddings']),
+      outputModalities: outputModalities ?? Object.freeze(['embeddings'] as const),
     });
   }
   if (
@@ -248,7 +334,7 @@ function classifyDeclaredLabel(
   ) {
     return buildClassification('rerank', 'provider', {
       ...io,
-      outputModalities: outputModalities ?? Object.freeze(['rerank']),
+      outputModalities: outputModalities ?? Object.freeze(['rerank'] as const),
     });
   }
   if (
@@ -260,14 +346,14 @@ function classifyDeclaredLabel(
   ) {
     return buildClassification('moderation', 'provider', {
       ...io,
-      outputModalities: outputModalities ?? Object.freeze(['moderation']),
+      outputModalities: outputModalities ?? Object.freeze(['moderation'] as const),
     });
   }
   if (value === 'decision' || value === 'decisions') {
     return buildClassification('moderation', 'provider', {
       ...io,
       subModality: 'decision',
-      outputModalities: outputModalities ?? Object.freeze(['decisions']),
+      outputModalities: outputModalities ?? Object.freeze(['decisions'] as const),
     });
   }
   return undefined;
@@ -276,77 +362,196 @@ function classifyDeclaredLabel(
 function classifyFromEndpoints(endpoints: readonly string[]): ModelClassification | undefined {
   const normalized = endpoints.map((e) => e.trim().toLowerCase());
   const has = (pattern: RegExp) => normalized.some((e) => pattern.test(e));
-  if (has(/(?:^|\/)videos?(?:\/|$)/u)) return buildClassification('video', 'provider');
-  if (has(/(?:^|\/)images?(?:\/|$)/u)) return buildClassification('image', 'provider');
-  if (has(/(?:^|\/)embeddings?(?:\/|$)/u)) return buildClassification('embeddings', 'provider');
-  if (has(/(?:^|\/)rerank(?:er)?s?(?:\/|$)/u)) return buildClassification('rerank', 'provider');
-  if (has(/(?:^|\/)moderations?(?:\/|$)/u)) return buildClassification('moderation', 'provider');
-  if (has(/(?:^|\/)(?:speech|tts)(?:\/|$)/u))
-    return buildClassification('audio', 'provider', { subModality: 'speech' });
-  if (has(/(?:^|\/)(?:transcriptions?|translations?|stt|asr)(?:\/|$)/u))
-    return buildClassification('audio', 'provider', { subModality: 'transcription' });
-  if (has(/(?:^|\/)audio(?:\/|$)/u)) return buildClassification('audio', 'provider');
-  if (has(/(?:^|\/)(?:chat(?:\/completions)?|openai|anthropic|gemini|messages)(?:\/|$)/u))
+  if (has(/(?:^|[/_-])videos?(?:$|[/_-])|video[-_]?gen|text[-_]?to[-_]?video/u))
+    return buildClassification('video', 'provider', {
+      outputModalities: Object.freeze(['video'] as const),
+    });
+  if (has(/(?:^|[/_-])images?(?:$|[/_-])|image[-_]?gen|text[-_]?to[-_]?image|dall[-_]?e/u))
+    return buildClassification('image', 'provider', {
+      outputModalities: Object.freeze(['image'] as const),
+    });
+  if (has(/(?:^|[/_-])embed(?:ding)?s?(?:$|[/_-])/u))
+    return buildClassification('embeddings', 'provider', {
+      outputModalities: Object.freeze(['embeddings'] as const),
+    });
+  if (has(/(?:^|[/_-])rerank(?:er|ing)?s?(?:$|[/_-])/u))
+    return buildClassification('rerank', 'provider', {
+      outputModalities: Object.freeze(['rerank'] as const),
+    });
+  if (has(/(?:^|[/_-])moderations?(?:$|[/_-])/u))
+    return buildClassification('moderation', 'provider', {
+      outputModalities: Object.freeze(['moderation'] as const),
+    });
+  if (has(/(?:^|[/_-])(?:speech|tts)(?:$|[/_-])/u))
+    return buildClassification('audio', 'provider', {
+      subModality: 'speech',
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  if (has(/(?:^|[/_-])(?:transcriptions?|translations?|stt|asr)(?:$|[/_-])/u))
+    return buildClassification('audio', 'provider', {
+      subModality: 'transcription',
+      inputModalities: Object.freeze(['audio'] as const),
+      outputModalities: Object.freeze(['text'] as const),
+    });
+  if (has(/(?:^|[/_-])audio(?:$|[/_-])/u))
+    return buildClassification('audio', 'provider', {
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  if (has(/(?:^|[/_-])(?:chat(?:\/completions)?|openai|anthropic|gemini|messages)(?:$|[/_-])/u))
     return buildClassification('chat', 'provider', {
-      inputModalities: Object.freeze(['text']),
-      outputModalities: Object.freeze(['text']),
+      inputModalities: Object.freeze(['text'] as const),
+      outputModalities: Object.freeze(['text'] as const),
     });
   return undefined;
 }
 
-function classifyFromCapabilities(capabilities: unknown): ModelClassification | undefined {
+function classifyFromCapabilities(
+  capabilities: unknown,
+  id: string,
+): ModelClassification | undefined {
   if (Array.isArray(capabilities)) {
-    const list = normalizeStringList(capabilities);
+    const list = normalizeInternalTokenList(capabilities);
     if (!list) return undefined;
-    if (list.includes('video') || list.includes('video_generation'))
-      return buildClassification('video', 'provider');
-    if (list.includes('image_generation') || list.includes('text_to_image'))
-      return buildClassification('image', 'provider');
-    if (list.includes('embeddings') || list.includes('embedding'))
-      return buildClassification('embeddings', 'provider');
-    if (list.includes('rerank') || list.includes('reranker'))
-      return buildClassification('rerank', 'provider');
-    if (list.includes('moderation')) return buildClassification('moderation', 'provider');
-    if (list.includes('tts') || list.includes('speech'))
-      return buildClassification('audio', 'provider', { subModality: 'speech' });
-    if (list.includes('transcription') || list.includes('stt') || list.includes('asr'))
-      return buildClassification('audio', 'provider', { subModality: 'transcription' });
+    const set = new Set(list);
+    // Explicit non-chat generation capabilities win first.
+    if (set.has('video_generation') || set.has('text_to_video'))
+      return buildClassification('video', 'provider', {
+        outputModalities: Object.freeze(['video'] as const),
+      });
+    if (set.has('image_generation') || set.has('text_to_image'))
+      return buildClassification('image', 'provider', {
+        outputModalities: Object.freeze(['image'] as const),
+      });
+    if (set.has('embeddings') || set.has('embedding'))
+      return buildClassification('embeddings', 'provider', {
+        outputModalities: Object.freeze(['embeddings'] as const),
+      });
+    if (set.has('rerank') || set.has('reranker'))
+      return buildClassification('rerank', 'provider', {
+        outputModalities: Object.freeze(['rerank'] as const),
+      });
+    if (set.has('moderation'))
+      return buildClassification('moderation', 'provider', {
+        outputModalities: Object.freeze(['moderation'] as const),
+      });
+    if (set.has('tts') || set.has('speech'))
+      return buildClassification('audio', 'provider', {
+        subModality: 'speech',
+        outputModalities: Object.freeze(['audio'] as const),
+      });
+    if (set.has('transcription') || set.has('stt') || set.has('asr'))
+      return buildClassification('audio', 'provider', {
+        subModality: 'transcription',
+        inputModalities: Object.freeze(['audio'] as const),
+        outputModalities: Object.freeze(['text'] as const),
+      });
+    // Explicit chat wins over input media capabilities such as image/video/vision/audio.
     if (
-      list.includes('chat') ||
-      list.includes('chat_completions') ||
-      list.includes('completion_chat')
-    )
+      set.has('chat') ||
+      set.has('chat_completions') ||
+      set.has('completion_chat') ||
+      set.has('text_generation')
+    ) {
+      const inputs: CanonicalIoModality[] = ['text'];
+      if (set.has('image') || set.has('vision')) inputs.push('image');
+      if (set.has('video')) inputs.push('video');
+      if (set.has('audio')) inputs.push('audio');
       return buildClassification('chat', 'provider', {
-        inputModalities: Object.freeze(['text']),
-        outputModalities: Object.freeze(['text']),
+        inputModalities: Object.freeze(inputs),
+        outputModalities: Object.freeze(['text'] as const),
+      });
+    }
+    if (set.has('video'))
+      return buildClassification('video', 'provider', {
+        outputModalities: Object.freeze(['video'] as const),
+      });
+    if (set.has('image'))
+      return buildClassification('image', 'provider', {
+        outputModalities: Object.freeze(['image'] as const),
+      });
+    if (set.has('audio'))
+      return buildClassification('audio', 'provider', {
+        outputModalities: Object.freeze(['audio'] as const),
       });
     return undefined;
   }
+
   const caps = asRecord(capabilities);
   if (!caps) return undefined;
-  if (caps.video === true || caps.video_generation === true)
-    return buildClassification('video', 'provider');
-  if (caps.image === true || caps.image_generation === true)
-    return buildClassification('image', 'provider');
-  if (caps.embeddings === true || caps.embedding === true)
-    return buildClassification('embeddings', 'provider');
-  if (caps.rerank === true || caps.reranker === true)
-    return buildClassification('rerank', 'provider');
-  if (caps.moderation === true) return buildClassification('moderation', 'provider');
-  if (caps.tts === true || caps.speech === true)
-    return buildClassification('audio', 'provider', { subModality: 'speech' });
-  if (caps.transcription === true || caps.asr === true || caps.stt === true)
-    return buildClassification('audio', 'provider', { subModality: 'transcription' });
-  if (caps.chat === true || caps.completion_chat === true || caps.chat_completions === true)
-    return buildClassification('chat', 'provider', {
-      inputModalities: Object.freeze(['text']),
-      outputModalities: Object.freeze(['text']),
+  // Explicit non-chat generation capabilities win first.
+  if (caps.video_generation === true || caps.text_to_video === true)
+    return buildClassification('video', 'provider', {
+      outputModalities: Object.freeze(['video'] as const),
     });
+  if (caps.image_generation === true || caps.text_to_image === true)
+    return buildClassification('image', 'provider', {
+      outputModalities: Object.freeze(['image'] as const),
+    });
+  if (caps.embeddings === true || caps.embedding === true)
+    return buildClassification('embeddings', 'provider', {
+      outputModalities: Object.freeze(['embeddings'] as const),
+    });
+  if (caps.rerank === true || caps.reranker === true)
+    return buildClassification('rerank', 'provider', {
+      outputModalities: Object.freeze(['rerank'] as const),
+    });
+  if (caps.moderation === true)
+    return buildClassification('moderation', 'provider', {
+      outputModalities: Object.freeze(['moderation'] as const),
+    });
+  if (caps.tts === true || caps.speech === true)
+    return buildClassification('audio', 'provider', {
+      subModality: 'speech',
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  if (caps.transcription === true || caps.asr === true || caps.stt === true)
+    return buildClassification('audio', 'provider', {
+      subModality: 'transcription',
+      inputModalities: Object.freeze(['audio'] as const),
+      outputModalities: Object.freeze(['text'] as const),
+    });
+
+  // Explicit chat wins over input media capabilities such as image/video/vision/audio.
+  if (
+    caps.chat === true ||
+    caps.completion_chat === true ||
+    caps.chat_completions === true ||
+    caps.text_generation === true
+  ) {
+    const inputs: CanonicalIoModality[] = ['text'];
+    if (caps.image === true || caps.vision === true) inputs.push('image');
+    if (caps.video === true) inputs.push('video');
+    if (caps.audio === true) inputs.push('audio');
+    return buildClassification('chat', 'provider', {
+      inputModalities: Object.freeze(inputs),
+      outputModalities: Object.freeze(['text'] as const),
+    });
+  }
+
+  const chatDisabled =
+    caps.chat === false || caps.completion_chat === false || caps.chat_completions === false;
+  if (caps.video === true)
+    return buildClassification('video', 'provider', {
+      outputModalities: Object.freeze(['video'] as const),
+    });
+  if (caps.image === true)
+    return buildClassification('image', 'provider', {
+      outputModalities: Object.freeze(['image'] as const),
+    });
+  if (caps.audio === true)
+    return buildClassification('audio', 'provider', {
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  if (chatDisabled) {
+    // Provider explicitly marked chat unsupported: check non-chat ID heuristics, never fall back to chat.
+    const nonChat = classifyNonChatModelId(id);
+    return nonChat ?? buildClassification('unknown', 'unknown');
+  }
   return undefined;
 }
 
 const GOOGLE_IMAGE_OUTPUT_ID =
-  /(?:^|[^a-z])(?:image-generation|imagen)(?:[^a-z]|$)|-image(?:-preview|-exp|-lite|-flash|-pro|$)/iu;
+  /(?:^|[^a-z])(?:imagen|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
 const GOOGLE_TTS_OUTPUT_ID = /(?:^|[^a-z])tts(?:[^a-z]|$)/iu;
 const GOOGLE_VIDEO_OUTPUT_ID = /(?:^|[^a-z])(?:veo|video)(?:[^a-z]|$)/iu;
 
@@ -356,14 +561,17 @@ function classifyDeclared(
   entry: Record<string, unknown>,
 ): ModelClassification | undefined {
   const arch = asRecord(entry.architecture);
+  const modalitiesObj = asRecord(entry.modalities);
   const arrow = parseModalityArrow(arch?.modality ?? entry.modality);
   const inputModalities =
-    normalizeStringList(arch?.input_modalities) ??
-    normalizeStringList(entry.input_modalities) ??
+    sanitizeIoModalityList(arch?.input_modalities) ??
+    sanitizeIoModalityList(entry.input_modalities) ??
+    sanitizeIoModalityList(modalitiesObj?.input) ??
     arrow?.input;
   const outputModalities =
-    normalizeStringList(arch?.output_modalities) ??
-    normalizeStringList(entry.output_modalities) ??
+    sanitizeIoModalityList(arch?.output_modalities) ??
+    sanitizeIoModalityList(entry.output_modalities) ??
+    sanitizeIoModalityList(modalitiesObj?.output) ??
     arrow?.output;
 
   if (outputModalities) {
@@ -378,29 +586,29 @@ function classifyDeclared(
     if (methods.size > 0) {
       if (methods.has('generateVideos') || methods.has('predictLongRunning')) {
         return buildClassification('video', 'provider', {
-          outputModalities: Object.freeze(['video']),
+          outputModalities: Object.freeze(['video'] as const),
         });
       }
       if (methods.has('generateImage')) {
         return buildClassification('image', 'provider', {
-          outputModalities: Object.freeze(['image']),
+          outputModalities: Object.freeze(['image'] as const),
         });
       }
       if (methods.has('generateContent')) {
         if (GOOGLE_TTS_OUTPUT_ID.test(id)) {
           return buildClassification('audio', 'provider', {
             subModality: 'speech',
-            outputModalities: Object.freeze(['audio']),
+            outputModalities: Object.freeze(['audio'] as const),
           });
         }
         if (GOOGLE_IMAGE_OUTPUT_ID.test(id)) {
           return buildClassification('image', 'provider', {
-            outputModalities: Object.freeze(['image']),
+            outputModalities: Object.freeze(['image'] as const),
           });
         }
         return buildClassification('chat', 'provider', {
-          inputModalities: inputModalities ?? Object.freeze(['text']),
-          outputModalities: Object.freeze(['text']),
+          inputModalities: inputModalities ?? Object.freeze(['text'] as const),
+          outputModalities: Object.freeze(['text'] as const),
         });
       }
       if (
@@ -409,13 +617,13 @@ function classifyDeclared(
         methods.has('embedText')
       ) {
         return buildClassification('embeddings', 'provider', {
-          outputModalities: Object.freeze(['embeddings']),
+          outputModalities: Object.freeze(['embeddings'] as const),
         });
       }
       if (methods.has('predict')) {
         const modality: ModelModality = GOOGLE_VIDEO_OUTPUT_ID.test(id) ? 'video' : 'image';
         return buildClassification(modality, 'provider', {
-          outputModalities: Object.freeze([modality]),
+          outputModalities: Object.freeze([modality] as const),
         });
       }
       return buildClassification('unknown', 'unknown');
@@ -433,8 +641,8 @@ function classifyDeclared(
     }
   }
 
-  // Generic provider-declared type / kind / pipeline_tag / task string
-  for (const field of [entry.type, entry.kind, entry.pipeline_tag, entry.task]) {
+  // Generic provider-declared type / model_type / kind / pipeline_tag / task string
+  for (const field of [entry.type, entry.model_type, entry.kind, entry.pipeline_tag, entry.task]) {
     if (typeof field === 'string') {
       const classified = classifyDeclaredLabel(field, inputModalities, outputModalities);
       if (classified) return classified;
@@ -442,20 +650,21 @@ function classifyDeclared(
   }
 
   // Top-level modalities array (when provider gives e.g. modalities: ["image"] or ["text", "image"])
-  const topModalities = normalizeStringList(entry.modalities);
+  const topModalities = sanitizeIoModalityList(entry.modalities);
   if (topModalities) {
     return classifyFromModalities(inputModalities, topModalities, 'provider');
   }
 
   const endpointList =
-    normalizeStringList(entry.supported_endpoint_types) ?? normalizeStringList(entry.endpoints);
+    normalizeInternalTokenList(entry.supported_endpoint_types) ??
+    normalizeInternalTokenList(entry.endpoints);
   if (endpointList) {
     const classified = classifyFromEndpoints(endpointList);
     if (classified) return classified;
   }
 
   if (entry.capabilities !== undefined) {
-    const classified = classifyFromCapabilities(entry.capabilities);
+    const classified = classifyFromCapabilities(entry.capabilities, id);
     if (classified) return classified;
   }
 
@@ -464,18 +673,18 @@ function classifyDeclared(
 
 // Multimodal-input chat LLMs that must stay classified as chat despite containing "audio"/"omni"
 const MULTIMODAL_CHAT_LLM =
-  /(?:^|[/:_-])(?:gpt-4o(?:-mini)?-audio(?:-preview)?|qwen[0-9.]*-omni|kimi-audio)(?:$|[/:_-])/iu;
+  /(?:^|[/:_-])(?:gpt-(?:4o(?:-mini)?-)?audio(?:-preview|-mini)?|qwen[0-9.]*-(?:omni|audio)|kimi-audio|voxtral)(?:$|[/:_-])/iu;
 
-// Negative non-chat heuristics (ordered carefully so rerank precedes embeddings, moderation precedes llama/gemma, etc.)
+// Negative non-chat heuristics (ordered carefully so rerank precedes embeddings, moderation precedes llama/gemma, video precedes image)
 const MODERATION_ID =
-  /(?:^|[^a-z])(?:moderation|omni-moderation|llama-?guard|shieldgemma|safeguard|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:moderation|omni-moderation|llama-?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard)(?:[^a-z]|$)/iu;
 const RERANK_ID = /(?:^|[^a-z])rerank(?:er|qa)?(?:[^a-z]|$)/iu;
 const EMBEDDING_ID =
   /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge|e5|gte|mxbai-embed|nv-embed)(?:[^a-z]|$)/iu;
 const VIDEO_ID =
   /(?:^|[^a-z])(?:sora|veo|kling|runway|wan(?=-?[0-9])|luma|hailuo|pika|seedance|cogvideo|hunyuan-video|mochi|vidu|pixverse|text-to-video|image-to-video|t2v|i2v|video-gen|video)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
-  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale)(?:[^a-z]|$)|-image(?:-preview|-exp|-lite|-flash|-pro|$)/iu;
+  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
 const TRANSCRIPTION_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|canary(?=-?[0-9])|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const SPEECH_ID =
@@ -484,7 +693,55 @@ const REALTIME_AUDIO_ID = /(?:^|[^a-z])(?:realtime|audio)(?:[^a-z]|$)/iu;
 
 // Positive LLM / chat model family heuristics (for providers that return bare { id } without metadata)
 const CHAT_LLM_FAMILY =
-  /(?:^|[/:_-])(?:gpt-(?:3\.5|4o?|5|oss)|chatgpt-4o|o[134](?=$|-)|claude|gemini|gemma|learnlm|llama|codellama|mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|mathstral|qwen|qwq|qvq|deepseek|command|aya|phi-[1-9]|wizardlm|yi(?=-)|glm|chatglm|kimi|moonshot|minimax-m|abab|doubao|ernie|hunyuan|internlm|internvl|baichuan|grok|sonar|jamba|nemotron|granite|falcon|nova-(?:pro|lite|micro|premier)|titan-text|olmo|solar|hermes|dolphin|vicuna|starling|zephyr|starcoder|smollm|tinyllama|dbrx|arctic|palmyra|sealion|sea-lion|typhoon|longcat|aion|step-[1-9]|skywork|telechat|bailing|ling(?=-)|seed(?=-)|llava|molmo|smolvlm|mercury|inflection|reka|lfm|exaone|hyperclova|kanana|trinity|sarvam|bielik|eurollm|teuken|apertus|tulu|cogito|arcee|virtuoso|maestro|supernova|morph|relace|kat(?=-)|mimo|chat|instruct|coder|reasoner|thinking|llm|vlm)(?=$|[/:_.-]|[0-9])|(?:^|[-_/])(?:it|vl)(?=$|[-_/])/iu;
+  /(?:^|[/:_-])(?:gpt-(?:3\.5|35|[4-9]o?|oss)|chatgpt-4o|o[1345](?=$|[-.])|codex|claude|gemini|gemma|codegemma|learnlm|llama|codellama|mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|mathstral|qwen|qwq|qvq|deepseek|command|aya|phi-?[1-9]|wizardlm|yi(?=-)|glm|chatglm|kimi|moonshot|minimax(?=$|[-/])|abab|doubao|ernie|hunyuan|internlm|internvl|baichuan|grok|sonar|jamba|nemotron|granite|falcon|nova-(?:pro|lite|micro|premier)|titan-text|olmo|solar|hermes|dolphin|vicuna|starling|zephyr|starcoder|smollm|tinyllama|dbrx|arctic|palmyra|sealion|sea-lion|typhoon|longcat|aion|step-[1-9]|skywork|telechat|bailing|ling(?=-)|seed(?=-)|llava|molmo|smolvlm|mercury|inflection|reka|lfm|exaone|hyperclova|kanana|trinity|sarvam|bielik|eurollm|teuken|apertus|tulu|cogito|arcee|virtuoso|maestro|supernova|morph|relace|kat(?=-)|mimo|compound|allam|r1(?=$|[-_])|mai-ds|openchat|intellect-[1-9]|chat|instruct|coder|reasoner|thinking|llm|vlm)(?=$|[/:_.-]|[0-9])|(?:^|[-_/])(?:it|vl)(?=$|[-_/])/iu;
+
+function classifyNonChatModelId(value: string): ModelClassification | undefined {
+  if (MODERATION_ID.test(value)) {
+    return buildClassification('moderation', 'heuristic', {
+      outputModalities: Object.freeze(['moderation'] as const),
+    });
+  }
+  if (RERANK_ID.test(value)) {
+    return buildClassification('rerank', 'heuristic', {
+      outputModalities: Object.freeze(['rerank'] as const),
+    });
+  }
+  if (EMBEDDING_ID.test(value)) {
+    return buildClassification('embeddings', 'heuristic', {
+      outputModalities: Object.freeze(['embeddings'] as const),
+    });
+  }
+  if (VIDEO_ID.test(value)) {
+    return buildClassification('video', 'heuristic', {
+      outputModalities: Object.freeze(['video'] as const),
+    });
+  }
+  if (IMAGE_ID.test(value)) {
+    return buildClassification('image', 'heuristic', {
+      outputModalities: Object.freeze(['image'] as const),
+    });
+  }
+  if (TRANSCRIPTION_ID.test(value)) {
+    return buildClassification('audio', 'heuristic', {
+      subModality: 'transcription',
+      inputModalities: Object.freeze(['audio'] as const),
+      outputModalities: Object.freeze(['text'] as const),
+    });
+  }
+  if (SPEECH_ID.test(value)) {
+    return buildClassification('audio', 'heuristic', {
+      subModality: 'speech',
+      inputModalities: Object.freeze(['text'] as const),
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  }
+  if (REALTIME_AUDIO_ID.test(value)) {
+    return buildClassification('audio', 'heuristic', {
+      outputModalities: Object.freeze(['audio'] as const),
+    });
+  }
+  return undefined;
+}
 
 /** Deterministic classification from upstream model ID alone (cold cache or bare { id } provider). */
 export function classifyModelId(id: string): ModelClassification {
@@ -493,58 +750,16 @@ export function classifyModelId(id: string): ModelClassification {
 
   if (MULTIMODAL_CHAT_LLM.test(value)) {
     return buildClassification('chat', 'heuristic', {
-      inputModalities: Object.freeze(['text', 'audio']),
-      outputModalities: Object.freeze(['text']),
+      inputModalities: Object.freeze(['text', 'audio'] as const),
+      outputModalities: Object.freeze(['text'] as const),
     });
   }
-  if (MODERATION_ID.test(value)) {
-    return buildClassification('moderation', 'heuristic', {
-      outputModalities: Object.freeze(['moderation']),
-    });
-  }
-  if (RERANK_ID.test(value)) {
-    return buildClassification('rerank', 'heuristic', {
-      outputModalities: Object.freeze(['rerank']),
-    });
-  }
-  if (EMBEDDING_ID.test(value)) {
-    return buildClassification('embeddings', 'heuristic', {
-      outputModalities: Object.freeze(['embeddings']),
-    });
-  }
-  if (VIDEO_ID.test(value)) {
-    return buildClassification('video', 'heuristic', {
-      outputModalities: Object.freeze(['video']),
-    });
-  }
-  if (IMAGE_ID.test(value)) {
-    return buildClassification('image', 'heuristic', {
-      outputModalities: Object.freeze(['image']),
-    });
-  }
-  if (TRANSCRIPTION_ID.test(value)) {
-    return buildClassification('audio', 'heuristic', {
-      subModality: 'transcription',
-      inputModalities: Object.freeze(['audio']),
-      outputModalities: Object.freeze(['text']),
-    });
-  }
-  if (SPEECH_ID.test(value)) {
-    return buildClassification('audio', 'heuristic', {
-      subModality: 'speech',
-      inputModalities: Object.freeze(['text']),
-      outputModalities: Object.freeze(['audio']),
-    });
-  }
-  if (REALTIME_AUDIO_ID.test(value)) {
-    return buildClassification('audio', 'heuristic', {
-      outputModalities: Object.freeze(['audio']),
-    });
-  }
+  const nonChat = classifyNonChatModelId(value);
+  if (nonChat) return nonChat;
   if (CHAT_LLM_FAMILY.test(value)) {
     return buildClassification('chat', 'heuristic', {
-      inputModalities: Object.freeze(['text']),
-      outputModalities: Object.freeze(['text']),
+      inputModalities: Object.freeze(['text'] as const),
+      outputModalities: Object.freeze(['text'] as const),
     });
   }
   return buildClassification('unknown', 'unknown');

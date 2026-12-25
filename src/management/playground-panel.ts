@@ -699,8 +699,9 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       const routers = readRouters(await routerReply.json());
       const callable = readCallable(await callableReply.json());
       if (!alive || id !== loadId) return;
+      const nonChat = new Set(['image', 'video', 'audio', 'embeddings', 'rerank', 'moderation']);
       const enabled = models.rows.filter(
-        (row) => row.enabled && (row.modality === undefined || row.modality === 'chat'),
+        (row) => row.enabled && (row.modality === undefined || !nonChat.has(row.modality)),
       );
       const eligible = enabled.filter((row) => models.accounts.has(row.accountId));
       const usable = eligible.filter((row) => callable.has(row.id));
@@ -725,7 +726,10 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           (row): Target => ({
             id: row.id,
             label: row.displayName || row.id,
-            detail: `${row.upstreamModelId} · ${row.accountId}`,
+            detail:
+              row.modality === 'unknown'
+                ? `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.unclassified')}`
+                : `${row.upstreamModelId} · ${row.accountId}`,
             kind: 'model',
             models: [row],
           }),

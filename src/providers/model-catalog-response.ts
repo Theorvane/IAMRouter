@@ -1,4 +1,5 @@
 import {
+  type CanonicalIoModality,
   type ClassificationSource,
   classifyCatalogEntry,
   type InvocationEndpoint,
@@ -17,8 +18,8 @@ export interface CatalogEntry {
   readonly chat?: false;
   readonly modality: ModelModality;
   readonly subModality?: ModelSubModality;
-  readonly inputModalities?: readonly string[];
-  readonly outputModalities?: readonly string[];
+  readonly inputModalities?: readonly CanonicalIoModality[];
+  readonly outputModalities?: readonly CanonicalIoModality[];
   readonly supportedEndpoints: readonly InvocationEndpoint[];
   readonly classificationSource: ClassificationSource;
 }

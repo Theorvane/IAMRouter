@@ -41,7 +41,7 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
         peak = Math.max(peak, ++running);
         await new Promise((resolve) => setTimeout(resolve, 5));
         running--;
-        return { status: 200, body: '{"data":[{"id":"gpt-4o-one"}]}' };
+        return { status: 200, body: '{"data":[{"id":"one"}]}' };
       }),
     });
     const load = () =>
@@ -54,12 +54,11 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
     for (const result of await load())
       assert.deepEqual(result.data, [
         {
-          id: 'gpt-4o-one',
-          modality: 'chat',
-          inputModalities: ['text'],
-          outputModalities: ['text'],
-          supportedEndpoints: ['/v1/chat/completions'],
-          classificationSource: 'heuristic',
+          id: 'one',
+          chat: false,
+          modality: 'unknown',
+          supportedEndpoints: [],
+          classificationSource: 'unknown',
         },
       ]);
     assert.equal(contacts, 34);

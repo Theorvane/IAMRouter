@@ -2144,11 +2144,26 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
   assert.equal(p.labelled('sora-2 on').disabled, true);
   assert.equal(p.labelled('Select sora-2').disabled, true);
 
-  // Unclassified tab: pre-existing disabled unknown row cannot be turned ON, but CAN be selected for removal.
+  // Unclassified tab: turning on requires explicit operator confirmation and sends allowUnclassified: true.
   await p.press('Unclassified (1)');
   assert.deepEqual(p.names(), ['opaque-v1']);
-  assert.equal(p.labelled('opaque-v1 on').disabled, true);
+  assert.equal(p.labelled('opaque-v1 on').disabled, false);
   assert.equal(p.labelled('Select opaque-v1').disabled, false);
+  const writesBeforeConfirm = p.writes('registered-models/write').length;
+  await p.press('opaque-v1 on');
+  assert.equal(p.writes('registered-models/write').length, writesBeforeConfirm);
+  assert.match(p.text(), /Confirm that this model supports chat completions/u);
+  await p.press('Cancel');
+  assert.equal(p.writes('registered-models/write').length, writesBeforeConfirm);
+  await p.press('opaque-v1 on');
+  await p.press('Confirm and turn on');
+  const confirmWrite = p.writes('registered-models/write').at(-1) as {
+    action: string;
+    allowUnclassified?: boolean;
+  };
+  assert.equal(confirmWrite.action, 'activate');
+  assert.equal(confirmWrite.allowUnclassified, true);
+  assert.equal(p.state.models.find((m) => m.id === 'model/one/opaque-v1')?.enabled, true);
 
   // Image tab: pre-existing enabled image row CAN be turned OFF, and once off cannot be turned back ON.
   await p.press('Image (1)');
@@ -2157,9 +2172,17 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
   await p.press('dall-e-3 on');
   assert.equal(p.state.models.find((m) => m.id === 'model/one/dall-e-3')?.enabled, false);
   assert.equal(p.labelled('dall-e-3 on').disabled, true);
+
+  // P3: selecting a chat model and a saved image model together reports modality refusal accurately.
+  await p.check('Select dall-e-3', true);
+  await p.press('Chat (LLM) (1)');
+  await p.check('Select gpt-4o', true);
+  await p.press('Turn on');
+  assert.match(p.text(), /non-chat models are not routable yet/u);
+  assert.doesNotMatch(p.text(), /account that cannot be used now/u);
 });
 
-test('Routing excludes non-chat/unknown models from candidate picker and flags pre-existing entries as skipped', async () => {
+test('Routing excludes positively identified non-chat models, keeps enabled unclassified models visible with badge, and flags pre-existing non-chat entries as skipped', async () => {
   const p = panel('routing', {
     models: [
       registered('chat-1', true, { upstreamModelId: 'gpt-4o', modality: 'chat' }),
@@ -2174,15 +2197,16 @@ test('Routing excludes non-chat/unknown models from candidate picker and flags p
   // Pre-existing image model inside saved router is shown with a skipped chip so the operator can remove it.
   assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3']);
   assert.match(p.text(), /Skipped: not a chat model/u);
-  // Candidate picker offers ONLY claude-3-7-sonnet (NOT sora-2 or opaque-v1).
+  // Candidate picker offers claude-3-7-sonnet and explicitly enabled opaque-v1 (with Unclassified badge), NEVER sora-2.
   assert.ok(p.has('Add claude-3-7-sonnet'));
+  assert.ok(p.has('Add opaque-v1'));
+  assert.match(p.text(), /Unclassified/u);
   assert.equal(p.has('Add sora-2'), false);
-  assert.equal(p.has('Add opaque-v1'), false);
-  // Add all matching adds ONLY chat-2, never non-chat/unknown models.
+  // Add all matching adds chat-2 and unk-1, never non-chat models.
   await p.press('Add all matching models');
-  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3', 'claude-3-7-sonnet']);
+  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3', 'claude-3-7-sonnet', 'opaque-v1']);
   // Operator can remove pre-existing image model and save cleanly.
   await p.press('Remove dall-e-3 from this router');
   await p.press('Save');
-  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2']);
+  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2', 'unk-1']);
 });

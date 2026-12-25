@@ -42,3 +42,11 @@ GRANT USAGE ON SEQUENCE gateway_audit_events_event_id_seq,
 -- Startup also requires no effective database TEMP (including PUBLIC). A per-role
 -- REVOKE cannot override PUBLIC TEMP. Infra must review and preserve other workload
 -- grants before an explicit database-level PUBLIC change, or use an isolated DB.
+-- Optional shared modality metadata table (contracts/sql/self-service-model-metadata.sql).
+DO $$
+BEGIN
+  IF to_regclass('self_service_model_metadata') IS NOT NULL THEN
+    GRANT SELECT ON self_service_model_metadata TO iamrouter_lxc125_inference;
+  END IF;
+END
+$$;

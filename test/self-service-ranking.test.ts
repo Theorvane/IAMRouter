@@ -100,7 +100,7 @@ async function externalGateway(
     },
   };
 }
-const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModelId: `chat-${id}` });
+const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModelId: id });
 const ranked = (...ids: string[]) => ids.map((modelId, priority) => ({ modelId, priority }));
 const ok = (id: string): UpstreamReply => ({ body: chatCompletion(id) });
 
@@ -129,24 +129,18 @@ test('two routers rank the same activated models differently and execute exactly
       ],
     );
     const healthy = await externalGateway(f, ok);
-    assert.deepEqual((await healthy.chat('router/fast')).calls, ['chat-gamma']);
-    assert.deepEqual((await healthy.chat('router/smart')).calls, ['chat-beta']);
+    assert.deepEqual((await healthy.chat('router/fast')).calls, ['gamma']);
+    assert.deepEqual((await healthy.chat('router/smart')).calls, ['beta']);
 
     const firstDown = (down: string[]) => (id: string) =>
       down.includes(id) ? { status: 503, body: '{}' } : ok(id);
-    const fast = await externalGateway(f, firstDown(['chat-gamma']), { reader: 'user:fast' });
+    const fast = await externalGateway(f, firstDown(['gamma']), { reader: 'user:fast' });
     const fastAnswer = await fast.chat('router/fast');
     assert.equal(fastAnswer.status, 200, fastAnswer.text);
-    assert.deepEqual(fastAnswer.calls, ['chat-gamma', 'chat-alpha']);
-    assert.match(fastAnswer.text, /Answer chat-alpha/u);
-    const smart = await externalGateway(f, firstDown(['chat-beta', 'chat-gamma']), {
-      reader: 'user:smart',
-    });
-    assert.deepEqual((await smart.chat('router/smart')).calls, [
-      'chat-beta',
-      'chat-gamma',
-      'chat-alpha',
-    ]);
+    assert.deepEqual(fastAnswer.calls, ['gamma', 'alpha']);
+    assert.match(fastAnswer.text, /Answer alpha/u);
+    const smart = await externalGateway(f, firstDown(['beta', 'gamma']), { reader: 'user:smart' });
+    assert.deepEqual((await smart.chat('router/smart')).calls, ['beta', 'gamma', 'alpha']);
   } finally {
     await f.close();
   }
@@ -180,11 +174,11 @@ test('only Models decides whether a model is used: routers skip it and cannot st
     // Switching a model off removes it from every router without editing them.
     await f.service.writeModel(actor, { action: 'deactivate', ids: ['beta'] });
     const off = await externalGateway(f, ok);
-    assert.deepEqual((await off.chat('router/one')).calls, ['chat-alpha']);
+    assert.deepEqual((await off.chat('router/one')).calls, ['alpha']);
     assert.deepEqual(await f.service.listRouters(), saved);
     await f.service.writeModel(actor, { action: 'activate', models: [model('beta')] });
     const on = await externalGateway(f, ok, { reader: 'user:next' });
-    assert.deepEqual((await on.chat('router/one')).calls, ['chat-beta']);
+    assert.deepEqual((await on.chat('router/one')).calls, ['beta']);
   } finally {
     await f.close();
   }
@@ -213,7 +207,7 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
     });
     const chosen = await externalGateway(
       f,
-      (id) => (id === 'chat-alpha' ? { status: 503, body: '{}' } : ok(id)),
+      (id) => (id === 'alpha' ? { status: 503, body: '{}' } : ok(id)),
       {
         jevChoice: {
           origin: 'https://jev.example.com',
@@ -225,7 +219,7 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
         },
       },
     );
-    assert.deepEqual((await chosen.chat('router/jev')).calls, ['chat-alpha', 'chat-gamma']);
+    assert.deepEqual((await chosen.chat('router/jev')).calls, ['alpha', 'gamma']);
     const broken = await externalGateway(f, ok, {
       reader: 'user:broken',
       jevChoice: {
@@ -235,7 +229,7 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
         },
       },
     });
-    assert.deepEqual((await broken.chat('router/jev')).calls, ['chat-gamma']);
+    assert.deepEqual((await broken.chat('router/jev')).calls, ['gamma']);
     for (const router of ['router/weighted', 'router/latency'])
       assert.equal((await broken.chat(router)).calls.length, 1);
   } finally {
@@ -497,11 +491,11 @@ test('stored entries with the removed switch never route while off, and a save c
     ]);
     const gateway = await externalGateway(f, () => ({ status: 503, body: '{}' }));
     // Even when every other entry fails, the switched-off one is not a fallback.
-    assert.deepEqual((await gateway.chat('router/mixed')).calls, ['chat-beta', 'chat-gamma']);
+    assert.deepEqual((await gateway.chat('router/mixed')).calls, ['beta', 'gamma']);
     const off = await gateway.chat('router/off');
     assert.equal(off.status, 403);
     assert.deepEqual(off.calls, []);
-    assert.deepEqual((await gateway.chat('alpha')).calls, ['chat-alpha']);
+    assert.deepEqual((await gateway.chat('alpha')).calls, ['alpha']);
     const { generation, routers } = await f.service.listRouters();
     assert.deepEqual(
       routers.map((entry) => entry.candidates),
@@ -530,7 +524,7 @@ test('stored entries with the removed switch never route while off, and a save c
     for (const router of JSON.parse(text) as { candidates: object[] }[])
       for (const candidate of router.candidates) assert.ok(!('enabled' in candidate));
     const after = await externalGateway(f, ok, { reader: 'user:after' });
-    assert.deepEqual((await after.chat('router/off')).calls, ['chat-gamma']);
+    assert.deepEqual((await after.chat('router/off')).calls, ['gamma']);
   } finally {
     await f.close();
   }
@@ -558,8 +552,8 @@ test('a repair ID never takes over a registered model, a router or another alias
         reader: `user:${label.replaceAll(' ', '-')}`,
       });
       for (const [name, upstream] of [
-        ['router/unreadable-1', 'chat-router/unreadable-1'],
-        ['router/unreadable-2', 'chat-alpha'],
+        ['router/unreadable-1', 'router/unreadable-1'],
+        ['router/unreadable-2', 'alpha'],
       ] as const)
         assert.deepEqual((await gateway.chat(name)).calls, [upstream], `${label}: ${name}`);
       const { generation, routers } = await f.service.listRouters();
@@ -570,7 +564,7 @@ test('a repair ID never takes over a registered model, a router or another alias
         expectedGeneration: generation,
         routers: [good, { ...good, id: 'router/unreadable-3' }],
       });
-      assert.deepEqual((await gateway.chat('router/unreadable-3')).calls, ['chat-alpha'], label);
+      assert.deepEqual((await gateway.chat('router/unreadable-3')).calls, ['alpha'], label);
     }
     // An alias owned by the catalog keeps its own path and does not break the model list.
     await storeRouters(f, [good, null]);
@@ -611,8 +605,8 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
       null,
     ]);
     const gateway = await externalGateway(f, ok);
-    assert.deepEqual((await gateway.chat('router/good')).calls, ['chat-alpha']);
-    assert.deepEqual((await gateway.chat('alpha')).calls, ['chat-alpha']);
+    assert.deepEqual((await gateway.chat('router/good')).calls, ['alpha']);
+    assert.deepEqual((await gateway.chat('alpha')).calls, ['alpha']);
     const { generation, routers } = await f.service.listRouters();
     assert.deepEqual(
       routers.map((router) => [router.id, router.enabled, router.unreadable ?? false]),
@@ -638,7 +632,7 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'create',
-        model: { ...model('router/flag'), upstreamModelId: 'chat-alpha' },
+        model: { ...model('router/flag'), upstreamModelId: 'alpha' },
       }),
       { status: 409 },
     );
@@ -648,7 +642,7 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
       routers: [good, { ...good, id: 'router/flag', candidates: ranked('beta') }],
     });
     const after = await externalGateway(f, ok, { reader: 'user:after' });
-    assert.deepEqual((await after.chat('router/flag')).calls, ['chat-beta']);
+    assert.deepEqual((await after.chat('router/flag')).calls, ['beta']);
     assert.ok((await f.service.listRouters()).routers.every((router) => !router.unreadable));
   } finally {
     await f.close();
@@ -688,10 +682,7 @@ for (const count of [33, 1024])
       });
       const bounded = await failing.chat('router/capacity');
       assert.notEqual(bounded.status, 200);
-      assert.deepEqual(
-        bounded.calls,
-        ids.slice(0, 2).map((id) => `chat-${id}`),
-      );
+      assert.deepEqual(bounded.calls, ids.slice(0, 2));
       for (let start = 0; start < count - 1; start += 256)
         await f.service.writeModel(actor, {
           action: 'deactivate',
@@ -700,7 +691,7 @@ for (const count of [33, 1024])
       const gateway = await externalGateway(f, ok);
       const answer = await gateway.chat('router/capacity');
       assert.equal(answer.status, 200, answer.text);
-      assert.deepEqual(answer.calls, [`chat-${ids[count - 1]}`]);
+      assert.deepEqual(answer.calls, [ids[count - 1]]);
       await assert.rejects(
         f.service.saveRouters(actor, {
           expectedGeneration: stored.generation,
@@ -739,7 +730,7 @@ test('weighted strategy can choose candidate 33 on the first bounded request att
     const gateway = await externalGateway(f, ok, { random: () => 0.999999 });
     const answer = await gateway.chat('router/large-weighted');
     assert.equal(answer.status, 200, answer.text);
-    assert.deepEqual(answer.calls, [`chat-${ids[32]}`]);
+    assert.deepEqual(answer.calls, [ids[32]]);
   } finally {
     await f.close();
   }
@@ -775,7 +766,7 @@ test('large Jev routes retain full local fallback and apply eligibility before J
       },
     });
     const gateway = await externalGateway(f, ok, { jevChoice });
-    assert.deepEqual((await gateway.chat('router/large-jev')).calls, [`chat-${ids[0]}`]);
+    assert.deepEqual((await gateway.chat('router/large-jev')).calls, [ids[0]]);
     for (let start = 0; start < ids.length - 1; start += 256)
       await f.service.writeModel(actor, {
         action: 'deactivate',
@@ -783,7 +774,7 @@ test('large Jev routes retain full local fallback and apply eligibility before J
       });
     const filtered = await gateway.chat('router/large-jev');
     assert.equal(filtered.status, 200, filtered.text);
-    assert.deepEqual(filtered.calls, [`chat-${ids.at(-1)}`]);
+    assert.deepEqual(filtered.calls, [ids.at(-1)]);
     assert.equal(secrets, 0);
     assert.equal(network, 0);
   } finally {
@@ -798,8 +789,8 @@ test('damaged duplicate model definition IDs preserve first-match routing', asyn
     await f.service.writeModel(actor, {
       action: 'activate',
       models: [
-        { ...model('a-row'), upstreamModelId: 'chat-first-upstream' },
-        { ...model('b-row'), upstreamModelId: 'chat-second-upstream' },
+        { ...model('a-row'), upstreamModelId: 'first-upstream' },
+        { ...model('b-row'), upstreamModelId: 'second-upstream' },
       ],
     });
     await f.connection.query(
@@ -815,7 +806,7 @@ test('damaged duplicate model definition IDs preserve first-match routing', asyn
     const gateway = await externalGateway(f, ok);
     const answer = await gateway.chat('router/duplicate');
     assert.equal(answer.status, 200, answer.text);
-    assert.deepEqual(answer.calls, ['chat-first-upstream']);
+    assert.deepEqual(answer.calls, ['first-upstream']);
   } finally {
     await f.close();
   }
