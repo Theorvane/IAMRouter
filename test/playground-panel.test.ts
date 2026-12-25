@@ -1075,3 +1075,24 @@ test('hostile Markdown stays fast', () => {
   parsePlaygroundMarkdown('```\n'.repeat(20000));
   assert.ok(performance.now() - started < 3000);
 });
+
+test('Playground excludes non-chat and unknown models from the chat target picker', async () => {
+  const f = fixture({
+    models: [
+      model('chat-1', { modality: 'chat' }),
+      model('img-1', { modality: 'image' }),
+      model('vid-1', { modality: 'video' }),
+      model('unk-1', { modality: 'unknown' }),
+    ],
+    routers: [router('router/only-image', ['img-1']), router('router/mixed', ['img-1', 'chat-1'])],
+    callable: ['chat-1', 'img-1', 'vid-1', 'unk-1', 'router/only-image', 'router/mixed'],
+  });
+  await flush();
+  f.click('target');
+  assert.ok(f.find('target:router/mixed'));
+  assert.ok(f.find('target:chat-1'));
+  assert.equal(f.find('target:img-1'), undefined);
+  assert.equal(f.find('target:vid-1'), undefined);
+  assert.equal(f.find('target:unk-1'), undefined);
+  assert.equal(f.find('target:router/only-image'), undefined);
+});

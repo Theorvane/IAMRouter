@@ -1730,7 +1730,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 object: 'list',
                 ...(url.search
                   ? await service.models.listModelPage(url.searchParams)
-                  : { data: await service.models.listModels() }),
+                  : { data: await service.models.listProjectedModels() }),
                 limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
               };
@@ -1799,7 +1799,12 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   signal: request.signal,
                 });
                 if (body.modelId === undefined) {
-                  const discovered = data as { data: readonly { id: string; chat?: false }[] };
+                  const discovered = data as {
+                    data: readonly (
+                      | import('../providers/model-catalog-response.ts').CatalogEntry
+                      | { id: string; chat?: false }
+                    )[];
+                  };
                   await service.models.synchronizeModels(context, body.accountId, discovered.data);
                 }
               } else {

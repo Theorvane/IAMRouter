@@ -2049,3 +2049,140 @@ test('router payload validation is visible and retains unsaved edits', async () 
   assert.match(p.text(), /exceed the 4 MiB save limit/u);
   assert.deepEqual(p.names(), ['alpha', 'beta']);
 });
+
+test('Models separates modalities into tabs, disables activating non-chat/unknown, and preserves saved classification', async () => {
+  const p = panel('models', {
+    models: [
+      registered('model/one/gpt-4o', true, {
+        upstreamModelId: 'gpt-4o',
+        modality: 'chat',
+        supportedEndpoints: ['/v1/chat/completions'],
+        classificationSource: 'provider',
+      }),
+      // Pre-existing legacy saved image model (e.g. enabled before modality separation)
+      registered('model/one/dall-e-3', true, {
+        upstreamModelId: 'dall-e-3',
+        modality: 'image',
+        supportedEndpoints: [],
+        classificationSource: 'heuristic',
+      }),
+      // Pre-existing legacy saved unknown model (disabled)
+      registered('model/one/opaque-v1', false, {
+        upstreamModelId: 'opaque-v1',
+        modality: 'unknown',
+        supportedEndpoints: [],
+        classificationSource: 'unknown',
+      }),
+    ],
+    discover: () => ({
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'gpt-4o',
+            modality: 'chat',
+            supportedEndpoints: ['/v1/chat/completions'],
+            classificationSource: 'provider',
+          },
+          {
+            id: 'dall-e-3',
+            chat: false,
+            modality: 'image',
+            supportedEndpoints: [],
+            classificationSource: 'heuristic',
+          },
+          {
+            id: 'sora-2',
+            chat: false,
+            modality: 'video',
+            supportedEndpoints: [],
+            classificationSource: 'heuristic',
+          },
+          {
+            id: 'whisper-1',
+            chat: false,
+            modality: 'audio',
+            subModality: 'transcription',
+            supportedEndpoints: [],
+            classificationSource: 'heuristic',
+          },
+          {
+            id: 'text-embedding-3-small',
+            chat: false,
+            modality: 'embeddings',
+            supportedEndpoints: [],
+            classificationSource: 'heuristic',
+          },
+          {
+            id: 'opaque-v1',
+            chat: false,
+            modality: 'unknown',
+            supportedEndpoints: [],
+            classificationSource: 'unknown',
+          },
+        ],
+      },
+    }),
+  });
+  await settle();
+  // Default Chat (LLM) tab shows ONLY chat models — saved image/unknown models do NOT leak into Chat!
+  assert.deepEqual(p.names(), ['gpt-4o']);
+  assert.ok(p.has('Chat (LLM) (1)'));
+  assert.ok(p.has('Image (1)'));
+  assert.ok(p.has('Video (1)'));
+  assert.ok(p.has('Audio (1)'));
+  assert.ok(p.has('Embeddings (1)'));
+  assert.ok(p.has('Unclassified (1)'));
+  // Empty tabs (Rerank, Moderation) are hidden.
+  assert.equal(p.has('Rerank (0)'), false);
+  assert.equal(p.has('Moderation (0)'), false);
+
+  // Video tab: unsaved non-chat row is read-only (switch and checkbox disabled, badged).
+  await p.press('Video (1)');
+  assert.deepEqual(p.names(), ['sora-2']);
+  assert.match(p.text(), /Not routable yet/u);
+  assert.equal(p.labelled('sora-2 on').disabled, true);
+  assert.equal(p.labelled('Select sora-2').disabled, true);
+
+  // Unclassified tab: pre-existing disabled unknown row cannot be turned ON, but CAN be selected for removal.
+  await p.press('Unclassified (1)');
+  assert.deepEqual(p.names(), ['opaque-v1']);
+  assert.equal(p.labelled('opaque-v1 on').disabled, true);
+  assert.equal(p.labelled('Select opaque-v1').disabled, false);
+
+  // Image tab: pre-existing enabled image row CAN be turned OFF, and once off cannot be turned back ON.
+  await p.press('Image (1)');
+  assert.deepEqual(p.names(), ['dall-e-3']);
+  assert.equal(p.labelled('dall-e-3 on').disabled, false);
+  await p.press('dall-e-3 on');
+  assert.equal(p.state.models.find((m) => m.id === 'model/one/dall-e-3')?.enabled, false);
+  assert.equal(p.labelled('dall-e-3 on').disabled, true);
+});
+
+test('Routing excludes non-chat/unknown models from candidate picker and flags pre-existing entries as skipped', async () => {
+  const p = panel('routing', {
+    models: [
+      registered('chat-1', true, { upstreamModelId: 'gpt-4o', modality: 'chat' }),
+      registered('chat-2', true, { upstreamModelId: 'claude-3-7-sonnet', modality: 'chat' }),
+      registered('img-1', true, { upstreamModelId: 'dall-e-3', modality: 'image' }),
+      registered('vid-1', true, { upstreamModelId: 'sora-2', modality: 'video' }),
+      registered('unk-1', true, { upstreamModelId: 'opaque-v1', modality: 'unknown' }),
+    ],
+    routers: [router('router/mixed', ['chat-1', 'img-1'])],
+  });
+  await settle();
+  // Pre-existing image model inside saved router is shown with a skipped chip so the operator can remove it.
+  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3']);
+  assert.match(p.text(), /Skipped: not a chat model/u);
+  // Candidate picker offers ONLY claude-3-7-sonnet (NOT sora-2 or opaque-v1).
+  assert.ok(p.has('Add claude-3-7-sonnet'));
+  assert.equal(p.has('Add sora-2'), false);
+  assert.equal(p.has('Add opaque-v1'), false);
+  // Add all matching adds ONLY chat-2, never non-chat/unknown models.
+  await p.press('Add all matching models');
+  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3', 'claude-3-7-sonnet']);
+  // Operator can remove pre-existing image model and save cleanly.
+  await p.press('Remove dall-e-3 from this router');
+  await p.press('Save');
+  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2']);
+});

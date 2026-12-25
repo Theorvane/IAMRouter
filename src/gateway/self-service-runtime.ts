@@ -75,6 +75,7 @@ type Principal = Pick<AuthenticatedPrincipal, 'id' | 'active' | 'statements'>;
 interface Resolved {
   readonly router: RouterModel;
   readonly models: readonly RegisteredModel[];
+  readonly modalityUnsupported: boolean;
   readonly fingerprint: string;
 }
 export interface SelfServiceRuntimePorts {
@@ -102,7 +103,7 @@ export interface ModelDiscoveryFailure {
 }
 export interface DiscoveredModels {
   readonly object: 'list';
-  readonly data: readonly CatalogEntry[];
+  readonly data: readonly (CatalogEntry | { readonly id: string })[];
   readonly skipped?: number;
 }
 class DiscoveryRejected extends SelfServiceError {
@@ -277,6 +278,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(503);
     const eligible: RegisteredModel[] = [];
     const accounts = [];
+    let skippedNonChat = 0;
     if (router.enabled && permitted(principal, 'llm:InvokeModel', `model:${alias}`)) {
       for (const candidate of router.candidates) {
         const model = modelById.get(candidate.modelId);
@@ -290,18 +292,25 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           continue;
         const account = await loadAccount(model.accountId);
         if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
+          if (models.classifyModel(model.accountId, model.upstreamModelId).modality !== 'chat') {
+            skippedNonChat++;
+            continue;
+          }
           eligible.push(model);
           accounts.push(account);
         }
       }
     }
+    const modalityUnsupported = eligible.length === 0 && skippedNonChat > 0;
     return {
       router,
       models: eligible,
+      modalityUnsupported,
       fingerprint: digest({
         router,
         models: eligible,
         accounts,
+        modalityUnsupported,
         generation: configuration.generation,
       }),
     };
@@ -320,11 +329,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const result: PublishedModel[] = [];
     for (const alias of aliases) {
       const entry = await resolve(alias, principal, definitions);
-      if (entry?.models.length)
+      if (entry?.models.length) {
+        const inputs = new Set<string>(['text']);
+        for (const m of entry.models) {
+          for (const input of models.classifyModel(m.accountId, m.upstreamModelId)
+            .inputModalities ?? [])
+            inputs.add(input);
+        }
         result.push({
           alias,
           enabled: true,
           created: 0,
+          modalities: { input: Object.freeze([...inputs]), output: Object.freeze(['text']) },
           routes: [
             {
               kind: 'managed',
@@ -337,6 +353,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             },
           ],
         });
+      }
     }
     return result;
   }
@@ -378,7 +395,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       });
       return { status: 'denied' as const, reason };
     };
-    if (!scope.resolved.models.length) return denial('no-candidates');
+    if (!scope.resolved.models.length) {
+      if (scope.resolved.modalityUnsupported)
+        throw new OwnedRequestUnsupported('model_modality_unsupported');
+      return denial('no-candidates');
+    }
     const outputTokens =
       request.max_completion_tokens ??
       request.max_tokens ??
@@ -968,6 +989,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       )
     )
       throw new SelfServiceError(503, 'discovery_response_invalid');
+    if (modelId === undefined)
+      models.recordClassifications(accountId, catalog.models as readonly CatalogEntry[]);
     return {
       object: 'list',
       data: catalog.models,

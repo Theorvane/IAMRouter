@@ -1,5 +1,11 @@
 # OpenRouter external-client compatibility
 
+## Modality separation (THE-241)
+
+Self-service discovery, management, and execution now classify models into OpenRouter-aligned invocation modalities (`chat`, `image`, `video`, `audio` [`speech`/`transcription`], `embeddings`, `rerank`, `moderation` [`decision`], and explicit `unknown`). Only `chat` models are currently live-routable through `POST /v1/chat/completions` and `POST /api/v1/chat/completions`; dual-output image/video models (e.g. `output_modalities: ["image", "text"]`), other media/embedding/rerank/moderation models, and unclassified `unknown` models are separated in management UI, rejected before upstream contact with 400 `model_modality_unsupported` (after IAM checks), and omitted from public chat discovery.
+
+Classified self-service `chat` models expose internal read-time modality labels (`output: ["text"]` plus observed input modalities) so `GET /api/v1/models?output_modalities=text`, `GET /api/v1/models/user`, and `GET /api/v1/models/count` accurately include them without fabricating unattested pricing, moderation, or detail-link metadata. Live `/v1/images/*`, `/v1/videos/*`, `/v1/audio/*`, `/v1/embeddings`, `/v1/rerank`, `/v1/moderations`, and `/v1/responses` execution endpoints remain unimplemented, so complete OpenRouter compatibility is not claimed. This phase adds zero migrations and zero new keys to stored JSONB definitions or routers, preserving non-destructive rollback to `9bb292d9`. See [plan](plans/the-241-modality-separation.md) and [self-service contract](../contracts/self-service-models.md#modality-separation-the-241).
+
 ## Self-service OpenRouter, Google and Cloudflare models (#1217)
 
 Registered models can now use OpenRouter, Google AI Studio and Cloudflare Workers AI accounts for nonstream chat through the existing adapters. OpenRouter requests pin one final provider with `provider.only`, and that provider must be allowed by IAM. `/v1/models` and router-as-model chat keep their request and response shapes; model discovery adds these models and omits switched-off router entries. Streaming, Responses and automatic OpenRouter provider selection remain unavailable on this path, so complete compatibility is not claimed.

@@ -136,6 +136,7 @@ export const modelRouterPanelStylesheet = `
 .mr-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .mr-chips:empty { display: none; }
 .mr-chip { margin-top: 4px; padding: 1px 8px; border-radius: 6px; font-size: 12px; background: var(--ds-surface-track); color: var(--ds-ink-muted); }
+.mr-chip-modality { background: var(--ds-brand-soft); color: var(--ds-brand-strong); font-weight: 500; }
 .mr-chip-warn { background: var(--ds-warning-soft); color: var(--ds-warning); }
 .mr-settings { padding: 0 16px 12px 48px; }
 .mr-settings { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; padding-bottom: 16px; }

@@ -1,3 +1,10 @@
+import {
+  type ClassificationSource,
+  classifyCatalogEntry,
+  type InvocationEndpoint,
+  type ModelModality,
+  type ModelSubModality,
+} from './model-modality.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
 
 /** `@cf/...` is the only accepted leading punctuation; everything else matches registered IDs. */
@@ -6,30 +13,20 @@ export const MAX_CATALOG_MODELS = 8192;
 
 export interface CatalogEntry {
   readonly id: string;
-  /** Present only when the entry is known or strongly implied not to produce chat text. */
+  /** Present only when the entry is not a routable chat model (`modality !== 'chat'`). */
   readonly chat?: false;
+  readonly modality: ModelModality;
+  readonly subModality?: ModelSubModality;
+  readonly inputModalities?: readonly string[];
+  readonly outputModalities?: readonly string[];
+  readonly supportedEndpoints: readonly InvocationEndpoint[];
+  readonly classificationSource: ClassificationSource;
 }
-
-/** Used only when the provider does not declare a capability; the entry stays selectable. */
-const NON_CHAT_NAME =
-  /(?:^|[^a-z])(?:embed(?:ding)?s?|e5|bge|tts|asr|stt|whisper|transcri(?:be|ption)|rerank(?:er)?|moderation|dall-e|imagen|veo|sdxl|flux|stable-diffusion|diffusion|image|video|speech|audio|music)(?:[^a-z]|$)/iu;
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-
-function declaredChat(dialect: SelfServiceDialect, entry: Record<string, unknown>) {
-  if (dialect === 'google' && Array.isArray(entry.supportedGenerationMethods))
-    return entry.supportedGenerationMethods.includes('generateContent') ? undefined : false;
-  if (dialect === 'cloudflare') {
-    const task = record(entry.task)?.name;
-    if (typeof task === 'string') return task === 'Text Generation';
-  }
-  const outputs = record(entry.architecture)?.output_modalities;
-  if (Array.isArray(outputs)) return outputs.includes('text');
-  return undefined;
-}
 
 /**
  * Reads the list shapes providers actually return: `{data}`, `{models}`, `{result}` or a bare
@@ -56,8 +53,14 @@ export function parseModelCatalog(
       skipped++;
       continue;
     }
-    const chat = declaredChat(dialect, entry) ?? !NON_CHAT_NAME.test(id);
-    if (!models.has(id)) models.set(id, chat ? { id } : { id, chat: false });
+    const classification = classifyCatalogEntry(dialect, id, entry);
+    if (!models.has(id)) {
+      models.set(id, {
+        id,
+        ...(classification.modality === 'chat' ? {} : { chat: false as const }),
+        ...classification,
+      });
+    }
   }
   if (rows.length > 0 && models.size === 0) return undefined;
   return { models: [...models.values()], skipped };

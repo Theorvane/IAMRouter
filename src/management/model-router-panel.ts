@@ -1,6 +1,15 @@
 import type { DashboardNode } from './builtin-management-dashboard.ts';
 
 /** Browser DTOs for the self-service contract; keep server modules out of browser builds. */
+type ModelModality =
+  | 'chat'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'embeddings'
+  | 'rerank'
+  | 'moderation'
+  | 'unknown';
 interface RegisteredModel {
   id: string;
   accountId: string;
@@ -14,6 +23,13 @@ interface RegisteredModel {
   maxOutputTokens: number;
   liabilityCeilingUsd: string;
   timeoutMs: number;
+  /** Read-only server-projected classification; never written back to registered-models/write. */
+  modality?: ModelModality;
+  subModality?: string;
+  inputModalities?: string[];
+  outputModalities?: string[];
+  supportedEndpoints?: string[];
+  classificationSource?: 'provider' | 'heuristic' | 'unknown';
 }
 interface Candidate {
   modelId: string;
@@ -59,9 +75,19 @@ interface SettingsDraft {
   /** While a save is pending the form is locked, so no later edit can be lost with it. */
   saving: boolean;
 }
+interface CatalogEntryDto {
+  id: string;
+  chat: boolean;
+  modality: ModelModality;
+  subModality?: string;
+  inputModalities?: string[];
+  outputModalities?: string[];
+  supportedEndpoints: string[];
+  classificationSource?: 'provider' | 'heuristic' | 'unknown';
+}
 interface Catalog {
   state: 'loading' | 'ready' | 'error';
-  models: { id: string; chat: boolean }[];
+  models: CatalogEntryDto[];
   reason?: string;
 }
 interface ModelRow {
@@ -70,6 +96,8 @@ interface ModelRow {
   accountId: string;
   upstreamId: string;
   chat: boolean;
+  modality: ModelModality;
+  subModality?: string;
   model?: RegisteredModel;
 }
 /** What the last action on the Models page did, shown where the user is working. */
@@ -165,8 +193,58 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let search = '';
   let shown: 'all' | 'on' | 'off' = 'all';
   let providerFilter = '';
-  let includeOther = false;
+  let modalityTab: ModelModality = 'chat';
   let modelSearch = '';
+  const MODALITIES: readonly ModelModality[] = [
+    'chat',
+    'image',
+    'video',
+    'audio',
+    'embeddings',
+    'rerank',
+    'moderation',
+    'unknown',
+  ];
+  const modalitySet = new Set<string>(MODALITIES);
+  function modalityLabel(modality: ModelModality, subModality?: string): string {
+    if (modality === 'audio' && subModality === 'speech')
+      return tr('Audio · Speech', '오디오 · 음성 합성');
+    if (modality === 'audio' && subModality === 'transcription')
+      return tr('Audio · Transcription', '오디오 · 음성 인식');
+    if (modality === 'moderation' && subModality === 'decision')
+      return tr('Moderation · Decision', '모더레이션 · 결정');
+    const labels: Record<ModelModality, [string, string]> = {
+      chat: ['Chat (LLM)', '채팅'],
+      image: ['Image', '이미지'],
+      video: ['Video', '비디오'],
+      audio: ['Audio', '오디오'],
+      embeddings: ['Embeddings', '임베딩'],
+      rerank: ['Rerank', '리랭크'],
+      moderation: ['Moderation', '모더레이션'],
+      unknown: ['Unclassified', '미분류'],
+    };
+    const pair = labels[modality];
+    return tr(pair[0], pair[1]);
+  }
+  const modelModalityOf = (model: RegisteredModel): ModelModality =>
+    model.modality && modalitySet.has(model.modality) ? model.modality : 'chat';
+  /** Strips read-only classification projections so strict server write schemas stay clean. */
+  function wireModel(model: RegisteredModel) {
+    return {
+      id: model.id,
+      accountId: model.accountId,
+      upstreamModelId: model.upstreamModelId,
+      ...(model.providerSlug !== undefined ? { providerSlug: model.providerSlug } : {}),
+      ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
+      basePath: model.basePath,
+      enabled: model.enabled,
+      capabilities: [...model.capabilities],
+      maxInputTokens: model.maxInputTokens,
+      maxOutputTokens: model.maxOutputTokens,
+      liabilityCeilingUsd: model.liabilityCeilingUsd,
+      timeoutMs: model.timeoutMs,
+    };
+  }
 
   /* ---------- elements, focus and announcements ---------- */
   const keyed = new Map<string, PanelNode>();
@@ -491,6 +569,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         '공급자 선택 필요',
         'OpenRouter 모델은 실행할 공급자를 하나 지정해야 합니다.',
       ],
+      model_modality_unsupported: [
+        'Not a chat model',
+        'Only Chat (LLM) models can be activated or added to chat routers. Execution endpoints for other modalities are not available yet.',
+        '채팅 모델이 아님',
+        '채팅 모델만 활성화하거나 채팅 라우터에 추가할 수 있습니다. 다른 모달리티의 실행 엔드포인트는 아직 제공되지 않습니다.',
+      ],
       management_audit_unavailable: [
         'Audit log unavailable',
         'Changes are refused until the audit log can be written. Ask an operator to check the database.',
@@ -633,7 +717,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     // Only reviewed text for closed codes is rendered, never a server or upstream message.
     const reason = str(obj(await response.json().catch(() => undefined))?.reason);
     if (
-      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|router_payload_too_large)$/u.test(
+      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|model_modality_unsupported|router_payload_too_large)$/u.test(
         reason,
       )
     )
@@ -676,6 +760,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       return row;
     });
   }
+  const isStringList = (value: unknown) =>
+    value === undefined ||
+    (Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== ''));
   function parseModels(value: unknown): RegisteredModel[] {
     return rowsFrom(
       obj(value)?.data,
@@ -696,7 +783,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         inside(row.timeoutMs, 500, 120000) &&
         typeof row.liabilityCeilingUsd === 'string' &&
         /^(?:0|[1-9]\d{0,2})(?:\.\d{1,8})?$/u.test(row.liabilityCeilingUsd) &&
-        /[1-9]/u.test(row.liabilityCeilingUsd),
+        /[1-9]/u.test(row.liabilityCeilingUsd) &&
+        (row.modality === undefined ||
+          (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
+        optional(row.subModality) &&
+        isStringList(row.inputModalities) &&
+        isStringList(row.outputModalities) &&
+        isStringList(row.supportedEndpoints) &&
+        (row.classificationSource === undefined ||
+          row.classificationSource === 'provider' ||
+          row.classificationSource === 'heuristic' ||
+          row.classificationSource === 'unknown'),
     ) as unknown as RegisteredModel[];
   }
   /** Rows of a provider list; one bad row makes the whole list unreadable. */
@@ -705,8 +802,49 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       return rowsFrom(
         obj(value)?.data,
         'id',
-        (row) => row.chat === undefined || typeof row.chat === 'boolean',
-      ).map((row) => ({ id: str(row.id), chat: row.chat !== false }));
+        (row) =>
+          (row.chat === undefined || typeof row.chat === 'boolean') &&
+          (row.modality === undefined ||
+            (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
+          optional(row.subModality) &&
+          isStringList(row.inputModalities) &&
+          isStringList(row.outputModalities) &&
+          isStringList(row.supportedEndpoints) &&
+          (row.classificationSource === undefined ||
+            row.classificationSource === 'provider' ||
+            row.classificationSource === 'heuristic' ||
+            row.classificationSource === 'unknown'),
+      ).map((row) => {
+        const modality: ModelModality =
+          typeof row.modality === 'string' && modalitySet.has(row.modality)
+            ? (row.modality as ModelModality)
+            : row.chat === false
+              ? 'unknown'
+              : 'chat';
+        const chat = row.chat === false ? false : modality === 'chat';
+        return {
+          id: str(row.id),
+          chat,
+          modality,
+          ...(typeof row.subModality === 'string' ? { subModality: row.subModality } : {}),
+          ...(Array.isArray(row.inputModalities)
+            ? { inputModalities: row.inputModalities as string[] }
+            : {}),
+          ...(Array.isArray(row.outputModalities)
+            ? { outputModalities: row.outputModalities as string[] }
+            : {}),
+          supportedEndpoints: Array.isArray(row.supportedEndpoints)
+            ? (row.supportedEndpoints as string[])
+            : chat
+              ? ['/v1/chat/completions']
+              : [],
+          ...(row.classificationSource === 'provider' ||
+          row.classificationSource === 'heuristic' ||
+          row.classificationSource === 'unknown'
+            ? { classificationSource: row.classificationSource }
+            : {}),
+        };
+      });
     } catch {
       throw new Error('reason:discovery_response_invalid');
     }
@@ -851,8 +989,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   const drafts = new Map<string, SettingsDraft>();
   let draftVersion = 0;
+  const WRITABLE_MODEL_FIELDS: readonly (keyof RegisteredModel)[] = [
+    'id',
+    'accountId',
+    'upstreamModelId',
+    'providerSlug',
+    'displayName',
+    'basePath',
+    'enabled',
+    'capabilities',
+    'maxInputTokens',
+    'maxOutputTokens',
+    'liabilityCeilingUsd',
+    'timeoutMs',
+  ];
   const fieldsOf = (...list: RegisteredModel[]) =>
-    [...new Set(list.flatMap((model) => Object.keys(model)))] as (keyof RegisteredModel)[];
+    WRITABLE_MODEL_FIELDS.filter((key) => list.some((model) => model[key] !== undefined));
   const same = (a: unknown, b: unknown) =>
     JSON.stringify(Array.isArray(a) ? [...a].sort() : a) ===
     JSON.stringify(Array.isArray(b) ? [...b].sort() : b);
@@ -1029,6 +1181,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const regions = {
     summary: el('p', 'mr-sub'),
     issues: el('div'),
+    modalityTabs: el('div', 'mr-tabs'),
     toolbar: el('div', 'mr-toolbar'),
     bulk: el('div'),
     groups: el('div', 'mr-groups'),
@@ -1058,29 +1211,46 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function rowsOf(key: string): ModelRow[] {
     const rows: ModelRow[] = [];
     const seen = new Set<string>();
+    const catalogIndex = new Map<string, Map<string, CatalogEntryDto>>();
+    for (const account of accounts) {
+      if (groupKey(account, account.id) !== key) continue;
+      const entries = catalogs.get(account.id)?.models;
+      if (entries?.length)
+        catalogIndex.set(account.id, new Map(entries.map((entry) => [entry.id, entry])));
+    }
     for (const model of models) {
       const account = accounts.find((entry) => entry.id === model.accountId);
       if (groupKey(account, model.accountId) !== key) continue;
       seen.add(`${model.accountId}\n${model.upstreamModelId}`);
+      const discovered = catalogIndex.get(model.accountId)?.get(model.upstreamModelId);
+      const modality: ModelModality =
+        model.modality && modalitySet.has(model.modality)
+          ? model.modality
+          : (discovered?.modality ?? 'chat');
+      const subModality = model.subModality ?? discovered?.subModality;
       rows.push({
         key: `${model.accountId}\n${model.id}`,
         account,
         accountId: model.accountId,
         upstreamId: model.upstreamModelId,
-        chat: true,
+        chat: modality === 'chat',
+        modality,
+        ...(subModality ? { subModality } : {}),
         model,
       });
     }
     for (const account of accounts) {
       if (groupKey(account, account.id) !== key) continue;
-      for (const { id, chat } of catalogs.get(account.id)?.models ?? [])
-        if (!seen.has(`${account.id}\n${id}`))
+      for (const entry of catalogs.get(account.id)?.models ?? [])
+        if (!seen.has(`${account.id}\n${entry.id}`))
           rows.push({
-            key: `${account.id}\n${newModelId(account.id, id)}`,
+            key: `${account.id}\n${newModelId(account.id, entry.id)}`,
             account,
             accountId: account.id,
-            upstreamId: id,
-            chat,
+            upstreamId: entry.id,
+            chat: entry.chat && entry.modality === 'chat',
+            modality: entry.modality,
+            ...(entry.subModality ? { subModality: entry.subModality } : {}),
           });
     }
     // Rows that were on when the page loaded stay first; switching one never makes it jump.
@@ -1090,17 +1260,20 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         first(a) - first(b) || a.upstreamId.localeCompare(b.upstreamId, 'en', { numeric: true }),
     );
   }
-  function matches(row: ModelRow) {
+  function matchesBaseFilters(row: ModelRow) {
     const on = row.model?.enabled === true;
     if ((shown === 'on' && !on) || (shown === 'off' && on)) return false;
     if (providerFilter && groupKey(row.account, row.accountId) !== providerFilter) return false;
-    if (!row.chat && !includeOther) return false;
     const text =
       `${row.upstreamId} ${row.model?.id ?? ''} ${row.model?.displayName ?? ''} ${row.account?.provider ?? ''} ${row.account?.label ?? ''} ${row.accountId}`.toLowerCase();
     return search
       .toLowerCase()
       .split(/\s+/u)
       .every((word) => text.includes(word));
+  }
+  function matches(row: ModelRow) {
+    if (row.modality !== modalityTab) return false;
+    return matchesBaseFilters(row);
   }
   /** Stable alias derived from the binding, so a second activation finds the same model. */
   function newModelId(accountId: string, upstreamId: string) {
@@ -1125,11 +1298,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const places = () => (limit === undefined ? undefined : Math.max(0, limit - models.length));
   /** Turns rows on, reports the result and returns the IDs that the server confirmed. */
   async function turnOn(rows: readonly ModelRow[], providerSlug = ''): Promise<string[]> {
-    const usable = rows.filter((row) => row.account && !row.account.blocked);
+    const usable = rows.filter((row) => row.chat && row.account && !row.account.blocked);
     const free = places();
     if (free !== undefined && usable.filter((row) => !row.model).length > free)
       throw new Error('reason:model_limit_reached');
-    const pending: (ReturnType<typeof definition> | RegisteredModel)[] = [];
+    const pending: (ReturnType<typeof definition> | ReturnType<typeof wireModel>)[] = [];
     /** What the readback must show; an existing definition keeps its own path and provider. */
     const wanted: { id: string; [field: string]: unknown }[] = [];
     let unlisted = 0;
@@ -1139,7 +1312,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       if (row.model) {
         const { id, accountId, upstreamModelId } = row.model;
         wanted.push({ id, accountId, upstreamModelId });
-        if (!row.model.enabled) pending.push(row.model);
+        if (!row.model.enabled) pending.push(wireModel(row.model));
         return;
       }
       let slug = providerSlug;
@@ -1376,7 +1549,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (entry.conflicts.size) throw new Error('model-conflict');
     const intended = structuredClone(entry.draft);
     if (intended.displayName) intended.displayName = intended.displayName.trim();
-    await writeModels([{ action: 'update', model: intended }]);
+    await writeModels([{ action: 'update', model: wireModel(intended) }]);
     const found = models.find((model) => model.id === id);
     if (!found || !fieldsOf(found, intended).every((key) => same(found[key], intended[key])))
       throw new Error('unverified');
@@ -1617,6 +1790,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         paintBulk();
         paintTableSelection();
       },
+      !row.chat && !row.model,
     );
     const main = el('td', 'mr-model-name');
     main.append(el('span', 'mr-name', name));
@@ -1626,10 +1800,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ...(row.model?.providerSlug
         ? [tr(`runs on ${row.model.providerSlug}`, `${row.model.providerSlug}에서 실행`)]
         : []),
-      ...(row.chat ? [] : [tr('not a chat model', '채팅 모델 아님')]),
     ];
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
     const chips = el('span', 'mr-chips');
+    if (!row.chat) {
+      chips.append(
+        el('span', 'mr-chip mr-chip-modality', modalityLabel(row.modality, row.subModality)),
+        el('span', 'mr-chip mr-chip-warn', tr('Not routable yet', '아직 라우팅 불가')),
+      );
+    }
     if (row.model) {
       if (on && (blocked || row.account?.notice))
         chips.append(
@@ -1677,7 +1856,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         tr(`${name} on`, `${name} 켜기`),
         on,
         () => void act(() => (on ? turnOff([row]) : turnOn([row])).then(() => {}), paintModels),
-        writing > 0 || (!on && blocked !== undefined),
+        writing > 0 || (!on && (!row.chat || blocked !== undefined)),
       ),
     );
     const selection = el('td');
@@ -1715,26 +1894,56 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
   }
   let filteredSelect: PanelNode | undefined;
-  function paintTableSelection() {
-    const rows = allModelRows();
+  function paintModalityTabs(rows: readonly ModelRow[]) {
+    const counts = new Map<ModelModality, number>();
+    for (const mod of MODALITIES) counts.set(mod, 0);
+    for (const row of rows) counts.set(row.modality, (counts.get(row.modality) ?? 0) + 1);
+    regions.modalityTabs.setAttribute('role', 'group');
+    regions.modalityTabs.setAttribute('aria-label', tr('Model modality', '모델 모달리티'));
+    const visible = MODALITIES.filter(
+      (mod) => mod === 'chat' || mod === modalityTab || (counts.get(mod) ?? 0) > 0,
+    );
+    paint(
+      regions.modalityTabs,
+      ...visible.map((mod) => {
+        const total = counts.get(mod) ?? 0;
+        const label = `${modalityLabel(mod)} (${count(total)})`;
+        const node = button(
+          `modality:${mod}`,
+          label,
+          () => {
+            modalityTab = mod;
+            paintModels();
+          },
+          { className: 'mr-tab' },
+        );
+        node.setAttribute('aria-pressed', String(modalityTab === mod));
+        return node;
+      }),
+    );
+  }
+  function paintTableSelection(allRows?: readonly ModelRow[]) {
+    const rows = allRows ?? allModelRows();
     const matching = rows.filter(matches);
-    const chosen = matching.filter((row) => selected.has(row.key)).length;
+    const selectable = matching.filter((row) => row.chat || Boolean(row.model));
+    const chosen = selectable.filter((row) => selected.has(row.key)).length;
     if (filteredSelect) {
-      filteredSelect.checked = matching.length > 0 && chosen === matching.length;
-      filteredSelect.indeterminate = chosen > 0 && chosen < matching.length;
+      filteredSelect.checked = selectable.length > 0 && chosen === selectable.length;
+      filteredSelect.indeterminate = chosen > 0 && chosen < selectable.length;
       filteredSelect.setAttribute(
         'aria-checked',
         filteredSelect.indeterminate ? 'mixed' : String(filteredSelect.checked),
       );
-      filteredSelect.disabled = locked() || matching.length === 0;
+      filteredSelect.disabled = locked() || selectable.length === 0;
     }
     tableSelection.textContent = tr(
       selected.size + ' selected · ' + matching.length + ' matching · ' + rows.length + ' total',
       selected.size + '개 선택됨 · ' + matching.length + '개 일치 · 전체 ' + rows.length + '개',
     );
   }
-  function paintModelTable() {
-    const rows = allModelRows().filter(matches);
+  function paintModelTable(allRows?: readonly ModelRow[]) {
+    const all = allRows ?? allModelRows();
+    const rows = all.filter(matches);
     const table = el('table', 'mr-model-table');
     table.append(el('caption', '', tr('Available models', '사용 가능한 모델')));
     const head = el('thead');
@@ -1746,9 +1955,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       tr('Select all filtered models', '필터된 모델 모두 선택'),
       false,
       (checked) => {
-        for (const row of allModelRows().filter(matches))
+        for (const row of allModelRows().filter(matches)) {
+          if (!row.chat && !row.model) continue;
           if (checked) selected.set(row.key, row);
           else selected.delete(row.key);
+        }
         paintGroups();
         paintBulk();
       },
@@ -1778,7 +1989,20 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     scroll.setAttribute('aria-label', tr('Model table', '모델 표'));
     scroll.setAttribute('tabindex', '0');
     scroll.append(table);
-    const nodes = [
+    const nodes: PanelNode[] = [];
+    if (modalityTab !== 'chat') {
+      nodes.push(
+        el(
+          'div',
+          'mr-callout',
+          tr(
+            `${modalityLabel(modalityTab)} models are separated from Chat (LLM). Live execution endpoints for this modality are not available yet; they cannot be activated or added to chat routers. Pre-existing saved rows can still be turned off or removed.`,
+            `${modalityLabel(modalityTab)} 모델은 채팅 모델과 분리되어 있습니다. 이 모달리티의 실행 엔드포인트는 아직 제공되지 않아 활성화하거나 채팅 라우터에 추가할 수 없습니다. 기존에 저장된 항목은 끄거나 제거할 수 있습니다.`,
+          ),
+        ),
+      );
+    }
+    nodes.push(
       tableSelection,
       el(
         'p',
@@ -1789,7 +2013,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       ),
       scroll,
-    ];
+    );
     if (rows.length > 50)
       nodes.push(
         button(
@@ -1805,7 +2029,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
     paint(regions.groups, ...nodes);
     scroll.scrollLeft = scrollLeft;
-    paintTableSelection();
+    paintTableSelection(all);
     return rows.length;
   }
   /** Warns before sending when the selection needs more places than are left. */
@@ -1977,7 +2201,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const nodes = outcome ? outcomeBox(outcome) : [];
     if (rows.length && asking) nodes.push(...removalQuestion(rows));
     else if (rows.length) {
-      const usable = rows.filter((row) => row.account && !row.account.blocked);
+      const usable = rows.filter((row) => row.chat && row.account && !row.account.blocked);
       const note = capacityNote(usable.filter((row) => !row.model).length);
       if (note) nodes.push(el('p', note.full ? 'mr-warn' : 'mr-hint', note.text));
       const bar = el('div', 'mr-actions');
@@ -2153,13 +2377,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }
     paint(regions.issues, head, ...(open ? [body] : []));
   }
-  function paintSummary() {
+  function paintSummary(allRows?: readonly ModelRow[]) {
     const loading = [...catalogs.values()].filter((entry) => entry.state === 'loading').length;
-    const on = models.filter((model) => model.enabled).length;
-    const known = groupsInOrder().reduce(
-      (sum, [key]) => sum + rowsOf(key).filter((row) => row.chat || includeOther).length,
-      0,
-    );
+    const on = models.filter((model) => model.enabled && modelModalityOf(model) === 'chat').length;
+    const rows = allRows ?? allModelRows();
+    const known = rows.filter((row) => row.modality === modalityTab).length;
     regions.summary.textContent = `${tr(`${count(on)} on · ${count(known)} available`, `${count(on)}개 켜짐 · ${count(known)}개 사용 가능`)}${
       limit === undefined
         ? ''
@@ -2205,8 +2427,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ),
     );
   }
-  function paintGroups() {
-    paintEmpty(paintModelTable());
+  function paintGroups(allRows?: readonly ModelRow[]) {
+    const rows = allRows ?? allModelRows();
+    paintModalityTabs(rows);
+    paintEmpty(paintModelTable(rows));
   }
   const manual = { accountId: '', modelId: '', slug: '' };
   function paintMore() {
@@ -2290,6 +2514,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     accountId,
                     upstreamId,
                     chat: true,
+                    modality: 'chat',
                     ...(model ? { model } : {}),
                   };
                   void act(async () => {
@@ -2336,25 +2561,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paint(regions.more, ...nodes);
   }
   /** Points the selection at the latest definitions and drops rows that disappeared. */
-  function syncSelection() {
+  function syncSelection(allRows?: readonly ModelRow[]) {
     if (!selected.size) return;
     // One pass over all rows; a full selection must not search the whole list for every row.
-    const rows = new Map(
-      groupsInOrder().flatMap(([key]) => rowsOf(key).map((row) => [row.key, row] as const)),
-    );
+    const rows = new Map((allRows ?? allModelRows()).map((row) => [row.key, row] as const));
     for (const key of [...selected.keys()]) {
       const next = rows.get(key);
-      if (next) selected.set(key, next);
+      if (next && (next.chat || next.model)) selected.set(key, next);
       else selected.delete(key);
     }
   }
   function paintModels() {
     if (!alive || !loaded) return;
-    syncSelection();
-    paintSummary();
+    const rows = allModelRows();
+    syncSelection(rows);
+    paintSummary(rows);
     paintIssues();
     paintBulk();
-    paintGroups();
+    paintGroups(rows);
   }
   const scans = new Map<string, AbortController>();
   function stopScans() {
@@ -2499,19 +2723,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         }),
       );
     paintFilters();
-    const other = el('label', 'mr-check mr-check-text');
-    const box = track(el('input'), 'other');
-    box.type = 'checkbox';
-    box.checked = includeOther;
-    box.addEventListener('change', () => {
-      includeOther = box.checked === true;
-      paintSummary();
-      paintGroups();
-    });
-    other.append(
-      box,
-      el('span', '', tr('Image, audio and embedding models', '이미지·오디오·임베딩 모델')),
-    );
     regions.toolbar.replaceChildren(
       find,
       choose(
@@ -2529,7 +2740,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         false,
       ),
       filters,
-      other,
     );
   }
 
@@ -2665,6 +2875,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const model = modelsById.get(entry.modelId);
     return (
       model?.enabled === true &&
+      modelModalityOf(model) === 'chat' &&
       accounts.some((account) => account.id === model.accountId && !account.blocked)
     );
   }
@@ -2713,19 +2924,21 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
-      : !model.enabled
-        ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
-        : account?.blocked || account?.notice
-          ? tr(
-              `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
-              `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
-            )
-          : ranked && before >= router.maxAttempts
+      : modelModalityOf(model) !== 'chat'
+        ? tr('Skipped: not a chat model', '건너뜀: 채팅 모델이 아님')
+        : !model.enabled
+          ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
+          : account?.blocked || account?.notice
             ? tr(
-                `Not reached: only ${router.maxAttempts} tries per request`,
-                `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
+                `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
+                `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
               )
-            : '';
+            : ranked && before >= router.maxAttempts
+              ? tr(
+                  `Not reached: only ${router.maxAttempts} tries per request`,
+                  `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
+                )
+              : '';
     if (warning) {
       const chips = el('span', 'mr-chips');
       chips.append(el('span', 'mr-chip mr-chip-warn', warning));
@@ -2808,10 +3021,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const title = ranked
       ? tr('On, not ranked in this router', '켜져 있지만 이 라우터 순위에 없음')
       : tr('On, not in this router', '켜져 있지만 이 라우터에 없음');
-    // A model that cannot be called is named but not offered.
+    // A model that cannot be called or is not a chat model is never offered for chat routing.
     const usable = (model: RegisteredModel) =>
       accounts.some((account) => account.id === model.accountId && !account.blocked);
-    const waiting = models.filter((model) => model.enabled && !rankOf(router, model.id));
+    const waiting = models.filter(
+      (model) => model.enabled && modelModalityOf(model) === 'chat' && !rankOf(router, model.id),
+    );
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
     const full = router.candidates.length >= 8192;
@@ -3404,7 +3619,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   );
   const body =
     env.mode === 'models'
-      ? [regions.issues, regions.toolbar, regions.groups, regions.empty, regions.bulk, regions.more]
+      ? [
+          regions.issues,
+          regions.modalityTabs,
+          regions.toolbar,
+          regions.groups,
+          regions.empty,
+          regions.bulk,
+          regions.more,
+        ]
       : [regions.tabs, regions.card, regions.save];
   root.replaceChildren(
     header,

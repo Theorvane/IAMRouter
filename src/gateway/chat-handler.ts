@@ -187,9 +187,11 @@ export interface OwnedChatRoute {
 }
 
 export class OwnedRequestUnsupported extends Error {
-  constructor() {
+  readonly code: ClientErrorCode;
+  constructor(code: ClientErrorCode = 'invalid_request') {
     super('Unsupported owned request');
     this.name = 'OwnedRequestUnsupported';
+    this.code = code;
   }
 }
 
@@ -202,6 +204,11 @@ export interface DelegatedChatRoute {
 
 export interface PublishedModel {
   readonly openRouterMetadata?: OpenRouterModelMetadata;
+  /** Internal read-time modality labels for query filtering when openRouterMetadata is absent. */
+  readonly modalities?: {
+    readonly input?: readonly string[];
+    readonly output: readonly string[];
+  };
   readonly alias: string;
   readonly created: number;
   readonly enabled: boolean;
@@ -451,6 +458,17 @@ function validCatalog(
       } catch {
         return false;
       }
+    }
+    if (item.modalities !== undefined) {
+      if (
+        !isRecord(item.modalities) ||
+        !Array.isArray(item.modalities.output) ||
+        item.modalities.output.some((m) => typeof m !== 'string' || !m) ||
+        (item.modalities.input !== undefined &&
+          (!Array.isArray(item.modalities.input) ||
+            item.modalities.input.some((m) => typeof m !== 'string' || !m)))
+      )
+        return false;
     }
     for (const route of item.routes) {
       if (
@@ -1153,7 +1171,10 @@ export function createChatHandler<T>(
             })) &&
           (query.inputModalities === undefined ||
             query.inputModalities.every(
-              (modality) => published?.architecture.input_modalities.includes(modality) === true,
+              (modality) =>
+                (published?.architecture.input_modalities ?? model.modalities?.input)?.includes(
+                  modality,
+                ) === true,
             )) &&
           (search === undefined ||
             [model.alias, published?.name, published?.canonical_slug].some(
@@ -1162,7 +1183,10 @@ export function createChatHandler<T>(
           (query.outputModalities === undefined ||
             query.outputModalities.includes('all') ||
             query.outputModalities.some(
-              (modality) => published?.architecture.output_modalities.includes(modality) === true,
+              (modality) =>
+                (published?.architecture.output_modalities ?? model.modalities?.output)?.includes(
+                  modality,
+                ) === true,
             )) &&
           (query.supportedParameters === undefined ||
             query.supportedParameters.every(
@@ -1398,7 +1422,7 @@ export function createChatHandler<T>(
               reason: 'invalid-request',
               modelAlias: chat.model,
             });
-            return errorResponse(400, 'invalid_request', requestId);
+            return errorResponse(400, error.code, requestId);
           }
           await ports.writeAudit({
             ...attribution,
