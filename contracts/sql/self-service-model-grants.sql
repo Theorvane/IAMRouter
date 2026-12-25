@@ -23,3 +23,14 @@ GRANT USAGE ON SEQUENCE self_service_management_audit_event_id_seq
   TO iamrouter_self_service_management;
 -- Management live tests share the runtime execution grants, without widening runtime writes.
 GRANT iamrouter_self_service_runtime TO iamrouter_self_service_management;
+-- Optional shared modality metadata table (contracts/sql/self-service-model-metadata.sql).
+DO $$
+BEGIN
+  IF to_regclass('self_service_model_metadata') IS NOT NULL THEN
+    GRANT SELECT ON self_service_model_metadata
+      TO iamrouter_self_service_runtime, iamrouter_self_service_reader;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON self_service_model_metadata
+      TO iamrouter_self_service_management;
+  END IF;
+END
+$$;

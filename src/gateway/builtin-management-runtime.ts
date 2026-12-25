@@ -222,6 +222,7 @@ export async function startBuiltinManagementRuntime(
               connection: providerWriter,
               wrappingKeyFile: providerWrappingKeyFile,
               now: ports.now,
+              log: (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`),
               ...(ports.routingWrites
                 ? { loadStaticRegistry: ports.routingWrites.loadRegistry }
                 : {}),

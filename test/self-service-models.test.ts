@@ -39,7 +39,14 @@ const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
 test('maximum-width discovery and complete selection audit cross the real authenticated socket', async () => {
   const f = await executionFixture();
   try {
-    const data = Array.from({ length: 5000 }, (_, n) => ({ id: `catalog-${n}`.padEnd(256, 'x') }));
+    const data = Array.from({ length: 5000 }, (_, n) => ({
+      id: `chat-catalog-${n}`.padEnd(256, 'x'),
+      modality: 'chat' as const,
+      inputModalities: ['text'],
+      outputModalities: ['text'],
+      supportedEndpoints: ['/v1/chat/completions'] as const,
+      classificationSource: 'provider' as const,
+    }));
     const runtime = { ...f.runtime(), discover: async () => ({ object: 'list' as const, data }) };
     const session = await managementFixture(f, { runtime, socket: true });
     try {
@@ -142,7 +149,7 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
           ),
       },
     });
-    await assert.rejects(broken.synchronizeModels(actor, 'synthetic', [{ id: 'new' }]));
+    await assert.rejects(broken.synchronizeModels(actor, 'synthetic', [{ id: 'chat-new' }]));
     assert.equal((await f.service.listModels()).length, 2);
     await f.accounts.write(actor, {
       action: 'create',
@@ -191,11 +198,15 @@ test('monetary admission indexes 8192 models while preserving every liability an
     await f.service.synchronizeModels(
       actor,
       'synthetic',
-      Array.from({ length: count }, (_, n) => ({ id: `scope-${n}` })),
+      Array.from({ length: count }, (_, n) => ({ id: `chat-scope-${n}` })),
     );
     const all = await f.service.listModels();
     for (let n = 0; n < all.length; n += 256)
-      await f.service.writeModel(actor, { action: 'activate', models: all.slice(n, n + 256) });
+      await f.service.writeModel(actor, {
+        action: 'activate',
+        allowUnclassified: true,
+        models: all.slice(n, n + 256),
+      });
     const current = await f.service.listRouters();
     await f.service.saveRouters(actor, {
       expectedGeneration: current.generation,
@@ -258,10 +269,10 @@ for (const count of [2000, 5000])
       await f.service.synchronizeModels(
         actor,
         'synthetic',
-        Array.from({ length: count }, (_, n) => ({ id: `bulk-${n}` })),
+        Array.from({ length: count }, (_, n) => ({ id: `chat-bulk-${n}` })),
       );
       const discovered = (await f.service.listModels()).filter((row) =>
-        row.upstreamModelId.startsWith('bulk-'),
+        row.upstreamModelId.startsWith('chat-bulk-'),
       );
       for (let offset = 0; offset < count; offset += 128) {
         await f.service.writeModel(actor, {
@@ -491,6 +502,7 @@ test('credential metadata denies unsupported keyless mode and preserves genuine 
     });
     await f.service.writeModel(actor, {
       action: 'create',
+      allowUnclassified: true,
       model: { id: 'saved', accountId: 'contradictory', upstreamModelId: 'upstream' },
     });
     await f.db.exec(
@@ -563,6 +575,7 @@ test('provider accounts created before migration 021 remain usable without key r
     await applyPostgresMigrations(f.connection, await loadPostgresMigrationSources(), () => 1000);
     await f.service.writeModel(actor, {
       action: 'create',
+      allowUnclassified: true,
       model: {
         id: 'existing-model',
         accountId: 'existing',
@@ -664,6 +677,7 @@ test('self-service account diagnostics explain incompatible protocols and origin
       const write = () =>
         f.service.writeModel(actor, {
           action: 'create',
+          allowUnclassified: true,
           model: { id: accountId, accountId, upstreamModelId: 'upstream' },
         });
       if (code)
@@ -855,6 +869,7 @@ test('review P1 quota skips release unstarted reservation liability and network 
     });
     await f.service.writeModel(actor, {
       action: 'update',
+      allowUnclassified: true,
       model: { id: 'b', accountId: 'secondary', upstreamModelId: 'b', timeoutMs: 500 },
     });
     await f.db.query(
@@ -1043,6 +1058,7 @@ test('review P2 collided registrations can be disabled and deleted; registration
       await assert.rejects(
         f.service.writeModel(actor, {
           action: 'create',
+          allowUnclassified: true,
           model: { id: accountId, accountId, upstreamModelId: 'a' },
         }),
       );
@@ -1111,6 +1127,7 @@ test('review P2 management mutations audit once, audit denials accurately, and l
       (
         await session.post('/management/v1/registered-models/write', {
           action: 'create',
+          allowUnclassified: true,
           model: { id: 'c', accountId: 'synthetic', upstreamModelId: 'c' },
         })
       ).status,
@@ -1516,6 +1533,7 @@ async function executionFixture() {
   for (const id of ['a', 'b'])
     await f.service.writeModel(actor, {
       action: 'create',
+      allowUnclassified: true,
       model: { id, accountId: 'synthetic', upstreamModelId: id, enabled: true, timeoutMs: 500 },
     });
   await f.service.saveRouters(actor, {
@@ -1730,6 +1748,7 @@ test('registered models become a live registry; router Save is atomic and revoca
     for (const id of ['model-a', 'model-b']) {
       await f.service.writeModel(actor, {
         action: 'create',
+        allowUnclassified: true,
         model: { id, accountId: 'synthetic', upstreamModelId: `upstream-${id}`, enabled: true },
       });
     }
@@ -2041,6 +2060,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
     for (const id of ['a', 'b']) {
       const registered = await post('/management/v1/registered-models/write', {
         action: 'create',
+        allowUnclassified: true,
         model: {
           id: `model-${id}`,
           accountId: 'synthetic',
@@ -2067,10 +2087,15 @@ test('management registration, atomic router Save, external owned HTTP and live 
       accountId: 'synthetic',
     });
     assert.equal(discovered.status, 200);
-    assert.deepEqual(((await discovered.json()) as { data: unknown[] }).data, [
-      { id: 'upstream-a' },
-      { id: 'upstream-b' },
-    ]);
+    assert.deepEqual(
+      ((await discovered.json()) as { data: { id: string; modality: string }[] }).data.map(
+        ({ id, modality }) => ({ id, modality }),
+      ),
+      [
+        { id: 'upstream-a', modality: 'unknown' },
+        { id: 'upstream-b', modality: 'unknown' },
+      ],
+    );
     const routers = ['priority', 'weighted', 'latency', 'jev', 'custom'].map((strategy) => ({
       id: `router/${strategy}`,
       strategy: strategy === 'custom' ? 'priority' : strategy,
@@ -2689,6 +2714,12 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
     await f.db.exec(
       `GRANT USAGE ON SCHEMA ${schema.name} TO ${runtimeRole},${managementRole},${readerRole}`,
     );
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
     const sql = await readFile(
       new URL('../contracts/sql/self-service-model-grants.sql', import.meta.url),
       'utf8',
@@ -2716,6 +2747,20 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
         now: () => 1000,
       });
       await service.audit(actor, 'registered-models-list', 'allowed');
+      await service.recordClassifications(
+        'metadata',
+        [
+          {
+            id: 'vendor/custom-declared',
+            modality: 'chat',
+            inputModalities: ['text'],
+            outputModalities: ['text'],
+            supportedEndpoints: ['/v1/chat/completions'],
+            classificationSource: 'provider',
+          },
+        ],
+        tx,
+      );
     });
     for (const role of [runtimeRole, readerRole]) {
       await f.connection.transaction(async (tx) => {
@@ -2723,7 +2768,19 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
         const account = await f.service.account('metadata', tx);
         assert.equal(account?.id, 'metadata');
         assert.ok(!JSON.stringify(account).includes('synthetic-private-key'));
+        const rows = await tx.query(
+          "SELECT primary_modality FROM self_service_model_metadata WHERE account_id='metadata'",
+          [],
+        );
+        assert.equal((rows.rows[0] as { primary_modality: string })?.primary_modality, 'chat');
       });
+      await assert.rejects(
+        f.connection.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${role}`);
+          await tx.exec('DELETE FROM self_service_model_metadata');
+        }),
+        /unavailable|permission denied/iu,
+      );
     }
     await assert.rejects(
       f.connection.transaction(async (tx) => {
@@ -2800,12 +2857,15 @@ test('the management API reports the model limit and named refusals, and denies 
       [extra],
     );
     const model = { id: 'over', accountId: 'synthetic', upstreamModelId: 'over' };
-    assert.deepEqual(await write({ action: 'activate', models: [model] }), [
-      409,
-      'model_limit_reached',
-    ]);
+    assert.deepEqual(
+      await write({ action: 'activate', allowUnclassified: true, models: [model] }),
+      [409, 'model_limit_reached'],
+    );
     assert.deepEqual(await write({ action: 'remove', ids: ['extra-0'] }), [200, undefined]);
-    assert.deepEqual(await write({ action: 'activate', models: [model] }), [200, undefined]);
+    assert.deepEqual(
+      await write({ action: 'activate', allowUnclassified: true, models: [model] }),
+      [200, undefined],
+    );
 
     await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
       JSON.stringify([
@@ -2840,6 +2900,7 @@ for (const { count, width, routerCount } of [
       for (let start = 0; start < count; start += 256) {
         const result = await session.post('/management/v1/registered-models/write', {
           action: 'activate',
+          allowUnclassified: true,
           models: ids
             .slice(start, start + 256)
             .map((id) => ({ id, accountId: 'synthetic', upstreamModelId: id })),
@@ -2919,3 +2980,1196 @@ for (const { count, width, routerCount } of [
       await f.close();
     }
   });
+
+test('modality guards refuse positively identified non-chat models, allow pre-existing and operator-confirmed unknown models, support mixed-router rename/copy/move, and preserve 9bb292d9 JSONB rollback safety', async () => {
+  const f = await executionFixture();
+  try {
+    let upstreamContacts = 0;
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps((wire) => {
+        if (!wire) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              data: [
+                { id: 'gpt-4o-mini' },
+                { id: 'dall-e-3', architecture: { output_modalities: ['image'] } },
+                { id: 'sora-2', architecture: { output_modalities: ['video'] } },
+                {
+                  id: 'whisper-1',
+                  architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+                },
+                {
+                  id: 'text-embedding-3-small',
+                  architecture: { output_modalities: ['embeddings'] },
+                },
+                { id: 'cohere/rerank-v3.5', architecture: { output_modalities: ['rerank'] } },
+                {
+                  id: 'omni-moderation-latest',
+                  architecture: { output_modalities: ['moderation'] },
+                },
+                { id: 'opaque-unclassified-v1' },
+                {
+                  id: 'vendor/custom-declared-chat',
+                  architecture: {
+                    input_modalities: ['text', 'image'],
+                    output_modalities: ['text'],
+                  },
+                },
+                {
+                  id: 'google/gemini-2.5-flash-image',
+                  architecture: {
+                    input_modalities: ['text', 'image'],
+                    output_modalities: ['image', 'text'],
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        upstreamContacts++;
+        const model = (JSON.parse(wire) as { model: string }).model;
+        return { status: 200, body: f.completion(model) };
+      }),
+    });
+    const session = await managementFixture(f, { runtime });
+
+    // 1. Discovery classifies all modalities and synchronizeModels saves ONLY chat models (never unknown or non-chat).
+    const discovered = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+      refresh: true,
+    });
+    assert.equal(discovered.status, 200);
+    const catalog = (await discovered.json()) as {
+      data: { id: string; chat?: false; modality: string; classificationSource: string }[];
+    };
+    const byId = new Map(catalog.data.map((row) => [row.id, row]));
+    assert.equal(byId.get('gpt-4o-mini')?.modality, 'chat');
+    assert.equal(byId.get('gpt-4o-mini')?.chat, undefined);
+    assert.equal(byId.get('dall-e-3')?.modality, 'image');
+    assert.equal(byId.get('dall-e-3')?.chat, false);
+    assert.equal(byId.get('sora-2')?.modality, 'video');
+    assert.equal(byId.get('whisper-1')?.modality, 'audio');
+    assert.equal(byId.get('text-embedding-3-small')?.modality, 'embeddings');
+    assert.equal(byId.get('cohere/rerank-v3.5')?.modality, 'rerank');
+    assert.equal(byId.get('omni-moderation-latest')?.modality, 'moderation');
+    assert.equal(byId.get('opaque-unclassified-v1')?.modality, 'unknown');
+    assert.equal(byId.get('vendor/custom-declared-chat')?.modality, 'chat');
+    assert.equal(byId.get('vendor/custom-declared-chat')?.classificationSource, 'provider');
+    assert.equal(byId.get('google/gemini-2.5-flash-image')?.modality, 'image');
+    assert.equal(byId.get('google/gemini-2.5-flash-image')?.chat, false);
+
+    // Only the 2 fixture models + 2 discovered chat models are saved (opaque-unclassified-v1 is NOT auto-synced).
+    const savedAfterDiscover = await f.service.listModels();
+    assert.deepEqual(savedAfterDiscover.map((m) => m.upstreamModelId).sort(), [
+      'a',
+      'b',
+      'gpt-4o-mini',
+      'vendor/custom-declared-chat',
+    ]);
+    const declaredRow = savedAfterDiscover.find(
+      (m) => m.upstreamModelId === 'vendor/custom-declared-chat',
+    );
+    assert.ok(declaredRow);
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'set-enabled',
+          id: declaredRow.id,
+          enabled: true,
+        })
+      ).status,
+      200,
+    );
+
+    // 2. Activating or creating positively identified non-chat models ALWAYS fails with 400 (even with allowUnclassified: true).
+    for (const upstreamModelId of [
+      'dall-e-3',
+      'sora-2',
+      'whisper-1',
+      'text-embedding-3-small',
+      'google/gemini-2.5-flash-image',
+    ]) {
+      const created = await session.post('/management/v1/registered-models/write', {
+        action: 'create',
+        allowUnclassified: true,
+        model: { id: `blocked/${upstreamModelId}`, accountId: 'synthetic', upstreamModelId },
+      });
+      assert.equal(created.status, 400, upstreamModelId);
+      assert.equal(
+        ((await created.json()) as { reason: string }).reason,
+        'model_modality_unsupported',
+      );
+      const activated = await session.post('/management/v1/registered-models/write', {
+        action: 'activate',
+        allowUnclassified: true,
+        models: [{ id: `blocked/${upstreamModelId}`, accountId: 'synthetic', upstreamModelId }],
+      });
+      assert.equal(activated.status, 400, upstreamModelId);
+      assert.equal(
+        ((await activated.json()) as { reason: string }).reason,
+        'model_modality_unsupported',
+      );
+    }
+
+    // 2b. Unclassified (unknown) models: allowUnclassified: false refuses; explicit allowUnclassified: true succeeds.
+    const refusedUnknown = await session.post('/management/v1/registered-models/write', {
+      action: 'activate',
+      allowUnclassified: false,
+      models: [
+        {
+          id: 'manual/unclassified',
+          accountId: 'synthetic',
+          upstreamModelId: 'my-finetune:latest',
+        },
+      ],
+    });
+    assert.equal(refusedUnknown.status, 400);
+    assert.equal(
+      ((await refusedUnknown.json()) as { reason: string }).reason,
+      'model_modality_unsupported',
+    );
+    const confirmedUnknown = await session.post('/management/v1/registered-models/write', {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'manual/unclassified',
+          accountId: 'synthetic',
+          upstreamModelId: 'my-finetune:latest',
+        },
+      ],
+    });
+    assert.equal(confirmedUnknown.status, 200);
+    assert.equal((await f.invoke(runtime, 'manual/unclassified')).status, 200);
+
+    // 3. Simulate pre-existing legacy saved non-chat + unknown models & a pre-existing mixed router directly in DB.
+    for (const [id, upstreamModelId] of [
+      ['legacy-img', 'dall-e-3'],
+      ['legacy-vid', 'sora-2'],
+      ['legacy-unk', 'support-assistant-v3'],
+    ] as const) {
+      await f.db.query(
+        'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+        [
+          id,
+          'synthetic',
+          JSON.stringify({
+            id,
+            accountId: 'synthetic',
+            upstreamModelId,
+            basePath: '/v1',
+            enabled: true,
+            capabilities: ['text'],
+            maxInputTokens: 32768,
+            maxOutputTokens: 4096,
+            liabilityCeilingUsd: '1',
+            timeoutMs: 30000,
+          }),
+          1000,
+        ],
+      );
+    }
+    await f.db.query(
+      'UPDATE self_service_router_configuration SET generation=generation+1,routers=$1::jsonb WHERE singleton=true',
+      [
+        JSON.stringify([
+          {
+            id: 'router/legacy-mixed',
+            enabled: true,
+            strategy: 'priority',
+            candidates: [
+              { modelId: 'legacy-img', priority: 0, weight: 1 },
+              { modelId: 'a', priority: 1, weight: 1 },
+            ],
+            maxAttempts: 4,
+            totalTimeoutMs: 60000,
+            sharePrompt: false,
+          },
+          {
+            id: 'router/legacy-only-nonchat',
+            enabled: true,
+            strategy: 'priority',
+            candidates: [{ modelId: 'legacy-img', priority: 0, weight: 1 }],
+            maxAttempts: 4,
+            totalTimeoutMs: 60000,
+            sharePrompt: false,
+          },
+        ]),
+      ],
+    );
+
+    // 4. GET /management/v1/registered-models projects modalities & supports ?modality= filter cleanly.
+    const imgPage = await session.get(
+      '/management/v1/registered-models?pageSize=100&modality=image',
+    );
+    assert.equal(imgPage.status, 200);
+    const imgData = (await imgPage.json()) as { data: { id: string; modality: string }[] };
+    assert.deepEqual(
+      imgData.data.map(({ id, modality }) => ({ id, modality })),
+      [{ id: 'legacy-img', modality: 'image' }],
+    );
+    const unkPage = await session.get(
+      '/management/v1/registered-models?pageSize=100&modality=unknown',
+    );
+    assert.equal(unkPage.status, 200);
+    assert.deepEqual(
+      ((await unkPage.json()) as { data: { id: string }[] }).data.map((r) => r.id).sort(),
+      ['a', 'b', 'legacy-unk', 'manual/unclassified'],
+    );
+    assert.equal(
+      (await session.get('/management/v1/registered-models?pageSize=100&modality=invalid')).status,
+      400,
+    );
+
+    // 5. Runtime: mixed router skips legacy-img and calls a; pre-existing enabled legacy-unk STILL returns 200;
+    //    direct legacy-img & all-nonchat router return 400 model_modality_unsupported with ZERO upstream contacts.
+    upstreamContacts = 0;
+    const mixedResult = await f.invoke(runtime, 'router/legacy-mixed');
+    assert.equal(mixedResult.status, 200, JSON.stringify(mixedResult.body));
+    assert.equal((mixedResult.body as { selectedModel: string }).selectedModel, 'a');
+    assert.equal(upstreamContacts, 1);
+
+    const legacyUnkResult = await f.invoke(runtime, 'legacy-unk');
+    assert.equal(legacyUnkResult.status, 200, JSON.stringify(legacyUnkResult.body));
+    assert.equal(upstreamContacts, 2);
+
+    upstreamContacts = 0;
+    for (const blockedTarget of ['legacy-img', 'router/legacy-only-nonchat']) {
+      const res = await f.invoke(runtime, blockedTarget);
+      assert.equal(res.status, 400, blockedTarget);
+      assert.equal(
+        (res.body as { error?: { code?: string } }).error?.code,
+        'model_modality_unsupported',
+        blockedTarget,
+      );
+    }
+    assert.equal(upstreamContacts, 0);
+
+    // IAM denial still takes precedence over modality refusal (403 forbidden, never leaks modality).
+    const deniedPrincipal = {
+      ...f.principal,
+      statements: [{ effect: 'Deny' as const, actions: ['*'], resources: ['*'] }],
+    };
+    const deniedRes = await runtime.playground(
+      deniedPrincipal,
+      { model: 'legacy-img', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      randomUUID(),
+    );
+    assert.equal(deniedRes.status, 403);
+    assert.equal(upstreamContacts, 0);
+
+    // 6. Public /api/v1/models?output_modalities=text & /api/v1/models/count include chat + enabled unknown models and exclude non-chat!
+    const gateway = createPostgresOwnedChatHandler({
+      connection: f.connection,
+      now: () => 1000,
+      newRequestId: () => randomUUID(),
+      bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+      resolveSecret: async () => undefined,
+      loadRuntimeApproval: async () => undefined,
+      readHealth: () => {
+        throw new Error('Legacy health must not be read');
+      },
+      resolveEvidence: async () => undefined,
+      selfServiceRuntime: runtime,
+    });
+    const issued = await createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.connection),
+      now: () => 1000,
+    }).issue({
+      principalId: f.principal.id,
+      actorId: f.principal.id,
+      requestId: 'issue',
+      expiresAt: 100000,
+    });
+    const textModels = await gateway(
+      new Request('https://gateway.example.com/api/v1/models?output_modalities=text', {
+        headers: { authorization: `Bearer ${issued.token}` },
+      }),
+    );
+    assert.equal(textModels.status, 200);
+    const textIds = ((await textModels.json()) as { data: { id: string }[] }).data.map((m) => m.id);
+    assert.ok(textIds.includes('a'));
+    assert.ok(textIds.includes(declaredRow.id));
+    assert.ok(textIds.includes('legacy-unk'));
+    assert.ok(textIds.includes('manual/unclassified'));
+    assert.ok(textIds.includes('router/legacy-mixed'));
+    assert.ok(!textIds.includes('legacy-img'));
+    assert.ok(!textIds.includes('legacy-vid'));
+    assert.ok(!textIds.includes('router/legacy-only-nonchat'));
+    const countRes = await gateway(
+      new Request('https://gateway.example.com/api/v1/models/count', {
+        headers: { authorization: `Bearer ${issued.token}` },
+      }),
+    );
+    assert.equal(countRes.status, 200);
+    assert.equal(
+      ((await countRes.json()) as { data: { count: number } }).data.count,
+      textIds.length,
+    );
+
+    // 7. saveRouters rejects brand-new non-chat candidates, while allowing rename/copy/move/cleanup of pre-existing mixed-router candidates.
+    const currentRouters = await f.service.listRouters();
+    const addNewNonChat = await session.post('/management/v1/router-models/save', {
+      expectedGeneration: currentRouters.generation,
+      routers: [
+        ...currentRouters.routers,
+        {
+          id: 'router/new-bad',
+          strategy: 'priority',
+          candidates: [{ modelId: 'legacy-vid', priority: 0, weight: 1 }],
+        },
+      ],
+    });
+    assert.equal(addNewNonChat.status, 400);
+    assert.equal(
+      ((await addNewNonChat.json()) as { reason: string }).reason,
+      'model_modality_unsupported',
+    );
+    // P3: renaming/copying an existing mixed router and moving legacy-img to another router succeeds.
+    const renamed = await session.post('/management/v1/router-models/save', {
+      expectedGeneration: currentRouters.generation,
+      routers: [
+        {
+          id: 'router/legacy-mixed-renamed',
+          strategy: 'priority',
+          candidates: [
+            { modelId: 'legacy-img', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 1, weight: 1 },
+          ],
+        },
+        {
+          id: 'router/legacy-mixed-copy',
+          strategy: 'priority',
+          candidates: [{ modelId: 'legacy-img', priority: 0, weight: 1 }],
+        },
+      ],
+    });
+    assert.equal(renamed.status, 200, await renamed.text());
+    const afterRename = await f.service.listRouters();
+    const cleaned = await session.post('/management/v1/router-models/save', {
+      expectedGeneration: afterRename.generation,
+      routers: [
+        {
+          id: 'router/legacy-mixed-renamed',
+          strategy: 'priority',
+          candidates: [{ modelId: 'a', priority: 0, weight: 1 }],
+        },
+      ],
+    });
+    assert.equal(cleaned.status, 200, await cleaned.text());
+
+    // 8. Disabling and removing pre-existing saved non-chat models succeeds; re-enabling non-chat fails with 400;
+    //    disabling and re-enabling an unknown model with allowUnclassified: true succeeds.
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'set-enabled',
+          id: 'legacy-img',
+          enabled: false,
+        })
+      ).status,
+      200,
+    );
+    const reenable = await session.post('/management/v1/registered-models/write', {
+      action: 'set-enabled',
+      id: 'legacy-img',
+      enabled: true,
+      allowUnclassified: true,
+    });
+    assert.equal(reenable.status, 400);
+    assert.equal(
+      ((await reenable.json()) as { reason: string }).reason,
+      'model_modality_unsupported',
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'set-enabled',
+          id: 'legacy-unk',
+          enabled: false,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'set-enabled',
+          id: 'legacy-unk',
+          enabled: true,
+          allowUnclassified: true,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'remove',
+          ids: ['legacy-img', 'legacy-vid', 'legacy-unk', 'manual/unclassified'],
+        })
+      ).status,
+      200,
+    );
+
+    // 9. Zero-migration rollback invariant: stored JSONB rows contain ZERO extra classification keys.
+    const storedDefs = await f.db.query('SELECT definition FROM self_service_registered_models');
+    for (const row of storedDefs.rows as { definition: Record<string, unknown> }[]) {
+      for (const forbidden of [
+        'modality',
+        'subModality',
+        'inputModalities',
+        'outputModalities',
+        'supportedEndpoints',
+        'classificationSource',
+      ]) {
+        assert.equal(Object.hasOwn(row.definition, forbidden), false, forbidden);
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('P1-1: separate console and public gateway instances share durable modality metadata via optional SQL table and fall back cleanly when absent', async () => {
+  // Part A: With optional self-service-model-metadata.sql installed
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    let upstreamCalls = 0;
+    const httpsRequest = syntheticHttps((wire) => {
+      if (!wire) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            data: [
+              {
+                id: 'vendor/custom-declared',
+                architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+              },
+              {
+                id: 'vendor/qwen-painter',
+                architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+              },
+            ],
+          }),
+        };
+      }
+      upstreamCalls++;
+      const model = (JSON.parse(wire) as { model: string }).model;
+      return { status: 200, body: f.completion(model) };
+    });
+
+    // Console instance discovers and writes shared metadata
+    const consoleModels = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+    });
+    const consoleRuntime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: consoleModels,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsRequest,
+    });
+    const session = await managementFixture(f, {
+      models: consoleModels,
+      runtime: consoleRuntime,
+    });
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'synthetic',
+          refresh: true,
+        })
+      ).status,
+      200,
+    );
+    // Activate declared chat model on console
+    const declaredId = 'model/synthetic/vendor/custom-declared';
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'set-enabled',
+          id: declaredId,
+          enabled: true,
+        })
+      ).status,
+      200,
+    );
+    // Simulate pre-existing saved chat-like-ID model that provider declared output: ["image"]
+    await f.db.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+      [
+        'legacy-painter',
+        'synthetic',
+        JSON.stringify({
+          id: 'legacy-painter',
+          accountId: 'synthetic',
+          upstreamModelId: 'vendor/qwen-painter',
+          basePath: '/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+        1000,
+      ],
+    );
+
+    // Brand-new public gateway instance with EMPTY in-memory cache sharing the same DB
+    const publicModels = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+    });
+    const publicRuntime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: publicModels,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsRequest,
+    });
+    const gateway = createPostgresOwnedChatHandler({
+      connection: f.connection,
+      now: () => 1000,
+      newRequestId: () => randomUUID(),
+      bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+      resolveSecret: async () => undefined,
+      loadRuntimeApproval: async () => undefined,
+      readHealth: () => {
+        throw new Error('Legacy health must not be read');
+      },
+      resolveEvidence: async () => undefined,
+      selfServiceRuntime: publicRuntime,
+    });
+    const issued = await createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.connection),
+      now: () => 1000,
+    }).issue({
+      principalId: f.principal.id,
+      actorId: f.principal.id,
+      requestId: 'issue-p1',
+      expiresAt: 100000,
+    });
+
+    // (a) Opaque-ID model declared output: ["text"] returns 200 on public /v1/chat/completions and appears in /v1/models
+    const chatRes = await gateway(
+      new Request('https://gateway.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${issued.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: declaredId,
+          messages: [{ role: 'user', content: 'Hello' }],
+        }),
+      }),
+    );
+    assert.equal(chatRes.status, 200, await chatRes.clone().text());
+    assert.equal(upstreamCalls, 1);
+
+    const listed = await gateway(
+      new Request('https://gateway.example.com/v1/models', {
+        headers: { authorization: `Bearer ${issued.token}` },
+      }),
+    );
+    assert.equal(listed.status, 200);
+    const listedIds = ((await listed.json()) as { data: { id: string }[] }).data.map((m) => m.id);
+    assert.ok(listedIds.includes(declaredId));
+    assert.ok(!listedIds.includes('legacy-painter'));
+
+    // (b) Chat-like ID declared output: ["image"] returns 400 with ZERO upstream calls on public /v1/chat/completions
+    upstreamCalls = 0;
+    const painterRes = await gateway(
+      new Request('https://gateway.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${issued.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'legacy-painter',
+          messages: [{ role: 'user', content: 'Paint' }],
+        }),
+      }),
+    );
+    assert.equal(painterRes.status, 400);
+    assert.equal(
+      ((await painterRes.json()) as { error?: { code?: string } }).error?.code,
+      'model_modality_unsupported',
+    );
+    assert.equal(upstreamCalls, 0);
+
+    // Console restart (third fresh instance) preserves provider-declared classifications
+    const restartedModels = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+    });
+    const projected = await restartedModels.listProjectedModels();
+    assert.equal(projected.find((m) => m.id === declaredId)?.classificationSource, 'provider');
+    assert.equal(projected.find((m) => m.id === declaredId)?.modality, 'chat');
+    assert.equal(projected.find((m) => m.id === 'legacy-painter')?.modality, 'image');
+    assert.equal(
+      projected.find((m) => m.id === 'legacy-painter')?.classificationSource,
+      'provider',
+    );
+  } finally {
+    await f.close();
+  }
+
+  // Part B: Graceful fallback when optional self_service_model_metadata table does NOT exist
+  const fNoTable = await executionFixture();
+  try {
+    const runtime = fNoTable.runtime({
+      httpsRequest: syntheticHttps((wire) =>
+        !wire
+          ? { status: 200, body: JSON.stringify({ data: [{ id: 'gpt-4o-mini' }] }) }
+          : {
+              status: 200,
+              body: fNoTable.completion((JSON.parse(wire) as { model: string }).model),
+            },
+      ),
+    });
+    const session = await managementFixture(fNoTable, { runtime });
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'synthetic',
+          refresh: true,
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await session.get('/management/v1/registered-models?pageSize=100')).status, 200);
+    assert.equal((await fNoTable.invoke(runtime, 'a')).status, 200);
+  } finally {
+    await fNoTable.close();
+  }
+});
+
+test('P2-2: discovery and registered-models drop provider credentials and hostile control-character modality labels under 1 MiB page cap', async () => {
+  const f = await executionFixture();
+  try {
+    const hexSecret = 'deadbeef0123456789abcdef0123456789abcdef';
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'hostile',
+      providerKind: 'custom',
+      label: 'Hostile',
+      origin: 'https://hostile.example.com',
+      enabled: true,
+      credential: hexSecret,
+    });
+    const hostileLabels = Array.from({ length: 16 }, (_, i) =>
+      `label-${i}-\u0000\u0001\u0007\u001b`.padEnd(64, 'x'),
+    );
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps(() => ({
+        status: 200,
+        body: JSON.stringify({
+          data: [
+            {
+              id: 'gpt-4o-secret-probe',
+              architecture: {
+                input_modalities: ['text', hexSecret],
+                output_modalities: ['text', hexSecret],
+              },
+              modalities: { input: ['text', hexSecret], output: ['text'] },
+            },
+            ...Array.from({ length: 120 }, (_, i) => ({
+              id: `gpt-4o-hostile-${i}`,
+              architecture: {
+                input_modalities: ['text', ...hostileLabels],
+                output_modalities: ['text', ...hostileLabels],
+              },
+            })),
+          ],
+        }),
+      })),
+    });
+    const session = await managementFixture(f, { runtime, socket: true });
+    try {
+      const discovered = await session.post('/management/v1/provider-accounts/discover-models', {
+        accountId: 'hostile',
+        refresh: true,
+      });
+      assert.equal(discovered.status, 200);
+      const discoveryText = await discovered.text();
+      assert.ok(!discoveryText.includes(hexSecret), 'discovery must never echo credential');
+
+      const page = await session.get('/management/v1/registered-models?pageSize=100');
+      assert.equal(page.status, 200);
+      const pageText = await page.text();
+      assert.ok(!pageText.includes(hexSecret), 'registered-models must never echo credential');
+      assert.ok(
+        Buffer.byteLength(pageText) < 1024 * 1024,
+        `expected < 1 MiB page, got ${Buffer.byteLength(pageText)} bytes`,
+      );
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('Blockers 1-3: deduplicated missing-table notice, heuristic non-chat upgrade safety, and strict allowUnclassified matrix with audit', async () => {
+  const f = await executionFixture();
+  try {
+    const logs: { event: string; status: string; reason: string }[] = [];
+    const modelsWithLog = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      log: (entry) => logs.push(entry),
+    });
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: modelsWithLog,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsRequest: syntheticHttps((wire) => {
+        if (!wire) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              data: [
+                { id: 'gpt-4o-mini' },
+                { id: 'llava-next-video-7b' },
+                { id: 'acme-image-assistant' },
+                { id: 'music-tutor-chat' },
+                { id: 'speech-coach-llm' },
+                { id: 'lmms-lab/LLaVA-Video-7B-Qwen2' },
+                { id: 'step-audio-2-mini' },
+                { id: 'stepfun-ai/Step-Audio-R1' },
+                { id: 'nvidia/audio-flamingo-3' },
+                { id: 'vendor/provider-image', architecture: { output_modalities: ['image'] } },
+                { id: 'mistral-disabled', capabilities: { completion_chat: false } },
+              ],
+            }),
+          };
+        }
+        const model = (JSON.parse(wire) as { model: string }).model;
+        return { status: 200, body: f.completion(model) };
+      }),
+    });
+    const session = await managementFixture(f, { models: modelsWithLog, runtime });
+
+    // Blocker 1: missing table emits ONE deduplicated warning log and reports sharedMetadata: 'missing'
+    const firstList = (await (
+      await session.get('/management/v1/registered-models?pageSize=100')
+    ).json()) as { sharedMetadata: string };
+    assert.equal(firstList.sharedMetadata, 'missing');
+    await session.get('/management/v1/registered-models?pageSize=100');
+    await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+      refresh: true,
+    });
+    assert.equal(logs.length, 1);
+    assert.deepEqual(logs[0], {
+      event: 'self_service_model_metadata_unavailable',
+      status: 'missing',
+      reason: 'table_missing',
+    });
+
+    // Installing optional table flips sharedMetadata to 'available'
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    const afterInstall = (await (
+      await session.get('/management/v1/registered-models?pageSize=100')
+    ).json()) as { sharedMetadata: string };
+    assert.equal(afterInstall.sharedMetadata, 'available');
+
+    // Blocker 2: heuristic non-chat models are NOT auto-synced by synchronizeModels
+    const heuristicIds = [
+      'llava-next-video-7b',
+      'acme-image-assistant',
+      'music-tutor-chat',
+      'speech-coach-llm',
+      'lmms-lab/LLaVA-Video-7B-Qwen2',
+      'step-audio-2-mini',
+      'stepfun-ai/Step-Audio-R1',
+      'nvidia/audio-flamingo-3',
+    ];
+    const savedAfterSync = new Set(
+      (await modelsWithLog.listModels()).map((m) => m.upstreamModelId),
+    );
+    assert.ok(savedAfterSync.has('gpt-4o-mini'));
+    for (const id of heuristicIds) assert.equal(savedAfterSync.has(id), false, id);
+
+    // Pre-existing enabled heuristic non-chat rows keep returning 200 on /v1/chat/completions and inside routers
+    for (const [idx, upstreamModelId] of heuristicIds.entries()) {
+      const modelId = `heur-${idx}`;
+      await f.db.query(
+        'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+        [
+          modelId,
+          'synthetic',
+          JSON.stringify({
+            id: modelId,
+            accountId: 'synthetic',
+            upstreamModelId,
+            basePath: '/v1',
+            enabled: true,
+            capabilities: ['text'],
+            maxInputTokens: 32768,
+            maxOutputTokens: 4096,
+            liabilityCeilingUsd: '1',
+            timeoutMs: 30000,
+          }),
+          1000,
+        ],
+      );
+      const res = await f.invoke(runtime, modelId);
+      assert.equal(res.status, 200, `${upstreamModelId}: ${JSON.stringify(res.body)}`);
+    }
+    const curRouters = await modelsWithLog.listRouters();
+    assert.equal(
+      (
+        await session.post('/management/v1/router-models/save', {
+          expectedGeneration: curRouters.generation,
+          routers: [
+            ...curRouters.routers,
+            {
+              id: 'router/heuristic-ok',
+              strategy: 'priority',
+              candidates: [{ modelId: 'heur-0', priority: 0, weight: 1 }],
+            },
+          ],
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await f.invoke(runtime, 'router/heuristic-ok')).status, 200);
+
+    // Provider-declared non-chat is unconditionally refused for EVERY allowUnclassified value
+    for (const declaredId of ['vendor/provider-image', 'mistral-disabled']) {
+      for (const flag of [undefined, false, true, 'true', 1, null]) {
+        const res = await session.post('/management/v1/registered-models/write', {
+          action: 'create',
+          ...(flag === undefined ? {} : { allowUnclassified: flag }),
+          model: {
+            id: `refused-${declaredId}`,
+            accountId: 'synthetic',
+            upstreamModelId: declaredId,
+          },
+        });
+        assert.equal(res.status, 400, `${declaredId} flag=${String(flag)}`);
+      }
+    }
+
+    // Blocker 3: strict allowUnclassified === true matrix on unknown AND heuristic-only non-chat
+    for (const [prefix, upstreamModelId] of [
+      ['unk', 'custom-private-v1'],
+      ['hnc', 'acme-image-assistant'],
+    ] as const) {
+      // absent, false, "true", 1, null MUST all return 400 on create, activate, and mixed batch
+      for (const badFlag of [undefined, false, 'true', 1, null]) {
+        const flagObj = badFlag === undefined ? {} : { allowUnclassified: badFlag };
+        assert.equal(
+          (
+            await session.post('/management/v1/registered-models/write', {
+              action: 'create',
+              ...flagObj,
+              model: { id: `${prefix}-c`, accountId: 'synthetic', upstreamModelId },
+            })
+          ).status,
+          400,
+          `${prefix} create flag=${String(badFlag)}`,
+        );
+        assert.equal(
+          (
+            await session.post('/management/v1/registered-models/write', {
+              action: 'activate',
+              ...flagObj,
+              models: [
+                {
+                  id: `${prefix}-chat-mix`,
+                  accountId: 'synthetic',
+                  upstreamModelId: 'gpt-4o-mini',
+                },
+                { id: `${prefix}-a`, accountId: 'synthetic', upstreamModelId },
+              ],
+            })
+          ).status,
+          400,
+          `${prefix} mixed activate flag=${String(badFlag)}`,
+        );
+      }
+      // Explicit allowUnclassified: true succeeds and records operator confirmation in audit
+      const created = await session.post('/management/v1/registered-models/write', {
+        action: 'create',
+        allowUnclassified: true,
+        model: { id: `${prefix}-ok`, accountId: 'synthetic', upstreamModelId, enabled: true },
+      });
+      assert.equal(created.status, 201, `${prefix} create true`);
+
+      // Settings edit on already-enabled row succeeds WITHOUT allowUnclassified
+      const edited = await session.post('/management/v1/registered-models/write', {
+        action: 'update',
+        model: {
+          id: `${prefix}-ok`,
+          accountId: 'synthetic',
+          upstreamModelId,
+          enabled: true,
+          maxOutputTokens: 2048,
+        },
+      });
+      assert.equal(edited.status, 200, `${prefix} settings edit on enabled row`);
+
+      // Turn off, then verify set-enabled(true) and update(false -> true) reject without allowUnclassified: true
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'set-enabled',
+            id: `${prefix}-ok`,
+            enabled: false,
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'set-enabled',
+            id: `${prefix}-ok`,
+            enabled: true,
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'update',
+            model: {
+              id: `${prefix}-ok`,
+              accountId: 'synthetic',
+              upstreamModelId,
+              enabled: true,
+              maxOutputTokens: 1024,
+            },
+          })
+        ).status,
+        400,
+      );
+      // Explicit allowUnclassified: true re-enables cleanly
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'set-enabled',
+            id: `${prefix}-ok`,
+            enabled: true,
+            allowUnclassified: true,
+          })
+        ).status,
+        200,
+      );
+    }
+
+    // Verify audit recorded operator confirmation without touching definition JSONB
+    const auditOps = (
+      await f.db.query(
+        "SELECT operation FROM self_service_management_audit WHERE resource_id='unk-ok' ORDER BY event_id",
+      )
+    ).rows.map((r) => (r as { operation: string }).operation);
+    assert.ok(auditOps.includes('model:unclassified:create'), JSON.stringify(auditOps));
+    assert.ok(auditOps.includes('model:unclassified:set-enabled'), JSON.stringify(auditOps));
+  } finally {
+    await f.close();
+  }
+});
+
+test('P3 hardening: missing-column table, partial grants/RLS, concurrent reverse-order upserts, stale observed_at_ms, and account-delete cleanup', async () => {
+  // 1. Missing column in optional table degrades cleanly (no 503 on discovery, registered-models, or chat)
+  const fCol = await executionFixture();
+  try {
+    await fCol.db.exec(
+      `CREATE TABLE self_service_model_metadata (
+        account_id text NOT NULL,
+        upstream_model_id text NOT NULL,
+        primary_modality text NOT NULL,
+        PRIMARY KEY (account_id, upstream_model_id)
+      )`,
+    );
+    const logs: { event: string; status: string; reason: string }[] = [];
+    const models = createSelfServiceModels({
+      connection: fCol.connection,
+      wrappingKeyFile: fCol.keyFile,
+      now: () => 1000,
+      log: (entry) => logs.push(entry),
+    });
+    const runtime = createSelfServiceRuntime({
+      connection: fCol.connection,
+      models,
+      wrappingKeyFile: fCol.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsRequest: syntheticHttps((wire) =>
+        !wire
+          ? { status: 200, body: JSON.stringify({ data: [{ id: 'gpt-4o-mini' }] }) }
+          : {
+              status: 200,
+              body: fCol.completion((JSON.parse(wire) as { model: string }).model),
+            },
+      ),
+    });
+    const session = await managementFixture(fCol, { models, runtime });
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'synthetic',
+          refresh: true,
+        })
+      ).status,
+      200,
+    );
+    const listed = await session.get('/management/v1/registered-models?pageSize=100');
+    assert.equal(listed.status, 200);
+    assert.equal(
+      ((await listed.json()) as { sharedMetadata: string }).sharedMetadata,
+      'unavailable',
+    );
+    assert.equal((await fCol.invoke(runtime, 'a')).status, 200);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0]?.reason, 'schema_mismatch');
+  } finally {
+    await fCol.close();
+  }
+
+  // 2. Concurrent reverse-order upserts, stale observed_at_ms guard, and account-delete cleanup
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    let clock = 2000;
+    const svc = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => clock,
+    });
+    const forward = Array.from({ length: 200 }, (_, i) => ({
+      id: `gpt-4o-m-${String(i).padStart(4, '0')}`,
+      modality: 'chat' as const,
+      inputModalities: ['text'] as const,
+      outputModalities: ['text'] as const,
+      supportedEndpoints: ['/v1/chat/completions'] as const,
+      classificationSource: 'provider' as const,
+    }));
+    const reverse = [...forward].reverse();
+    await Promise.all([
+      svc.recordClassifications('synthetic', forward),
+      svc.recordClassifications('synthetic', reverse),
+    ]);
+
+    // Older observed_at_ms must NOT overwrite newer classification
+    clock = 1500;
+    await svc.recordClassifications('synthetic', [
+      {
+        id: 'gpt-4o-m-0000',
+        chat: false,
+        modality: 'image',
+        outputModalities: ['image'],
+        supportedEndpoints: [],
+        classificationSource: 'provider',
+      },
+    ]);
+    const row = (
+      await f.db.query(
+        "SELECT primary_modality, observed_at_ms FROM self_service_model_metadata WHERE account_id='synthetic' AND upstream_model_id='gpt-4o-m-0000'",
+      )
+    ).rows[0] as { primary_modality: string; observed_at_ms: string | number };
+    assert.equal(row.primary_modality, 'chat');
+    assert.equal(Number(row.observed_at_ms), 2000);
+
+    // Account delete clears stale metadata rows for that account
+    await f.accounts.write(actor, { action: 'delete', accountId: 'synthetic' });
+    const remaining = await f.db.query(
+      "SELECT count(*)::int AS c FROM self_service_model_metadata WHERE account_id='synthetic'",
+    );
+    assert.equal((remaining.rows[0] as { c: number }).c, 0);
+
+    // 3. Real PostgreSQL role test: partial grant (INSERT without UPDATE) and RLS without policy degrade without 503
+    if (process.env.IAMROUTER_MIGRATION_TEST_SOCKET) {
+      const partialRole = `meta_partial_${randomUUID().replaceAll('-', '')}`;
+      const rlsRole = `meta_rls_${randomUUID().replaceAll('-', '')}`;
+      const schema = (await f.db.query('SELECT current_schema() AS name')).rows[0] as {
+        name: string;
+      };
+      await f.db.exec(
+        `CREATE ROLE ${partialRole} NOLOGIN; CREATE ROLE ${rlsRole} NOLOGIN;
+         GRANT USAGE ON SCHEMA ${schema.name} TO ${partialRole}, ${rlsRole};
+         GRANT SELECT, INSERT ON self_service_model_metadata TO ${partialRole};
+         GRANT SELECT, INSERT, UPDATE ON self_service_model_metadata TO ${rlsRole};
+         ALTER TABLE self_service_model_metadata ENABLE ROW LEVEL SECURITY;`,
+      );
+      try {
+        for (const role of [partialRole, rlsRole]) {
+          await f.connection.transaction(async (tx) => {
+            await tx.exec(`SET LOCAL ROLE ${role}`);
+            const scoped = createSelfServiceModels({
+              connection: { transaction: (cb) => cb(tx), query: tx.query },
+              wrappingKeyFile: f.keyFile,
+              now: () => 3000,
+            });
+            // Must degrade cleanly inside transaction (no throw / no aborted tx!)
+            await scoped.recordClassifications(
+              'acct',
+              [
+                {
+                  id: 'gpt-4o-test',
+                  modality: 'chat',
+                  inputModalities: ['text'],
+                  outputModalities: ['text'],
+                  supportedEndpoints: ['/v1/chat/completions'],
+                  classificationSource: 'provider',
+                },
+              ],
+              tx,
+              true,
+            );
+            await scoped.loadClassifications(
+              [{ accountId: 'acct', upstreamModelId: 'gpt-4o-test' }],
+              tx,
+              true,
+            );
+            // Verify transaction is still healthy (not aborted 25P02)
+            assert.equal((await tx.query('SELECT 1 AS ok', [])).rows.length, 1);
+          });
+        }
+      } finally {
+        await f.db.exec(
+          `ALTER TABLE self_service_model_metadata DISABLE ROW LEVEL SECURITY;
+           DROP OWNED BY ${partialRole}, ${rlsRole};
+           DROP ROLE ${partialRole}; DROP ROLE ${rlsRole};`,
+        );
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});

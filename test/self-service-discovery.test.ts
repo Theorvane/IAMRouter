@@ -51,7 +51,16 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
           return runtime.discover(accountId);
         }),
       );
-    for (const result of await load()) assert.deepEqual(result.data, [{ id: 'one' }]);
+    for (const result of await load())
+      assert.deepEqual(result.data, [
+        {
+          id: 'one',
+          chat: false,
+          modality: 'unknown',
+          supportedEndpoints: [],
+          classificationSource: 'unknown',
+        },
+      ]);
     assert.equal(contacts, 34);
     assert.ok(peak <= 6, `peak ${peak}`);
     await load();
@@ -200,7 +209,18 @@ test('catalogues seen in production parse without discarding valid models', () =
   assert.deepEqual(ids('openai', [{ id: 'typhoon-v2.5' }]), ['typhoon-v2.5']);
   // UnoRouter: one unusual ID must not discard the list.
   const mixed = parseModelCatalog('openai', { data: [{ id: 'claude-opus-5[1m]' }, { id: 'ok' }] });
-  assert.deepEqual(mixed, { models: [{ id: 'ok' }], skipped: 1 });
+  assert.deepEqual(mixed, {
+    models: [
+      {
+        id: 'ok',
+        chat: false,
+        modality: 'unknown',
+        supportedEndpoints: [],
+        classificationSource: 'unknown',
+      },
+    ],
+    skipped: 1,
+  });
   // Cohere native shape.
   assert.deepEqual(ids('openai', { models: [{ name: 'command-a' }] }), ['command-a']);
   // Google.
@@ -210,8 +230,15 @@ test('catalogues seen in production parse without discarding valid models', () =
         { name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] },
         { name: 'models/text-embedding-9', supportedGenerationMethods: ['embedContent'] },
       ],
-    })?.models,
-    [{ id: 'gemini-3-flash' }, { id: 'text-embedding-9', chat: false }],
+    })?.models.map(({ id, chat, modality }) => ({
+      id,
+      ...(chat === false ? { chat: false } : {}),
+      modality,
+    })),
+    [
+      { id: 'gemini-3-flash', modality: 'chat' },
+      { id: 'text-embedding-9', chat: false, modality: 'embeddings' },
+    ],
   );
   // Cloudflare.
   assert.deepEqual(
@@ -220,8 +247,15 @@ test('catalogues seen in production parse without discarding valid models', () =
         { name: '@cf/meta/llama-4', task: { name: 'Text Generation' } },
         { name: '@cf/baai/bge', task: { name: 'Text Embeddings' } },
       ],
-    })?.models,
-    [{ id: '@cf/meta/llama-4' }, { id: '@cf/baai/bge', chat: false }],
+    })?.models.map(({ id, chat, modality }) => ({
+      id,
+      ...(chat === false ? { chat: false } : {}),
+      modality,
+    })),
+    [
+      { id: '@cf/meta/llama-4', modality: 'chat' },
+      { id: '@cf/baai/bge', chat: false, modality: 'embeddings' },
+    ],
   );
   // OpenRouter declares output modalities.
   assert.deepEqual(
@@ -230,8 +264,15 @@ test('catalogues seen in production parse without discarding valid models', () =
         { id: 'openai/gpt-oss-20b', architecture: { output_modalities: ['text'] } },
         { id: 'vendor/painter', architecture: { output_modalities: ['image'] } },
       ],
-    })?.models,
-    [{ id: 'openai/gpt-oss-20b' }, { id: 'vendor/painter', chat: false }],
+    })?.models.map(({ id, chat, modality }) => ({
+      id,
+      ...(chat === false ? { chat: false } : {}),
+      modality,
+    })),
+    [
+      { id: 'openai/gpt-oss-20b', modality: 'chat' },
+      { id: 'vendor/painter', chat: false, modality: 'image' },
+    ],
   );
   assert.equal(parseModelCatalog('openai', { object: 'list' }), undefined);
   assert.deepEqual(parseModelCatalog('openai', { data: [] }), { models: [], skipped: 0 });

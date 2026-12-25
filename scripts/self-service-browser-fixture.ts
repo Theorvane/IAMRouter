@@ -541,6 +541,7 @@ const server = createServer(async (req, res) => {
       for (let start = 0; start < size; start += 256)
         await models.writeModel(context, {
           action: 'activate',
+          allowUnclassified: true,
           models: ids
             .slice(start, start + 256)
             .map((id) => ({ id, accountId: 'local-provider', upstreamModelId: id })),

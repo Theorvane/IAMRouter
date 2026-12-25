@@ -421,6 +421,8 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     enabled: boolean;
     maxInputTokens: number;
     maxOutputTokens: number;
+    modality?: string;
+    classificationSource?: string;
   }
   interface Router {
     id: string;
@@ -698,7 +700,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       const routers = readRouters(await routerReply.json());
       const callable = readCallable(await callableReply.json());
       if (!alive || id !== loadId) return;
-      const enabled = models.rows.filter((row) => row.enabled);
+      const hardBlocked = (row: Model) =>
+        row.modality !== undefined &&
+        row.modality !== 'chat' &&
+        (row.classificationSource === 'provider' ||
+          (row.classificationSource === undefined && row.modality !== 'unknown'));
+      const enabled = models.rows.filter((row) => row.enabled && !hardBlocked(row));
       const eligible = enabled.filter((row) => models.accounts.has(row.accountId));
       const usable = eligible.filter((row) => callable.has(row.id));
       const routes = routers
@@ -722,7 +729,10 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           (row): Target => ({
             id: row.id,
             label: row.displayName || row.id,
-            detail: `${row.upstreamModelId} · ${row.accountId}`,
+            detail:
+              row.modality !== undefined && row.modality !== 'chat'
+                ? `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.unclassified')}`
+                : `${row.upstreamModelId} · ${row.accountId}`,
             kind: 'model',
             models: [row],
           }),
@@ -775,7 +785,9 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         labelled(row) &&
         typeof row.enabled === 'boolean' &&
         typeof row.maxInputTokens === 'number' &&
-        typeof row.maxOutputTokens === 'number',
+        typeof row.maxOutputTokens === 'number' &&
+        (row.modality === undefined || typeof row.modality === 'string') &&
+        (row.classificationSource === undefined || typeof row.classificationSource === 'string'),
     ) as Model[];
     const accounts = rowsOf(
       body.accounts,
@@ -1073,6 +1085,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     });
     if (turn.status === 0) return error('network');
     if (turn.status === 200) return error('unreadable');
+    if (turn.code === 'model_modality_unsupported') return error('modality', 'models');
     if (turn.status === 400 || turn.status === 413) return error('invalid');
     if (turn.status === 403) return error('forbidden', 'iam');
     if (turn.status === 404) return error('missing', 'models');

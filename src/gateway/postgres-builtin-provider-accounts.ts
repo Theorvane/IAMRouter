@@ -320,6 +320,23 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           await tx.query('DELETE FROM provider_credential_envelopes WHERE credential_ref = $1', [
             credentialRef,
           ]);
+          const metaCheck = await tx.query(
+            `SELECT CASE WHEN to_regclass('self_service_model_metadata') IS NOT NULL
+              THEN has_table_privilege(current_user, 'self_service_model_metadata', 'DELETE')
+                AND (
+                  SELECT (NOT c.relrowsecurity)
+                    OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
+                    OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+                  FROM pg_class c WHERE c.oid = to_regclass('self_service_model_metadata')
+                )
+              ELSE false END AS ready`,
+            [],
+          );
+          if (asRow(metaCheck.rows[0] ?? {}).ready === true) {
+            await tx.query('DELETE FROM self_service_model_metadata WHERE account_id = $1', [
+              mutation.accountId,
+            ]);
+          }
           await appendAudit(tx, nowMs, context, 'delete', mutation.accountId, 'allowed');
           return { status: 'ok', account: deletedSnapshot };
         }

@@ -1777,6 +1777,10 @@ export const en = {
   'playground.error.network.next': 'Check your connection, then retry.',
   'playground.error.unreadable': 'The answer could not be read',
   'playground.error.unreadable.next': 'Retry, or choose another target.',
+  'playground.error.modality': '{{target}} is not a chat model',
+  'playground.error.modality.next':
+    'Only Chat (LLM) models can be tested here. Choose a chat model or open Models.',
+  'playground.target.unclassified': 'Unclassified',
   'playground.error.invalid': 'The request was not accepted by {{target}}',
   'playground.error.invalid.next':
     'Shorten the conversation or turn off the sampling settings, then retry.',
