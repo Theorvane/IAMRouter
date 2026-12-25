@@ -10,7 +10,7 @@ import {
   parseOpenRouterProviders,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
-import { isNonChatModality } from '../providers/model-modality.ts';
+import { isHardBlockedModality } from '../providers/model-modality.ts';
 import {
   createOpenRouterChatInvoker,
   OpenRouterChatFailure,
@@ -223,7 +223,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   async function loadDefinitions() {
     const all = await models.listModels();
-    await models.loadClassifications(all);
     const stored = await models.listRouters();
     // A generated repair ID is for administrators only, so it can never hide a callable alias.
     const configuration = {
@@ -252,6 +251,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     principal: Principal,
     definitions?: Awaited<ReturnType<typeof loadDefinitions>> & {
       readonly reserved: ReadonlySet<string>;
+      readonly metadataLoaded?: boolean;
     },
   ): Promise<Resolved | undefined> {
     const {
@@ -282,6 +282,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const accounts = [];
     let skippedNonChat = 0;
     if (router.enabled && permitted(principal, 'llm:InvokeModel', `model:${alias}`)) {
+      if (!definitions?.metadataLoaded) {
+        const routeModels: RegisteredModel[] = [];
+        for (const candidate of router.candidates) {
+          const model = modelById.get(candidate.modelId);
+          if (model?.enabled) routeModels.push(model);
+        }
+        await models.loadClassifications(routeModels);
+      }
       for (const candidate of router.candidates) {
         const model = modelById.get(candidate.modelId);
         if (
@@ -294,9 +302,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           continue;
         const account = await loadAccount(model.accountId);
         if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
-          if (
-            isNonChatModality(models.classifyModel(model.accountId, model.upstreamModelId).modality)
-          ) {
+          if (isHardBlockedModality(models.classifyModel(model.accountId, model.upstreamModelId))) {
             skippedNonChat++;
             continue;
           }
@@ -322,6 +328,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   async function listPublishedModels(principal?: Principal): Promise<PublishedModel[]> {
     if (!principal) return [];
     const loaded = await loadDefinitions();
+    await models.loadClassifications(loaded.all.filter((m) => m.enabled));
     const aliases = [
       ...loaded.all.map((m) => m.id),
       ...loaded.configuration.routers.map((r) => r.id),
@@ -329,6 +336,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const definitions = {
       ...loaded,
       reserved: aliases.length ? await reservedAliases(aliases) : new Set<string>(),
+      metadataLoaded: true,
     };
     const result: PublishedModel[] = [];
     for (const alias of aliases) {

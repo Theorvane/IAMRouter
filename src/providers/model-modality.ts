@@ -89,7 +89,27 @@ export function isNonChatModality(modality: ModelModality): boolean {
   return modality !== 'chat' && modality !== 'unknown';
 }
 
-/** True when a model may run on chat endpoints (confirmed chat or operator-enabled unknown). */
+/**
+ * True ONLY when the provider explicitly declared a non-chat modality.
+ * Provider-declared non-chat models are unconditionally refused and never overridable.
+ */
+export function isHardBlockedModality(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+): boolean {
+  return classification.classificationSource === 'provider' && classification.modality !== 'chat';
+}
+
+/**
+ * True when activating or creating a model requires explicit operator confirmation
+ * (`allowUnclassified: true`): either unclassified (`unknown`) or inferred non-chat by name (`heuristic`).
+ */
+export function requiresOperatorConfirmation(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+): boolean {
+  return classification.modality !== 'chat' && classification.classificationSource !== 'provider';
+}
+
+/** True when a model may run on chat endpoints (confirmed chat or non-provider-blocked). */
 export function isChatExecutableModality(modality: ModelModality): boolean {
   return modality === 'chat' || modality === 'unknown';
 }
@@ -543,9 +563,20 @@ function classifyFromCapabilities(
       outputModalities: Object.freeze(['audio'] as const),
     });
   if (chatDisabled) {
-    // Provider explicitly marked chat unsupported: check non-chat ID heuristics, never fall back to chat.
+    // Provider explicitly marked chat unsupported: classify non-chat modality if recognizable,
+    // and mark classificationSource as 'provider' so it is never treated as chat or overridable.
     const nonChat = classifyNonChatModelId(id);
-    return nonChat ?? buildClassification('unknown', 'unknown');
+    return nonChat
+      ? buildClassification(nonChat.modality, 'provider', {
+          ...(nonChat.subModality !== undefined ? { subModality: nonChat.subModality } : {}),
+          ...(nonChat.inputModalities !== undefined
+            ? { inputModalities: nonChat.inputModalities }
+            : {}),
+          ...(nonChat.outputModalities !== undefined
+            ? { outputModalities: nonChat.outputModalities }
+            : {}),
+        })
+      : buildClassification('unknown', 'provider');
   }
   return undefined;
 }
@@ -649,9 +680,12 @@ function classifyDeclared(
     }
   }
 
-  // Top-level modalities array (when provider gives e.g. modalities: ["image"] or ["text", "image"])
+  // Top-level modalities array: unambiguously non-chat only when 'text' is absent
+  // (e.g. ["image"] or ["embeddings"]). Flat arrays containing 'text' alongside media
+  // (such as ["text", "image"] on vision LLMs like gpt-4o) are ambiguous between input and output,
+  // so fall through to endpoints, capabilities, or ID heuristics rather than hard-blocking as image.
   const topModalities = sanitizeIoModalityList(entry.modalities);
-  if (topModalities) {
+  if (topModalities && !topModalities.includes('text')) {
     return classifyFromModalities(inputModalities, topModalities, 'provider');
   }
 

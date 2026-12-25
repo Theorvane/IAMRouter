@@ -110,6 +110,7 @@ test('two routers rank the same activated models differently and execute exactly
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [model('alpha'), model('beta'), model('gamma')],
     });
     // Deliberately opposite to model-ID order in one router, so an ID sort cannot pass.
@@ -152,6 +153,7 @@ test('only Models decides whether a model is used: routers skip it and cannot st
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     const candidates = ranked('beta', 'alpha');
@@ -176,7 +178,11 @@ test('only Models decides whether a model is used: routers skip it and cannot st
     const off = await externalGateway(f, ok);
     assert.deepEqual((await off.chat('router/one')).calls, ['alpha']);
     assert.deepEqual(await f.service.listRouters(), saved);
-    await f.service.writeModel(actor, { action: 'activate', models: [model('beta')] });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('beta')],
+    });
     const on = await externalGateway(f, ok, { reader: 'user:next' });
     assert.deepEqual((await on.chat('router/one')).calls, ['beta']);
   } finally {
@@ -190,6 +196,7 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [model('alpha'), model('beta'), model('gamma')],
     });
     const group = ['gamma', 'beta', 'alpha'].map((modelId) => ({
@@ -383,17 +390,20 @@ test('bulk activation is atomic, audited, repeatable and keeps existing bounds',
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'activate',
+        allowUnclassified: true,
         models: [model('alpha'), model('beta', 'off')],
       }),
     );
     assert.deepEqual(await f.service.listModels(), []);
     await f.service.writeModel(actor, {
       action: 'create',
+      allowUnclassified: true,
       model: { ...model('alpha'), enabled: false, maxOutputTokens: 77 },
     });
     for (let round = 0; round < 2; round++)
       await f.service.writeModel(actor, {
         action: 'activate',
+        allowUnclassified: true,
         models: [model('alpha'), model('beta')],
       });
     const active = await f.service.listModels();
@@ -408,6 +418,7 @@ test('bulk activation is atomic, audited, repeatable and keeps existing bounds',
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'activate',
+        allowUnclassified: true,
         models: [{ ...model('alpha'), upstreamModelId: 'different' }],
       }),
     );
@@ -437,10 +448,19 @@ test('activation without a path uses the API path of the provider, so calls reac
     assert.deepEqual(await f.service.listAccountEligibility(), [
       { accountId: 'groq', eligible: true, basePath: '/openai/v1' },
     ]);
-    await f.service.writeModel(actor, { action: 'activate', models: [model('alpha', 'groq')] });
-    await f.service.writeModel(actor, { action: 'create', model: model('beta', 'groq') });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'groq')],
+    });
     await f.service.writeModel(actor, {
       action: 'create',
+      allowUnclassified: true,
+      model: model('beta', 'groq'),
+    });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
       model: { ...model('gamma', 'groq'), basePath: '/custom/v2' },
     });
     const gateway = await externalGateway(f, ok);
@@ -470,6 +490,7 @@ test('stored entries with the removed switch never route while off, and a save c
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [model('alpha'), model('beta'), model('gamma')],
     });
     const base = { strategy: 'priority', enabled: true, maxAttempts: 4, totalTimeoutMs: 60000 };
@@ -536,6 +557,7 @@ test('a repair ID never takes over a registered model, a router or another alias
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [model('alpha'), model('router/unreadable-1')],
     });
     const good = { id: 'router/unreadable-2', strategy: 'priority', candidates: ranked('alpha') };
@@ -586,7 +608,11 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
-    await f.service.writeModel(actor, { action: 'activate', models: [model('alpha')] });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha')],
+    });
     const good = { id: 'router/good', strategy: 'priority', candidates: ranked('alpha') };
     const entry = { modelId: 'alpha', priority: 0, weight: 1 };
     await storeRouters(f, [
@@ -632,11 +658,16 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'create',
+        allowUnclassified: true,
         model: { ...model('router/flag'), upstreamModelId: 'alpha' },
       }),
       { status: 409 },
     );
-    await f.service.writeModel(actor, { action: 'activate', models: [model('beta')] });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('beta')],
+    });
     await f.service.saveRouters(actor, {
       expectedGeneration: generation,
       routers: [good, { ...good, id: 'router/flag', candidates: ranked('beta') }],
@@ -658,6 +689,7 @@ for (const count of [33, 1024])
       for (let start = 0; start < count; start += 256)
         await f.service.writeModel(actor, {
           action: 'activate',
+          allowUnclassified: true,
           models: ids.slice(start, start + 256).map((id) => model(id)),
         });
       await f.service.saveRouters(actor, {
@@ -715,7 +747,11 @@ test('weighted strategy can choose candidate 33 on the first bounded request att
   try {
     await f.addAccount({ accountId: 'one' });
     const ids = Array.from({ length: 33 }, (_, i) => `weighted-${String(i).padStart(3, '0')}`);
-    await f.service.writeModel(actor, { action: 'activate', models: ids.map((id) => model(id)) });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: ids.map((id) => model(id)),
+    });
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
       routers: [
@@ -744,6 +780,7 @@ test('large Jev routes retain full local fallback and apply eligibility before J
     for (let start = 0; start < ids.length; start += 256)
       await f.service.writeModel(actor, {
         action: 'activate',
+        allowUnclassified: true,
         models: ids.slice(start, start + 256).map((id) => model(id)),
       });
     await f.service.saveRouters(actor, {
@@ -788,6 +825,7 @@ test('damaged duplicate model definition IDs preserve first-match routing', asyn
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
+      allowUnclassified: true,
       models: [
         { ...model('a-row'), upstreamModelId: 'first-upstream' },
         { ...model('b-row'), upstreamModelId: 'second-upstream' },

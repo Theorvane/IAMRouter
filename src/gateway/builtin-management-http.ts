@@ -1733,6 +1733,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   : { data: await service.models.listProjectedModels() }),
                 limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
+                sharedMetadata: await service.models.sharedMetadataStatus(),
               };
             else if (domain === 'registered-models-registry') {
               const { providers, ...registry } = await service.models.registry();

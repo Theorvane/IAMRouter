@@ -422,6 +422,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     maxInputTokens: number;
     maxOutputTokens: number;
     modality?: string;
+    classificationSource?: string;
   }
   interface Router {
     id: string;
@@ -699,10 +700,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       const routers = readRouters(await routerReply.json());
       const callable = readCallable(await callableReply.json());
       if (!alive || id !== loadId) return;
-      const nonChat = new Set(['image', 'video', 'audio', 'embeddings', 'rerank', 'moderation']);
-      const enabled = models.rows.filter(
-        (row) => row.enabled && (row.modality === undefined || !nonChat.has(row.modality)),
-      );
+      const hardBlocked = (row: Model) =>
+        row.modality !== undefined &&
+        row.modality !== 'chat' &&
+        (row.classificationSource === 'provider' ||
+          (row.classificationSource === undefined && row.modality !== 'unknown'));
+      const enabled = models.rows.filter((row) => row.enabled && !hardBlocked(row));
       const eligible = enabled.filter((row) => models.accounts.has(row.accountId));
       const usable = eligible.filter((row) => callable.has(row.id));
       const routes = routers
@@ -727,7 +730,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
             id: row.id,
             label: row.displayName || row.id,
             detail:
-              row.modality === 'unknown'
+              row.modality !== undefined && row.modality !== 'chat'
                 ? `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.unclassified')}`
                 : `${row.upstreamModelId} · ${row.accountId}`,
             kind: 'model',
@@ -783,7 +786,8 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         typeof row.enabled === 'boolean' &&
         typeof row.maxInputTokens === 'number' &&
         typeof row.maxOutputTokens === 'number' &&
-        (row.modality === undefined || typeof row.modality === 'string'),
+        (row.modality === undefined || typeof row.modality === 'string') &&
+        (row.classificationSource === undefined || typeof row.classificationSource === 'string'),
     ) as Model[];
     const accounts = rowsOf(
       body.accounts,

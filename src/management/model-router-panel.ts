@@ -98,6 +98,7 @@ interface ModelRow {
   chat: boolean;
   modality: ModelModality;
   subModality?: string;
+  classificationSource?: 'provider' | 'heuristic' | 'unknown';
   model?: RegisteredModel;
 }
 /** What the last action on the Models page did, shown where the user is working. */
@@ -228,8 +229,26 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   const modelModalityOf = (model: RegisteredModel): ModelModality =>
     model.modality && modalitySet.has(model.modality) ? model.modality : 'chat';
-  const isNonChatModality = (modality: ModelModality) =>
-    modality !== 'chat' && modality !== 'unknown';
+  type SharedMetadataStatus = 'available' | 'missing' | 'unavailable';
+  let sharedMetadata: SharedMetadataStatus | undefined;
+  const parseSharedMetadata = (value: unknown): SharedMetadataStatus | undefined => {
+    const raw = obj(value)?.sharedMetadata;
+    return raw === 'available' || raw === 'missing' || raw === 'unavailable' ? raw : undefined;
+  };
+  const isHardBlocked = (modality: ModelModality, source?: 'provider' | 'heuristic' | 'unknown') =>
+    modality !== 'chat' &&
+    (source === 'provider' || (source === undefined && modality !== 'unknown'));
+  const needsConfirm = (modality: ModelModality, source?: 'provider' | 'heuristic' | 'unknown') =>
+    modality !== 'chat' && !isHardBlocked(modality, source);
+  let manualConfirm:
+    | {
+        accountId: string;
+        upstreamId: string;
+        slug: string;
+        modality: ModelModality;
+        classificationSource?: 'provider' | 'heuristic' | 'unknown';
+      }
+    | undefined;
   /** Strips read-only classification projections so strict server write schemas stay clean. */
   function wireModel(model: RegisteredModel) {
     return {
@@ -1060,6 +1079,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const data = await request('registered-models');
     const next = parseModels(data);
     limit = parseLimit(data);
+    sharedMetadata = parseSharedMetadata(data);
     acceptModels(next);
   }
   /**
@@ -1230,6 +1250,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           ? model.modality
           : (discovered?.modality ?? 'chat');
       const subModality = model.subModality ?? discovered?.subModality;
+      const classificationSource = model.classificationSource ?? discovered?.classificationSource;
       rows.push({
         key: `${model.accountId}\n${model.id}`,
         account,
@@ -1238,6 +1259,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         chat: modality === 'chat',
         modality,
         ...(subModality ? { subModality } : {}),
+        ...(classificationSource ? { classificationSource } : {}),
         model,
       });
     }
@@ -1253,6 +1275,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             chat: entry.chat && entry.modality === 'chat',
             modality: entry.modality,
             ...(entry.subModality ? { subModality: entry.subModality } : {}),
+            ...(entry.classificationSource
+              ? { classificationSource: entry.classificationSource }
+              : {}),
           });
     }
     // Rows that were on when the page loaded stay first; switching one never makes it jump.
@@ -1305,7 +1330,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     allowUnclassified = false,
   ): Promise<string[]> {
     const canActivateRow = (row: ModelRow) =>
-      !isNonChatModality(row.modality) && (row.modality === 'chat' || allowUnclassified);
+      !isHardBlocked(row.modality, row.classificationSource) &&
+      (row.modality === 'chat' || allowUnclassified);
     const usable = rows.filter((row) => canActivateRow(row) && row.account && !row.account.blocked);
     const free = places();
     if (free !== undefined && usable.filter((row) => !row.model).length > free)
@@ -1388,10 +1414,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         { next },
       );
     else {
-      const unsupportedModality = rows.filter((row) => isNonChatModality(row.modality)).length;
+      const unsupportedModality = rows.filter((row) =>
+        isHardBlocked(row.modality, row.classificationSource),
+      ).length;
       const unconfirmedUnknown = allowUnclassified
         ? 0
-        : rows.filter((row) => row.modality === 'unknown').length;
+        : rows.filter((row) => needsConfirm(row.modality, row.classificationSource)).length;
       const blocked = rows.filter(
         (row) => canActivateRow(row) && (!row.account || row.account.blocked),
       ).length;
@@ -1837,21 +1865,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     ];
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
     const chips = el('span', 'mr-chips');
-    if (isNonChatModality(row.modality)) {
+    const rowHardBlocked = isHardBlocked(row.modality, row.classificationSource);
+    const rowNeedsConfirm = needsConfirm(row.modality, row.classificationSource);
+    if (rowHardBlocked) {
       chips.append(
         el('span', 'mr-chip mr-chip-modality', modalityLabel(row.modality, row.subModality)),
         el('span', 'mr-chip mr-chip-warn', tr('Not routable yet', '아직 라우팅 불가')),
       );
-    } else if (row.modality === 'unknown') {
+    } else if (rowNeedsConfirm) {
       chips.append(
-        el('span', 'mr-chip mr-chip-modality', modalityLabel('unknown')),
+        el('span', 'mr-chip mr-chip-modality', modalityLabel(row.modality, row.subModality)),
         ...(on
           ? []
           : [
               el(
                 'span',
                 'mr-chip mr-chip-warn',
-                tr('Unclassified — confirm to enable', '미분류 — 확인 후 켜기'),
+                row.modality === 'unknown'
+                  ? tr('Unclassified — confirm to enable', '미분류 — 확인 후 켜기')
+                  : tr('Confirm to enable', '확인 후 켜기'),
               ),
             ]),
       );
@@ -1909,7 +1941,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             void act(() => turnOff([row]).then(() => {}), paintModels);
             return;
           }
-          if (row.modality === 'unknown') {
+          if (rowNeedsConfirm) {
             expanded.add(confirmKey);
             nextFocus = `confirm-on:${row.key}`;
             repaint();
@@ -1917,7 +1949,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           }
           void act(() => turnOn([row]).then(() => {}), paintModels);
         },
-        writing > 0 || (!on && (isNonChatModality(row.modality) || blocked !== undefined)),
+        writing > 0 || (!on && (rowHardBlocked || blocked !== undefined)),
       ),
     );
     const selection = el('td');
@@ -1933,7 +1965,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       tools,
     );
     const result = [line];
-    if (!on && row.modality === 'unknown' && expanded.has(confirmKey)) {
+    if (!on && rowNeedsConfirm && expanded.has(confirmKey)) {
       const confirmRow = el('tr');
       const cell = el('td');
       cell.setAttribute('colspan', '6');
@@ -1942,10 +1974,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         el(
           'p',
           '',
-          tr(
-            `${name} is unclassified. Confirm that this model supports chat completions before turning it on.`,
-            `${name}은(는) 미분류 모델입니다. 채팅 완료를 지원하는지 확인한 뒤 켜세요.`,
-          ),
+          row.modality === 'unknown'
+            ? tr(
+                `${name} is unclassified. Confirm that this model supports chat completions before turning it on.`,
+                `${name}은(는) 미분류 모델입니다. 채팅 완료를 지원하는지 확인한 뒤 켜세요.`,
+              )
+            : tr(
+                `${name} was inferred as ${modalityLabel(row.modality, row.subModality)} from its name without provider metadata. Confirm that this model supports chat completions before turning it on.`,
+                `${name}은(는) 공급자 메타데이터 없이 이름으로만 ${modalityLabel(row.modality, row.subModality)} 모델로 추정되었습니다. 채팅 완료를 지원하는지 확인한 뒤 켜세요.`,
+              ),
         ),
       );
       const confirmActions = el('div', 'mr-actions');
@@ -2093,6 +2130,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     scroll.setAttribute('tabindex', '0');
     scroll.append(table);
     const nodes: PanelNode[] = [];
+    if (sharedMetadata === 'missing' || sharedMetadata === 'unavailable') {
+      nodes.push(
+        el(
+          'div',
+          'mr-callout',
+          tr(
+            'Shared model metadata is not active. Console discovery and the public gateway can classify provider-declared models differently until contracts/sql/self-service-model-metadata.sql and its grants are applied.',
+            '공유 모델 메타데이터 테이블이 활성화되지 않았습니다. 관리자가 선택형 메타데이터 테이블과 권한을 적용하기 전까지 콘솔과 공개 게이트웨이의 분류 결과가 다를 수 있습니다.',
+          ),
+        ),
+      );
+    }
     if (modalityTab === 'unknown') {
       nodes.push(
         el(
@@ -2110,8 +2159,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           'div',
           'mr-callout',
           tr(
-            `${modalityLabel(modalityTab)} models are separated from Chat (LLM). Live execution endpoints for this modality are not available yet; they cannot be activated or added to chat routers. Pre-existing saved rows can still be turned off or removed.`,
-            `${modalityLabel(modalityTab)} 모델은 채팅 모델과 분리되어 있습니다. 이 모달리티의 실행 엔드포인트는 아직 제공되지 않아 활성화하거나 채팅 라우터에 추가할 수 없습니다. 기존에 저장된 항목은 끄거나 제거할 수 있습니다.`,
+            `${modalityLabel(modalityTab)} models are separated from Chat (LLM). Provider-declared non-chat models cannot be activated or added to chat routers yet. Name-inferred models can be explicitly confirmed if you know they support chat completions, and pre-existing saved rows can be turned off or removed.`,
+            `${modalityLabel(modalityTab)} 모델은 채팅 모델과 분리되어 있습니다. 공급자가 비채팅으로 선언한 모델은 아직 활성화하거나 채팅 라우터에 추가할 수 없습니다. 이름만으로 추정된 모델은 채팅 완료를 지원하는 경우 확인 후 수동으로 켤 수 있으며, 기존에 저장된 항목은 끄거나 제거할 수 있습니다.`,
           ),
         ),
       );
@@ -2494,7 +2543,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function paintSummary(allRows?: readonly ModelRow[]) {
     const loading = [...catalogs.values()].filter((entry) => entry.state === 'loading').length;
     const on = models.filter(
-      (model) => model.enabled && !isNonChatModality(modelModalityOf(model)),
+      (model) =>
+        model.enabled && !isHardBlocked(modelModalityOf(model), model.classificationSource),
     ).length;
     const rows = allRows ?? allModelRows();
     const known = rows.filter((row) => row.modality === modalityTab).length;
@@ -2586,6 +2636,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 manual.modelId,
                 (value) => {
                   manual.modelId = value;
+                  manualConfirm = undefined;
                 },
               ),
             );
@@ -2606,7 +2657,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   },
                 ),
               );
-            return [
+            const manualNodes: PanelNode[] = [
               grid,
               button(
                 'manual:add',
@@ -2624,6 +2675,34 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     (entry) =>
                       entry.accountId === accountId && entry.upstreamModelId === upstreamId,
                   );
+                  const discovered = catalogs
+                    .get(accountId)
+                    ?.models.find((entry) => entry.id === upstreamId);
+                  const modality: ModelModality =
+                    model?.modality && modalitySet.has(model.modality)
+                      ? model.modality
+                      : (discovered?.modality ?? 'unknown');
+                  const classificationSource =
+                    model?.classificationSource ??
+                    discovered?.classificationSource ??
+                    (modality === 'unknown' ? 'unknown' : undefined);
+                  if (isHardBlocked(modality, classificationSource)) {
+                    report(reasonText('model_modality_unsupported').title, 'bad');
+                    return;
+                  }
+                  const slug = openRouter ? typed.slug.trim() : '';
+                  if (needsConfirm(modality, classificationSource)) {
+                    manualConfirm = {
+                      accountId,
+                      upstreamId,
+                      slug,
+                      modality,
+                      ...(classificationSource ? { classificationSource } : {}),
+                    };
+                    nextFocus = 'manual:confirm';
+                    paintMore();
+                    return;
+                  }
                   const row: ModelRow = {
                     key: `${accountId}\n${newModelId(accountId, upstreamId)}`,
                     account,
@@ -2631,12 +2710,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     upstreamId,
                     chat: true,
                     modality: 'chat',
+                    ...(classificationSource ? { classificationSource } : {}),
                     ...(model ? { model } : {}),
                   };
                   void act(async () => {
-                    await turnOn([row], openRouter ? typed.slug.trim() : '');
+                    await turnOn([row], slug);
                     pinned.add(`${accountId}\n${upstreamId}`);
-                    // Text typed for the next model while this one was saved is kept.
                     if (manual.modelId === typed.modelId) manual.modelId = '';
                     if (manual.slug === typed.slug) manual.slug = '';
                     paintMore();
@@ -2645,6 +2724,73 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 { className: 'mr-btn mr-btn-primary', write: true },
               ),
             ];
+            if (manualConfirm) {
+              const pending = manualConfirm;
+              const box = el('div', 'mr-callout');
+              box.append(
+                el(
+                  'p',
+                  '',
+                  tr(
+                    `${pending.upstreamId} is not confirmed as a chat model by the provider. Confirm that it supports chat completions before turning it on.`,
+                    `${pending.upstreamId}은(는) 공급자가 채팅 모델로 확인하지 않은 모델입니다. 채팅 완료를 지원하는지 확인한 뒤 켜세요.`,
+                  ),
+                ),
+              );
+              const confirmActions = el('div', 'mr-actions');
+              confirmActions.append(
+                button(
+                  'manual:confirm',
+                  tr('Confirm and turn on', '확인 후 켜기'),
+                  () => {
+                    const account = usable.find((entry) => entry.id === pending.accountId);
+                    const model = models.find(
+                      (entry) =>
+                        entry.accountId === pending.accountId &&
+                        entry.upstreamModelId === pending.upstreamId,
+                    );
+                    const row: ModelRow = {
+                      key: `${pending.accountId}\n${newModelId(pending.accountId, pending.upstreamId)}`,
+                      account,
+                      accountId: pending.accountId,
+                      upstreamId: pending.upstreamId,
+                      chat: false,
+                      modality: pending.modality,
+                      ...(pending.classificationSource
+                        ? { classificationSource: pending.classificationSource }
+                        : {}),
+                      ...(model ? { model } : {}),
+                    };
+                    manualConfirm = undefined;
+                    void act(async () => {
+                      await turnOn([row], pending.slug, true);
+                      pinned.add(`${pending.accountId}\n${pending.upstreamId}`);
+                      if (manual.modelId.trim() === pending.upstreamId) manual.modelId = '';
+                      if (manual.slug.trim() === pending.slug) manual.slug = '';
+                      paintMore();
+                    }, paintModels);
+                  },
+                  {
+                    className: 'mr-btn mr-btn-primary mr-btn-small',
+                    write: true,
+                    disabled: writing > 0,
+                  },
+                ),
+                button(
+                  'manual:cancel',
+                  tr('Cancel', '취소'),
+                  () => {
+                    manualConfirm = undefined;
+                    nextFocus = 'manual:add';
+                    paintMore();
+                  },
+                  { className: 'mr-btn mr-btn-small mr-btn-quiet' },
+                ),
+              );
+              box.append(confirmActions);
+              manualNodes.push(box);
+            }
+            return manualNodes;
           },
           paintMore,
         ),
@@ -2779,6 +2925,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const nextRouters = parseRouters(routerData);
       accounts = parseAccounts(modelData, accountData);
       limit = nextLimit;
+      sharedMetadata = parseSharedMetadata(modelData);
       acceptModels(nextModels);
       acceptRouters(nextRouters);
       pinned.clear();
@@ -2991,7 +3138,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const model = modelsById.get(entry.modelId);
     return (
       model?.enabled === true &&
-      !isNonChatModality(modelModalityOf(model)) &&
+      !isHardBlocked(modelModalityOf(model), model.classificationSource) &&
       accounts.some((account) => account.id === model.accountId && !account.blocked)
     );
   }
@@ -3041,7 +3188,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const modality = model ? modelModalityOf(model) : undefined;
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
-      : modality && isNonChatModality(modality)
+      : modality && isHardBlocked(modality, model.classificationSource)
         ? tr('Skipped: not a chat model', '건너뜀: 채팅 모델이 아님')
         : !model.enabled
           ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
@@ -3056,10 +3203,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
                 )
               : '';
-    if (warning || modality === 'unknown') {
+    if (warning || (modality && needsConfirm(modality, model?.classificationSource))) {
       const chips = el('span', 'mr-chips');
-      if (modality === 'unknown')
-        chips.append(el('span', 'mr-chip mr-chip-modality', modalityLabel('unknown')));
+      if (modality && needsConfirm(modality, model?.classificationSource))
+        chips.append(
+          el('span', 'mr-chip mr-chip-modality', modalityLabel(modality, model?.subModality)),
+        );
       if (warning) chips.append(el('span', 'mr-chip mr-chip-warn', warning));
       main.append(chips);
     }
@@ -3145,7 +3294,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       accounts.some((account) => account.id === model.accountId && !account.blocked);
     const waiting = models.filter(
       (model) =>
-        model.enabled && !isNonChatModality(modelModalityOf(model)) && !rankOf(router, model.id),
+        model.enabled &&
+        !isHardBlocked(modelModalityOf(model), model.classificationSource) &&
+        !rankOf(router, model.id),
     );
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
@@ -3168,9 +3319,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             : (account?.label ?? model.accountId),
         ),
       );
-      if (modelModalityOf(model) === 'unknown') {
+      const offerModality = modelModalityOf(model);
+      if (needsConfirm(offerModality, model.classificationSource)) {
         const chips = el('span', 'mr-chips');
-        chips.append(el('span', 'mr-chip mr-chip-modality', modalityLabel('unknown')));
+        chips.append(
+          el('span', 'mr-chip mr-chip-modality', modalityLabel(offerModality, model.subModality)),
+        );
         main.append(chips);
       }
       line.append(

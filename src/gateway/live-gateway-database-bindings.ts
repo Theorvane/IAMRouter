@@ -149,6 +149,7 @@ export async function createPostgresLiveGatewayBindings(
                 connection,
                 wrappingKeyFile: config.wrappingKeyFile,
                 now,
+                log: (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`),
               }),
               loadJevChoice,
             }),

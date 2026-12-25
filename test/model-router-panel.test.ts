@@ -30,6 +30,7 @@ function panel(
     readonly routers?: readonly Json[];
     /** Saved-model limit; null stands for a server that does not report one. */
     readonly limit?: number | null;
+    readonly sharedMetadata?: 'available' | 'missing' | 'unavailable';
     readonly discover?: (body: Json) => Reply | Promise<Reply>;
     readonly intercept?: (
       path: string,
@@ -139,6 +140,7 @@ function panel(
                 : {}),
               accounts: state.eligibility,
               ...(limit === null ? {} : { limit }),
+              ...(options.sharedMetadata ? { sharedMetadata: options.sharedMetadata } : {}),
             },
           };
         if (path === 'provider-accounts') return { status: 200, body: { data: accounts } };
@@ -585,6 +587,9 @@ test('model IDs can be entered by hand when a provider has no list', async () =>
   assert.match(p.text(), /Enter a valid model ID/u);
   await p.type('Model ID at the provider', '@cf/meta/llama');
   await p.press('Turn on model');
+  assert.equal(p.writes('registered-models/write').length, 0);
+  await p.press('Confirm and turn on');
+  assert.equal(p.writes('registered-models/write')[0]?.allowUnclassified, true);
   assert.deepEqual(p.writes('registered-models/write')[0]?.models, [
     {
       id: 'model/one/cf/meta/llama',
@@ -908,6 +913,7 @@ test('activation and manual entry save the API path of the provider account', as
   await p.press('Add a model ID by hand');
   await p.type('Model ID at the provider', 'by-hand');
   await p.press('Turn on model');
+  await p.press('Confirm and turn on');
   assert.equal(item(p.writes('registered-models/write')[1], 'models').basePath, '/openai/v1');
   // A wrong saved path can be repaired without an API client.
   await p.press('Settings for alpha');
@@ -1318,6 +1324,7 @@ test('typing the next model ID while one is being turned on keeps the text', asy
   await p.press('Add a model ID by hand');
   await p.type('Model ID at the provider', 'first');
   await p.press('Turn on model');
+  await p.press('Confirm and turn on');
   await p.type('Model ID at the provider', 'second');
   slow.release();
   await settle();
@@ -2059,12 +2066,12 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
         supportedEndpoints: ['/v1/chat/completions'],
         classificationSource: 'provider',
       }),
-      // Pre-existing legacy saved image model (e.g. enabled before modality separation)
+      // Pre-existing legacy saved provider-declared image model
       registered('model/one/dall-e-3', true, {
         upstreamModelId: 'dall-e-3',
         modality: 'image',
         supportedEndpoints: [],
-        classificationSource: 'heuristic',
+        classificationSource: 'provider',
       }),
       // Pre-existing legacy saved unknown model (disabled)
       registered('model/one/opaque-v1', false, {
@@ -2089,14 +2096,14 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
             chat: false,
             modality: 'image',
             supportedEndpoints: [],
-            classificationSource: 'heuristic',
+            classificationSource: 'provider',
           },
           {
             id: 'sora-2',
             chat: false,
             modality: 'video',
             supportedEndpoints: [],
-            classificationSource: 'heuristic',
+            classificationSource: 'provider',
           },
           {
             id: 'whisper-1',
@@ -2209,4 +2216,86 @@ test('Routing excludes positively identified non-chat models, keeps enabled uncl
   await p.press('Remove dall-e-3 from this router');
   await p.press('Save');
   assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2', 'unk-1']);
+});
+
+test('Blocker 1/2/3 UI: shared metadata notice (EN/KO), heuristic non-chat confirmation, and manual entry confirmation (EN/KO)', async () => {
+  // Blocker 1: sharedMetadata missing notice in EN and KO
+  const pEn = panel('models', {
+    sharedMetadata: 'missing',
+    models: [
+      registered('model/one/llava-next-video-7b', false, {
+        upstreamModelId: 'llava-next-video-7b',
+        modality: 'video',
+        classificationSource: 'heuristic',
+      }),
+    ],
+    discover: () => ({
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'vendor/img-declared',
+            chat: false,
+            modality: 'image',
+            classificationSource: 'provider',
+            supportedEndpoints: [],
+          },
+          {
+            id: 'llava-next-video-7b',
+            chat: false,
+            modality: 'video',
+            classificationSource: 'heuristic',
+            supportedEndpoints: [],
+          },
+        ],
+      },
+    }),
+  });
+  await settle();
+  assert.match(pEn.text(), /Shared model metadata is not active/u);
+  assert.match(pEn.text(), /contracts\/sql\/self-service-model-metadata\.sql/u);
+
+  // Blocker 2: provider-declared image stays disabled; heuristic video can be confirmed with allowUnclassified: true
+  await pEn.press('Image (1)');
+  assert.equal(pEn.labelled('vendor/img-declared on').disabled, true);
+  await pEn.press('Video (1)');
+  assert.equal(pEn.labelled('llava-next-video-7b on').disabled, false);
+  await pEn.press('llava-next-video-7b on');
+  assert.match(pEn.text(), /inferred as Video from its name without provider metadata/u);
+  await pEn.press('Confirm and turn on');
+  const heurWrite = pEn.writes('registered-models/write').at(-1) as {
+    action: string;
+    allowUnclassified?: boolean;
+  };
+  assert.equal(heurWrite.action, 'activate');
+  assert.equal(heurWrite.allowUnclassified, true);
+
+  // Blocker 3: manual add confirmation in EN (cancel sends nothing, confirm sends allowUnclassified: true)
+  await pEn.press('Add a model ID by hand');
+  await pEn.type('Model ID at the provider', 'custom-private-model');
+  const writesBefore = pEn.writes('registered-models/write').length;
+  await pEn.press('Turn on model');
+  assert.equal(pEn.writes('registered-models/write').length, writesBefore);
+  assert.match(pEn.text(), /not confirmed as a chat model by the provider/u);
+  await pEn.press('Cancel');
+  assert.equal(pEn.writes('registered-models/write').length, writesBefore);
+  await pEn.press('Turn on model');
+  await pEn.press('Confirm and turn on');
+  const manualWrite = pEn.writes('registered-models/write').at(-1) as {
+    action: string;
+    allowUnclassified?: boolean;
+  };
+  assert.equal(manualWrite.action, 'activate');
+  assert.equal(manualWrite.allowUnclassified, true);
+
+  // Korean locale notice + manual add confirmation
+  const pKo = panel('models', { locale: 'ko', sharedMetadata: 'unavailable' });
+  await settle();
+  assert.match(pKo.text(), /공유 모델 메타데이터 테이블이 활성화되지 않았습니다/u);
+  await pKo.press('모델 ID 직접 추가');
+  await pKo.type('공급자의 모델 ID', 'custom-ko-model');
+  await pKo.press('모델 켜기');
+  assert.match(pKo.text(), /공급자가 채팅 모델로 확인하지 않은 모델입니다/u);
+  await pKo.press('확인 후 켜기');
+  assert.equal(pKo.writes('registered-models/write').at(-1)?.allowUnclassified, true);
 });

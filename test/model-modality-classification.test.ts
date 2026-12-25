@@ -427,12 +427,20 @@ test('P2-1: base-recognized image models never regress to chat and provider meta
   assert.deepEqual(objMod.inputModalities, ['text']);
   assert.deepEqual(objMod.outputModalities, ['image']);
 
-  // capabilities: { completion_chat: false } must NOT classify as chat
+  // capabilities: { completion_chat: false } must NOT classify as chat and is provider-declared hard-blocked
   const disabledChat = classifyCatalogEntry('openai', 'mistral-x', {
     id: 'mistral-x',
     capabilities: { completion_chat: false },
   });
   assert.notEqual(disabledChat.modality, 'chat');
+  assert.equal(disabledChat.classificationSource, 'provider');
+
+  // Ambiguous flat modalities: ["text", "image"] on vision LLM gpt-4o must NOT hard-block as image
+  const flatVision = classifyCatalogEntry('openai', 'gpt-4o', {
+    id: 'gpt-4o',
+    modalities: ['text', 'image'],
+  });
+  assert.equal(flatVision.modality, 'chat');
 
   // Explicit chat flag wins over input media capabilities
   const capObj = classifyCatalogEntry('openai', 'gpt-4o', {
