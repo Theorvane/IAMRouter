@@ -11,6 +11,172 @@ const settle = async () => {
   for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
+test('cooldown accounts can read and change policy in both locales without starting discovery', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    let override = 'all';
+    const p = panel('models', {
+      locale,
+      models: [registered('legacy', false)],
+      eligibility: [{ accountId: 'one', eligible: false, reason: 'account_cooldown' }],
+      discover: (body) => {
+        assert.equal(
+          body.policyOnly,
+          true,
+          'cooldown preferences must not launch a catalogue scan',
+        );
+        return {
+          status: 200,
+          body: {
+            policy: {
+              version: 1,
+              providerDefault: 'reviewed',
+              effective: override,
+              override,
+              status: 'available',
+            },
+          },
+        };
+      },
+      intercept: (path, body) => {
+        if (path === 'registered-models/write' && body?.action === 'discovery-policy') {
+          override = String(body.policy);
+          return { status: 200, body: {} };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.type(locale === 'en' ? 'Discovery policy for First' : 'First 검색 정책', 'reviewed');
+    assert.equal(override, 'reviewed');
+    assert.ok(
+      p.text().includes(locale === 'en' ? 'Discovery policy saved.' : '검색 정책을 저장했습니다.'),
+    );
+    assert.ok(
+      p.writes('provider-accounts/discover-models').every((body) => body?.policyOnly === true),
+    );
+    assert.equal(p.writes('registered-models/write').length, 1);
+    assert.equal(p.writes('router-models/save').length, 0);
+    assert.equal(p.state.models[0]?.enabled, false);
+    p.controller.dispose();
+  }
+});
+
+test('shared serialized consoles keep Show all presentation-only and preserve saved legacy rows', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const p = panel('models', {
+      locale,
+      models: [registered('legacy', false)],
+      discover: () => ({
+        status: 200,
+        body: {
+          policy: {
+            version: 1,
+            providerDefault: 'reviewed',
+            effective: 'reviewed',
+            override: 'auto',
+            status: 'missing',
+          },
+          data: [
+            { id: 'gpt-4o-paid', recommended: false },
+            { id: 'gpt-4o-free', recommended: true },
+          ],
+        },
+      }),
+    });
+    await settle();
+    assert.ok(p.names().includes('legacy'));
+    assert.ok(p.names().includes('gpt-4o-free'));
+    assert.ok(!p.names().includes('gpt-4o-paid'));
+    const before = p.calls.length;
+    await p.press(locale === 'en' ? 'Show all discovered candidates' : '발견된 후보 모두 표시');
+    assert.equal(
+      p.labelled(locale === 'en' ? 'Show all discovered candidates' : '발견된 후보 모두 표시')
+        .attributes['aria-pressed'],
+      'true',
+    );
+    assert.ok(p.names().includes('gpt-4o-paid'));
+    assert.equal(p.calls.length, before);
+    assert.equal(p.writes('registered-models/write').length, 0);
+    assert.equal(p.writes('router-models/save').length, 0);
+    assert.match(p.text(), locale === 'en' ? /Policy storage: missing/u : /정책 저장소: missing/u);
+    p.controller.dispose();
+  }
+});
+
+test('account override is explicitly saved and read back; failed writes never claim success', async () => {
+  for (const fail of [false, true]) {
+    let override = 'auto';
+    const p = panel('models', {
+      discover: () => ({
+        status: 200,
+        body: {
+          policy: {
+            version: 1,
+            providerDefault: 'reviewed',
+            effective: override === 'all' ? 'all' : 'reviewed',
+            override,
+            status: 'available',
+          },
+          data: [{ id: 'gpt-4o-paid', recommended: override === 'all' }],
+        },
+      }),
+      intercept: (path, body) => {
+        if (path === 'registered-models/write' && body?.action === 'discovery-policy') {
+          if (fail) return { status: 503, body: {} };
+          override = String(body.policy);
+          return { status: 200, body: { accountId: 'one', policy: override } };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.type('Discovery policy for First', 'all');
+    await settle();
+    assert.equal(p.writes('registered-models/write').length, 1);
+    assert.equal(p.writes('router-models/save').length, 0);
+    assert.equal(p.text().includes('Discovery policy saved.'), !fail);
+    assert.equal(p.names().includes('gpt-4o-paid'), !fail);
+    assert.equal(p.labelled('Discovery policy for First').value, fail ? 'auto' : 'all');
+    p.controller.dispose();
+  }
+});
+
+test('failed inventory retains a separately read preference so an override can be reverted', async () => {
+  let override = 'all';
+  const p = panel('models', {
+    models: [registered('legacy', false)],
+    discover: (body) =>
+      body.policyOnly
+        ? {
+            status: 200,
+            body: {
+              policy: {
+                version: 1,
+                providerDefault: 'reviewed',
+                effective: override === 'all' ? 'all' : 'reviewed',
+                override,
+                status: 'available',
+              },
+            },
+          }
+        : { status: 409, body: { reason: 'model_limit_reached' } },
+    intercept: (path, body) => {
+      if (path === 'registered-models/write' && body?.action === 'discovery-policy') {
+        override = String(body.policy);
+        return { status: 200, body: { policy: override } };
+      }
+      return undefined;
+    },
+  });
+  await settle();
+  await p.type('Discovery policy for First', 'reviewed');
+  assert.ok(p.text().includes('Discovery policy saved.'));
+  assert.ok(p.names().includes('legacy'));
+  assert.equal(override, 'reviewed');
+  assert.equal(p.writes('router-models/save').length, 0);
+  p.controller.dispose();
+});
+
 test('129 persisted embedding bindings preserve paged Models controls and Routing settings', async () => {
   const embeddings = {
     available: true,
@@ -575,7 +741,14 @@ test('34 accounts list once each, and problems collapse into one short summary',
         : { status: 200, body: { data: [{ id: 'chat-model' }] } },
   });
   await settle();
-  const discovered = p.writes('provider-accounts/discover-models').map((body) => body?.accountId);
+  const discovered = p
+    .writes('provider-accounts/discover-models')
+    .filter((body) => !body?.policyOnly)
+    .map((body) => body?.accountId);
+  assert.equal(
+    p.writes('provider-accounts/discover-models').filter((body) => body?.policyOnly).length,
+    3,
+  );
   assert.equal(discovered.length, 32);
   assert.equal(new Set(discovered).size, 32);
   assert.match(p.text(), /4 accounts need attention · 1 not supported · 1 off/u);

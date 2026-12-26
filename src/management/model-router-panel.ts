@@ -84,6 +84,7 @@ interface SettingsDraft {
 }
 interface CatalogEntryDto {
   id: string;
+  recommended?: boolean;
   chat: boolean;
   modality: ModelModality;
   subModality?: string;
@@ -93,9 +94,14 @@ interface CatalogEntryDto {
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
 }
 interface Catalog {
-  state: 'loading' | 'ready' | 'error';
+  state: 'loading' | 'ready' | 'error' | 'policy';
   models: CatalogEntryDto[];
   reason?: string;
+  policy?: {
+    override: 'auto' | 'all' | 'reviewed';
+    effective: 'all' | 'reviewed';
+    status: 'available' | 'missing' | 'unavailable';
+  };
 }
 interface ModelRow {
   key: string;
@@ -109,6 +115,7 @@ interface ModelRow {
   inputModalities?: string[];
   outputModalities?: string[];
   model?: RegisteredModel;
+  recommended?: boolean;
 }
 /** What the last action on the Models page did, shown where the user is working. */
 interface Outcome {
@@ -203,6 +210,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let search = '';
   let shown: 'all' | 'on' | 'off' = 'all';
   let providerFilter = '';
+  let showAllDiscovered = false;
   let modalityTab: ModelModality = 'chat';
   let modelSearch = '';
   const MODALITIES: readonly ModelModality[] = [
@@ -892,6 +900,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'id',
         (row) =>
           (row.chat === undefined || typeof row.chat === 'boolean') &&
+          (row.recommended === undefined || typeof row.recommended === 'boolean') &&
           (row.modality === undefined ||
             (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
           optional(row.subModality) &&
@@ -912,6 +921,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         const chat = row.chat === false ? false : modality === 'chat';
         return {
           id: str(row.id),
+          ...(typeof row.recommended === 'boolean' ? { recommended: row.recommended } : {}),
           chat,
           modality,
           ...(typeof row.subModality === 'string' ? { subModality: row.subModality } : {}),
@@ -1343,6 +1353,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             account,
             accountId: account.id,
             upstreamId: entry.id,
+            ...(entry.recommended === undefined ? {} : { recommended: entry.recommended }),
             chat: entry.chat && entry.modality === 'chat',
             modality: entry.modality,
             ...(entry.subModality ? { subModality: entry.subModality } : {}),
@@ -1361,6 +1372,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
   }
   function matchesBaseFilters(row: ModelRow) {
+    // Saved bindings, including disabled/legacy ones, are never hidden by discovery policy.
+    if (!row.model && !showAllDiscovered && row.recommended === false) return false;
     const on = row.model?.enabled === true;
     if ((shown === 'on' && !on) || (shown === 'off' && on)) return false;
     if (providerFilter && groupKey(row.account, row.accountId) !== providerFilter) return false;
@@ -2753,6 +2766,59 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const openRouter =
       usable.find((account) => account.id === manual.accountId)?.kind === 'openrouter';
     const nodes: PanelNode[] = [];
+    for (const account of accounts) {
+      const policy = catalogs.get(account.id)?.policy;
+      if (!policy) continue;
+      const box = el('div', 'mr-grid');
+      box.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            `${account.label}: ${policy.effective} discovery · Policy storage: ${policy.status}. Missing price is unknown.`,
+            `${account.label}: ${policy.effective} 검색 · 정책 저장소: ${policy.status}. 가격 누락은 알 수 없음입니다.`,
+          ),
+        ),
+      );
+      if (env.canWrite)
+        box.append(
+          choose(
+            `discovery-policy:${account.id}`,
+            tr(`Discovery policy for ${account.label}`, `${account.label} 검색 정책`),
+            policy.override,
+            [
+              { value: 'auto', label: tr('Provider default', '공급자 기본값') },
+              { value: 'all', label: tr('All discovered candidates', '발견된 모든 후보') },
+              {
+                value: 'reviewed',
+                label: tr('Reviewed / free-evidenced candidates', '검토됨 / 무료 근거가 있는 후보'),
+              },
+            ],
+            (value) =>
+              act(
+                async () => {
+                  await request('registered-models/write', {
+                    action: 'discovery-policy',
+                    accountId: account.id,
+                    policy: value,
+                  });
+                  // Reuses cached raw discovery; the server recomputes policy and reads back the override.
+                  if (account.blocked) await readPreference(account);
+                  else await loadCatalogs([account], false, true);
+                  const confirmed = catalogs.get(account.id)?.policy;
+                  if (confirmed?.status !== 'available' || confirmed.override !== value)
+                    throw new Error('unverified');
+                  report(tr('Discovery policy saved.', '검색 정책을 저장했습니다.'), 'ok');
+                },
+                () => {
+                  paintModels();
+                  paintMore();
+                },
+              ),
+          ),
+        );
+      nodes.push(box);
+    }
     if (usable.length && env.canWrite)
       nodes.push(
         disclosure(
@@ -2994,7 +3060,39 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     for (const scan of scans.values()) scan.abort();
     scans.clear();
   }
-  async function loadCatalogs(list: readonly Account[], refresh: boolean) {
+  function parseDiscoveryPolicy(value: unknown): Catalog['policy'] {
+    const policy = obj(obj(value)?.policy);
+    return policy &&
+      policy.version === 1 &&
+      ['auto', 'all', 'reviewed'].includes(str(policy.override)) &&
+      ['all', 'reviewed'].includes(str(policy.effective)) &&
+      ['available', 'missing', 'unavailable'].includes(str(policy.status))
+      ? {
+          override: policy.override as 'auto' | 'all' | 'reviewed',
+          effective: policy.effective as 'all' | 'reviewed',
+          status: policy.status as 'available' | 'missing' | 'unavailable',
+        }
+      : undefined;
+  }
+  async function readPreference(account: Account) {
+    const policy = parseDiscoveryPolicy(
+      await request('provider-accounts/discover-models', {
+        accountId: account.id,
+        policyOnly: true,
+      }),
+    );
+    if (alive && accounts.includes(account) && policy) {
+      const previous = catalogs.get(account.id);
+      catalogs.set(account.id, {
+        state: previous?.state ?? 'policy',
+        models: previous?.models ?? [],
+        ...(previous?.reason ? { reason: previous.reason } : {}),
+        policy,
+      });
+    }
+    return policy;
+  }
+  async function loadCatalogs(list: readonly Account[], refresh: boolean, inWrite = false) {
     const own = new Map<string, AbortController>();
     for (const account of list) {
       // The newest load of an account owns its list; an older answer can no longer replace it.
@@ -3015,21 +3113,30 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const obsolete = () => !alive || !scan || scans.get(account.id) !== scan;
       if (obsolete()) return;
       try {
-        const found = parseCatalog(
-          await request(
-            'provider-accounts/discover-models',
-            { accountId: account.id, ...(refresh ? { refresh: true } : {}) },
-            scan?.signal,
-          ),
+        const response = await request(
+          'provider-accounts/discover-models',
+          { accountId: account.id, ...(refresh ? { refresh: true } : {}) },
+          scan?.signal,
         );
+        const found = parseCatalog(response);
+        const policy = parseDiscoveryPolicy(response);
         if (obsolete()) return;
-        catalogs.set(account.id, { state: 'ready', models: found });
+        catalogs.set(account.id, { state: 'ready', models: found, ...(policy ? { policy } : {}) });
       } catch (error) {
         if (obsolete()) return;
         const code = error instanceof Error ? error.message : '';
+        // A failed/full catalogue must not strand an override: this read never contacts a
+        // provider or synchronizes inventory, and uses the same authorization boundary.
+        const policy = await request(
+          'provider-accounts/discover-models',
+          { accountId: account.id, policyOnly: true },
+          scan?.signal,
+        ).then(parseDiscoveryPolicy, () => undefined);
+        if (obsolete()) return;
         catalogs.set(account.id, {
           state: 'error',
           models: catalogs.get(account.id)?.models ?? [],
+          ...(policy ? { policy } : {}),
           reason: code.startsWith('reason:')
             ? code.slice(7)
             : code === 'limited'
@@ -3045,8 +3152,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     });
     if (alive) {
       // Discovery may have populated disabled registrations; publish their authoritative IDs.
-      await readInTurn(readModels);
+      if (inWrite) await readModels();
+      else await readInTurn(readModels);
       paintModels();
+      paintMore();
       paintEmpty(allModelRows().filter(matches).length);
     }
   }
@@ -3087,11 +3196,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       paintMore();
       paintModels();
     });
-    if (env.canWrite)
+    if (env.canWrite) {
       await loadCatalogs(
         accounts.filter((account) => !account.blocked),
         refresh,
       );
+      // Cooldown blocks discovery, not preference management. Read only metadata here;
+      // saving that account's policy also stays on this provider-free path.
+      await pool(
+        accounts.filter((account) => account.blocked === 'account_cooldown'),
+        6,
+        async (account) => {
+          await readPreference(account).catch(() => undefined);
+        },
+      );
+      if (alive) {
+        paintMore();
+        paintModels();
+      }
+    }
   }
   function buildToolbar() {
     const find = field(
@@ -3133,6 +3256,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         }),
       );
     paintFilters();
+    const showAll = button(
+      'show-all-discovered',
+      tr('Show all discovered candidates', '발견된 후보 모두 표시'),
+      () => {
+        showAllDiscovered = !showAllDiscovered;
+        buildToolbar();
+        paintModels();
+      },
+      { className: showAllDiscovered ? 'mr-btn mr-btn-primary' : 'mr-btn' },
+    );
+    showAll.setAttribute('aria-pressed', String(showAllDiscovered));
     regions.toolbar.replaceChildren(
       find,
       choose(
@@ -3150,6 +3284,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         false,
       ),
       filters,
+      showAll,
     );
   }
 

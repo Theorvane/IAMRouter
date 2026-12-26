@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
 import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
+import { selectDiscoveryCandidates } from '../providers/discovery-policy.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { type CatalogEntry, UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
 import {
@@ -23,6 +24,7 @@ import { selfServiceDialect, supportsStaticCredential } from '../providers/self-
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
+import { readDiscoveryPolicy, writeDiscoveryPolicy } from './discovery-policy-store.ts';
 import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 const id = z
@@ -208,6 +210,11 @@ const writtenModelSchema = registeredModelSchema.extend({
 });
 type WrittenModel = z.infer<typeof writtenModelSchema>;
 const writeSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('discovery-policy'),
+    accountId: id,
+    policy: z.enum(['auto', 'all', 'reviewed']),
+  }),
   z.strictObject({
     action: z.literal('create'),
     model: writtenModelSchema,
@@ -860,6 +867,44 @@ export function createSelfServiceModels(
       [stored.id, stored.accountId, JSON.stringify(stored), now()],
     );
   }
+  /** Read-only recommendations over raw inventory; preferences do not rewrite observations. */
+  async function readDiscoveryPreference(accountId: string) {
+    if (!id.safeParse(accountId).success) throw new SelfServiceError(400);
+    // Preferences describe an existing account, not its present execution readiness. In particular,
+    // recovery must work during cooldown without resolving credentials or admitting discovery.
+    const result = await connection.query(
+      'SELECT provider_kind, origin FROM management_provider_accounts WHERE account_id=$1',
+      [accountId],
+    );
+    if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
+    const row = selfServiceRow(result.rows[0]);
+    if (typeof row.provider_kind !== 'string' || typeof row.origin !== 'string')
+      throw new SelfServiceError(503);
+    return {
+      policy: await readDiscoveryPolicy(connection, {
+        id: accountId,
+        providerKind: row.provider_kind,
+        origin: row.origin,
+      }),
+    };
+  }
+  async function discoveryCandidates(
+    accountId: string,
+    entries: readonly (CatalogEntry | { readonly id: string })[],
+  ) {
+    const account = await requireAccount(accountId);
+    const policy = await readDiscoveryPolicy(connection, account);
+    const selected = new Set(
+      selectDiscoveryCandidates(
+        policy.effective,
+        entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
+      ).map((entry) => entry.id),
+    );
+    return {
+      policy,
+      data: entries.map((entry) => ({ ...entry, recommended: selected.has(entry.id) })),
+    };
+  }
   /** Add-only chat inventory refresh: discovery grants neither enablement nor router membership. */
   async function synchronizeModels(
     context: ProviderAccountAuditContext,
@@ -877,6 +922,16 @@ export function createSelfServiceModels(
     return durable.transaction(async (tx) => {
       await lock(tx);
       const account = await requireAccount(accountId, tx);
+      const policy = await readDiscoveryPolicy(connection, account, tx);
+      const selected = new Set(
+        (policy.effective === 'all'
+          ? entries
+          : selectDiscoveryCandidates(
+              policy.effective,
+              entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
+            )
+        ).map((entry) => entry.id),
+      );
       const existing = await listModels(tx);
       const known = new Set(
         existing
@@ -885,6 +940,7 @@ export function createSelfServiceModels(
       );
       const added: RegisteredModel[] = [];
       for (const entry of entries) {
+        if (!selected.has(entry.id)) continue;
         const isChat =
           'modality' in entry
             ? entry.modality === 'chat'
@@ -1026,6 +1082,13 @@ export function createSelfServiceModels(
     const parsed = writeSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const mutation = parsed.data;
+    if (mutation.action === 'discovery-policy') {
+      return durable.transaction(async (tx) => {
+        await writeDiscoveryPolicy(tx, mutation.accountId, mutation.policy, now());
+        await audit(tx, context, 'discovery-policy:write', mutation.accountId, 'allowed');
+        return { accountId: mutation.accountId, policy: mutation.policy };
+      });
+    }
     if (mutation.action === 'activate')
       return activate(context, mutation.models, mutation.allowUnclassified);
     if (mutation.action === 'deactivate') return deactivate(context, mutation.ids);
@@ -1248,6 +1311,8 @@ export function createSelfServiceModels(
     classifyModel,
     projectModel,
     synchronizeModels,
+    discoveryCandidates,
+    readDiscoveryPreference,
     listRouters,
     writeModel,
     saveRouters,

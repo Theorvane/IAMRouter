@@ -55,6 +55,7 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
       assert.deepEqual(result.data, [
         {
           id: 'one',
+          recommended: false,
           chat: false,
           modality: 'unknown',
           supportedEndpoints: [],

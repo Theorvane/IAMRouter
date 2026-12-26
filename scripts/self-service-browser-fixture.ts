@@ -60,6 +60,14 @@ const connection: MigrationConnection & Pick<MigrationTransaction, 'query'> = {
 await applyPostgresMigrations(connection, await loadPostgresMigrationSources(), Date.now);
 for (const name of ['encrypted-provider-storage', 'management-provider-accounts'])
   await db.exec(await readFile(new URL(`../contracts/sql/${name}.sql`, import.meta.url), 'utf8'));
+const discoveryPolicyFixture = process.env.IAMROUTER_FIXTURE_DISCOVERY_POLICY === '1';
+if (discoveryPolicyFixture)
+  await db.exec(
+    await readFile(
+      new URL('../contracts/sql/self-service-discovery-policy.sql', import.meta.url),
+      'utf8',
+    ),
+  );
 const keyFile = join(directory, 'keys.json');
 await writeFile(
   keyFile,
@@ -195,6 +203,14 @@ const catalogues: Record<string, unknown> = {
     result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { name: 'Text Generation' } }],
   },
 };
+if (discoveryPolicyFixture)
+  catalogues['api.groq.com'] = {
+    data: [
+      { id: 'llama-3.3-70b', pricing: { prompt: '0', completion: '0' } },
+      { id: 'qwen3-32b', pricing: { prompt: '0.1', completion: '0.2' } },
+      { id: 'gpt-oss-120b' },
+    ],
+  };
 /** Chat answers only at the path each provider really uses, so a wrong saved path is visible. */
 const chatPaths: Record<string, string> = {
   'api.groq.com': '/openai/v1/chat/completions',

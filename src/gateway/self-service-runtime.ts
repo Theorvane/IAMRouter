@@ -4,6 +4,7 @@ import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapsh
 import { evaluate } from '../policy/evaluate.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
+import { parseDiscoveryJson } from '../providers/discovery-policy.ts';
 import {
   type CatalogEntry,
   parseModelCatalog,
@@ -109,6 +110,7 @@ export interface DiscoveredModels {
   readonly object: 'list';
   readonly data: readonly (CatalogEntry | { readonly id: string })[];
   readonly skipped?: number;
+  readonly policy?: Awaited<ReturnType<SelfServiceModels['discoveryCandidates']>>['policy'];
 }
 class DiscoveryRejected extends SelfServiceError {
   readonly httpStatus: number;
@@ -996,7 +998,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const text = Buffer.from(response.body).toString('utf8');
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = parseDiscoveryJson(text);
     } catch {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }
@@ -1088,6 +1090,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     if (outcome instanceof SelfServiceError)
       throw new SelfServiceError(outcome.status, outcome.code);
+    // The cached inventory is raw; an override change must take effect without refetching upstream.
+    if (modelId === undefined)
+      return { ...outcome, ...(await models.discoveryCandidates(accountId, outcome.data)) };
     return outcome;
   }
   async function playground(

@@ -104,6 +104,8 @@ test('registered projections distinguish capability, live endpoint, activation a
     await f.service.synchronizeModels(actor, 'capability', [
       {
         id: 'new-chat',
+        // This modality case uses an explicitly reviewed candidate on the custom account.
+        freeEvidence: true,
         modality: 'chat',
         classificationSource: 'provider',
         supportedEndpoints: ['/v1/chat/completions'],

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import OpenAI from 'openai';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
+import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
 import { createDurableReservations } from '../src/usage/durable-reservations.ts';
 
 test('embedding invocation deadline bounds native database waits and fences late contact', {
@@ -720,6 +721,11 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
       enabled: true,
       credential: 'synthetic-openrouter-key',
     });
+    await f.service.writeModel(actor, {
+      action: 'discovery-policy',
+      accountId: 'openrouter',
+      policy: 'all',
+    });
     await f.service.synchronizeModels(actor, 'openrouter', [{ id: 'vendor/chat' }]);
     const model = (await f.service.listModels()).find((row) => row.accountId === 'openrouter');
     assert.ok(model);
@@ -1332,6 +1338,301 @@ async function managementFixture(
     get: (path: string) => send(new Request(`${origin}${path}`, { headers: authenticated })),
   };
 }
+
+test('discovery override requires authorized management write and every account lifecycle scan uses reviewed sync', async () => {
+  const f = await executionFixture();
+  const data =
+    parseModelCatalog('openai', {
+      data: [
+        { id: 'gpt-4o-free', pricing: { prompt: 0, completion: 0 } },
+        { id: 'gpt-4o-paid', pricing: { prompt: 1, completion: 2 } },
+        { id: 'gpt-4o-unknown' },
+      ],
+    })?.models ?? [];
+  const session = await managementFixture(f, {
+    runtime: { ...f.runtime(), discover: async () => ({ object: 'list' as const, data }) },
+  });
+  try {
+    const before = await f.service.listRouters();
+    const actions = [
+      {
+        action: 'create',
+        providerKind: 'custom',
+        origin: 'https://mixed.example.com',
+        label: 'Mixed',
+        enabled: true,
+        credential: 'synthetic-mixed-secret',
+      },
+      { action: 'update', label: 'Updated', enabled: true },
+      { action: 'rotate-credential', credential: 'synthetic-rotated-secret' },
+      { action: 'set-enabled', enabled: true },
+    ];
+    for (const action of actions) {
+      const response = await session.post('/management/v1/provider-accounts/write', {
+        ...action,
+        accountId: 'policy-mixed',
+      });
+      assert.ok(response.status < 300, await response.clone().text());
+      const saved = (await f.service.listModels()).filter((m) => m.accountId === 'policy-mixed');
+      assert.deepEqual(
+        saved.map((m) => m.upstreamModelId),
+        ['gpt-4o-free'],
+      );
+      assert.equal(saved[0]?.enabled, false);
+    }
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'discovery-policy',
+          accountId: 'policy-mixed',
+          policy: 'all',
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'policy-mixed',
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await f.service.listModels()).filter((m) => m.accountId === 'policy-mixed').length,
+      3,
+    );
+    assert.deepEqual(await f.service.listRouters(), before);
+    await f.db.query(
+      "UPDATE iam_policies SET statements=$1::jsonb,version='denied' WHERE policy_id='admin'",
+      [JSON.stringify([{ effect: 'Deny', actions: ['*'], resources: ['*'] }])],
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/registered-models/write', {
+          action: 'discovery-policy',
+          accountId: 'policy-mixed',
+          policy: 'reviewed',
+        })
+      ).status,
+      403,
+    );
+    assert.deepEqual(
+      (
+        await f.db.query(
+          "SELECT policy FROM self_service_discovery_policy WHERE account_id='policy-mixed'",
+        )
+      ).rows,
+      [{ policy: 'all' }],
+    );
+    assert.equal(
+      (
+        await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId: 'policy-mixed',
+          policyOnly: true,
+        })
+      ).status,
+      403,
+    );
+  } finally {
+    await session.close();
+    await f.close();
+  }
+});
+
+test('policy-only read remains available when inventory discovery fails without contacting providers', async () => {
+  const f = await executionFixture();
+  let contacts = 0;
+  const session = await managementFixture(f, {
+    runtime: {
+      ...f.runtime(),
+      discover: async () => {
+        contacts++;
+        throw new Error('Synthetic unavailable discovery');
+      },
+    },
+  });
+  try {
+    const before = await f.service.listModels();
+    const result = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'synthetic',
+      policyOnly: true,
+    });
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.equal(
+      ((await result.json()) as { policy: { override: string } }).policy.override,
+      'all',
+    );
+    assert.equal(contacts, 0);
+    assert.deepEqual(await f.service.listModels(), before);
+  } finally {
+    await session.close();
+    await f.close();
+  }
+});
+
+test('policy-only recovery reads existing account identity while real discovery keeps execution gates', async (t) => {
+  for (const state of ['cooldown', 'disabled', 'unsupported'] as const)
+    await t.test(state, async () => {
+      const f = await executionFixture();
+      let contacts = 0;
+      const runtime = f.runtime({
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticHttps(() => {
+          contacts++;
+          return { status: 200, body: '{"data":[]}' };
+        }),
+      });
+      const session = await managementFixture(f, { runtime });
+      try {
+        const accountId = state === 'unsupported' ? 'anthropic-policy' : 'synthetic';
+        if (state === 'unsupported')
+          await f.accounts.write(actor, {
+            action: 'create',
+            accountId,
+            providerKind: 'anthropic',
+            origin: 'https://api.anthropic.com',
+            label: 'Unsupported',
+            enabled: true,
+            credential: 'synthetic-anthropic-key',
+          });
+        if (state === 'cooldown')
+          await f.accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId,
+            cooldownUntilMs: 2000,
+          });
+        if (state === 'disabled')
+          await f.accounts.write(actor, { action: 'set-enabled', accountId, enabled: false });
+        const before = await f.service.listModels();
+        const routers = await f.service.listRouters();
+        assert.equal(
+          (
+            await session.post('/management/v1/registered-models/write', {
+              action: 'discovery-policy',
+              accountId,
+              policy: 'reviewed',
+            })
+          ).status,
+          200,
+        );
+        const read = await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId,
+          policyOnly: true,
+        });
+        assert.equal(read.status, 200, await read.clone().text());
+        assert.equal(
+          ((await read.json()) as { policy: { override: string } }).policy.override,
+          'reviewed',
+        );
+        const discovery = await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId,
+        });
+        assert.equal(discovery.status, 400);
+        assert.equal(
+          ((await discovery.json()) as { reason: string }).reason,
+          state === 'cooldown'
+            ? 'account_cooldown'
+            : state === 'disabled'
+              ? 'account_disabled'
+              : 'account_protocol_unsupported',
+        );
+        assert.equal(contacts, 0);
+        assert.deepEqual(await f.service.listModels(), before);
+        assert.deepEqual(await f.service.listRouters(), routers);
+        if (state === 'cooldown')
+          assert.deepEqual(
+            (
+              await f.db.query(
+                'SELECT cooldown_until_ms::integer AS cooldown_until_ms FROM management_provider_accounts WHERE account_id=$1',
+                [accountId],
+              )
+            ).rows,
+            [{ cooldown_until_ms: 2000 }],
+          );
+        assert.equal(
+          (
+            await session.post('/management/v1/provider-accounts/discover-models', {
+              accountId: 'missing-policy',
+              policyOnly: true,
+            })
+          ).status,
+          404,
+        );
+      } finally {
+        await session.close();
+        await f.close();
+      }
+    });
+});
+
+test('raw numeric JSON underflow cannot create free evidence or reviewed registrations', async () => {
+  const f = await executionFixture();
+  const body =
+    '{"data":[{"id":"gpt-4o-underflow","pricing":{"prompt":1e-9999,"completion":1e-9999}},{"id":"gpt-4o-negative-underflow","pricing":{"prompt":-1e-9999,"completion":0}},{"id":"gpt-4o-zero","pricing":{"prompt":0,"completion":0}},{"id":"gpt-4o-zero-exp","pricing":{"prompt":0e-9999,"completion":0}},{"id":"gpt-4o-string-underflow","pricing":{"prompt":"1e-9999","completion":"0"}},{"id":"gpt-4o-small","pricing":{"prompt":1e-308,"completion":0}},{"id":"gpt-4o-mixed-underflow","pricing":{"prompt":0,"completion":0,"request":1e-9999}},{"id":"gpt-4o-duplicate","pricing":{"prompt":0,"completion":0}},{"id":"gpt-4o-duplicate","pricing":{"prompt":1e-9999,"completion":0}},{"id":1e-9999,"pricing":{"prompt":0,"completion":0}}]}';
+  const runtime = f.runtime({
+    resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+    httpsRequest: syntheticHttps(() => ({ status: 200, body })),
+  });
+  const session = await managementFixture(f, { runtime });
+  try {
+    for (const [accountId, providerKind, origin] of [
+      ['reviewed-price', 'custom', 'https://price.example.com'],
+      ['official-price', 'openai', 'https://api.openai.com'],
+    ] as const)
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind,
+        origin,
+        label: accountId,
+        enabled: true,
+        credential: 'synthetic-price-key',
+      });
+    const beforeRouters = await f.service.listRouters();
+    const response = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'reviewed-price',
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const data = (
+      (await response.json()) as {
+        data: { id: string; recommended: boolean; freeEvidence?: true }[];
+      }
+    ).data;
+    assert.deepEqual(
+      data.filter((row) => row.recommended).map((row) => row.id),
+      ['gpt-4o-zero', 'gpt-4o-zero-exp'],
+    );
+    assert.equal(data.find((row) => row.id === 'gpt-4o-underflow')?.freeEvidence, undefined);
+    assert.equal(
+      data.some((row) => row.id === '0'),
+      false,
+    );
+    assert.deepEqual(
+      (await f.service.listModels())
+        .filter((row) => row.accountId === 'reviewed-price')
+        .map((row) => row.upstreamModelId)
+        .sort(),
+      ['gpt-4o-zero', 'gpt-4o-zero-exp'],
+    );
+    const direct = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'official-price',
+    });
+    assert.equal(direct.status, 200);
+    const all = ((await direct.json()) as { data: { id: string; recommended: boolean }[] }).data;
+    assert.equal(all.length, data.length);
+    assert.ok(all.every((row) => row.recommended));
+    assert.ok(
+      (await f.service.listModels())
+        .filter((row) => row.accountId === 'official-price')
+        .every((row) => !row.enabled),
+    );
+    assert.deepEqual(await f.service.listRouters(), beforeRouters);
+  } finally {
+    await session.close();
+    await f.close();
+  }
+});
 
 test('review P1 discovery binds rotated/disabled accounts to the pinned origin and aborts secret resolution', async (t) => {
   for (const mutation of ['rotate', 'disable'] as const)
@@ -2090,6 +2391,17 @@ async function executionFixture() {
     enabled: true,
     credential: 'synthetic-provider-secret',
   });
+  // These existing capacity/transport cases exercise explicit broad inventory. Default reviewed
+  // selection and missing-store behavior have separate discovery-policy integration cases.
+  await f.db.exec(
+    await readFile(
+      new URL('../contracts/sql/self-service-discovery-policy.sql', import.meta.url),
+      'utf8',
+    ),
+  );
+  await f.db.query(
+    "INSERT INTO self_service_discovery_policy(account_id,version,policy,updated_at_ms) VALUES('synthetic',1,'all',1000)",
+  );
   for (const id of ['a', 'b'])
     await f.service.writeModel(actor, {
       action: 'create',

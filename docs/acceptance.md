@@ -1,3 +1,10 @@
+## Account discovery policy (#1239 / THE-250)
+
+- Official OpenAI/Google/Mistral list every valid compatible candidate without added pricing/curated caps. Other kinds use deterministic reviewed selection; missing/mixed price and name-only free claims stay unknown.
+- Every automatic account/Models caller filters future disabled registrations; Show all changes presentation with zero writes. Explicit Models edge activation stays authorized and modality-gated. Existing bindings, flags and ordered router candidates remain unchanged by filtering.
+- Both shared-console EN/KO surfaces preserve saved legacy rows, show policy health and read back explicit overrides. Unauthorized/failed writes never claim success; audit failure rolls back writes.
+- Absent, malformed, denied or locked optional storage falls back visibly without poisoning primary operations. Old/current account deletion prevents stale override inheritance. Exact b1d389c2/b7dbba81 fixtures preserve 3357/2218/34 and all 2218 ordered candidates with/without the table. See [contract](../contracts/discovery-policy.md) and [plan](plans/1239-discovery-policy.md).
+
 ## Opt-in embedding vertical (#1237 / THE-245)
 
 - Default-off `/v1/embeddings` returns 404 with no authentication, optional SQL, secret or transport access through that path. Opt-in requires registered fixed-origin OpenAI accounts, Models activation, Routing membership, IAM and a current durable budget policy.
