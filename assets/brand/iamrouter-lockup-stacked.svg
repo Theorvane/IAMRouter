@@ -1,25 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" width="200" height="120" fill="none" role="img" aria-label="IAMRouter stacked lockup">
-  <defs>
-    <linearGradient id="iamrouter-lockup-stacked-blue" x1="8" y1="10" x2="48" y2="38" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="55%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#1D4ED8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 140" width="220" height="140" fill="none" role="img" aria-labelledby="iamrouter-handoff-lockup-stacked-title">
+  <title id="iamrouter-handoff-lockup-stacked-title">IAMRouter</title>
+  <g transform="translate(74 14) scale(0.5625)"><defs>
+    <linearGradient id="iamrouter-handoff-lockup-stacked-bg" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#25262B"/>
+      <stop offset="55%" stop-color="#18181C"/>
+      <stop offset="100%" stop-color="#111114"/>
     </linearGradient>
-    <linearGradient id="iamrouter-lockup-stacked-gold" x1="16" y1="26" x2="56" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FBBF24"/>
-      <stop offset="55%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#D97706"/>
+    <linearGradient id="iamrouter-handoff-lockup-stacked-rim" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
     </linearGradient>
   </defs>
-  <g transform="translate(68 6)">
-    <g transform="rotate(-45 32 32)">
-      <rect x="13.8" y="11.2" width="36.4" height="10.4" rx="5.2" fill="url(#iamrouter-lockup-stacked-blue)"/>
-      <rect x="6.0" y="26.8" width="23.4" height="10.4" rx="5.2" fill="url(#iamrouter-lockup-stacked-blue)"/>
-      <rect x="34.6" y="26.8" width="23.4" height="10.4" rx="5.2" fill="url(#iamrouter-lockup-stacked-gold)"/>
-      <rect x="13.8" y="42.4" width="36.4" height="10.4" rx="5.2" fill="url(#iamrouter-lockup-stacked-gold)"/>
-    </g>
-  </g>
-  <text x="100" y="102" text-anchor="middle" font-family="'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" letter-spacing="-0.03em">
-    <tspan font-weight="700" fill="#0F172A">IAM</tspan><tspan font-weight="500" fill="#2563EB">Router</tspan>
-  </text>
+  <rect width="128" height="128" rx="28" fill="url(#iamrouter-handoff-lockup-stacked-bg)"/>
+  <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="url(#iamrouter-handoff-lockup-stacked-rim)" stroke-width="1.5"/>
+  <path d="M32 64V98M96 30V64" stroke="#FFFFFF" stroke-width="14.8" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="8.5" fill="#FF6A4D"/></g>
+  <path transform="translate(33.39 125.3)" d="M6.07 -23.28V0H1.93V-23.28ZM7.82 0 16.13 -23.28H21.32L29.6 0H25.05L20.98 -12.23Q20.36 -14.18 19.69 -16.36Q19.02 -18.53 18.16 -21.51H19.31Q18.44 -18.53 17.76 -16.36Q17.08 -14.18 16.45 -12.23L12.26 0ZM12.75 -5.56V-8.96H24.67V-5.56ZM31.35 0V-23.28H37.3L41.83 -11.04Q42.06 -10.38 42.37 -9.43Q42.68 -8.47 43 -7.42Q43.33 -6.38 43.62 -5.44Q43.9 -4.5 44.08 -3.87H43.06Q43.24 -4.5 43.52 -5.44Q43.8 -6.38 44.12 -7.42Q44.45 -8.47 44.75 -9.43Q45.06 -10.38 45.28 -11.04L49.74 -23.28H55.7V0H51.64V-11.88Q51.64 -12.65 51.66 -13.65Q51.68 -14.66 51.71 -15.78Q51.74 -16.9 51.77 -18.04Q51.8 -19.19 51.81 -20.23H52.32Q51.95 -19.05 51.57 -17.84Q51.19 -16.63 50.84 -15.51Q50.49 -14.4 50.18 -13.46Q49.88 -12.53 49.65 -11.88L45.22 0H41.85L37.38 -11.88Q37.15 -12.53 36.83 -13.46Q36.52 -14.4 36.16 -15.51Q35.8 -16.63 35.4 -17.84Q35.01 -19.05 34.62 -20.23H35.25Q35.27 -19.19 35.3 -18.04Q35.32 -16.9 35.35 -15.78Q35.39 -14.66 35.41 -13.65Q35.42 -12.65 35.42 -11.88V0ZM59.18 0V-23.28H68.27Q70.84 -23.28 72.7 -22.37Q74.57 -21.47 75.58 -19.8Q76.59 -18.13 76.59 -15.84Q76.59 -13.57 75.52 -11.92Q74.45 -10.26 72.53 -9.37Q70.6 -8.47 68.01 -8.47H61.62V-11.88H68.06Q69.44 -11.88 70.45 -12.37Q71.45 -12.85 71.99 -13.74Q72.53 -14.63 72.53 -15.84Q72.53 -17.06 71.98 -17.93Q71.44 -18.81 70.44 -19.3Q69.43 -19.78 68.04 -19.78H63.32V0ZM72.49 0 67.07 -10.5H71.5L77.03 0ZM85.86 0.38Q83.44 0.38 81.61 -0.71Q79.77 -1.79 78.75 -3.73Q77.72 -5.67 77.72 -8.23Q77.72 -10.8 78.75 -12.75Q79.77 -14.69 81.61 -15.78Q83.44 -16.88 85.86 -16.88Q88.3 -16.88 90.13 -15.78Q91.96 -14.69 92.98 -12.75Q94 -10.8 94 -8.23Q94 -5.67 92.98 -3.73Q91.96 -1.79 90.13 -0.71Q88.3 0.38 85.86 0.38ZM85.86 -2.92Q87.13 -2.92 88.06 -3.56Q88.99 -4.2 89.5 -5.4Q90.01 -6.6 90.01 -8.23Q90.01 -9.89 89.5 -11.08Q88.99 -12.28 88.06 -12.93Q87.13 -13.58 85.86 -13.58Q84.61 -13.58 83.67 -12.93Q82.74 -12.29 82.23 -11.09Q81.72 -9.89 81.72 -8.23Q81.72 -6.59 82.23 -5.39Q82.74 -4.2 83.67 -3.56Q84.6 -2.92 85.86 -2.92ZM102.22 0.33Q100.5 0.33 99.17 -0.41Q97.84 -1.16 97.09 -2.62Q96.34 -4.08 96.34 -6.19V-16.5H100.29V-6.82Q100.29 -5.01 101.17 -4.07Q102.04 -3.13 103.62 -3.13Q104.65 -3.13 105.47 -3.55Q106.28 -3.97 106.75 -4.87Q107.22 -5.77 107.22 -7.17V-16.5H111.17V0H107.29V-4.2H108.06Q107.27 -2 105.82 -0.83Q104.38 0.33 102.22 0.33ZM123 -16.5V-13.33H112.8V-16.5ZM115.68 -21H119.63V-4.73Q119.63 -3.86 119.99 -3.51Q120.35 -3.17 121.31 -3.17Q121.69 -3.17 122.19 -3.17Q122.69 -3.17 123 -3.17V0Q122.59 0 121.93 0Q121.26 0 120.62 0Q118.09 0 116.89 -1.02Q115.68 -2.04 115.68 -4.16ZM132.13 0.38Q129.66 0.38 127.85 -0.73Q126.04 -1.84 125.05 -3.79Q124.07 -5.73 124.07 -8.23Q124.07 -10.75 125.08 -12.7Q126.09 -14.65 127.87 -15.76Q129.65 -16.88 131.96 -16.88Q133.75 -16.88 135.2 -16.25Q136.66 -15.63 137.7 -14.48Q138.75 -13.33 139.31 -11.76Q139.87 -10.19 139.87 -8.29V-7.22H125.64V-9.94H137.9L136.13 -9.21Q136.13 -10.61 135.63 -11.62Q135.13 -12.64 134.21 -13.19Q133.29 -13.75 132.02 -13.75Q130.78 -13.75 129.86 -13.19Q128.94 -12.64 128.44 -11.62Q127.93 -10.61 127.93 -9.21V-7.5Q127.93 -6.08 128.44 -5Q128.94 -3.93 129.9 -3.33Q130.86 -2.73 132.22 -2.73Q133.21 -2.73 133.97 -3.03Q134.74 -3.32 135.25 -3.86Q135.76 -4.39 135.98 -5.1H139.67Q139.36 -3.48 138.31 -2.25Q137.25 -1.02 135.65 -0.32Q134.06 0.38 132.13 0.38ZM142.16 0V-16.5H145.96V-13.76H146.01Q146.46 -15.18 147.44 -15.92Q148.41 -16.66 150.01 -16.66Q150.41 -16.66 150.73 -16.64Q151.06 -16.62 151.29 -16.6V-13.1Q151.08 -13.13 150.55 -13.18Q150.02 -13.22 149.43 -13.22Q148.5 -13.22 147.75 -12.79Q146.99 -12.37 146.55 -11.51Q146.11 -10.65 146.11 -9.35V0Z" fill="#141416"/>
 </svg>

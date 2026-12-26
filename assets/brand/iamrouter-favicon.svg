@@ -1,20 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="IAMRouter 16px favicon mark">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-labelledby="iamrouter-handoff-favicon-title">
+  <title id="iamrouter-handoff-favicon-title">IAMRouter</title>
   <defs>
-    <linearGradient id="iamrouter-favicon-blue" x1="8" y1="10" x2="48" y2="38" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="55%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#1D4ED8"/>
+    <linearGradient id="iamrouter-handoff-favicon-bg" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#25262B"/>
+      <stop offset="55%" stop-color="#18181C"/>
+      <stop offset="100%" stop-color="#111114"/>
     </linearGradient>
-    <linearGradient id="iamrouter-favicon-gold" x1="16" y1="26" x2="56" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FBBF24"/>
-      <stop offset="55%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#D97706"/>
+    <linearGradient id="iamrouter-handoff-favicon-rim" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
     </linearGradient>
   </defs>
-  <g transform="rotate(-45 32 32)">
-    <rect x="14.0" y="10.8" width="36.0" height="10.0" rx="5.0" fill="url(#iamrouter-favicon-blue)"/>
-    <rect x="6.0" y="27.0" width="22.8" height="10.0" rx="5.0" fill="url(#iamrouter-favicon-blue)"/>
-    <rect x="35.2" y="27.0" width="22.8" height="10.0" rx="5.0" fill="url(#iamrouter-favicon-gold)"/>
-    <rect x="14.0" y="43.2" width="36.0" height="10.0" rx="5.0" fill="url(#iamrouter-favicon-gold)"/>
-  </g>
+  <rect width="128" height="128" rx="28" fill="url(#iamrouter-handoff-favicon-bg)"/>
+  <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="url(#iamrouter-handoff-favicon-rim)" stroke-width="1.5"/>
+  <path d="M32 64V96M96 32V64" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="9.6" fill="#FF6A4D"/>
 </svg>

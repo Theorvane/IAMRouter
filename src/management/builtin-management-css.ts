@@ -11,6 +11,10 @@ const baseStylesheet = `
   --ds-brand-soft: #f5f0ff;
   --ds-brand-line: #c7aef0;
   --ds-brand-bright: #a772f8;
+
+  /* Handoff brand mark: rails and dot. For the mark only. */
+  --ds-mark-ink: #141416;
+  --ds-mark-dot: #f24e32;
   --ds-ink: #18181b;
   --ds-ink-muted: #71717a;
   --ds-ink-subtle: #a1a1aa;
@@ -4080,6 +4084,10 @@ body {
   --ds-brand-soft: #2b2142;
   --ds-brand-line: #4f3d74;
   --ds-brand-bright: #c09bff;
+
+  /* Handoff brand mark: rails and dot. For the mark only. */
+  --ds-mark-ink: #ffffff;
+  --ds-mark-dot: #ff6a4d;
   --ds-ink: #f4f4f5;
   --ds-ink-muted: #a1a1aa;
   --ds-ink-subtle: #71717a;

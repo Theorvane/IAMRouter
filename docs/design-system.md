@@ -26,19 +26,23 @@ Do not write raw hex colour classes such as `text-[#...]` in views; the design-s
 
 ## Brand mark
 
-The IAMRouter mark is "Louver Slats" (`gemr5-2`): cobalt slats for access control and gold slats for routing, split by a central policy gate. The approved files are in [`assets/brand/`](../assets/brand/); do not redraw or recolour them. The mark keeps its own colours and does not use the `--ds-*` palette.
+The IAMRouter mark is "Handoff" (`r11cld-2`): two upright rails on a diagonal grid pass a request through one coral dot, the policy decision. It belongs to the Theorvane product family and shares the Graphstead diagonal grid, obsidian tile and coral accent. The approved files are in [`assets/brand/`](../assets/brand/); do not redraw or recolour them.
 
 | Use | File |
 | --- | --- |
-| Mark on a light or dark surface, 24 px and above | `iamrouter-mark.svg` |
-| Mark below 24 px, and the SVG favicon | `iamrouter-favicon.svg` |
-| Lockup with the product name, at least 120 px wide | `iamrouter-lockup-light.svg`, `iamrouter-lockup-dark.svg`, `iamrouter-lockup-stacked.svg` (light surfaces) |
-| App tile, flat colour or single ink | `iamrouter-mark-*-tile.svg`, `iamrouter-mark-flat.svg`, `iamrouter-mark-mono-*.svg` |
+| Mark on a light or dark surface, 24 px and above | `iamrouter-mark-light.svg`, `iamrouter-mark-dark.svg` |
+| SVG favicon and tile below 48 px | `iamrouter-favicon.svg` |
+| App icon tile, 48 px and above | `iamrouter-icon.svg` (obsidian), `iamrouter-icon-light.svg` (white) |
+| Lockup with the product name, at least 120 px wide | `iamrouter-lockup-light.svg`, `iamrouter-lockup-dark.svg` |
+| Stacked lockup on a light surface, at least 88 px wide | `iamrouter-lockup-stacked.svg` |
+| Single ink | `iamrouter-mark-mono-dark.svg`, `iamrouter-mark-mono-light.svg` |
 | Raster icons | `favicon-16.png`, `favicon-32.png`, `apple-touch-icon-180.png`, `icon-192.png`, `icon-512.png` |
 
-- Keep clear space of at least one slat thickness (16% of the mark width) around the mark.
+- The `-light` and `-dark` suffixes name the surface, except in the mono files, where they name the ink.
+- Keep clear space of at least one rail thickness (11.6% of the mark width) around the mark.
+- Inline marks take their colours from `--ds-mark-ink` (#141416 light, #ffffff dark) and `--ds-mark-dot` (#f24e32 light, #ff6a4d dark). Use these tokens only for the mark.
 - In the consoles, place the mark next to the product name as text and hide the mark from assistive technology.
-- Gradient IDs are document-wide. Give each inline mark its own IDs (`useId()` in React), or use `<img>`.
+- Inline marks have no DOM IDs. The tile files have document-wide gradient IDs, so show them with `<img>`.
 - `src/management/brand-icons.ts` embeds the icons that the management listeners serve. Update it together with `assets/brand/`; `test/brand-icons.test.ts` fails if they differ.
 
 ## Hierarchy

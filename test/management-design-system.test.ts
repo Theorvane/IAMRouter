@@ -380,7 +380,7 @@ test('login emblem: the mark sits directly on the card in both themes', () => {
   assert.doesNotMatch(
     emblem,
     /background|border|overflow/u,
-    'the mark suits light and dark surfaces, so it has no tile, ring or clipping',
+    'the themed mark needs no tile, ring or clipping',
   );
   const svg = /\n\.emblem svg\s*\{([^}]*)\}/u.exec(managementStylesheet)?.[1] ?? '';
   assert.match(svg, /width:\s*100%;/u);

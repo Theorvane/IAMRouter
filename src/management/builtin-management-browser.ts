@@ -1086,25 +1086,9 @@ const document = `<!DOCTYPE html>
       <header class="brand-row">
         <div class="brand-lockup">
           <div class="emblem" aria-hidden="true">
-            <svg viewBox="0 0 64 64" width="36" height="36" fill="none">
-              <defs>
-                <linearGradient id="iamrouter-login-blue" x1="8" y1="10" x2="48" y2="38" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#3B82F6"/>
-                  <stop offset="55%" stop-color="#2563EB"/>
-                  <stop offset="100%" stop-color="#1D4ED8"/>
-                </linearGradient>
-                <linearGradient id="iamrouter-login-gold" x1="16" y1="26" x2="56" y2="54" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#FBBF24"/>
-                  <stop offset="55%" stop-color="#F59E0B"/>
-                  <stop offset="100%" stop-color="#D97706"/>
-                </linearGradient>
-              </defs>
-              <g transform="rotate(-45 32 32)">
-                <rect x="13.8" y="11.2" width="36.4" height="10.4" rx="5.2" fill="url(#iamrouter-login-blue)"/>
-                <rect x="6.0" y="26.8" width="23.4" height="10.4" rx="5.2" fill="url(#iamrouter-login-blue)"/>
-                <rect x="34.6" y="26.8" width="23.4" height="10.4" rx="5.2" fill="url(#iamrouter-login-gold)"/>
-                <rect x="13.8" y="42.4" width="36.4" height="10.4" rx="5.2" fill="url(#iamrouter-login-gold)"/>
-              </g>
+            <svg viewBox="0 0 128 128" width="36" height="36" fill="none">
+              <path d="M32 64V98M96 30V64" stroke="var(--ds-mark-ink)" stroke-width="14.8" stroke-linecap="round"/>
+              <circle cx="64" cy="64" r="8.5" fill="var(--ds-mark-dot)"/>
             </svg>
           </div>
           <span class="wordmark">IAMRouter</span>
