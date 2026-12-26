@@ -1,0 +1,44 @@
+{
+  "fixture": "Disposable loopback database/session/IAM, synthetic upstream only",
+  "method": "Orca browser trusted clicks, fill, focus, Enter and screenshots",
+  "checks": {
+    "modelsToggleActivated": true,
+    "modelsToggleDidNotAddRouterCandidate": true,
+    "builtinRoutingDidNotMutateModels": true,
+    "unknownDisabledBeforeConfirmation": true,
+    "unknownEnabledByKeyboardConfirmation": true,
+    "confirmationDidNotMutateRouting": true,
+    "workspaceRoutingDidNotMutateModels": true,
+    "catalogMatchesPlayground": true,
+    "noExecutionFieldsStored": true,
+    "workspaceChatSucceeded": true,
+    "builtinSerializedChatSucceeded": true,
+    "productionSerializedModels": true,
+    "consoleErrors": 0
+  },
+  "routerCandidates": ["fixture/chat", "fixture/unknown"],
+  "catalogIds": [
+    "fixture/chat",
+    "fixture/chat-off",
+    "fixture/heuristic",
+    "fixture/unknown",
+    "router/capability"
+  ],
+  "consoleEntries": [
+    {
+      "level": "info"
+    },
+    {
+      "level": "info"
+    },
+    {
+      "level": "info"
+    },
+    {
+      "level": "info"
+    },
+    {
+      "level": "info"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "surface": "builtin",
+    "view": "routing",
+    "width": 390,
+    "scrollWidth": 390,
+    "liveChat": true,
+    "messageInputs": 0,
+    "modelActivationSwitches": 0,
+    "hasImportMenu": false
+  },
+  {
+    "surface": "builtin",
+    "view": "playground",
+    "width": 390,
+    "scrollWidth": 390,
+    "liveChat": true,
+    "messageInputs": 2,
+    "modelActivationSwitches": 0,
+    "hasImportMenu": false,
+    "targets": [
+      "target:fixture/chat",
+      "target:fixture/chat-off",
+      "target:fixture/heuristic",
+      "target:fixture/unknown",
+      "target:router/capability"
+    ],
+    "switchLabels": ["온도", "Top P", "최대 출력 토큰"]
+  },
+  {
+    "surface": "workspace",
+    "view": "routing",
+    "width": 390,
+    "scrollWidth": 390,
+    "liveChat": true,
+    "messageInputs": 0,
+    "modelActivationSwitches": 0,
+    "hasImportMenu": false
+  },
+  {
+    "surface": "workspace",
+    "view": "playground",
+    "width": 390,
+    "scrollWidth": 390,
+    "liveChat": true,
+    "messageInputs": 2,
+    "modelActivationSwitches": 0,
+    "hasImportMenu": false,
+    "targets": [
+      "target:fixture/chat",
+      "target:fixture/chat-off",
+      "target:fixture/heuristic",
+      "target:fixture/unknown",
+      "target:router/capability"
+    ],
+    "switchLabels": ["온도", "Top P", "최대 출력 토큰"]
+  }
+]

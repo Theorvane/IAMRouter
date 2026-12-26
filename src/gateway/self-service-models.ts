@@ -13,6 +13,8 @@ import {
   isModelModality,
   isModelSubModality,
   type ModelClassification,
+  type ModelExecutionEligibility,
+  modelExecutionEligibility,
   requiresOperatorConfirmation,
   sanitizeIoModalityList,
 } from '../providers/model-modality.ts';
@@ -82,7 +84,10 @@ export const routerModelSchema = z.strictObject({
 });
 export type RegisteredModel = z.infer<typeof registeredModelSchema>;
 /** API response projection: classification is never persisted inside the strict definition JSONB. */
-export type ProjectedRegisteredModel = RegisteredModel & ModelClassification;
+export type ProjectedRegisteredModel = RegisteredModel &
+  ModelClassification & {
+    readonly execution: ModelExecutionEligibility;
+  };
 /** What a read returns. Unlike a Save, a stored router may turn out to have no candidate left. */
 export type RouterModel = z.infer<typeof routerModelSchema> & {
   /** The stored row could not be read, so the router is closed until it is saved again. */
@@ -586,7 +591,12 @@ export function createSelfServiceModels(
     );
   }
   function projectModel(model: RegisteredModel): ProjectedRegisteredModel {
-    return { ...model, ...classifyModel(model.accountId, model.upstreamModelId) };
+    const classification = classifyModel(model.accountId, model.upstreamModelId);
+    return {
+      ...model,
+      ...classification,
+      execution: modelExecutionEligibility(classification, model.enabled),
+    };
   }
   /**
    * Enforces write-time modality rules:

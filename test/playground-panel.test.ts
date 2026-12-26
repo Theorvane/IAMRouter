@@ -1076,6 +1076,26 @@ test('hostile Markdown stays fast', () => {
   assert.ok(performance.now() - started < 3000);
 });
 
+test('Playground refuses malformed execution eligibility instead of offering a stale target', async () => {
+  const f = fixture({
+    models: [
+      model('one', {
+        execution: {
+          liveEndpoint: '/v1/embeddings',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'eligible',
+        },
+      }),
+    ],
+    callable: ['one'],
+  });
+  await flush();
+  if (f.find('target')) f.click('target');
+  assert.equal(f.find('target:one'), undefined);
+  assert.match(f.text(), /server did not answer as expected/u);
+});
+
 test('Playground excludes provider-declared non-chat models and keeps explicitly enabled unclassified and heuristic models with badge', async () => {
   const f = fixture({
     models: [
@@ -1094,6 +1114,7 @@ test('Playground excludes provider-declared non-chat models and keeps explicitly
   assert.ok(f.find('target:chat-1'));
   assert.ok(f.find('target:unk-1'));
   assert.ok(f.find('target:heur-1'));
+  assert.match(f.text(), /Live API: Chat completions/u);
   assert.match(f.text(), /Unclassified/u);
   assert.equal(f.find('target:img-1'), undefined);
   assert.equal(f.find('target:vid-1'), undefined);

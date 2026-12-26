@@ -191,3 +191,12 @@ A callable model name that selects among registered models according to an admin
 
 **Unverified Liability**:
 A reserved upper bound for an inference attempt whose actual provider billing has not been independently confirmed.
+
+**Provider-declared capability**:
+A provider's explicit description of a model's input or output modality, distinct from local execution support and execution authority.
+
+**Model activation**:
+The saved operator choice that enables or disables a registered model, without granting invocation authority or router membership.
+
+**Model routing eligibility**:
+Whether an activated model is compatible with a locally implemented endpoint, subject to separate account, policy and runtime admission checks.

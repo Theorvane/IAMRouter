@@ -1,0 +1,19 @@
+{
+  "catalogStatus": 200,
+  "ids": [
+    "fixture/chat",
+    "fixture/chat-off",
+    "fixture/heuristic",
+    "fixture/unknown",
+    "router/capability"
+  ],
+  "providerImageChatStatus": 400,
+  "imageError": {
+    "error": {
+      "code": "model_modality_unsupported",
+      "message": "Requested model does not support chat completions."
+    }
+  },
+  "embeddingStatus": 404,
+  "upstreamCallsOnDenied": 0
+}

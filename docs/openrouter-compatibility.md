@@ -1612,6 +1612,10 @@ Maximum-width discovery uses a finite 4 MiB response envelope. Audit history pre
 
 New paged browser assets require the corresponding server. When downgrading, deploy matching assets/server and reload clients; query rejection closes access until compatible code is restored. Retain large configuration, audit and financial rows without truncation. Older validators cannot display larger selection evidence or operate larger bindings, so restoring a compatible build is the non-destructive recovery.
 
+## Self-service execution eligibility (#1235)
+
+Registered-model management reads distinguish classification provenance, live canonical chat endpoint compatibility, activation confirmation and model-level routing state through additive execution projections. Public compatible model discovery/count/filter and chat eligibility retain Phase 1 behavior, IAM, limits, audit and usage controls; input image capability does not enable image output endpoints, and enabled unknown/heuristic models retain chat compatibility. No non-chat endpoint or complete external-client parity is claimed. See [contract](../contracts/model-execution-eligibility.md).
+
 ## Optional self-service metadata reliability (#1233)
 
 Optional classification schema/grant/query failures retain the existing cache/ID fallback without aborting authoritative management saves. This changes neither compatible request/response shapes nor executable endpoints, IAM, limits, audit or usage controls. The shared-metadata notice reflects the console role only; fallback can still differ from a separately configured gateway. Existing external-client and modality conformance remains required and no complete compatibility claim is added. See [contract](../contracts/self-service-models.md) and [plan](plans/1233-metadata-isolation.md).

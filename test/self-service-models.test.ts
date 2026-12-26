@@ -3623,7 +3623,22 @@ test('P1-1: separate console and public gateway instances share durable modality
     const projected = await restartedModels.listProjectedModels();
     assert.equal(projected.find((m) => m.id === declaredId)?.classificationSource, 'provider');
     assert.equal(projected.find((m) => m.id === declaredId)?.modality, 'chat');
+    assert.equal(
+      projected.find((m) => m.id === declaredId)?.execution.routingEligibility,
+      'eligible',
+    );
+    assert.equal(
+      projected.find((m) => m.id === declaredId)?.execution.liveEndpoint,
+      '/v1/chat/completions',
+    );
     assert.equal(projected.find((m) => m.id === 'legacy-painter')?.modality, 'image');
+    assert.equal(projected.find((m) => m.id === 'legacy-painter')?.enabled, true);
+    assert.deepEqual(projected.find((m) => m.id === 'legacy-painter')?.execution, {
+      liveEndpoint: null,
+      canActivate: false,
+      requiresConfirmation: false,
+      routingEligibility: 'unsupported_modality',
+    });
     assert.equal(
       projected.find((m) => m.id === 'legacy-painter')?.classificationSource,
       'provider',

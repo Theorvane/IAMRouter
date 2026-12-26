@@ -1919,6 +1919,10 @@ Maximum-width discovery uses a finite 4 MiB response envelope. Audit history pre
 
 New paged browser assets require the corresponding server. When downgrading, deploy matching assets/server and reload clients; query rejection closes access until compatible code is restored. Retain large configuration, audit and financial rows without truncation. Older validators cannot display larger selection evidence or operate larger bindings, so restoring a compatible build is the non-destructive recovery.
 
+## Model execution eligibility projection (#1235 / THE-244)
+
+A pure modelExecutionEligibility derivation separates source classification from live chat endpoint compatibility, future activation confirmation and model-level routing state. Registered read DTOs add execution; strict stored JSON and migrations remain unchanged. Runtime/catalog selection uses the same derivation, retaining independent account/final-provider/IAM/admission checks. Both self-contained browser mounts validate optional projections, retain old-server Phase 1 fallback and strip read fields from writes. Freshness/expiry and future non-chat storage remain unresolved; THE-245 must extend the endpoint contract before execution. See [contract](../contracts/model-execution-eligibility.md).
+
 ## Optional modality metadata isolation (#1233 / THE-243)
 
 Optional metadata SQL uses explicit recoverable scopes, including schema/privilege probes and account-delete cleanup. The native adapter owns recovery: only successful rollback/release of that scope clears its failed-query marker. Authoritative SQL, mandatory audit, connection errors and recovery failures retain their existing abort semantics. This preserves serialized validation and transaction-consistent registry composition; it does not make arbitrary caught SQL errors recoverable.

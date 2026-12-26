@@ -1819,3 +1819,7 @@ Optional shared classification storage must not make authoritative model/router 
 ## Thousands-scale provider catalogues (#1230)
 
 Provider account saves attempt bounded discovery and populate Models with disabled registrations. Discovery and refresh add inventory without enabling models, assigning routers or removing disappeared records. Failed population preserves the saved account and reports an explicit retry state. Models owns enablement; Routing owns membership. Saved inventory and each router support up to 8,192 models; the independent 32-attempt inference ceiling remains unchanged. Both consoles retrieve saved registrations in pages of at most 100. Public OpenAI discovery remains unpaged and caller-specific. See [plan](plans/1230-large-model-catalogue.md).
+
+## Capability, activation and routing eligibility (#1235 / THE-244)
+
+Provider-declared capability, local endpoint compatibility, saved model activation and model-level routing eligibility are distinct observations. Models owns activation; Routing owns membership/selection; Playground offers current callable chat targets. Preserve Phase 1 chat/unknown compatibility and provider non-chat denial without non-chat execution or implicit activation/router changes. See [contract](../contracts/model-execution-eligibility.md) and [plan](plans/1235-capability-eligibility.md).

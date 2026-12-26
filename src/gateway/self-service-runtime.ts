@@ -10,7 +10,7 @@ import {
   parseOpenRouterProviders,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
-import { isHardBlockedModality } from '../providers/model-modality.ts';
+import { modelExecutionEligibility } from '../providers/model-modality.ts';
 import {
   createOpenRouterChatInvoker,
   OpenRouterChatFailure,
@@ -302,7 +302,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           continue;
         const account = await loadAccount(model.accountId);
         if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
-          if (isHardBlockedModality(models.classifyModel(model.accountId, model.upstreamModelId))) {
+          if (
+            modelExecutionEligibility(
+              models.classifyModel(model.accountId, model.upstreamModelId),
+              model.enabled,
+            ).routingEligibility === 'unsupported_modality'
+          ) {
             skippedNonChat++;
             continue;
           }

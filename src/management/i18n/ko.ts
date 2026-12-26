@@ -1758,6 +1758,7 @@ export const ko: LocaleDictionary = {
   'playground.error.modality.next':
     '여기에서는 채팅 모델만 테스트할 수 있습니다. 채팅 모델을 선택하거나 모델 페이지를 여세요.',
   'playground.target.unclassified': '미분류',
+  'playground.target.liveChat': '실행 API: 채팅 완성',
   'playground.error.invalid': '{{target}}에서 요청을 받아들이지 않았습니다',
   'playground.error.invalid.next': '대화를 줄이거나 샘플링 설정을 끈 뒤 다시 시도하세요.',
   'playground.error.forbidden': 'IAM 정책에서 이 요청을 허용하지 않습니다',
