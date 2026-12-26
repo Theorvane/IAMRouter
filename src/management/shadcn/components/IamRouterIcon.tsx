@@ -1,10 +1,17 @@
+import { useId } from 'react';
+
 export interface IamRouterIconProps {
   readonly className?: string;
   readonly size?: number;
 }
 
-/** Canonical IAMRouter Option A ("Simple Flat Route-Key Mark") brand icon. */
+/** IAMRouter Louver Slats mark (assets/brand/iamrouter-mark.svg). Decorative: always place it next
+ * to the product name. It has no tile, so it suits light and dark surfaces. */
 export function IamRouterIcon({ className, size = 28 }: IamRouterIconProps) {
+  // Gradient IDs are document-wide, so every rendered mark needs its own.
+  const id = useId();
+  const blue = `${id}-blue`;
+  const gold = `${id}-gold`;
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -15,30 +22,24 @@ export function IamRouterIcon({ className, size = 28 }: IamRouterIconProps) {
       aria-hidden="true"
       className={className}
     >
-      <rect width="64" height="64" rx="14" fill="#0F172A" />
-      <path
-        d="M22 18.5C26.5 18.5 30.2 19.9 32.5 21.4C33.3 21.9 33.8 22.8 33.8 23.8V30.4C33.8 38.4 28.6 43.3 22 46C15.4 43.3 10.2 38.4 10.2 30.4V23.8C10.2 22.8 10.7 21.9 11.5 21.4C13.8 19.9 17.5 18.5 22 18.5Z"
-        stroke="#FFFFFF"
-        strokeWidth="3.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d="M33.8 32H43.5" stroke="#FFFFFF" strokeWidth="3.6" strokeLinecap="round" />
-      <path
-        d="M43.5 32L52.5 23M47.2 23H52.5V28.3"
-        stroke="#FFFFFF"
-        strokeWidth="3.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M43.5 32L52.5 41M47.2 41H52.5V35.7"
-        stroke="#FFFFFF"
-        strokeWidth="3.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="43.5" cy="32" r="3.6" fill="#38BDF8" />
+      <defs>
+        <linearGradient id={blue} x1="8" y1="10" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3B82F6" />
+          <stop offset="55%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#1D4ED8" />
+        </linearGradient>
+        <linearGradient id={gold} x1="16" y1="26" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FBBF24" />
+          <stop offset="55%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#D97706" />
+        </linearGradient>
+      </defs>
+      <g transform="rotate(-45 32 32)">
+        <rect x="13.8" y="11.2" width="36.4" height="10.4" rx="5.2" fill={`url(#${blue})`} />
+        <rect x="6" y="26.8" width="23.4" height="10.4" rx="5.2" fill={`url(#${blue})`} />
+        <rect x="34.6" y="26.8" width="23.4" height="10.4" rx="5.2" fill={`url(#${gold})`} />
+        <rect x="13.8" y="42.4" width="36.4" height="10.4" rx="5.2" fill={`url(#${gold})`} />
+      </g>
     </svg>
   );
 }

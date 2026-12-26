@@ -24,6 +24,23 @@ The tokens are defined in `ds/tokens.css` and mapped to Tailwind utilities with 
 
 Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them. Do not add geometry tokens or override radius, border widths or shadows; the test also rejects that.
 
+## Brand mark
+
+The IAMRouter mark is "Louver Slats" (`gemr5-2`): cobalt slats for access control and gold slats for routing, split by a central policy gate. The approved files are in [`assets/brand/`](../assets/brand/); do not redraw or recolour them. The mark keeps its own colours and does not use the `--ds-*` palette.
+
+| Use | File |
+| --- | --- |
+| Mark on a light or dark surface, 24 px and above | `iamrouter-mark.svg` |
+| Mark below 24 px, and the SVG favicon | `iamrouter-favicon.svg` |
+| Lockup with the product name, at least 120 px wide | `iamrouter-lockup-light.svg`, `iamrouter-lockup-dark.svg`, `iamrouter-lockup-stacked.svg` (light surfaces) |
+| App tile, flat colour or single ink | `iamrouter-mark-*-tile.svg`, `iamrouter-mark-flat.svg`, `iamrouter-mark-mono-*.svg` |
+| Raster icons | `favicon-16.png`, `favicon-32.png`, `apple-touch-icon-180.png`, `icon-192.png`, `icon-512.png` |
+
+- Keep clear space of at least one slat thickness (16% of the mark width) around the mark.
+- In the consoles, place the mark next to the product name as text and hide the mark from assistive technology.
+- Gradient IDs are document-wide. Give each inline mark its own IDs (`useId()` in React), or use `<img>`.
+- `src/management/brand-icons.ts` embeds the icons that the management listeners serve. Update it together with `assets/brand/`; `test/brand-icons.test.ts` fails if they differ.
+
 ## Hierarchy
 
 | Level | Treatment |

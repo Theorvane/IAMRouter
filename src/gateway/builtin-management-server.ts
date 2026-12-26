@@ -34,6 +34,9 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management.js', { method: 'GET', maxBytes: 0 }],
   ['/management.css', { method: 'GET', maxBytes: 0 }],
   ['/favicon.svg', { method: 'GET', maxBytes: 0 }],
+  ['/favicon-16.png', { method: 'GET', maxBytes: 0 }],
+  ['/favicon-32.png', { method: 'GET', maxBytes: 0 }],
+  ['/apple-touch-icon.png', { method: 'GET', maxBytes: 0 }],
   ['/management/auth/bootstrap', { method: 'GET', maxBytes: 0 }],
   ['/management/auth/session', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/me', { method: 'GET', maxBytes: 0 }],
@@ -273,12 +276,9 @@ export function createBuiltinManagementServer(
               : routingResponse
                 ? ROUTING_CONFIGURATION_MAX_BYTES
                 : 1024 * 1024;
-        const body = await result.text();
-        if (
-          abort.signal.aborted ||
-          Buffer.byteLength(body) > maxResponseBytes ||
-          !canCommit(result)
-        )
+        // Bytes, not text: PNG icons must not pass through a UTF-8 decoder.
+        const body = Buffer.from(await result.arrayBuffer());
+        if (abort.signal.aborted || body.length > maxResponseBytes || !canCommit(result))
           throw new Error();
         outgoing.statusCode = result.status;
         const setCookies = result.headers.getSetCookie();

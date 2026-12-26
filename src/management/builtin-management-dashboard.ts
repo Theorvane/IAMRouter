@@ -1749,40 +1749,41 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     fill: 'none',
     'aria-hidden': 'true',
   });
-  emblem.append(
-    svg('path', {
-      d: 'M14 0H50A14 14 0 0 1 64 14V50A14 14 0 0 1 50 64H14A14 14 0 0 1 0 50V14A14 14 0 0 1 14 0Z',
-      fill: '#0F172A',
-    }),
-    svg('path', {
-      d: 'M22 18.5C26.5 18.5 30.2 19.9 32.5 21.4C33.3 21.9 33.8 22.8 33.8 23.8V30.4C33.8 38.4 28.6 43.3 22 46C15.4 43.3 10.2 38.4 10.2 30.4V23.8C10.2 22.8 10.7 21.9 11.5 21.4C13.8 19.9 17.5 18.5 22 18.5Z',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('path', {
-      d: 'M33.8 32H43.5',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-    }),
-    svg('path', {
-      d: 'M43.5 32L52.5 23M47.2 23H52.5V28.3',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('path', {
-      d: 'M43.5 32L52.5 41M47.2 41H52.5V35.7',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('circle', { cx: '43.5', cy: '32', r: '3.6', fill: '#38BDF8' }),
+  // Gradient IDs are document-wide: the login mark stays in the page with its own prefix.
+  const markGradient = (name: string, axis: readonly string[], colours: readonly string[]) => {
+    const [x1 = '', y1 = '', x2 = '', y2 = ''] = axis;
+    const id = `iamrouter-console-${name}`;
+    const gradient = svg('linearGradient', {
+      id,
+      x1,
+      y1,
+      x2,
+      y2,
+      gradientUnits: 'userSpaceOnUse',
+    });
+    for (const [index, colour] of colours.entries())
+      gradient.append(
+        svg('stop', { offset: ['0%', '55%', '100%'][index] ?? '', 'stop-color': colour }),
+      );
+    return { gradient, fill: `url(#${id})` };
+  };
+  const markBlue = markGradient('blue', ['8', '10', '48', '38'], ['#3B82F6', '#2563EB', '#1D4ED8']);
+  const markGold = markGradient(
+    'gold',
+    ['16', '26', '56', '54'],
+    ['#FBBF24', '#F59E0B', '#D97706'],
   );
+  const markDefs = svg('defs', {});
+  markDefs.append(markBlue.gradient, markGold.gradient);
+  const markBars = svg('g', { transform: 'rotate(-45 32 32)' });
+  for (const [x, y, width, fill] of [
+    ['13.8', '11.2', '36.4', markBlue.fill],
+    ['6', '26.8', '23.4', markBlue.fill],
+    ['34.6', '26.8', '23.4', markGold.fill],
+    ['13.8', '42.4', '36.4', markGold.fill],
+  ] as const)
+    markBars.append(svg('rect', { x, y, width, height: '10.4', rx: '5.2', fill }));
+  emblem.append(markDefs, markBars);
   const brand = el(
     'div',
     'console-brand',

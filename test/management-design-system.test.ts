@@ -374,14 +374,14 @@ test('login follows the theme: light canvas in light mode, dark before the scrip
   assert.match(fallback, /:root:not\(\[data-theme\]\) \.input/u);
 });
 
-test('login emblem: the icon fills its circle in both themes', () => {
+test('login emblem: the mark sits directly on the card in both themes', () => {
   const emblem = /\n\.emblem\s*\{([^}]*)\}/u.exec(managementStylesheet)?.[1] ?? '';
-  assert.match(
+  assert.match(emblem, /width:\s*36px;/u);
+  assert.doesNotMatch(
     emblem,
-    /background-color:\s*#0f172a;/iu,
-    'circle uses the icon tile colour, not the theme ink',
+    /background|border|overflow/u,
+    'the mark suits light and dark surfaces, so it has no tile, ring or clipping',
   );
-  assert.match(emblem, /overflow:\s*hidden;/u, 'the icon tile is clipped to the circle');
   const svg = /\n\.emblem svg\s*\{([^}]*)\}/u.exec(managementStylesheet)?.[1] ?? '';
   assert.match(svg, /width:\s*100%;/u);
   assert.match(svg, /height:\s*100%;/u);
