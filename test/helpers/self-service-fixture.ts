@@ -13,7 +13,10 @@ import {
   applyPostgresMigrations,
   type MigrationConnection,
 } from '../../src/storage/postgres-migrations.ts';
-import { openMigrationTestDatabase } from './migration-test-database.ts';
+import {
+  type MigrationTestDatabase,
+  openMigrationTestDatabase,
+} from './migration-test-database.ts';
 
 export const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
 
@@ -74,8 +77,8 @@ export function chatCompletion(model: string) {
   });
 }
 
-export async function selfServiceFixture() {
-  const db = await openMigrationTestDatabase();
+export async function selfServiceFixture(database?: MigrationTestDatabase) {
+  const db = database ?? (await openMigrationTestDatabase());
   const connection = {
     query: (sql: string, params: readonly unknown[]) =>
       db.transaction((tx) => tx.query(sql, [...params])),
@@ -98,6 +101,7 @@ export async function selfServiceFixture() {
   const accounts = createPostgresBuiltinProviderAccountsPort(ports);
   const service = createSelfServiceModels(ports);
   return {
+    exec: db.exec,
     connection,
     keyFile,
     accounts,

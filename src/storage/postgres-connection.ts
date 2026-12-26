@@ -78,10 +78,33 @@ export function adaptPostgresPool(
           throw new PostgresUnavailable();
         }
       };
+      // Recovery is possible only through this explicit scope, never by swallowing an
+      // authoritative query error or issuing arbitrary ROLLBACK SQL through query().
+      const optional: NonNullable<MigrationTransaction['optional']> = async (callback) => {
+        await query('SAVEPOINT optional_work');
+        try {
+          const result = await callback({ query, exec: (sql) => query(sql) });
+          if (failedQuery || broken) throw new PostgresUnavailable();
+          await query('RELEASE SAVEPOINT optional_work');
+          return result;
+        } catch {
+          if (!active || broken) throw new PostgresUnavailable();
+          try {
+            await client.query('ROLLBACK TO SAVEPOINT optional_work');
+            await client.query('RELEASE SAVEPOINT optional_work');
+          } catch {
+            failedQuery = true;
+            throw new PostgresUnavailable();
+          }
+          failedQuery = false;
+          return undefined;
+        }
+      };
+      const tx: MigrationTransaction = { query, exec: (sql) => query(sql), optional };
       try {
         await query('BEGIN');
         began = true;
-        const result = await callback({ query, exec: (sql) => query(sql) });
+        const result = await callback(tx);
         if (broken || failedQuery) throw new PostgresUnavailable();
         active = false;
         committing = true;

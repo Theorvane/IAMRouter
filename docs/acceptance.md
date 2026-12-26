@@ -2688,6 +2688,12 @@ Routers support up to 1,024 configured model candidates with ranking priorities 
 The #1228 maximum-identifier follow-up validates the expanded editable router envelope before committing under a 1 MiB Save bound; owned configuration/dry-run and routing/catalog reads use 4 MiB bounds. Jev locally limits actual selection to 255 eligible options and 32768 complete-state characters, with explicit whole-pool fallback instead of sliced metadata. See the updated self-service contract and verification.
 
 The second #1228 review adds prewrite owned read/edit-envelope validation at 4 MiB and a 16 MiB aggregate preauthentication request-body reservation cap per private management listener. Boundary rejection stores no revision or publication change; reservations release on failure, and damaged duplicate model IDs preserve first-match behavior.
+
+## Optional modality metadata failure isolation (#1233 / THE-243)
+
+Native PostgreSQL through `adaptPostgresPool` must reproduce an optional query error and then preserve normal model create, activate, enable/disable, settings update and router save behavior. Cover wrong account/model column types, permission combinations, lock and statement timeouts, bounded retries, restored caller timeout settings, failed refresh, truthful read/write health and sanitized deduplicated logs. Provider-declared non-chat still denies admission using existing classification evidence. Account deletion must remove the account and credential when optional cleanup is skipped or fails; mandatory account/model audit failure still rolls back the authoritative write.
+
+Verify the unchanged migration sources and strict JSON contracts against exact b7dbba81389f5eb7be7eb8f03440d3acd161f8bf on an isolated synthetic 3357-model, 2218-enabled, 34-account fixture. Baseline reads, settings edits, enable/disable and router resave must retain every ordered candidate in router/custom-1. This does not certify a live export; 755c53a6 is not a compatible rollback for this router. See [plan](plans/1233-metadata-isolation.md).
 ## Thousands-scale catalogue access (#1230)
 
 - At 2,000 and 5,000 models, discovery is complete or explicitly fails; it never silently truncates. Over 8,192 upstream rows is rejected.
