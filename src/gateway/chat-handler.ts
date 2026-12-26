@@ -32,6 +32,7 @@ import type { DelegatedFunctionStreamInput } from '../streaming/invoke-delegated
 import type { DelegatedTextStreamInput } from '../streaming/invoke-delegated-text-stream.ts';
 import type { ManagedFunctionStreamInput } from '../streaming/invoke-managed-function-stream.ts';
 import type { ManagedTextStreamInput } from '../streaming/invoke-managed-text-stream.ts';
+import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { serializeUsageCsv } from '../usage/csv.ts';
 import {
   encodeUsageCursor,
@@ -275,6 +276,13 @@ export type GatewayAuditEvent =
     });
 
 export interface ChatHandlerPorts<T> {
+  /** Explicit opt-in only; uses this boundary's authenticated immutable principal. */
+  readonly invokeEmbeddings?: (input: {
+    readonly principal: AuthenticatedPrincipal;
+    readonly requestId: string;
+    readonly body: unknown;
+    readonly signal: AbortSignal;
+  }) => Promise<Response>;
   readonly invokeOwnedFunctionStream?: ChatHandlerPorts<T>['invokeOwnedTextStream'];
   readonly invokeOwnedTextStream?: (input: {
     readonly route: OwnedChatRoute;
@@ -708,22 +716,30 @@ function validateChat(
   };
 }
 
-async function readJsonBody(request: Request): Promise<unknown> {
+async function readJsonBody(
+  request: Request,
+  maxBytes = MAX_BODY_BYTES,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (mediaType !== 'application/json') {
     return undefined;
   }
   const reader = request.body?.getReader();
   if (!reader) return undefined;
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let size = 0;
   let body = '';
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await waitForStreamOperation(reader.read(), signal);
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel();
         return undefined;
       }
@@ -735,6 +751,7 @@ async function readJsonBody(request: Request): Promise<unknown> {
     await reader.cancel().catch(() => undefined);
     return undefined;
   } finally {
+    signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
 }
@@ -785,6 +802,10 @@ export function createChatHandler<T>(
     const chatRequest =
       request.method === 'POST' &&
       (url.pathname === '/v1/chat/completions' || url.pathname === '/api/v1/chat/completions');
+    const embeddingRequest =
+      request.method === 'POST' &&
+      url.pathname === '/v1/embeddings' &&
+      typeof ports.invokeEmbeddings === 'function';
     const modelListRequest =
       request.method === 'GET' &&
       (url.pathname === '/v1/models' || url.pathname === '/api/v1/models');
@@ -795,6 +816,7 @@ export function createChatHandler<T>(
     const auditListRequest = request.method === 'GET' && url.pathname === '/v1/audit';
     if (
       !chatRequest &&
+      !embeddingRequest &&
       !modelListRequest &&
       !modelCountRequest &&
       !userModelListRequest &&
@@ -850,6 +872,19 @@ export function createChatHandler<T>(
         version,
       })),
     };
+
+    if (embeddingRequest && ports.invokeEmbeddings) {
+      try {
+        const body = await readJsonBody(
+          request,
+          65536,
+          AbortSignal.any([request.signal, AbortSignal.timeout(5000)]),
+        );
+        return await ports.invokeEmbeddings({ principal, requestId, body, signal: request.signal });
+      } catch {
+        return errorResponse(503, 'upstream_failed', requestId);
+      }
+    }
 
     if (auditListRequest) {
       let parsed: ReturnType<typeof parseAuditHistoryQuery>;

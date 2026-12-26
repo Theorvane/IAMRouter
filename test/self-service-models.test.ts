@@ -11,6 +11,217 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import OpenAI from 'openai';
+import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
+
+test('opt-in embeddings executes through issued proxy identity and revocation closes it', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'embedding-openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Embedding account',
+      enabled: true,
+      credential: 'synthetic-embedding-key',
+    });
+    let calls = 0;
+    const runtime = f.runtime({
+      embeddingsEnabled: true,
+      httpsRequest: syntheticHttps(() => {
+        calls++;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ index: 0, embedding: Array(1536).fill(0) }],
+            usage: { prompt_tokens: 1, total_tokens: 1 },
+          }),
+        };
+      }),
+    });
+    await runtime.embeddings.configuration.writeModel(actor, {
+      accountId: 'embedding-openai',
+      enabled: true,
+    });
+    await runtime.embeddings.configuration.saveRouting(actor, {
+      expectedGeneration: 0,
+      candidates: ['embedding-openai'],
+      maxAttempts: 1,
+      totalTimeoutMs: 2000,
+      liabilityCeilingUsd: '0.1',
+    });
+    await f.db.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+      [f.principal.id],
+    );
+    const gateway = createPostgresOwnedChatHandler({
+      connection: f.connection,
+      now: () => 1000,
+      newRequestId: () => randomUUID(),
+      bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+      resolveSecret: async () => undefined,
+      loadRuntimeApproval: async () => undefined,
+      readHealth: () => {
+        throw new Error('legacy health used');
+      },
+      resolveEvidence: async () => undefined,
+      selfServiceRuntime: runtime,
+    });
+    const tokens = createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.connection),
+      now: () => 1000,
+    });
+    const issued = await tokens.issue({
+      principalId: f.principal.id,
+      actorId: f.principal.id,
+      requestId: 'issue',
+      expiresAt: 100000,
+    });
+    const request = () =>
+      new Request('https://gateway.example.com/v1/embeddings', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'embedding/default', input: 'hello' }),
+      });
+    assert.equal((await gateway(request())).status, 200);
+    assert.equal(calls, 1);
+    const socket = createNodeRequestServer(gateway);
+    await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = socket.address();
+      assert.ok(address && typeof address === 'object');
+      const sdk = new OpenAI({
+        apiKey: issued.token,
+        baseURL: `http://127.0.0.1:${address.port}/v1`,
+        maxRetries: 0,
+      });
+      const embedded = await sdk.embeddings.create({
+        model: 'embedding/default',
+        input: 'SDK input',
+        encoding_format: 'float',
+      });
+      assert.equal(embedded.data[0]?.embedding.length, 1536);
+      assert.equal(calls, 2);
+      // This pinned SDK requests base64 by default; unsupported encoding is denied before contact.
+      await assert.rejects(
+        sdk.embeddings.create({ model: 'embedding/default', input: 'SDK default encoding' }),
+        (error) => error instanceof OpenAI.APIError && error.status === 400,
+      );
+      assert.equal(calls, 2);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        socket.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+    await tokens.revoke({
+      credentialId: issued.credentialId,
+      actorId: f.principal.id,
+      requestId: 'revoke',
+    });
+    assert.equal((await gateway(request())).status, 401);
+    assert.equal(calls, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('embedding activation and routing cross authenticated management boundaries without changing chat storage', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'embedding-openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Embedding account',
+      enabled: true,
+      credential: 'synthetic-embedding-key',
+    });
+    const runtime = f.runtime({ embeddingsEnabled: true });
+    const beforeModels = await f.service.listModels(),
+      beforeRouters = await f.service.listRouters();
+    const session = await managementFixture(f, { runtime, socket: true });
+    try {
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'embedding-openai',
+            enabled: true,
+          })
+        ).status,
+        200,
+      );
+      const listed = await session.get('/management/v1/registered-models');
+      assert.equal(listed.status, 200);
+      assert.match(await listed.text(), /\/v1\/embeddings/u);
+      assert.equal(
+        (
+          await session.post('/management/v1/router-models/save', {
+            action: 'embedding-routing',
+            expectedGeneration: 0,
+            candidates: ['embedding-openai'],
+            maxAttempts: 1,
+            totalTimeoutMs: 1000,
+            liabilityCeilingUsd: '0.1',
+          })
+        ).status,
+        200,
+      );
+      assert.deepEqual(await f.service.listModels(), beforeModels);
+      assert.deepEqual(await f.service.listRouters(), beforeRouters);
+      const config = await runtime.embeddings.configuration.read();
+      await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
+        JSON.stringify([
+          { effect: 'Allow', actions: ['routing:ReadConfiguration'], resources: ['*'] },
+        ]),
+      ]);
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'embedding-openai',
+            enabled: false,
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/router-models/save', {
+            action: 'embedding-routing',
+            expectedGeneration: 1,
+            candidates: [],
+            maxAttempts: 1,
+            totalTimeoutMs: 1000,
+            liabilityCeilingUsd: '0.1',
+          })
+        ).status,
+        403,
+      );
+      assert.deepEqual(await runtime.embeddings.configuration.read(), config);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 import { createPostgresGatewayAuditStore } from '../src/audit/postgres-gateway-audit.ts';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';

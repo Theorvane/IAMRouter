@@ -32,10 +32,12 @@ const schema = z
     }),
     providerCredentialRefs: z.array(reference).max(1024),
     selfServiceModels: z.boolean().optional(),
+    embeddingsEnabled: z.boolean().optional(),
   })
   .refine(
     (value) =>
       value.bindingKey.credentialRef !== JEV_ROUTING_CREDENTIAL_REF &&
+      (value.embeddingsEnabled !== true || value.selfServiceModels === true) &&
       new Set(value.providerCredentialRefs).size === value.providerCredentialRefs.length &&
       value.providerCredentialRefs.every(
         (ref) => ref !== value.bindingKey.credentialRef && ref !== JEV_ROUTING_CREDENTIAL_REF,
@@ -142,6 +144,7 @@ export async function createPostgresLiveGatewayBindings(
       ...(config.selfServiceModels === true
         ? {
             selfServiceRuntime: createSelfServiceRuntime({
+              embeddingsEnabled: config.embeddingsEnabled === true,
               connection,
               wrappingKeyFile: config.wrappingKeyFile,
               now,

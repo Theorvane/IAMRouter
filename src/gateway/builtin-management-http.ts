@@ -1734,6 +1734,9 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
                 sharedMetadata: await service.models.sharedMetadataStatus(),
+                ...(service.runtime.embeddings.enabled
+                  ? { embeddings: await service.runtime.embeddings.configuration.read() }
+                  : {}),
               };
             else if (domain === 'registered-models-registry') {
               const { providers, ...registry } = await service.models.registry();
@@ -1743,7 +1746,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   providers: providers.map(({ credentialRef: _secret, ...provider }) => provider),
                 },
               };
-            } else if (domain === 'router-models-list') data = await service.models.listRouters();
+            } else if (domain === 'router-models-list')
+              data = {
+                ...(await service.models.listRouters()),
+                ...(service.runtime.embeddings.enabled
+                  ? { embeddings: await service.runtime.embeddings.configuration.read() }
+                  : {}),
+              };
             else {
               let body: Record<string, unknown>;
               try {
@@ -1763,7 +1772,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 return error(401);
               if (domain === 'registered-models-write') {
                 await audit('allowed', principalId, policy.policyVersions);
-                data = await service.models.writeModel(context, body);
+                if (body.action === 'embedding-activation') {
+                  const { action: _action, ...binding } = body;
+                  data = await service.runtime.embeddings.configuration.writeModel(
+                    context,
+                    binding,
+                  );
+                } else data = await service.models.writeModel(context, body);
                 status = body.action === 'create' ? 201 : 200;
               } else if (domain === 'router-models-save') {
                 if (
@@ -1780,7 +1795,13 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   return commit(error(403));
                 }
                 await audit('allowed', principalId, policy.policyVersions);
-                data = await service.models.saveRouters(context, body);
+                if (body.action === 'embedding-routing') {
+                  const { action: _action, ...routing } = body;
+                  data = await service.runtime.embeddings.configuration.saveRouting(
+                    context,
+                    routing,
+                  );
+                } else data = await service.models.saveRouters(context, body);
               } else if (domain === 'provider-models-discover') {
                 service.runtime.admitDiscovery(principalId);
                 if (

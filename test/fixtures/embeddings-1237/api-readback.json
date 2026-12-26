@@ -1,0 +1,31 @@
+{
+  "chatRouterCount": 0,
+  "embeddings": {
+    "available": true,
+    "models": [
+      {
+        "accountId": "openai-embedding",
+        "dimensions": 1536,
+        "enabled": true,
+        "execution": {
+          "canActivate": true,
+          "liveEndpoint": "/v1/embeddings",
+          "requiresConfirmation": false,
+          "routingEligibility": "eligible"
+        },
+        "family": "text-embedding-3-small",
+        "upstreamModelId": "text-embedding-3-small"
+      }
+    ],
+    "routing": {
+      "candidates": ["openai-embedding"],
+      "generation": 1,
+      "liabilityCeilingUsd": "0.1",
+      "maxAttempts": 1,
+      "totalTimeoutMs": 10000
+    }
+  },
+  "hasActivation": false,
+  "scrollWidth": 390,
+  "viewport": 390
+}

@@ -43,6 +43,7 @@ import { createSelfServiceModels } from './self-service-models.ts';
 import { createSelfServiceRuntime } from './self-service-runtime.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
+  readonly embeddingsEnabled?: boolean;
   readonly runtimeModelCatalog?: RuntimeModelCatalog;
   readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   readonly origin: string;
@@ -230,6 +231,7 @@ export async function startBuiltinManagementRuntime(
             return {
               models,
               runtime: createSelfServiceRuntime({
+                embeddingsEnabled: ports.embeddingsEnabled === true,
                 connection: providerWriter,
                 models,
                 wrappingKeyFile: providerWrappingKeyFile,

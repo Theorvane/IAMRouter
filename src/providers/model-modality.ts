@@ -48,7 +48,7 @@ export interface ModelClassification {
 
 /** Model-level compatibility only: account, IAM and runtime admission remain separate. */
 export interface ModelExecutionEligibility {
-  readonly liveEndpoint: InvocationEndpoint | null;
+  readonly liveEndpoint: InvocationEndpoint | '/v1/embeddings' | null;
   readonly canActivate: boolean;
   readonly requiresConfirmation: boolean;
   readonly routingEligibility: 'eligible' | 'model_disabled' | 'unsupported_modality';

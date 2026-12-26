@@ -204,6 +204,8 @@ The React audit workspace exposes Previous/Next for byte-limited history, comple
 
 ## Modality separation (THE-241)
 
+This section describes the chat namespace. THE-245's separate default-off [embedding vertical](opt-in-embeddings.md) does not change these chat definitions, projections, routing guards or catalogs; embedding activation and membership use isolated tables and action discriminants.
+
 Provider catalogs are classified into explicit invocation-oriented modalities aligned with OpenRouter's modality and endpoint boundaries: `chat`, `image`, `video`, `audio` (optional `subModality`: `speech` or `transcription`), `embeddings`, `rerank`, `moderation` (optional `subModality`: `decision`), and `unknown`.
 
 Classification runs in strict order:

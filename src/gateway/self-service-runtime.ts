@@ -59,6 +59,8 @@ import {
   OwnedRequestUnsupported,
   type PublishedModel,
 } from './chat-handler.ts';
+import { createEmbeddingConfiguration } from './embedding-configuration.ts';
+import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
@@ -80,6 +82,7 @@ interface Resolved {
   readonly fingerprint: string;
 }
 export interface SelfServiceRuntimePorts {
+  readonly embeddingsEnabled?: boolean;
   readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
   readonly models: SelfServiceModels;
   readonly wrappingKeyFile: string;
@@ -1135,7 +1138,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       },
     };
   }
+  const embeddings = createEmbeddingRuntime({
+    configuration: createEmbeddingConfiguration({
+      connection,
+      models,
+      now,
+      enabled: ports.embeddingsEnabled === true,
+    }),
+    connection,
+    now,
+    wrappingKeyFile: ports.wrappingKeyFile,
+    assertPrincipal,
+    ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
+    ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
+  });
   return {
+    embeddings,
     listPublishedModels,
     admitManagement,
     admitDiscovery,

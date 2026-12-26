@@ -1,3 +1,12 @@
+## Opt-in embedding vertical (#1237 / THE-245)
+
+- Default-off `/v1/embeddings` returns 404 with no authentication, optional SQL, secret or transport access through that path. Opt-in requires registered fixed-origin OpenAI accounts, Models activation, Routing membership, IAM and a current durable budget policy.
+- Success returns complete indexed finite 1536-dimensional float vectors for text-embedding-3-small. Wrong model/dimensions, token arrays, base64, streaming, overrides, oversized inputs and malformed provider output fail closed. Missing usage is explicit and billed cost is never invented.
+- Compatible fallback can advance only before possible contact; contacted HTTP failures, socket errors, timeout/cancellation and partial response never replay. Attempts, quotas/liability, reservations, usage and audit remain mandatory; no input/vector/secret is persisted in operational metadata.
+- Activation does not change route membership; routing saves do not change activation or chat configuration. Session/CSRF and write/publish IAM protect both actions. Old clients cannot enable embeddings through chat writes, and no embedding target appears in chat catalogs or Playground.
+- Exact b7dbba81 reads/edits/resaves 3357 saved models, 2218 enabled, 34 accounts and all 2218 ordered router/custom-1 candidates with isolated embedding state present; that embedding state is untouched. Older 755c53a6 remains blocked above 1024.
+- See [contract](../contracts/opt-in-embeddings.md) and [verification](verification/1237-opt-in-embeddings.md). No image/video/audio/rerank/moderation or production activation is accepted by this slice.
+
 ## Saved-model limit and bulk removal (#1225)
 
 - A create or activation above 1,024 saved models changes nothing and returns 409 `model_limit_reached`. The page shows the limit, the saved count, and how many selected models were and were not turned on, in English and Korean. With a server that reports its limit, a selection that does not fit cannot be sent.
