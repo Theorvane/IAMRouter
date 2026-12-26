@@ -1755,6 +1755,9 @@ export const ko: LocaleDictionary = {
   'playground.hideExcluded': '제외된 후보 숨기기',
   'playground.stoppedBeforeBackup':
     '이 공급자 오류로 라우팅이 중단되어 이후 후보는 호출하지 않았습니다.',
+  'playground.stoppedOnDeadline': '라우팅 시간 예산이 소진되어 이후 후보는 호출하지 않았습니다.',
+  'playground.stoppedOnAttemptBudget':
+    '설정된 시도 예산이 소진되어 이후 후보는 호출하지 않았습니다.',
   'playground.jevReason.candidate-limit': '적격 후보가 255개를 초과하여 Jev를 호출하지 않았습니다.',
   'playground.jevReason.state-limit': '판단 상태가 32,768자를 초과하여 Jev를 호출하지 않았습니다.',
   'playground.jevReason.invalid-options': '후보 선택지가 유효하지 않아 Jev를 호출하지 않았습니다.',

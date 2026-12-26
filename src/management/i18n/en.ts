@@ -1778,6 +1778,10 @@ export const en = {
   'playground.hideExcluded': 'Hide excluded candidates',
   'playground.stoppedBeforeBackup':
     'Routing stopped on this provider error; no further candidates were called.',
+  'playground.stoppedOnDeadline':
+    'The routing time budget was exhausted; no further candidates were called.',
+  'playground.stoppedOnAttemptBudget':
+    'The configured attempt budget was exhausted; no further candidates were called.',
   'playground.jevReason.candidate-limit':
     'Jev was not contacted: more than 255 eligible candidates.',
   'playground.jevReason.state-limit':

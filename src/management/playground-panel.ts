@@ -29,6 +29,9 @@ export interface PlaygroundTurn {
 export interface PlaygroundTrace {
   readonly requestId?: string;
   readonly strategy?: string;
+  readonly maxAttempts?: number;
+  readonly totalTimeoutMs?: number;
+  readonly totalDurationMs?: number;
   readonly attempts: readonly {
     readonly attemptNumber?: number;
     readonly candidateId?: string;
@@ -41,6 +44,7 @@ export interface PlaygroundTrace {
     readonly fallbackReason?: string;
     readonly latencyMs?: number;
     readonly possiblyBilled?: boolean;
+    readonly contentDelivered?: boolean;
   }[];
   readonly excluded: readonly {
     readonly candidateId?: string;
@@ -1648,6 +1652,45 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         ? (trace?.excluded.filter((item) => item.reason !== 'attempt-limit') ?? [])
         : (trace?.excluded ?? []);
     const lastAttempt = trace?.attempts.at(-1);
+    const positiveBudget = (value: number | undefined): value is number =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+    const status = lastAttempt?.httpStatus ?? 0;
+    const terminalHttp = status >= 400 && status < 500 && status !== 408 && status !== 429;
+    const retryableFailure =
+      !terminalHttp &&
+      lastAttempt?.contentDelivered !== true &&
+      (lastAttempt?.disposition === 'failover' ||
+        (lastAttempt?.contentDelivered === false &&
+          ['server-error', 'rate-limit', 'timeout', 'network'].includes(
+            lastAttempt.errorClass ?? '',
+          )));
+    const deadlineStop =
+      lastAttempt?.fallbackReason === 'deadline-exceeded' ||
+      (lastAttempt?.disposition === 'stop' &&
+        retryableFailure &&
+        positiveBudget(trace?.totalTimeoutMs) &&
+        typeof trace?.totalDurationMs === 'number' &&
+        Number.isFinite(trace.totalDurationMs) &&
+        trace.totalDurationMs >= trace.totalTimeoutMs);
+    const contacted =
+      trace?.attempts.filter((a) => a.status === 'failed' || a.status === 'succeeded').length ?? 0;
+    const stopMessage =
+      lastAttempt?.status !== 'failed'
+        ? undefined
+        : deadlineStop
+          ? 'playground.stoppedOnDeadline'
+          : lastAttempt.disposition === 'failover' &&
+              retryableFailure &&
+              positiveBudget(trace?.maxAttempts) &&
+              contacted >= trace.maxAttempts
+            ? 'playground.stoppedOnAttemptBudget'
+            : lastAttempt.disposition === 'stop' &&
+                (terminalHttp ||
+                  ['client-error', 'content-delivered', 'other'].includes(
+                    lastAttempt.errorClass ?? '',
+                  ))
+              ? 'playground.stoppedBeforeBackup'
+              : undefined;
     const jevReasons = [
       'candidate-limit',
       'state-limit',
@@ -1699,9 +1742,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           ? say('span', '', t(`playground.jevReason.${jevReason}`))
           : undefined,
       ),
-      lastAttempt?.status === 'failed' && lastAttempt.disposition === 'stop'
-        ? say('p', 'pg-muted', t('playground.stoppedBeforeBackup'))
-        : undefined,
+      stopMessage ? say('p', 'pg-muted', t(stopMessage)) : undefined,
       trace?.attempts.length
         ? el(
             'ol',

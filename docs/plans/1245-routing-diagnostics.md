@@ -29,3 +29,10 @@
 - Issue first, numbered branch, regression red, narrow implementation, regression green, full checks, standalone PR referencing THE-255.
 - Rollback is reverting the UI change; stored routing and request semantics are unchanged.
 - Owner decisions remain for deterministic bounded Jev shortlisting, provider-specific model-unavailable failover, stale catalogue remediation, and Infra's reported egress blocker. No merge, deployment, or live configuration change is authorized.
+
+## Independent review follow-up
+
+- Review `6518000151` found that a retryable 503 finishing at 1,001 ms with a 1,000 ms deadline and two allowed attempts is rewritten to `stop` with `deadline-exceeded`; the first banner wrongly blamed a terminal provider error.
+- Reproduce through `invokeOwnedRoute` with a fake clock and feed the actual stored trace into the EN/KO panel tests before changing the panel. Also cover a reason-less trace with sufficient deadline evidence, actual attempt-budget exhaustion, terminal NVIDIA 404, and skips that do not count as contacts.
+- Prefer an explicit deadline reason, otherwise require compatible retryable failure metadata and elapsed-budget evidence. Infer exhausted attempts only from actual contacts reaching a valid explicit budget, never from excluded/planned rows. Preserve the terminal 404 explanation even if it took longer than the deadline, because its source classification is already terminal.
+- Change only panel message selection and translations; preserve routing, accounting, trace contracts and THE-257 theme/styles. Run focused checks and hosted CI on the new head, keep the PR draft, and request independent re-review.
