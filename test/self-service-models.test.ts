@@ -11,6 +11,566 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import OpenAI from 'openai';
+import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
+import { createDurableReservations } from '../src/usage/durable-reservations.ts';
+
+test('embedding invocation deadline bounds native database waits and fences late contact', {
+  skip: !process.env.IAMROUTER_MIGRATION_TEST_SOCKET,
+}, async (t) => {
+  for (const stage of [
+    'configuration',
+    'account',
+    'late-account',
+    'never-account',
+    'reservation',
+    'admission',
+    'finalization',
+    'cleanup-stall',
+    'cancel',
+  ] as const)
+    await t.test(stage, async () => {
+      const f = await executionFixture();
+      try {
+        await f.db.exec(
+          await readFile(
+            new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+            'utf8',
+          ),
+        );
+        await f.accounts.write(actor, {
+          action: 'create',
+          accountId: 'deadline-openai',
+          providerKind: 'openai',
+          origin: 'https://api.openai.com',
+          label: 'Deadline',
+          enabled: true,
+          credential: 'synthetic-deadline-key',
+        });
+        await f.db.query(
+          "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+          [f.principal.id],
+        );
+        let armed = false,
+          delayed = false,
+          accountReads = 0,
+          calls = 0;
+        const connection: typeof f.connection = {
+          query: async (sql, params) => {
+            if (
+              armed &&
+              stage === 'configuration' &&
+              !delayed &&
+              sql.includes('FROM self_service_embedding_models')
+            ) {
+              delayed = true;
+              await f.connection.query('SELECT pg_sleep(1.2)', []);
+            }
+            return f.connection.query(sql, params);
+          },
+          transaction: (callback) =>
+            f.connection.transaction((tx) =>
+              callback({
+                exec: tx.exec,
+                query: async (sql, params) => {
+                  if (
+                    armed &&
+                    !delayed &&
+                    ((stage === 'configuration' &&
+                      sql.includes('FROM self_service_embedding_models')) ||
+                      (stage === 'reservation' &&
+                        sql.includes('FROM reservation_principals') &&
+                        sql.includes('FOR UPDATE')) ||
+                      (stage === 'admission' && sql.includes('pg_advisory_xact_lock')) ||
+                      ((stage === 'finalization' || stage === 'cleanup-stall') &&
+                        sql.includes('INSERT INTO usage_records')))
+                  ) {
+                    delayed = true;
+                    await tx.query(
+                      stage === 'cleanup-stall' ? 'SELECT pg_sleep(3)' : 'SELECT pg_sleep(1.2)',
+                      [],
+                    );
+                  }
+                  return tx.query(sql, params);
+                },
+              }),
+            ),
+        };
+        const models = {
+          ...f.service,
+          account: async (...args: Parameters<typeof f.service.account>) => {
+            if (
+              armed &&
+              (stage === 'account' ||
+                stage === 'cancel' ||
+                stage === 'late-account' ||
+                stage === 'never-account') &&
+              ++accountReads === 4
+            ) {
+              delayed = true;
+              if (stage === 'never-account')
+                return new Promise<Awaited<ReturnType<typeof f.service.account>>>(() => {});
+              if (stage === 'late-account') {
+                await f.connection.query('SELECT pg_sleep(1.2)', []);
+                return f.service.account(...args);
+              }
+              await (args[1] ?? f.connection).query('SELECT pg_sleep(1.2)', []);
+            }
+            return f.service.account(...args);
+          },
+        };
+        const runtime = f.runtime({
+          connection,
+          models,
+          embeddingsEnabled: true,
+          httpsRequest: syntheticHttps(() => {
+            calls++;
+            return {
+              status: 200,
+              body: JSON.stringify({
+                model: 'text-embedding-3-small',
+                data: [{ index: 0, embedding: Array(1536).fill(0) }],
+                usage: { prompt_tokens: 1, total_tokens: 1 },
+              }),
+            };
+          }),
+        });
+        await runtime.embeddings.configuration.writeModel(actor, {
+          accountId: 'deadline-openai',
+          enabled: true,
+        });
+        await runtime.embeddings.configuration.saveRouting(actor, {
+          expectedGeneration: 0,
+          candidates: ['deadline-openai'],
+          maxAttempts: 1,
+          totalTimeoutMs: 500,
+          liabilityCeilingUsd: '0.1',
+        });
+        let requestSerial = 0;
+        const gateway = createPostgresOwnedChatHandler({
+          connection: f.connection,
+          now: () => 1000,
+          newRequestId: () =>
+            ++requestSerial === 1 ? `deadline-${stage}` : `deadline-${stage}-${requestSerial}`,
+          bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+          resolveSecret: async () => undefined,
+          loadRuntimeApproval: async () => undefined,
+          readHealth: () => {
+            throw new Error('legacy');
+          },
+          resolveEvidence: async () => undefined,
+          selfServiceRuntime: runtime,
+        });
+        const tokens = createProxyTokenService({
+          store: createPostgresProxyCredentialStore(f.connection),
+          now: () => 1000,
+        });
+        const token = await tokens.issue({
+          principalId: f.principal.id,
+          actorId: f.principal.id,
+          requestId: 'issue',
+          expiresAt: 100000,
+        });
+        armed = true;
+        const abort = new AbortController();
+        const cancellation = stage === 'cancel' ? setTimeout(() => abort.abort(), 100) : undefined;
+        const started = performance.now();
+        const result = await gateway(
+          new Request('https://gateway.example.com/v1/embeddings', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'embedding/default', input: 'private deadline input' }),
+            signal: abort.signal,
+          }),
+        );
+        if (cancellation) clearTimeout(cancellation);
+        const elapsed = performance.now() - started;
+        assert.equal(result.status, 503);
+        assert.ok(
+          elapsed < (stage === 'cancel' ? 450 : 900),
+          `${stage} exceeded deadline: ${elapsed} ms`,
+        );
+        assert.equal(delayed, true);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        assert.equal(
+          calls,
+          stage === 'finalization' || stage === 'cleanup-stall' ? 1 : 0,
+          'late SQL must never cause later contact or replay',
+        );
+        const reservations = await f.connection.query(
+          'SELECT owner_token FROM routing_reservations WHERE request_id=$1',
+          [`deadline-${stage}`],
+        );
+        if (stage === 'cleanup-stall') {
+          const pending = await createDurableReservations({
+            connection: f.connection,
+            now: () => 3000,
+            resolveEvidence: async () => undefined,
+          }).recover(f.principal.id);
+          assert.deepEqual(
+            pending,
+            [`deadline-${stage}/managed/1`],
+            'unsettled billing remains fenced and recoverable',
+          );
+          const closed = await f.connection.query(
+            'SELECT owner_token FROM routing_reservations WHERE request_id=$1',
+            [`deadline-${stage}`],
+          );
+          assert.ok(
+            closed.rows.every((row) => (row as { owner_token: unknown }).owner_token === null),
+          );
+        } else
+          assert.ok(
+            reservations.rows.every(
+              (row) => (row as { owner_token: unknown }).owner_token === null,
+            ),
+            'cleanup releases owned reservations',
+          );
+        const audit = await f.connection.query(
+          'SELECT kind FROM gateway_audit_events WHERE request_id=$1',
+          [`deadline-${stage}`],
+        );
+        assert.ok(audit.rows.length > 0);
+        const usage = await f.connection.query(
+          'SELECT record FROM usage_records WHERE request_id=$1',
+          [`deadline-${stage}`],
+        );
+        if (
+          stage === 'account' ||
+          stage === 'cancel' ||
+          stage === 'finalization' ||
+          stage === 'late-account' ||
+          stage === 'never-account'
+        )
+          assert.equal(usage.rows.length, 1, 'started attempts retain mandatory usage handoff');
+        assert.doesNotMatch(
+          JSON.stringify([...audit.rows, ...usage.rows]),
+          /private deadline input|synthetic-deadline-key/u,
+        );
+        if (stage === 'never-account') {
+          const again = () =>
+            gateway(
+              new Request('https://gateway.example.com/v1/embeddings', {
+                method: 'POST',
+                headers: {
+                  authorization: `Bearer ${token.token}`,
+                  'content-type': 'application/json',
+                },
+                body: JSON.stringify({ model: 'embedding/default', input: 'recovered capacity' }),
+              }),
+            );
+          for (let n = 0; n < 3; n++) {
+            accountReads = 0;
+            assert.equal((await again()).status, 503);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(calls, 0);
+          armed = false;
+          assert.equal(
+            (await again()).status,
+            200,
+            'four abandoned account reads do not permanently consume runtime slots',
+          );
+          assert.equal(calls, 1);
+        }
+      } finally {
+        await f.close();
+      }
+    });
+});
+
+test('legacy 129 embedding bindings remain manageable and new binding creation is bounded', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    for (let n = 0; n < 130; n++)
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId: `binding-${n}`,
+        providerKind: 'openai',
+        origin: 'https://api.openai.com',
+        label: `Binding ${n}`,
+        enabled: true,
+        credential: 'synthetic-binding-key',
+      });
+    await f.connection.query(
+      "INSERT INTO self_service_embedding_models(account_id,enabled) SELECT account_id,false FROM management_provider_accounts WHERE account_id LIKE 'binding-%' AND account_id <> 'binding-129'",
+      [],
+    );
+    const runtime = f.runtime({ embeddingsEnabled: true });
+    const session = await managementFixture(f, { runtime, socket: true });
+    try {
+      const listed = await session.get('/management/v1/registered-models');
+      const state = (await listed.json()) as {
+        embeddings: { models: unknown[]; bindingLimit: number };
+      };
+      assert.equal(state.embeddings.models.length, 129);
+      assert.equal(state.embeddings.bindingLimit, 128);
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'binding-128',
+            enabled: true,
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/router-models/save', {
+            action: 'embedding-routing',
+            expectedGeneration: 0,
+            candidates: ['binding-128'],
+            maxAttempts: 1,
+            totalTimeoutMs: 500,
+            liabilityCeilingUsd: '0.1',
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'binding-129',
+            enabled: true,
+          })
+        ).status,
+        409,
+      );
+      assert.equal((await runtime.embeddings.configuration.read()).models.length, 129);
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'binding-128',
+            enabled: false,
+          })
+        ).status,
+        200,
+      );
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('opt-in embeddings executes through issued proxy identity and revocation closes it', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'embedding-openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Embedding account',
+      enabled: true,
+      credential: 'synthetic-embedding-key',
+    });
+    let calls = 0;
+    const runtime = f.runtime({
+      embeddingsEnabled: true,
+      httpsRequest: syntheticHttps(() => {
+        calls++;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ index: 0, embedding: Array(1536).fill(0) }],
+            usage: { prompt_tokens: 1, total_tokens: 1 },
+          }),
+        };
+      }),
+    });
+    await runtime.embeddings.configuration.writeModel(actor, {
+      accountId: 'embedding-openai',
+      enabled: true,
+    });
+    await runtime.embeddings.configuration.saveRouting(actor, {
+      expectedGeneration: 0,
+      candidates: ['embedding-openai'],
+      maxAttempts: 1,
+      totalTimeoutMs: 2000,
+      liabilityCeilingUsd: '0.1',
+    });
+    await f.db.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+      [f.principal.id],
+    );
+    const gateway = createPostgresOwnedChatHandler({
+      connection: f.connection,
+      now: () => 1000,
+      newRequestId: () => randomUUID(),
+      bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+      resolveSecret: async () => undefined,
+      loadRuntimeApproval: async () => undefined,
+      readHealth: () => {
+        throw new Error('legacy health used');
+      },
+      resolveEvidence: async () => undefined,
+      selfServiceRuntime: runtime,
+    });
+    const tokens = createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.connection),
+      now: () => 1000,
+    });
+    const issued = await tokens.issue({
+      principalId: f.principal.id,
+      actorId: f.principal.id,
+      requestId: 'issue',
+      expiresAt: 100000,
+    });
+    const request = () =>
+      new Request('https://gateway.example.com/v1/embeddings', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'embedding/default', input: 'hello' }),
+      });
+    assert.equal((await gateway(request())).status, 200);
+    assert.equal(calls, 1);
+    const socket = createNodeRequestServer(gateway);
+    await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = socket.address();
+      assert.ok(address && typeof address === 'object');
+      const sdk = new OpenAI({
+        apiKey: issued.token,
+        baseURL: `http://127.0.0.1:${address.port}/v1`,
+        maxRetries: 0,
+      });
+      const embedded = await sdk.embeddings.create({
+        model: 'embedding/default',
+        input: 'SDK input',
+        encoding_format: 'float',
+      });
+      assert.equal(embedded.data[0]?.embedding.length, 1536);
+      assert.equal(calls, 2);
+      // This pinned SDK requests base64 by default; unsupported encoding is denied before contact.
+      await assert.rejects(
+        sdk.embeddings.create({ model: 'embedding/default', input: 'SDK default encoding' }),
+        (error) => error instanceof OpenAI.APIError && error.status === 400,
+      );
+      assert.equal(calls, 2);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        socket.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+    await tokens.revoke({
+      credentialId: issued.credentialId,
+      actorId: f.principal.id,
+      requestId: 'revoke',
+    });
+    assert.equal((await gateway(request())).status, 401);
+    assert.equal(calls, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('embedding activation and routing cross authenticated management boundaries without changing chat storage', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'embedding-openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Embedding account',
+      enabled: true,
+      credential: 'synthetic-embedding-key',
+    });
+    const runtime = f.runtime({ embeddingsEnabled: true });
+    const beforeModels = await f.service.listModels(),
+      beforeRouters = await f.service.listRouters();
+    const session = await managementFixture(f, { runtime, socket: true });
+    try {
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'embedding-openai',
+            enabled: true,
+          })
+        ).status,
+        200,
+      );
+      const listed = await session.get('/management/v1/registered-models');
+      assert.equal(listed.status, 200);
+      assert.match(await listed.text(), /\/v1\/embeddings/u);
+      assert.equal(
+        (
+          await session.post('/management/v1/router-models/save', {
+            action: 'embedding-routing',
+            expectedGeneration: 0,
+            candidates: ['embedding-openai'],
+            maxAttempts: 1,
+            totalTimeoutMs: 1000,
+            liabilityCeilingUsd: '0.1',
+          })
+        ).status,
+        200,
+      );
+      assert.deepEqual(await f.service.listModels(), beforeModels);
+      assert.deepEqual(await f.service.listRouters(), beforeRouters);
+      const config = await runtime.embeddings.configuration.read();
+      await f.db.query("UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id='admin'", [
+        JSON.stringify([
+          { effect: 'Allow', actions: ['routing:ReadConfiguration'], resources: ['*'] },
+        ]),
+      ]);
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'embedding-activation',
+            accountId: 'embedding-openai',
+            enabled: false,
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/router-models/save', {
+            action: 'embedding-routing',
+            expectedGeneration: 1,
+            candidates: [],
+            maxAttempts: 1,
+            totalTimeoutMs: 1000,
+            liabilityCeilingUsd: '0.1',
+          })
+        ).status,
+        403,
+      );
+      assert.deepEqual(await runtime.embeddings.configuration.read(), config);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 import { createPostgresGatewayAuditStore } from '../src/audit/postgres-gateway-audit.ts';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';

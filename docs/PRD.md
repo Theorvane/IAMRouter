@@ -1,3 +1,7 @@
+## Opt-in embeddings (#1237 / THE-245)
+
+Embeddings remain disabled by default. The first opt-in vertical supports only registered OpenAI accounts, text-embedding-3-small and 1536-dimensional float vectors through `/v1/embeddings`. Models alone activates separate embedding bindings; Routing alone edits their ordered compatible candidates, attempt/deadline and liability settings. There is no import UI, chat-catalog expansion or embedding Playground. Authentication, IAM, account quotas, mandatory durable budget reservations, usage and audit precede/guard contact. See [contract](../contracts/opt-in-embeddings.md) and [plan](plans/1237-opt-in-embeddings.md). No production enablement is included.
+
 ## Saved-model limit and bulk removal (#1225)
 
 The Models page shows how many of the 1,024 places for saved models are used, before and after every action. A selection that does not fit is explained and not sent. The result of each action appears in the bar that stays in view, with the number of models that were changed and not changed, and unchanged models stay selected. Administrators can remove many saved models at once after a confirmation that names the routers using any of them; those models stay. After activation the page leads to Routing and says that a model can also be called directly. See the [plan](plans/1225-model-limit-bulk-remove.md).

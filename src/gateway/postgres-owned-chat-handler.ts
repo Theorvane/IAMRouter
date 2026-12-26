@@ -877,6 +877,9 @@ export function createPostgresOwnedChatHandler(
     );
   };
   return createChatHandler<ChatCompletion>({
+    ...(ports.selfServiceRuntime?.embeddings.enabled
+      ? { invokeEmbeddings: ports.selfServiceRuntime.embeddings.invoke }
+      : {}),
     ...ports.legacy,
     newRequestId,
     now,

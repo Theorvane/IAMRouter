@@ -10,6 +10,138 @@ const mountModelRouterPanel = runInThisContext(`(${source.toString()})`) as type
 const settle = async () => {
   for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
 };
+
+test('129 persisted embedding bindings preserve paged Models controls and Routing settings', async () => {
+  const embeddings = {
+    available: true,
+    bindingLimit: 128,
+    models: Array.from({ length: 129 }, (_, n) => ({
+      accountId: `binding-${n}`,
+      enabled: false,
+      upstreamModelId: 'text-embedding-3-small',
+      family: 'text-embedding-3-small',
+      dimensions: 1536,
+      execution: {
+        liveEndpoint: '/v1/embeddings',
+        canActivate: true,
+        requiresConfirmation: false,
+        routingEligibility: 'model_disabled',
+      },
+    })),
+    routing: {
+      generation: 0,
+      candidates: ['binding-128'],
+      maxAttempts: 1,
+      totalTimeoutMs: 500,
+      liabilityCeilingUsd: '0.1',
+    },
+  };
+  const p = panel('models', { embeddings });
+  await settle();
+  assert.equal(p.has('Enable embedding binding-0'), true);
+  assert.equal(p.has('Enable embedding binding-128'), false);
+  await p.press('Next embedding bindings');
+  assert.equal(p.has('Enable embedding binding-128'), true);
+  await p.press('Enable embedding binding-128');
+  assert.equal(p.writes('registered-models/write').at(-1)?.accountId, 'binding-128');
+  const r = panel('routing', { embeddings });
+  await settle();
+  assert.equal(r.has('Embedding route candidates'), true);
+  await r.press('Save embedding routing');
+  assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
+});
+
+test('embedding execution projections fail closed on contradictory or extra eligibility fields', async () => {
+  const execution = {
+    liveEndpoint: '/v1/embeddings',
+    canActivate: true,
+    requiresConfirmation: false,
+    routingEligibility: 'model_disabled',
+  };
+  for (const mutation of [
+    { canActivate: false },
+    { requiresConfirmation: true },
+    { routingEligibility: 'eligible' },
+    { liveEndpoint: '/v1/chat/completions' },
+    { extra: true },
+  ]) {
+    const embeddings = {
+      available: true,
+      models: [
+        {
+          accountId: 'openai',
+          enabled: false,
+          upstreamModelId: 'text-embedding-3-small',
+          family: 'text-embedding-3-small',
+          dimensions: 1536,
+          execution: { ...execution, ...mutation },
+        },
+      ],
+      routing: {
+        generation: 0,
+        candidates: [],
+        maxAttempts: 1,
+        totalTimeoutMs: 1000,
+        liabilityCeilingUsd: '0.1',
+      },
+    };
+    const p = panel('models', { embeddings });
+    await settle();
+    assert.match(p.text(), /Embedding configuration unavailable/u);
+    assert.equal(p.has('Enable embedding openai'), false);
+    p.controller.dispose();
+  }
+});
+
+test('opt-in embeddings keeps activation in Models and configuration in Routing', async () => {
+  const off = panel('models');
+  await settle();
+  const section = off.root.children.at(-1);
+  assert.ok(section && typeof section !== 'string');
+  assert.match(
+    section.attributes.class ?? '',
+    /mr-hidden/u,
+    'default-off leaves no visible empty embedding card',
+  );
+  const embeddings = {
+    available: true,
+    models: [
+      {
+        accountId: 'openai',
+        enabled: false,
+        upstreamModelId: 'text-embedding-3-small',
+        family: 'text-embedding-3-small',
+        dimensions: 1536,
+        execution: {
+          liveEndpoint: '/v1/embeddings',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'model_disabled',
+        },
+      },
+    ],
+    routing: {
+      generation: 0,
+      candidates: [],
+      maxAttempts: 1,
+      totalTimeoutMs: 10000,
+      liabilityCeilingUsd: '0.1',
+    },
+  };
+  const p = panel('models', { embeddings });
+  await settle();
+  assert.match(p.text(), /Embeddings · OpenAI/u);
+  assert.equal(p.has('Embedding route candidates'), false);
+  await p.press('Enable embedding openai');
+  assert.equal(p.writes('registered-models/write').at(-1)?.action, 'embedding-activation');
+  const r = panel('routing', { embeddings });
+  await settle();
+  assert.equal(r.has('Enable embedding openai'), false);
+  assert.equal(r.has('Embedding route candidates'), true);
+  await r.type('Embedding route candidates', 'openai');
+  await r.press('Save embedding routing');
+  assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
+});
 interface Reply {
   readonly status: number;
   readonly body: unknown;
@@ -31,6 +163,7 @@ function panel(
     /** Saved-model limit; null stands for a server that does not report one. */
     readonly limit?: number | null;
     readonly sharedMetadata?: 'available' | 'missing' | 'unavailable';
+    readonly embeddings?: unknown;
     readonly discover?: (body: Json) => Reply | Promise<Reply>;
     readonly intercept?: (
       path: string,
@@ -141,6 +274,7 @@ function panel(
               accounts: state.eligibility,
               ...(limit === null ? {} : { limit }),
               ...(options.sharedMetadata ? { sharedMetadata: options.sharedMetadata } : {}),
+              ...(options.embeddings ? { embeddings: options.embeddings } : {}),
             },
           };
         if (path === 'provider-accounts') return { status: 200, body: { data: accounts } };

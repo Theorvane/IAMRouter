@@ -1,5 +1,11 @@
 # IAMRouter
 
+**Embedding binding**:
+An administrator-activated association between a provider account and an embedding family.
+
+**Embedding family**:
+A set of explicitly compatible embedding models with the same vector meaning and dimensions. Equal dimensions alone do not establish compatibility.
+
 **Provider credential envelope**:
 An authenticated encrypted provider credential whose decryption authority is held separately from its stored representation.
 

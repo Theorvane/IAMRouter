@@ -59,6 +59,8 @@ import {
   OwnedRequestUnsupported,
   type PublishedModel,
 } from './chat-handler.ts';
+import { createEmbeddingConfiguration } from './embedding-configuration.ts';
+import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
@@ -80,6 +82,7 @@ interface Resolved {
   readonly fingerprint: string;
 }
 export interface SelfServiceRuntimePorts {
+  readonly embeddingsEnabled?: boolean;
   readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
   readonly models: SelfServiceModels;
   readonly wrappingKeyFile: string;
@@ -180,10 +183,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   const admitManagement = admissionWindow(12);
   const admitDiscovery = admissionWindow(MAX_DISCOVERIES_PER_MINUTE);
-  const identity = createPostgresIdentitySnapshotStore(connection);
-  const credentials = createPostgresProxyCredentialStore(connection);
-  async function assertPrincipal(principal: AuthenticatedPrincipal) {
-    const snapshot = await identity.loadSnapshot(principal.id);
+  async function assertPrincipal(
+    principal: AuthenticatedPrincipal,
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ) {
+    const snapshot = await createPostgresIdentitySnapshotStore(client).loadSnapshot(principal.id);
     const resolved = snapshot && resolvePolicyAttachments(snapshot);
     if (
       !snapshot?.principal.active ||
@@ -193,7 +197,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(503);
     if (principal.credentialId !== 'management-session') {
-      const credential = await credentials.findById(principal.credentialId);
+      const credential = await createPostgresProxyCredentialStore(client).findById(
+        principal.credentialId,
+      );
       if (
         !credential ||
         credential.principalId !== principal.id ||
@@ -1135,7 +1141,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       },
     };
   }
+  const embeddings = createEmbeddingRuntime({
+    configuration: createEmbeddingConfiguration({
+      connection,
+      models,
+      now,
+      enabled: ports.embeddingsEnabled === true,
+    }),
+    connection,
+    now,
+    wrappingKeyFile: ports.wrappingKeyFile,
+    assertPrincipal,
+    ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
+    ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
+  });
   return {
+    embeddings,
     listPublishedModels,
     admitManagement,
     admitDiscovery,

@@ -673,6 +673,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function failureText(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
+    if (code === 'reason:embedding_binding_limit')
+      return tr(
+        'The embedding binding limit is reached. Existing bindings and routing remain editable.',
+        '임베딩 바인딩 한도에 도달했습니다. 기존 바인딩과 라우팅은 계속 편집할 수 있습니다.',
+      );
     if (code === 'reason:model_limit_reached') {
       const most = count(limit ?? 8192);
       const now = count(models.length);
@@ -845,6 +850,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     value === undefined ||
     (Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== ''));
   function parseModels(value: unknown): RegisteredModel[] {
+    paintEmbeddingSection(obj(value)?.embeddings);
     return rowsFrom(
       obj(value)?.data,
       'id',
@@ -3998,6 +4004,235 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
 
   /* ---------- lifecycle ---------- */
+  let embeddingBusy = false;
+  let embeddingPage = 0;
+  function paintEmbeddingSection(value: unknown) {
+    embeddingSection.replaceChildren();
+    const state = obj(value);
+    embeddingSection.setAttribute(
+      'class',
+      state?.available === true ? 'mr-card' : 'mr-card mr-hidden',
+    );
+    if (state?.available !== true) return;
+    const config = obj(state.routing);
+    const bindings = Array.isArray(state.models) ? state.models.map(obj) : [];
+    if (
+      !config ||
+      !Array.isArray(state.models) ||
+      (state.bindingLimit !== undefined && !inside(state.bindingLimit, 1, 8192)) ||
+      bindings.some((row) => {
+        const execution = obj(row?.execution);
+        return (
+          !row ||
+          !isId(row.accountId) ||
+          typeof row.enabled !== 'boolean' ||
+          row.upstreamModelId !== 'text-embedding-3-small' ||
+          row.family !== 'text-embedding-3-small' ||
+          row.dimensions !== 1536 ||
+          !execution ||
+          Object.keys(execution).length !== 4 ||
+          execution.liveEndpoint !== '/v1/embeddings' ||
+          execution.canActivate !== true ||
+          execution.requiresConfirmation !== false ||
+          execution.routingEligibility !== (row.enabled ? 'eligible' : 'model_disabled')
+        );
+      }) ||
+      !Array.isArray(config.candidates) ||
+      config.candidates.length > 3 ||
+      !config.candidates.every(isId) ||
+      !inside(config.generation, 0, Number.MAX_SAFE_INTEGER) ||
+      !inside(config.maxAttempts, 1, 3) ||
+      !inside(config.totalTimeoutMs, 500, 30000) ||
+      typeof config.liabilityCeilingUsd !== 'string' ||
+      !/^(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,8})?$/u.test(config.liabilityCeilingUsd)
+    ) {
+      embeddingSection.append(
+        el(
+          'p',
+          'mr-callout',
+          tr('Embedding configuration unavailable.', '임베딩 설정을 사용할 수 없습니다.'),
+        ),
+      );
+      return;
+    }
+    embeddingSection.append(
+      el('h3', 'mr-title', tr('Embeddings · OpenAI', '임베딩 · OpenAI')),
+      el('p', 'mr-sub', 'text-embedding-3-small · 1536 · /v1/embeddings'),
+    );
+    const mutate = async (path: string, body: unknown) => {
+      if (embeddingBusy || locked()) return;
+      embeddingBusy = true;
+      try {
+        const next = await request(path, body);
+        if (alive) paintEmbeddingSection(next);
+      } catch (error) {
+        notify(failureText(error), 'bad');
+      } finally {
+        embeddingBusy = false;
+      }
+    };
+    if (env.mode === 'models') {
+      embeddingPage = Math.min(embeddingPage, Math.max(0, Math.ceil(bindings.length / 128) - 1));
+      const creationLimit = typeof state.bindingLimit === 'number' ? state.bindingLimit : undefined;
+      if (creationLimit !== undefined)
+        embeddingSection.append(
+          el(
+            'p',
+            'mr-hint',
+            tr(
+              `${count(bindings.length)} saved · New binding limit: ${count(creationLimit)}. Disabled bindings still occupy a place.`,
+              `${count(bindings.length)}개 저장됨 · 새 바인딩 한도: ${count(creationLimit)}개. 꺼진 바인딩도 자리를 차지합니다.`,
+            ),
+          ),
+        );
+      embeddingSection.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            'Activation does not change routing. Only registered OpenAI accounts are supported.',
+            '활성화해도 라우팅은 변경되지 않습니다. 등록된 OpenAI 계정만 지원합니다.',
+          ),
+        ),
+      );
+      for (const row of bindings.slice(embeddingPage * 128, (embeddingPage + 1) * 128)) {
+        if (!row) continue;
+        const id = str(row.accountId);
+        const line = el('div', 'mr-actions');
+        line.append(
+          el('span', 'mr-sub', `${id} · ${row.enabled ? tr('On', '켜짐') : tr('Off', '꺼짐')}`),
+          button(
+            `embedding-${id}`,
+            row.enabled
+              ? tr(`Disable embedding ${id}`, `임베딩 끄기 ${id}`)
+              : tr(`Enable embedding ${id}`, `임베딩 켜기 ${id}`),
+            () =>
+              void mutate('registered-models/write', {
+                action: 'embedding-activation',
+                accountId: id,
+                enabled: !row.enabled,
+              }),
+            { write: true },
+          ),
+        );
+        embeddingSection.append(line);
+      }
+      if (bindings.length > 128)
+        embeddingSection.append(
+          button(
+            'embedding-previous',
+            tr('Previous embedding bindings', '이전 임베딩 바인딩'),
+            () => {
+              embeddingPage--;
+              paintEmbeddingSection(value);
+            },
+            { disabled: embeddingPage === 0 },
+          ),
+          el('span', 'mr-hint', `${embeddingPage + 1} / ${Math.ceil(bindings.length / 128)}`),
+          button(
+            'embedding-next',
+            tr('Next embedding bindings', '다음 임베딩 바인딩'),
+            () => {
+              embeddingPage++;
+              paintEmbeddingSection(value);
+            },
+            { disabled: (embeddingPage + 1) * 128 >= bindings.length },
+          ),
+        );
+      let accountId = '';
+      embeddingSection.append(
+        field(
+          'embedding-account',
+          tr('Registered OpenAI account ID', '등록된 OpenAI 계정 ID'),
+          '',
+          (value) => {
+            accountId = value;
+          },
+        ),
+        button(
+          'embedding-add',
+          tr('Enable embedding binding', '임베딩 바인딩 켜기'),
+          () =>
+            void mutate('registered-models/write', {
+              action: 'embedding-activation',
+              accountId,
+              enabled: true,
+            }),
+          {
+            write: true,
+            disabled: creationLimit !== undefined && bindings.length >= creationLimit,
+          },
+        ),
+      );
+    } else {
+      let candidates = config.candidates.join(', '),
+        maxAttempts = String(config.maxAttempts),
+        timeout = String(config.totalTimeoutMs),
+        ceiling = config.liabilityCeilingUsd;
+      embeddingSection.append(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            'Ordered account IDs, at most three. Models alone activates bindings. Fallback stops after possible upstream contact.',
+            '계정 ID 순서, 최대 3개. 바인딩 활성화는 모델 화면에서만 가능합니다. 업스트림 접촉 가능성이 있으면 폴백을 중지합니다.',
+          ),
+        ),
+        field(
+          'embedding-candidates',
+          tr('Embedding route candidates', '임베딩 라우트 후보'),
+          candidates,
+          (value) => {
+            candidates = value;
+          },
+        ),
+        field(
+          'embedding-attempts',
+          tr('Embedding maximum attempts', '임베딩 최대 시도'),
+          maxAttempts,
+          (value) => {
+            maxAttempts = value;
+          },
+          { type: 'number', min: 1, max: 3 },
+        ),
+        field(
+          'embedding-timeout',
+          tr('Embedding total timeout (ms)', '임베딩 총 제한 시간 (ms)'),
+          timeout,
+          (value) => {
+            timeout = value;
+          },
+          { type: 'number', min: 500, max: 30000 },
+        ),
+        field(
+          'embedding-ceiling',
+          tr('Embedding liability ceiling per attempt (USD)', '임베딩 시도당 책임 한도 (USD)'),
+          ceiling,
+          (value) => {
+            ceiling = value;
+          },
+        ),
+        button(
+          'embedding-save',
+          tr('Save embedding routing', '임베딩 라우팅 저장'),
+          () =>
+            void mutate('router-models/save', {
+              action: 'embedding-routing',
+              expectedGeneration: config.generation,
+              candidates: candidates
+                .split(',')
+                .map((value) => value.trim())
+                .filter(Boolean),
+              maxAttempts: Number(maxAttempts),
+              totalTimeoutMs: Number(timeout),
+              liabilityCeilingUsd: ceiling,
+            }),
+          { write: true },
+        ),
+      );
+    }
+  }
+  const embeddingSection = el('section', 'mr-card mr-hidden');
   function dispose() {
     alive = false;
     lifecycle.abort();
@@ -4081,6 +4316,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     noticeRegion,
     live,
     ...body,
+    embeddingSection,
   );
   void start(false);
   return { dispose };

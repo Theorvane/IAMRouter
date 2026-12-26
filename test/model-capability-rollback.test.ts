@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { createEmbeddingConfiguration } from '../src/gateway/embedding-configuration.ts';
 import {
   type createSelfServiceModels,
   registeredModelSchema,
@@ -34,7 +35,34 @@ test('isolated b7dbba81 rollback preserves 3357 models, 2218 enabled, 34 account
   );
   const f = await selfServiceFixture();
   try {
-    for (let n = 0; n < 34; n++) await f.addAccount({ accountId: `rollback-${n}` });
+    for (let n = 0; n < 34; n++)
+      await f.addAccount({
+        accountId: `rollback-${n}`,
+        ...(n === 0 ? { providerKind: 'openai' as const, origin: 'https://api.openai.com' } : {}),
+      });
+    await f.connection.transaction(async (tx) =>
+      tx.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+          'utf8',
+        ),
+      ),
+    );
+    const embeddings = createEmbeddingConfiguration({
+      connection: f.connection,
+      models: f.service,
+      now: () => 1000,
+      enabled: true,
+    });
+    await embeddings.writeModel(actor, { accountId: 'rollback-0', enabled: true });
+    await embeddings.saveRouting(actor, {
+      expectedGeneration: 0,
+      candidates: ['rollback-0'],
+      maxAttempts: 1,
+      totalTimeoutMs: 1000,
+      liabilityCeilingUsd: '0.1',
+    });
+    const embeddingBefore = await embeddings.read();
     await f.connection.query(
       await readFile(
         new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
@@ -88,6 +116,11 @@ test('isolated b7dbba81 rollback preserves 3357 models, 2218 enabled, 34 account
     assert.deepEqual((await previous.listRouters()).routers, routerBefore.routers);
     assert.deepEqual(await f.service.listModels(), before);
     assert.deepEqual((await f.service.listRouters()).routers, routerBefore.routers);
+    assert.deepEqual(
+      await embeddings.read(),
+      embeddingBefore,
+      'old chat readers leave embedding storage untouched',
+    );
     assert.equal(before.length, 3357);
     assert.equal(before.filter((model) => model.enabled).length, 2218);
     assert.equal(

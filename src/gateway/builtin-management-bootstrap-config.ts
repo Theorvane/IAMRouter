@@ -352,6 +352,7 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
   const jevChoice = parseJevChoiceConfig(env);
   return {
     origin,
+    embeddingsEnabled: env.IAMROUTER_EMBEDDINGS_ENABLED === 'true',
     openConnection: () => createPostgresConnection({}),
     ...(tokenWriter
       ? { tokenWrites: { openConnection: () => createPostgresConnection(tokenWriter) } }
