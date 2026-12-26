@@ -870,7 +870,23 @@ export function createSelfServiceModels(
   /** Read-only recommendations over raw inventory; preferences do not rewrite observations. */
   async function readDiscoveryPreference(accountId: string) {
     if (!id.safeParse(accountId).success) throw new SelfServiceError(400);
-    return { policy: await readDiscoveryPolicy(connection, await requireAccount(accountId)) };
+    // Preferences describe an existing account, not its present execution readiness. In particular,
+    // recovery must work during cooldown without resolving credentials or admitting discovery.
+    const result = await connection.query(
+      'SELECT provider_kind, origin FROM management_provider_accounts WHERE account_id=$1',
+      [accountId],
+    );
+    if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
+    const row = selfServiceRow(result.rows[0]);
+    if (typeof row.provider_kind !== 'string' || typeof row.origin !== 'string')
+      throw new SelfServiceError(503);
+    return {
+      policy: await readDiscoveryPolicy(connection, {
+        id: accountId,
+        providerKind: row.provider_kind,
+        origin: row.origin,
+      }),
+    };
   }
   async function discoveryCandidates(
     accountId: string,

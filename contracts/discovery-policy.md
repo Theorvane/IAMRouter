@@ -4,6 +4,8 @@ Official direct OpenAI (`openai`, `https://api.openai.com`), Google (`google`, `
 
 Other kinds, mixed-tier vendors, inference hosts, aggregators and custom endpoints default to reviewed discovery. Initial evidence is upstream `price: "free"`, or explicit decimal-zero prompt and completion pricing with every additional advertised component zero. Conflicting fields/duplicates lose free evidence. Missing, invalid, underflowed positive and mixed pricing are never free; names, suffixes, billing tier, quota and liability ceiling are not evidence. Provider declaration is not verified entitlement. No historical hosted-list registry is bundled as current reviewed membership; Infra mapping and future curated provenance remain pending.
 
+Raw discovery JSON retains numeric-token provenance for zero pricing: a nonzero token such as `1e-9999` that rounds to zero cannot establish free evidence. A private non-enumerable marker changes neither parsed values nor serialized catalogue data. Runtimes without JSON reviver source context conservatively treat numeric zero as unproven; exact string-zero evidence remains available. This restriction does not filter all-mode candidates.
+
 Reviewed selection uses exact-ID deduplication from the parser, code-point sorting and a 500-candidate cap before automatic chat registration. All mode retains parsed order and existing limits. Preview, latest, dated and fine-tuned IDs are not substituted or semantically merged. Provider/account display grouping and ordering never merge saved bindings or final-provider choices across accounts.
 
 The source-confirmed [FreeLLMAPI cd65d648 parser](https://github.com/tashfeenahmed/freellmapi/blob/cd65d6485788dfc7828f06c1147cdea207b28322/server/src/services/model-discovery.ts) informs explicit price evidence and bounded sorted discovery. Its manual/custom/built-in rules differ; no universal pricing filter, destructive catalogue sync, hosted-list parity or current production revision is inferred.
@@ -19,6 +21,8 @@ An account selector writes `{action:"discovery-policy",accountId,policy:"auto"|"
 ## Optional persistence and rollback
 
 When catalogue loading/population fails (including the saved-model limit), the same authorized discovery boundary accepts `{accountId,policyOnly:true}` with no other discovery options. It reads policy without provider contact or inventory synchronization, retaining normal admission/authentication/CSRF/IAM/audit. Models uses this fallback to retain the selector and readback, so a broad override can be reverted while inventory remains unavailable.
+
+Policy-only reads require an existing account identity, independently of execution readiness, credentials, cooldown or model-list dialect. Fresh cooldown accounts receive this metadata-only read in both consoles, and their override readback stays on that path. Real discovery retains its existing cooldown, enabled-state and protocol gates.
 
 [self-service-discovery-policy.sql](sql/self-service-discovery-policy.sql) is a separately provisioned v1 optional side store, not a runtime migration or production schema application. It uses a logged ordinary table with no RLS, a primary account key and validated FK to `management_provider_accounts(account_id) ON DELETE CASCADE`. Reads reject malformed/unsupported versions, use bounded savepoint isolation (200ms statement / 100ms lock waits), and visibly fall back to provider defaults as missing/unavailable. Failed optional reads cannot poison primary saves. No secret, billing field or strict account/model/router JSON key changes.
 

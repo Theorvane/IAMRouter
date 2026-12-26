@@ -1471,6 +1471,169 @@ test('policy-only read remains available when inventory discovery fails without 
   }
 });
 
+test('policy-only recovery reads existing account identity while real discovery keeps execution gates', async (t) => {
+  for (const state of ['cooldown', 'disabled', 'unsupported'] as const)
+    await t.test(state, async () => {
+      const f = await executionFixture();
+      let contacts = 0;
+      const runtime = f.runtime({
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticHttps(() => {
+          contacts++;
+          return { status: 200, body: '{"data":[]}' };
+        }),
+      });
+      const session = await managementFixture(f, { runtime });
+      try {
+        const accountId = state === 'unsupported' ? 'anthropic-policy' : 'synthetic';
+        if (state === 'unsupported')
+          await f.accounts.write(actor, {
+            action: 'create',
+            accountId,
+            providerKind: 'anthropic',
+            origin: 'https://api.anthropic.com',
+            label: 'Unsupported',
+            enabled: true,
+            credential: 'synthetic-anthropic-key',
+          });
+        if (state === 'cooldown')
+          await f.accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId,
+            cooldownUntilMs: 2000,
+          });
+        if (state === 'disabled')
+          await f.accounts.write(actor, { action: 'set-enabled', accountId, enabled: false });
+        const before = await f.service.listModels();
+        const routers = await f.service.listRouters();
+        assert.equal(
+          (
+            await session.post('/management/v1/registered-models/write', {
+              action: 'discovery-policy',
+              accountId,
+              policy: 'reviewed',
+            })
+          ).status,
+          200,
+        );
+        const read = await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId,
+          policyOnly: true,
+        });
+        assert.equal(read.status, 200, await read.clone().text());
+        assert.equal(
+          ((await read.json()) as { policy: { override: string } }).policy.override,
+          'reviewed',
+        );
+        const discovery = await session.post('/management/v1/provider-accounts/discover-models', {
+          accountId,
+        });
+        assert.equal(discovery.status, 400);
+        assert.equal(
+          ((await discovery.json()) as { reason: string }).reason,
+          state === 'cooldown'
+            ? 'account_cooldown'
+            : state === 'disabled'
+              ? 'account_disabled'
+              : 'account_protocol_unsupported',
+        );
+        assert.equal(contacts, 0);
+        assert.deepEqual(await f.service.listModels(), before);
+        assert.deepEqual(await f.service.listRouters(), routers);
+        if (state === 'cooldown')
+          assert.deepEqual(
+            (
+              await f.db.query(
+                'SELECT cooldown_until_ms::integer AS cooldown_until_ms FROM management_provider_accounts WHERE account_id=$1',
+                [accountId],
+              )
+            ).rows,
+            [{ cooldown_until_ms: 2000 }],
+          );
+        assert.equal(
+          (
+            await session.post('/management/v1/provider-accounts/discover-models', {
+              accountId: 'missing-policy',
+              policyOnly: true,
+            })
+          ).status,
+          404,
+        );
+      } finally {
+        await session.close();
+        await f.close();
+      }
+    });
+});
+
+test('raw numeric JSON underflow cannot create free evidence or reviewed registrations', async () => {
+  const f = await executionFixture();
+  const body =
+    '{"data":[{"id":"gpt-4o-underflow","pricing":{"prompt":1e-9999,"completion":1e-9999}},{"id":"gpt-4o-negative-underflow","pricing":{"prompt":-1e-9999,"completion":0}},{"id":"gpt-4o-zero","pricing":{"prompt":0,"completion":0}},{"id":"gpt-4o-zero-exp","pricing":{"prompt":0e-9999,"completion":0}},{"id":"gpt-4o-string-underflow","pricing":{"prompt":"1e-9999","completion":"0"}},{"id":"gpt-4o-small","pricing":{"prompt":1e-308,"completion":0}},{"id":"gpt-4o-mixed-underflow","pricing":{"prompt":0,"completion":0,"request":1e-9999}},{"id":"gpt-4o-duplicate","pricing":{"prompt":0,"completion":0}},{"id":"gpt-4o-duplicate","pricing":{"prompt":1e-9999,"completion":0}},{"id":1e-9999,"pricing":{"prompt":0,"completion":0}}]}';
+  const runtime = f.runtime({
+    resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+    httpsRequest: syntheticHttps(() => ({ status: 200, body })),
+  });
+  const session = await managementFixture(f, { runtime });
+  try {
+    for (const [accountId, providerKind, origin] of [
+      ['reviewed-price', 'custom', 'https://price.example.com'],
+      ['official-price', 'openai', 'https://api.openai.com'],
+    ] as const)
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind,
+        origin,
+        label: accountId,
+        enabled: true,
+        credential: 'synthetic-price-key',
+      });
+    const beforeRouters = await f.service.listRouters();
+    const response = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'reviewed-price',
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const data = (
+      (await response.json()) as {
+        data: { id: string; recommended: boolean; freeEvidence?: true }[];
+      }
+    ).data;
+    assert.deepEqual(
+      data.filter((row) => row.recommended).map((row) => row.id),
+      ['gpt-4o-zero', 'gpt-4o-zero-exp'],
+    );
+    assert.equal(data.find((row) => row.id === 'gpt-4o-underflow')?.freeEvidence, undefined);
+    assert.equal(
+      data.some((row) => row.id === '0'),
+      false,
+    );
+    assert.deepEqual(
+      (await f.service.listModels())
+        .filter((row) => row.accountId === 'reviewed-price')
+        .map((row) => row.upstreamModelId)
+        .sort(),
+      ['gpt-4o-zero', 'gpt-4o-zero-exp'],
+    );
+    const direct = await session.post('/management/v1/provider-accounts/discover-models', {
+      accountId: 'official-price',
+    });
+    assert.equal(direct.status, 200);
+    const all = ((await direct.json()) as { data: { id: string; recommended: boolean }[] }).data;
+    assert.equal(all.length, data.length);
+    assert.ok(all.every((row) => row.recommended));
+    assert.ok(
+      (await f.service.listModels())
+        .filter((row) => row.accountId === 'official-price')
+        .every((row) => !row.enabled),
+    );
+    assert.deepEqual(await f.service.listRouters(), beforeRouters);
+  } finally {
+    await session.close();
+    await f.close();
+  }
+});
+
 test('review P1 discovery binds rotated/disabled accounts to the pinned origin and aborts secret resolution', async (t) => {
   for (const mutation of ['rotate', 'disable'] as const)
     await t.test(mutation, async () => {

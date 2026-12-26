@@ -94,7 +94,7 @@ interface CatalogEntryDto {
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
 }
 interface Catalog {
-  state: 'loading' | 'ready' | 'error';
+  state: 'loading' | 'ready' | 'error' | 'policy';
   models: CatalogEntryDto[];
   reason?: string;
   policy?: {
@@ -2803,7 +2803,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     policy: value,
                   });
                   // Reuses cached raw discovery; the server recomputes policy and reads back the override.
-                  await loadCatalogs([account], false, true);
+                  if (account.blocked) await readPreference(account);
+                  else await loadCatalogs([account], false, true);
                   const confirmed = catalogs.get(account.id)?.policy;
                   if (confirmed?.status !== 'available' || confirmed.override !== value)
                     throw new Error('unverified');
@@ -3073,6 +3074,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         }
       : undefined;
   }
+  async function readPreference(account: Account) {
+    const policy = parseDiscoveryPolicy(
+      await request('provider-accounts/discover-models', {
+        accountId: account.id,
+        policyOnly: true,
+      }),
+    );
+    if (alive && accounts.includes(account) && policy) {
+      const previous = catalogs.get(account.id);
+      catalogs.set(account.id, {
+        state: previous?.state ?? 'policy',
+        models: previous?.models ?? [],
+        ...(previous?.reason ? { reason: previous.reason } : {}),
+        policy,
+      });
+    }
+    return policy;
+  }
   async function loadCatalogs(list: readonly Account[], refresh: boolean, inWrite = false) {
     const own = new Map<string, AbortController>();
     for (const account of list) {
@@ -3177,11 +3196,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       paintMore();
       paintModels();
     });
-    if (env.canWrite)
+    if (env.canWrite) {
       await loadCatalogs(
         accounts.filter((account) => !account.blocked),
         refresh,
       );
+      // Cooldown blocks discovery, not preference management. Read only metadata here;
+      // saving that account's policy also stays on this provider-free path.
+      await pool(
+        accounts.filter((account) => account.blocked === 'account_cooldown'),
+        6,
+        async (account) => {
+          await readPreference(account).catch(() => undefined);
+        },
+      );
+      if (alive) {
+        paintMore();
+        paintModels();
+      }
+    }
   }
   function buildToolbar() {
     const find = field(

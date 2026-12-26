@@ -11,6 +11,56 @@ const settle = async () => {
   for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
+test('cooldown accounts can read and change policy in both locales without starting discovery', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    let override = 'all';
+    const p = panel('models', {
+      locale,
+      models: [registered('legacy', false)],
+      eligibility: [{ accountId: 'one', eligible: false, reason: 'account_cooldown' }],
+      discover: (body) => {
+        assert.equal(
+          body.policyOnly,
+          true,
+          'cooldown preferences must not launch a catalogue scan',
+        );
+        return {
+          status: 200,
+          body: {
+            policy: {
+              version: 1,
+              providerDefault: 'reviewed',
+              effective: override,
+              override,
+              status: 'available',
+            },
+          },
+        };
+      },
+      intercept: (path, body) => {
+        if (path === 'registered-models/write' && body?.action === 'discovery-policy') {
+          override = String(body.policy);
+          return { status: 200, body: {} };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.type(locale === 'en' ? 'Discovery policy for First' : 'First 검색 정책', 'reviewed');
+    assert.equal(override, 'reviewed');
+    assert.ok(
+      p.text().includes(locale === 'en' ? 'Discovery policy saved.' : '검색 정책을 저장했습니다.'),
+    );
+    assert.ok(
+      p.writes('provider-accounts/discover-models').every((body) => body?.policyOnly === true),
+    );
+    assert.equal(p.writes('registered-models/write').length, 1);
+    assert.equal(p.writes('router-models/save').length, 0);
+    assert.equal(p.state.models[0]?.enabled, false);
+    p.controller.dispose();
+  }
+});
+
 test('shared serialized consoles keep Show all presentation-only and preserve saved legacy rows', async () => {
   for (const locale of ['en', 'ko'] as const) {
     const p = panel('models', {

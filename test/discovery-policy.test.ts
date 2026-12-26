@@ -2,9 +2,24 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   defaultDiscoveryPolicy,
+  parseDiscoveryJson,
   selectDiscoveryCandidates,
 } from '../src/providers/discovery-policy.ts';
 import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
+
+test('raw-price provenance does not alter parsed values or leak into catalogue JSON', () => {
+  const raw =
+    '{"data":[{"id":"gpt-4o-paid","pricing":{"prompt":1e-9999,"completion":0}},{"id":"gpt-4o-zero","pricing":{"prompt":0,"completion":0e-9999}}],"extra":[0,1e-9999]}';
+  const parsed = parseDiscoveryJson(raw);
+  assert.deepEqual(parsed, JSON.parse(raw));
+  assert.equal(JSON.stringify(parsed), JSON.stringify(JSON.parse(raw)));
+  assert.deepEqual(
+    selectDiscoveryCandidates('reviewed', parseModelCatalog('openai', parsed)?.models ?? []).map(
+      (row) => row.id,
+    ),
+    ['gpt-4o-zero'],
+  );
+});
 
 test('official direct defaults pass all parsed models while mixed hosts require evidence', () => {
   for (const kind of ['openai', 'google', 'mistral'])

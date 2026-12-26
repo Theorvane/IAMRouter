@@ -4,6 +4,7 @@ import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapsh
 import { evaluate } from '../policy/evaluate.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
+import { parseDiscoveryJson } from '../providers/discovery-policy.ts';
 import {
   type CatalogEntry,
   parseModelCatalog,
@@ -997,7 +998,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const text = Buffer.from(response.body).toString('utf8');
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = parseDiscoveryJson(text);
     } catch {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }

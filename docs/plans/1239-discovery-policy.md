@@ -33,3 +33,9 @@
 - Implement source/policy and persistence first, then boundary/UI integration and documentation.
 - Prepare standalone PR, retain ownership through independent review; no approval, merge, deploy or production schema application.
 - Report red/green, full checks, CI and rollback evidence with material limitations.
+
+## Independent review follow-up
+
+- Separate policy identity reads from execution eligibility. Authenticated cooldown/disabled/unsupported-account recovery must not resolve credentials, contact providers, register inventory or relax real discovery gates. Both console locales must offer cooldown policy recovery on first load.
+- Preserve raw JSON zero-price provenance so nonzero numeric tokens rounded to zero cannot qualify as free. Keep parsed values, direct-provider pass-through and serialized catalogue shapes intact.
+- Reproduce both findings through normal management HTTP entry points, then rerun focused/full checks, both exact old binaries, console builds and exact-head CI before independent re-review.
