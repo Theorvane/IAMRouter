@@ -1,7 +1,12 @@
 <div align="center">
-  <img src="assets/iamrouter-overview.svg" alt="IAMRouter routes client requests through identity, policy, and limits to approved OpenRouter or direct-provider destinations, with audit and usage records" width="100%" />
+  <h1>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/iamrouter-lockup-dark.svg" />
+      <img src="assets/brand/iamrouter-lockup-light.svg" alt="IAMRouter" width="280" />
+    </picture>
+  </h1>
 
-  <h1>IAMRouter</h1>
+  <img src="assets/iamrouter-overview.svg" alt="IAMRouter routes client requests through identity, policy, and limits to approved OpenRouter or direct-provider destinations, with audit and usage records" width="100%" />
 
   <p><strong>Control who can call which LLM — and account for every attempt.</strong></p>
 

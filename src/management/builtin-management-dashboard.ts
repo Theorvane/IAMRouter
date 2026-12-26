@@ -1743,45 +1743,21 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   const content = el('div', 'console-content');
   content.setAttribute('id', 'console-content');
   const emblem = svg('svg', {
-    viewBox: '0 0 64 64',
+    viewBox: '0 0 128 128',
     width: '28',
     height: '28',
     fill: 'none',
     'aria-hidden': 'true',
   });
+  // Handoff mark (assets/brand/iamrouter-mark-*.svg), coloured by the theme tokens.
   emblem.append(
     svg('path', {
-      d: 'M14 0H50A14 14 0 0 1 64 14V50A14 14 0 0 1 50 64H14A14 14 0 0 1 0 50V14A14 14 0 0 1 14 0Z',
-      fill: '#0F172A',
-    }),
-    svg('path', {
-      d: 'M22 18.5C26.5 18.5 30.2 19.9 32.5 21.4C33.3 21.9 33.8 22.8 33.8 23.8V30.4C33.8 38.4 28.6 43.3 22 46C15.4 43.3 10.2 38.4 10.2 30.4V23.8C10.2 22.8 10.7 21.9 11.5 21.4C13.8 19.9 17.5 18.5 22 18.5Z',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('path', {
-      d: 'M33.8 32H43.5',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
+      d: 'M32 64V98M96 30V64',
+      stroke: 'var(--ds-mark-ink)',
+      'stroke-width': '14.8',
       'stroke-linecap': 'round',
     }),
-    svg('path', {
-      d: 'M43.5 32L52.5 23M47.2 23H52.5V28.3',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('path', {
-      d: 'M43.5 32L52.5 41M47.2 41H52.5V35.7',
-      stroke: '#FFFFFF',
-      'stroke-width': '3.6',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }),
-    svg('circle', { cx: '43.5', cy: '32', r: '3.6', fill: '#38BDF8' }),
+    svg('circle', { cx: '64', cy: '64', r: '8.5', fill: 'var(--ds-mark-dot)' }),
   );
   const brand = el(
     'div',

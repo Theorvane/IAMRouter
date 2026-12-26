@@ -11,6 +11,10 @@ const baseStylesheet = `
   --ds-brand-soft: #f5f0ff;
   --ds-brand-line: #c7aef0;
   --ds-brand-bright: #a772f8;
+
+  /* Handoff brand mark: rails and dot. For the mark only. */
+  --ds-mark-ink: #141416;
+  --ds-mark-dot: #f24e32;
   --ds-ink: #18181b;
   --ds-ink-muted: #71717a;
   --ds-ink-subtle: #a1a1aa;
@@ -51,7 +55,6 @@ const baseStylesheet = `
   --ink-placeholder: #a1a1aa;
   --ink-subtle: #a1a1aa;
 
-  --line-emblem: #3f3f46;
   --line-tick: #773ed5;
   --line-rule: #e4e4e7;
   --focus-ring: #773ed5;
@@ -182,11 +185,6 @@ body {
 .emblem {
   width: 36px;
   height: 36px;
-  border-radius: 50%;
-  /* Same navy as the icon tile, so the icon fills the circle in light and dark. */
-  background-color: #0f172a;
-  border: 1px solid var(--line-emblem);
-  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1015,9 +1013,6 @@ body {
 .console-brand .emblem {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  background: transparent;
-  border: 0;
 }
 
 .console-brand .emblem svg {
@@ -4089,6 +4084,10 @@ body {
   --ds-brand-soft: #2b2142;
   --ds-brand-line: #4f3d74;
   --ds-brand-bright: #c09bff;
+
+  /* Handoff brand mark: rails and dot. For the mark only. */
+  --ds-mark-ink: #ffffff;
+  --ds-mark-dot: #ff6a4d;
   --ds-ink: #f4f4f5;
   --ds-ink-muted: #a1a1aa;
   --ds-ink-subtle: #71717a;
@@ -4127,7 +4126,6 @@ body {
   --ink-placeholder: #71717a;
   --ink-subtle: #a1a1aa;
 
-  --line-emblem: #52525b;
   --line-tick: #71717a;
   --line-rule: #52525b;
   --focus-ring: #a772f8;

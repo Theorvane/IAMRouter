@@ -143,7 +143,9 @@ test('overview provider bar uses SVG geometry with classes and excludes missing 
   const h = harness(baseRoutes);
   h.dashboard.open(h.session);
   await flush();
-  const rects = all(h.root).filter((node) => node.tag === 'rect');
+  const bar = all(h.root).find((node) => node.attributes.class === 'ov2-bar');
+  assert.ok(bar);
+  const rects = all(bar).filter((node) => node.tag === 'rect');
   assert.equal(rects.length, 2);
   for (const rect of rects) {
     assert.equal(rect.namespace, 'http://www.w3.org/2000/svg');

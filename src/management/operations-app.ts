@@ -448,14 +448,15 @@ export function mountManagementOperations(
     const topbarInner = element('div', undefined, 'og-topbar-inner');
     const topbarRow = element('div', undefined, 'og-topbar-row');
     const brand = element('div', undefined, 'og-brand');
-    const dot = element('span', undefined, 'og-brand-dot');
-    dot.setAttribute('aria-hidden', 'true');
+    const mark = element('img', undefined, 'og-brand-mark');
+    mark.setAttribute('src', '/favicon.svg');
+    mark.setAttribute('alt', '');
     const titleGroup = element('div');
     titleGroup.append(
       element('p', 'IAMRouter', 'og-ops-title'),
       element('p', 'Management operations', 'og-ops-subtitle'),
     );
-    brand.append(dot, titleGroup);
+    brand.append(mark, titleGroup);
     topbarRow.append(brand);
     if (options.preview?.principalLabel) {
       topbarRow.append(

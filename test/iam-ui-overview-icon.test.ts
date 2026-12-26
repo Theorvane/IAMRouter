@@ -5,14 +5,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { bootstrapFirstOwner } from '../src/identity/postgres-builtin-management.ts';
-import { createManagementBrowserHandler } from '../src/management/browser-http.ts';
-import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
 import {
   type DashboardEnv,
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
-import { IAMROUTER_ICON_SVG } from '../src/management/iamrouter-icon.ts';
 import { applyPgliteTestMigrations } from './helpers/apply-test-migrations.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
@@ -28,58 +25,6 @@ function content(root: FakeNode): string {
 const flush = async () => {
   for (let index = 0; index < 10; index++) await new Promise((resolve) => setImmediate(resolve));
 };
-
-test('Option A canonical SVG icon matches assets/iamrouter-icon.svg and is served as favicon and login emblem', async () => {
-  const fileSvg = await readFile(new URL('../assets/iamrouter-icon.svg', import.meta.url), 'utf8');
-  assert.equal(fileSvg, IAMROUTER_ICON_SVG);
-  assert.match(fileSvg, /#0F172A/u);
-  assert.match(fileSvg, /#FFFFFF/u);
-  assert.match(fileSvg, /#38BDF8/u);
-  assert.match(fileSvg, /viewBox="0 0 64 64"/u);
-
-  const origin = 'https://management.synthetic.test';
-  const htmlRes = managementBrowserResponse(
-    new Request(`${origin}/management`, {
-      headers: {
-        host: new URL(origin).host,
-        'sec-fetch-site': 'same-origin',
-        'sec-fetch-mode': 'navigate',
-        'sec-fetch-dest': 'document',
-      },
-    }),
-    origin,
-  );
-  assert.ok(htmlRes);
-  assert.equal(htmlRes.status, 200);
-  const html = await htmlRes.text();
-  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg">/u);
-  assert.match(html, /#38BDF8/u);
-
-  const favRes = managementBrowserResponse(
-    new Request(`${origin}/favicon.svg`, {
-      headers: {
-        host: new URL(origin).host,
-        'sec-fetch-site': 'same-origin',
-        'sec-fetch-mode': 'no-cors',
-        'sec-fetch-dest': 'image',
-      },
-    }),
-    origin,
-  );
-  assert.ok(favRes);
-  assert.equal(favRes.status, 200);
-  assert.equal(favRes.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
-  assert.equal(await favRes.text(), IAMROUTER_ICON_SVG);
-
-  const browserHandler = createManagementBrowserHandler({
-    javascript: 'export {};',
-    application: async () => new Response('not found', { status: 404 }),
-  });
-  const browserFav = await browserHandler(new Request('http://127.0.0.1/favicon.svg'));
-  assert.equal(browserFav.status, 200);
-  assert.equal(browserFav.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
-  assert.equal(await browserFav.text(), IAMROUTER_ICON_SVG);
-});
 
 test('Admin dashboard shows /iam (Users, Groups, Roles, Policies, Simulator) and Global Total Available Limit & Usage', async () => {
   const root = new FakeNode('div');

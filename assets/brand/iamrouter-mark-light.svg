@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-labelledby="iamrouter-handoff-mark-light-title">
+  <title id="iamrouter-handoff-mark-light-title">IAMRouter</title>
+  <path d="M32 64V98M96 30V64" stroke="#141416" stroke-width="14.8" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="8.5" fill="#F24E32"/>
+</svg>

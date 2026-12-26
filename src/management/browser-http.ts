@@ -1,5 +1,5 @@
 import { createNodeRequestServer } from '../gateway/node-request-server.ts';
-import { IAMROUTER_ICON_SVG } from './iamrouter-icon.ts';
+import { BRAND_ICON_LINKS, BRAND_ICONS } from './brand-icons.ts';
 
 export interface ManagementBrowserHttpOptions {
   /** Trusted, bundled PUBLIC JavaScript build artifact; never credentials or user HTML.
@@ -16,8 +16,7 @@ export interface ManagementBrowserHttpOptions {
   readonly application: (request: Request) => Promise<Response>;
 }
 
-const document =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>';
+const document = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title>${BRAND_ICON_LINKS}<link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>`;
 
 // Fixed public presentation only; no values from requests or model metadata.
 // Strict CSP style-src 'self': zero @import, zero external fonts/images/URLs, zero inline styles.
@@ -97,7 +96,7 @@ const stylesheet = [
   '.og-topbar-inner { width: 100%; max-width: 72rem; margin: 0 auto; padding: 0.75rem 1rem; display: flex; flex-direction: column; gap: 0.75rem; }',
   '.og-topbar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }',
   '.og-brand { display: inline-flex; align-items: center; gap: 0.5rem; }',
-  '.og-brand-dot { width: 0.5625rem; height: 0.5625rem; border-radius: var(--og-radius-pill); background: var(--og-fg); display: inline-block; flex-shrink: 0; }',
+  '.og-brand-mark { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }',
   '.og-ops-title { margin: 0; font-size: 0.9375rem; font-weight: 700; letter-spacing: -0.02em; color: var(--og-fg); line-height: 1.25; }',
   '.og-ops-subtitle { margin: 0; font-size: 0.75rem; color: var(--og-fg-muted); }',
   '.og-ops-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: stretch; }',
@@ -227,11 +226,11 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
     const url = new URL(request.url);
     const script = url.pathname === '/management/app.js';
     const style = url.pathname === '/management/app.css';
-    const favicon = url.pathname === '/favicon.svg';
+    const icon = BRAND_ICONS.get(url.pathname);
     if (
       !script &&
       !style &&
-      !favicon &&
+      !icon &&
       url.pathname !== '/management' &&
       url.pathname !== '/management/'
     )
@@ -246,7 +245,7 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
       'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'content-type': 'text/plain; charset=utf-8',
     });
-    function respond(body: string, status: number) {
+    function respond(body: string | Uint8Array<ArrayBuffer>, status: number) {
       return new Response(request.method === 'HEAD' ? null : body, { status, headers });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -268,14 +267,9 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
         ? 'text/javascript; charset=utf-8'
         : style
           ? 'text/css; charset=utf-8'
-          : favicon
-            ? 'image/svg+xml; charset=utf-8'
-            : 'text/html; charset=utf-8',
+          : (icon?.contentType ?? 'text/html; charset=utf-8'),
     );
-    return respond(
-      script ? javascript : style ? customStylesheet : favicon ? IAMROUTER_ICON_SVG : document,
-      200,
-    );
+    return respond(script ? javascript : style ? customStylesheet : (icon?.body ?? document), 200);
   };
 }
 

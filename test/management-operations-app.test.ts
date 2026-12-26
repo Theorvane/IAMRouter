@@ -57,6 +57,18 @@ function reviewRevoke(root: Element) {
   click(root, 'Review revocation');
 }
 const empty = () => Response.json({ object: 'list', data: [], has_more: false, next_cursor: null });
+test('operations header shows the small-size mark as a decorative same-origin image', () => {
+  const root = new Element();
+  const app = mountManagementOperations(root, async () => empty(), adapter);
+  const marks = nodes(root).filter((node) => node.tag === 'img');
+  assert.deepEqual(
+    marks.map((node) => [node.attributes.src, node.attributes.alt]),
+    [['/favicon.svg', '']],
+  );
+  assert.match(text(root), /IAMRouter/u);
+  app.dispose();
+});
+
 test('owned configuration navigation reads publication and denies current access without mutation', async () => {
   const root = new Element();
   const calls: string[] = [];
