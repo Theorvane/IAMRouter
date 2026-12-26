@@ -93,6 +93,44 @@ test('application failure rolls back and preserves the callback error', async ()
   assert.deepEqual(f.releases, [false]);
 });
 
+test('explicit optional scope recovers its error but cannot recover an earlier authoritative failure', async () => {
+  const f = fixture('OPTIONAL');
+  const connection = adaptPostgresPool(f.pool);
+  await connection.transaction(async (tx) => {
+    assert.equal(await tx.optional?.((scoped) => scoped.query('OPTIONAL', [])), undefined);
+    await tx.query('AUTHORITATIVE', []);
+  });
+  assert.ok(f.calls.includes('ROLLBACK TO SAVEPOINT optional_work'));
+  assert.equal(f.calls.at(-1), 'COMMIT');
+  const failed = adaptPostgresPool(fixture('AUTHORITATIVE').pool);
+  await assert.rejects(
+    failed.transaction(async (tx) => {
+      await tx.query('AUTHORITATIVE', []).catch(() => {});
+      await tx.optional?.((scoped) => scoped.query('SAFE', [])).catch(() => {});
+    }),
+    PostgresUnavailable,
+  );
+});
+
+for (const recovery of ['ROLLBACK TO SAVEPOINT optional_work', 'RELEASE SAVEPOINT optional_work']) {
+  test(`optional recovery failure at ${recovery} still prevents commit`, async () => {
+    const f = fixture(recovery);
+    const connection = adaptPostgresPool(f.pool);
+    await assert.rejects(
+      connection.transaction(async (tx) => {
+        await tx
+          .optional?.(async () => {
+            throw new Error('optional failure');
+          })
+          .catch(() => {});
+      }),
+      PostgresUnavailable,
+    );
+    assert.ok(!f.calls.includes('COMMIT'));
+    assert.equal(f.calls.at(-1), 'ROLLBACK');
+  });
+}
+
 for (const stage of ['connect', 'BEGIN', 'SELECT', 'COMMIT', 'ROLLBACK']) {
   test(`driver failure at ${stage} is safe and releases or discards the connection`, async () => {
     const f = fixture(stage);
