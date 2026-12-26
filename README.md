@@ -6,20 +6,44 @@
     </picture>
   </h1>
 
-  <img src="assets/iamrouter-overview.svg" alt="IAMRouter routes client requests through identity, policy, and limits to approved OpenRouter or direct-provider destinations, with audit and usage records" width="100%" />
-
   <p><strong>Control who can call which LLM — and account for every attempt.</strong></p>
 
-  <a href="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml"><img src="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml/badge.svg" alt="Repository checks" /></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.14-339933" alt="Node.js 22.14 or later" /></a>
-  <a href="docs/roadmap.md"><img src="https://img.shields.io/badge/status-in%20development-6366f1" alt="In development" /></a>
+  <p><a href="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml"><img src="https://github.com/Theorvane/IAMRouter/actions/workflows/check.yml/badge.svg" alt="Repository checks" /></a> <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.14-339933" alt="Node.js 22.14 or later" /></a> <a href="docs/roadmap.md"><img src="https://img.shields.io/badge/status-in%20development-6366f1" alt="In development" /></a></p>
 
   <p><a href="docs/guides/evaluate.md">Evaluate locally</a> · <a href="docs/README.md">Documentation</a> · <a href="docs/openrouter-compatibility.md">Compatibility</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 </div>
 
 IAMRouter is an LLM access-control gateway for a single organization. It combines user and role policies, approved model/provider routes, usage accounting, and audit records behind compatible chat boundaries. Use an **OpenRouter-delegated route** or a **managed route** to registered OpenAI, Anthropic, and Google Gemini providers without treating routing as an authorization bypass.
 
-> **Development status:** this repository contains tested gateway modules, HTTP boundaries, PostgreSQL adapters, and an engineering harness — not a packaged, production-ready service. Deployment startup and remaining management and operational release gates are still in progress. The images below show architecture and local verification, not a shipped management dashboard. See the [roadmap](docs/roadmap.md) and [acceptance scenarios](docs/acceptance.md).
+> **In development:** the repository includes gateway modules, PostgreSQL adapters, service launchers, and management UI. Production acceptance still depends on deployment-owned identity, secrets, storage, ingress, and operational controls. See the [roadmap](docs/roadmap.md) and [acceptance scenarios](docs/acceptance.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/overview-dark.png" />
+  <img src="assets/readme/overview.png" alt="IAMRouter overview with synthetic request totals, provider usage, free quota and approved routes" width="100%" />
+</picture>
+
+*Real repository UI, isolated synthetic demo data. No production connection or live provider call. [Screenshot provenance and verification](assets/readme/README.md).*
+
+## A look inside
+
+<table>
+  <tr>
+    <td width="50%"><a href="assets/readme/signin.png"><img src="assets/readme/signin.png" alt="Standard operator sign-in with the supported SSO tab" /></a><br /><strong>Sign in</strong> · Local accounts and optional OIDC/Keycloak SSO.</td>
+    <td width="50%"><a href="assets/readme/models.png"><img src="assets/readme/models.png" alt="Models with activation toggles, declared modalities and discovery policy" /></a><br /><strong>Models</strong> · Discover, classify and activate approved models.</td>
+  </tr>
+  <tr>
+    <td><a href="assets/readme/routing-priority.png"><img src="assets/readme/routing-priority.png" alt="Priority router with ranked models and fallback controls" /></a><br /><strong>Routing</strong> · Rank models and bound fallback. <a href="assets/readme/routing-jev.png">Jev selection</a> is also available.</td>
+    <td><a href="assets/readme/playground.png"><img src="assets/readme/playground.png" alt="Playground conversation with a clearly synthetic local reply" /></a><br /><strong>Playground</strong> · Try a model or router; this reply is mocked.</td>
+  </tr>
+  <tr>
+    <td><a href="assets/readme/iam-users.png"><img src="assets/readme/iam-users.png" alt="Synthetic human and service principals, policy attachments and groups" /></a><br /><strong>IAM</strong> · Users, service accounts, groups and policy attachments.</td>
+    <td><a href="assets/readme/iam-policies.png"><img src="assets/readme/iam-policies.png" alt="Composable policy documents and built-in guardrail templates" /></a><br /><strong>Policies</strong> · Compose explicit Allow and Deny rules.</td>
+  </tr>
+</table>
+
+[SSO screen](assets/readme/signin-sso.png) · [Groups](assets/readme/iam-groups.png) · [Roles](assets/readme/iam-roles.png) · [Discovery candidates](assets/readme/models-discovery.png)
+
+The gallery shows implemented components with mock fixtures, not a production-readiness certification. SSO is a single operator-configured OIDC option; provider-specific social sign-in buttons are not implemented. The Jev image shows configuration, not a live decision-service result.
 
 ## Why IAMRouter?
 
@@ -29,7 +53,11 @@ IAMRouter is an LLM access-control gateway for a single organization. It combine
 - **Make accounting limitations visible.** Preserve per-attempt usage and audit evidence; missing usage and possibly billed failures must not masquerade as zero cost. Estimated cost is not provider-billed cost.
 - **Measure compatibility instead of assuming it.** Contract tests, pinned structural schema checks, and bounded external-client conformance record what has actually been verified.
 
-## How a request flows
+## Architecture
+
+![IAMRouter routes client requests through identity, policy and limits to approved OpenRouter or direct-provider destinations, with audit and usage records](assets/iamrouter-overview.svg)
+
+### How a request flows
 
 1. Authenticate the caller and resolve their current principal and attachments.
 2. Resolve approved route candidates and evaluate the complete enforceable model/provider scope.
@@ -50,14 +78,14 @@ The diagram is a conceptual overview, not a timing guarantee for every persisten
 | Area | Repository evidence | Boundary to keep in mind |
 | --- | --- | --- |
 | Identity and policy | Principal/role evaluation, attachment authentication, policy simulation | Internal IAM-style engine, not AWS IAM integration |
-| Gateway and routing | Chat/model HTTP boundaries, Node socket bridge, managed/delegated coordination | No turnkey service startup; only registered, approved destinations |
+| Gateway and routing | Chat/model HTTP boundaries, Node socket bridge, managed/delegated coordination | Deployment-owned bootstrap; only registered, approved destinations |
 | Providers and streams | OpenRouter, OpenAI, Anthropic, Gemini adapters; bounded text, tools, image, and streaming cases | Exact fields, combinations, and clients are bounded by the compatibility matrix |
 | Persistence and accounting | PostgreSQL adapters and migrations, usage ledger, audit and export modules | Application-owned connection lifecycle, secrets, retention, and operational controls |
 | External clients | Pinned OpenAI/OpenRouter SDK, AI SDK, and OpenCode conformance cases | Controlled fixtures are not live-provider or all-workflow certification |
 
 Start with the [compatibility matrix](docs/openrouter-compatibility.md), [AI SDK evidence](docs/ai-sdk-conformance.md), and [OpenCode evidence](docs/opencode-conformance.md) before choosing a client workflow.
 
-## Evaluate locally
+## Quick start
 
 Requires **Node.js 22.14 or later**, npm, and **Python 3.11 or later** for document checks. This is a source checkout, not an npm package installation.
 
@@ -83,7 +111,11 @@ node --experimental-strip-types --test --test-reporter=spec \
 
 *Actual local contract-test output rendered as a terminal-style visualization, not a product UI or live-provider session. See [asset provenance and reproduction](assets/README.md) and the [raw transcript](assets/contract-checks.txt). A focused passing run is not a production-readiness claim.*
 
-Continue with the [evaluation guide](docs/guides/evaluate.md) for PostgreSQL checks, schema drift, and deployment responsibilities.
+Continue with the [evaluation guide](docs/guides/evaluate.md) for PostgreSQL checks, schema drift, and deployment responsibilities. For the UI and service bootstrap, read the [built-in management guide](docs/guides/builtin-management.md) and [service guide](docs/guides/service.md). The documentation screenshot fixture is not a deployment recipe.
+
+### Security and operations
+
+Default Deny and explicit Deny precedence apply before approved upstream calls. Provider keys belong in operator-controlled secret custody; do not put credentials in the README, screenshots, logs, or source control. Quota, usage, audit durability, private TLS ingress, and database privileges require deliberate operator configuration. Review the [security invariants](AGENTS.md#security-invariants), [management authentication and sessions](docs/guides/builtin-management.md), and [service lifecycle](docs/guides/service.md) before running a service.
 
 ## Documentation
 

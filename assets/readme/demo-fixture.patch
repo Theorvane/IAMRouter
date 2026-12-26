@@ -1,0 +1,292 @@
+--- a/scripts/self-service-browser-fixture.ts
++++ b/scripts/self-service-browser-fixture.ts
+@@ -79,21 +79,21 @@
+   { mode: 0o600 },
+ );
+ await db.query(
+-  "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:fixture','human',true)",
++  "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:demo-admin','human',true)",
+ );
+ await db.query(
+   "INSERT INTO iam_policies(policy_id,version,statements) VALUES('fixture','v1',$1::jsonb)",
+   [JSON.stringify([{ effect: 'Allow', actions: ['*'], resources: ['*'] }])],
+ );
+ await db.query(
+-  "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:fixture','fixture')",
++  "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:demo-admin','fixture')",
+ );
+ await db.query(
+-  "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('fixture','user:fixture',$1,'v1',true)",
++  "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('fixture','user:demo-admin',$1,'v1',true)",
+   [await hashManagementPassword('SyntheticBrowser!2026#Only')],
+ );
+ await db.query(
+-  "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:reader','human',true)",
++  "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:demo-reader','human',true)",
+ );
+ await db.query(
+   "INSERT INTO iam_policies(policy_id,version,statements) VALUES('reader','v1',$1::jsonb)",
+@@ -104,10 +104,10 @@
+   ],
+ );
+ await db.query(
+-  "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:reader','reader')",
++  "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:demo-reader','reader')",
+ );
+ await db.query(
+-  "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('reader','user:reader',$1,'v1',true)",
++  "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('reader','user:demo-reader',$1,'v1',true)",
+   [await hashManagementPassword('SyntheticReader!2026#Only')],
+ );
+ const accounts = createPostgresBuiltinProviderAccountsPort({
+@@ -116,69 +116,18 @@
+   now: Date.now,
+ });
+ await accounts.write(
+-  { actorId: 'user:fixture', requestId: 'fixture-account', policyVersions: [] },
++  { actorId: 'user:demo-admin', requestId: 'fixture-account', policyVersions: [] },
+   {
+     action: 'create',
+-    accountId: 'local-provider',
++    accountId: 'demo-atlas',
+     providerKind: 'custom',
+-    label: 'Local synthetic provider',
++    label: 'Demo Atlas',
+     enabled: true,
+     origin: 'https://provider.example.com',
+     credential: 'synthetic-browser-provider-credential',
+   },
+ );
+-for (const [accountId, providerKind, label, origin, credential] of [
+-  ['groq-main', 'groq', 'Groq', 'https://api.groq.com', 'synthetic-groq-credential'],
+-  ['mistral-main', 'mistral', 'Mistral', 'https://api.mistral.ai', 'synthetic-mistral-credential'],
+-  [
+-    'google-main',
+-    'google',
+-    'Google',
+-    'https://generativelanguage.googleapis.com',
+-    'synthetic-google-credential',
+-  ],
+-  [
+-    'openrouter-main',
+-    'openrouter',
+-    'OpenRouter',
+-    'https://openrouter.ai',
+-    'synthetic-openrouter-credential',
+-  ],
+-  [
+-    'workers-main',
+-    'cloudflare',
+-    'Workers AI',
+-    'https://api.cloudflare.com',
+-    'cf-account-0001:synthetic-cloudflare-token',
+-  ],
+-  [
+-    'slow-provider',
+-    'custom',
+-    'Unreachable provider',
+-    'https://timeout.example.com',
+-    'synthetic-timeout-credential',
+-  ],
+-  [
+-    'old-key',
+-    'custom',
+-    'Expired key provider',
+-    'https://expired.example.com',
+-    'synthetic-expired-credential',
+-  ],
+-  [
+-    'claude',
+-    'anthropic',
+-    'Anthropic',
+-    'https://api.anthropic.com',
+-    'synthetic-anthropic-credential',
+-  ],
+-] as const) {
+-  const created = await accounts.write(
+-    { actorId: 'user:fixture', requestId: `fixture-${accountId}`, policyVersions: [] },
+-    { action: 'create', accountId, providerKind, label, enabled: true, origin, credential },
+-  );
+-  assert.equal(created.status, 'ok', `${accountId}: ${created.status}`);
+-}
++await accounts.write({actorId:'user:demo-admin',requestId:'demo-nova',policyVersions:[]},{action:'create',accountId:'demo-nova',providerKind:'custom',label:'Demo Nova',enabled:true,origin:'https://provider.example.com',credential:'synthetic-demo-nova'});
+ /** Synthetic catalogues in each provider's own list shape, keyed by pinned host. */
+ const catalogues: Record<string, unknown> = {
+   'api.groq.com': {
+@@ -241,17 +190,17 @@
+     '```',
+   ].join('\n');
+ }
+-let catalogMode = 'normal';
+-const capabilityCatalogue = [
++let catalogMode = 'capability';
++const capabilityCatalogue = [{id:'demo-nova-chat',architecture:{input_modalities:['text'],output_modalities:['text']}},
+   {
+-    id: 'gpt-capability-chat',
++    id: 'demo-atlas-chat',
+     architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+   },
+   {
+-    id: 'declared-image',
++    id: 'demo-image',
+     architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+   },
+-  { id: 'declared-embedding', architecture: { output_modalities: ['embeddings'] } },
++  { id: 'demo-embedding', architecture: { output_modalities: ['embeddings'] } },
+   { id: 'vendor/opaque' },
+   { id: 'qwen-image-edit' },
+ ];
+@@ -451,8 +400,8 @@
+   store: createPostgresProxyCredentialStore(connection),
+   now: Date.now,
+ }).issue({
+-  principalId: 'user:fixture',
+-  actorId: 'user:fixture',
++  principalId: 'user:demo-admin',
++  actorId: 'user:demo-admin',
+   requestId: 'fixture-token',
+   expiresAt: Date.now() + 3600000,
+ });
+@@ -491,6 +440,37 @@
+   jsx: 'automatic',
+   write: false,
+ });
++await db.exec(await readFile(new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),'utf8'));
++const demoConfiguration = {schemaVersion:1,providers:[{id:'demo-atlas',kind:'openai',origin:'https://api.openai.com'}],routes:['default','jev'].map((kind)=>({id:'route-'+kind,alias:'demo/'+kind,name:kind==='default'?'Demo default':'Demo Jev',strategy:kind==='default'?'priority':'jev',candidates:[{id:'atlas-primary',transportProviderId:'demo-atlas',providerId:'demo-atlas',upstreamModelId:'demo/atlas-chat',providerSlug:null,priority:0,weight:1,description:'General purpose text and vision'},{id:'nova-fallback',transportProviderId:'demo-atlas',providerId:'demo-atlas',upstreamModelId:'demo/nova-chat',providerSlug:null,priority:1,weight:1,description:'Fast text fallback'}],research:{enabled:false,environment:'research',sharePrompt:false}}))};
++const demoNow = Date.UTC(2026, 11, 27, 12);
++const demoPolicy = { Version: '2026-12-17', Statement: [{ Effect: 'Allow', Action: ['route:Invoke'], Resource: ['arn:iamrouter::route/demo/*'] }] };
++const demoUsers = [
++ { principalId:'user:demo-admin', kind:'human', active:true, groups:['platform-team'], directPolicyIds:['platform-admin'], isAdmin:true, hasLocalPassword:true },
++ { principalId:'user:demo-builder', kind:'human', active:true, groups:['app-team'], directPolicyIds:[], isAdmin:false, hasLocalPassword:true },
++ { principalId:'service:demo-app', kind:'service', active:true, groups:['app-team'], directPolicyIds:['model-access'], isAdmin:false }
++];
++const demoGroups = [
++ {groupId:'platform-team',description:'Manage shared LLM access',members:['user:demo-admin'],policyIds:['platform-admin']},
++ {groupId:'app-team',description:'Build with approved models',members:['user:demo-builder','service:demo-app'],policyIds:['model-access']}
++];
++const demoRoles = [{roleId:'model-operator',description:'Operate approved model routes',maxSessionSeconds:3600,policyIds:['model-access'],trustPolicy:{Version:'2026-12-17',Statement:[]}}];
++const demoPolicies = ['model-access','platform-admin'].map(policyId=>({policyId,kind:'custom',description:policyId==='model-access'?'Invoke approved model destinations':'Manage shared platform configuration',version:'v1',defaultVersion:1,document:demoPolicy,attachedTo:{users:[],groups:[policyId==='model-access'?'app-team':'platform-team'],roles:[]}}));
++const demoProviderUsage = [
++ {providerId:'demo-atlas',displayName:'Demo Atlas',billingTier:'paid',isFreeTier:false,tokens:184000,promptTokens:132000,completionTokens:52000,requests:420,colorSlot:1},
++ {providerId:'demo-nova',displayName:'Demo Nova',billingTier:'free',isFreeTier:true,tokens:96000,promptTokens:65000,completionTokens:31000,requests:260,colorSlot:2}
++];
++const demoOverview = {scope:'admin',principalId:'user:demo-admin',observedAt:demoNow,
++ kpis:{totalRequests:680,succeededRequests:674,failedRequests:6,successRatePct:99.1,errorRatePct:0.9,avgLatencyMs:840,p95LatencyMs:1600,totalTokens:280000,promptTokens:197000,completionTokens:83000,window24h:{requests:680,attempts:692,succeeded:674,failed:6,successRatePct:99.1,avgLatencyMs:840,fallbackAttempts:12,truncated:false}},
++ quota:{mode:'configured',configuredPrincipals:3,requestsLimit:10000,requestsUsed:680,requestsRemaining:9320,requestsUtilizationPct:6.8,tokensUsed:280000,budgetByCurrency:[]},
++ providerUsage:{totalTokens:280000,totalRequests:680,providers:demoProviderUsage,freePool:{unit:'tokens',totalCapacity:1000000,totalUsed:96000,usedPct:9.6,providers:[{providerId:'demo-nova',displayName:'Demo Nova',used:96000,limit:1000000,remaining:904000,unit:'tokens',colorSlot:2}]}},
++ providerQuotas:[{accountId:'demo-nova',providerKind:'custom',displayName:'Demo Nova',label:'Demo Nova',kind:'free',used:96000,remaining:904000,limit:1000000,remainingPct:90.4,unit:'tokens',resetPolicy:'daily',resetAtMs:demoNow+86400000,cooldownUntilMs:null,status:'ok'}],
++ recentActivity:[{requestId:'demo-request-03',occurredAt:demoNow-60000,modelAlias:'demo/atlas-chat',outcome:'succeeded',latencyMs:780},{requestId:'demo-request-02',occurredAt:demoNow-120000,modelAlias:'demo/nova-chat',outcome:'succeeded',latencyMs:920}],
++ topModels:[{modelAlias:'demo/atlas-chat',requests:420,succeeded:416,failed:4,totalTokens:184000,avgLatencyMs:780}]};
++await runtime.discover('demo-atlas',{refresh:true});
++await models.writeModel({actorId:'user:demo-admin',requestId:'demo-seed',policyVersions:[]},{action:'activate',allowUnclassified:true,models:[{id:'demo/atlas-chat',accountId:'demo-atlas',upstreamModelId:'demo-atlas-chat'},{id:'demo/nova-chat',accountId:'demo-atlas',upstreamModelId:'demo-nova-chat'}]});
++await models.saveRouters({actorId:'user:demo-admin',requestId:'demo-router',policyVersions:[]},{expectedGeneration:(await models.listRouters()).generation,routers:[{id:'router/demo-default',displayName:'Demo default',strategy:'priority',candidates:[{modelId:'demo/atlas-chat'},{modelId:'demo/nova-chat'}]}]});
++const demoImage=registeredModelSchema.parse({id:'demo/image-studio',accountId:'demo-atlas',upstreamModelId:'demo-image',enabled:false});
++await db.query('INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',[demoImage.id,demoImage.accountId,JSON.stringify(demoImage),demoNow]);
+ const server = createServer(async (req, res) => {
+   try {
+     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+@@ -498,6 +478,28 @@
+       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+       res.end(JSON.stringify(value));
+     };
++    if (url.pathname === '/management/v1/routing-configurations/read') {
++ let raw=''; for await (const chunk of req) raw+=chunk;
++ const input=JSON.parse(raw);
++ if(input.view==='approved-registry') reply({registry:{providers:demoConfiguration.providers,mappings:[{alias:'demo/atlas-chat',transportProviderId:'demo-atlas',providerId:'demo-atlas',upstreamModelId:'demo/atlas-chat',providerSlug:null,verified:true}]}});
++ else if(input.view==='settings') reply({publication:{revision:1,generation:1},configuration:demoConfiguration});
++ else if(input.revision===null) reply({publication:{revision:1,generation:1}});
++ else reply({publication:{revision:1,generation:1},configuration:demoConfiguration,provenance:null});
++ return;
++ }
++ if (url.pathname === '/management/v1/overview') { reply(demoOverview); return; }
++    if (url.pathname.startsWith('/management/v1/iam/')) {
++      const kind = url.pathname.split('/').at(-1);
++      reply({data:kind==='users'?demoUsers:kind==='groups'?demoGroups:kind==='roles'?demoRoles:demoPolicies}); return;
++    }
++    if (url.pathname === '/management/v1/routing/jev') {
++      reply({enabled:false,endpointUrl:null,origin:null,model:null,timeoutMs:3000,defaultSharePrompt:false,tokenConfigured:false,tokenUpdatedAt:null,updatedAt:null,source:'unconfigured',writable:true,envFallbackAvailable:false}); return;
++    }
++    if (url.pathname === '/management/auth/bootstrap' && req.headers.referer?.includes('/management')) {
++      reply({csrf:'demo-csrf',methods:{standard:{enabled:true},sso:{enabled:true,label:'Demo organization SSO'}},signup:{enabled:false}}); return;
++    }
++    if (url.pathname === '/management/auth/session' && req.headers.referer?.includes('/management')) { reply({authenticated:false}); return; }
++    if (url.pathname === '/favicon.ico') { res.writeHead(204);res.end();return; }
+     if (url.pathname === '/app.js') {
+       res.setHeader('content-type', 'text/javascript');
+       res.end(bundle.outputFiles[0]?.text);
+@@ -550,7 +552,7 @@
+         await writer.append({
+           kind: 'owned-selection-started',
+           requestId: 'large-audit',
+-          principalId: 'user:fixture',
++          principalId: 'user:demo-admin',
+           credentialId: 'fixture-session',
+           policyVersions: [],
+           routeVersion: 'fixture',
+@@ -563,7 +565,7 @@
+     if (url.pathname === '/fixture/store' && req.method === 'POST') {
+       const size = Math.min(8192, Math.max(0, Number(url.searchParams.get('fill')) || 0));
+       await db.query('DELETE FROM self_service_registered_models');
+-      const context = { actorId: 'user:fixture', requestId: 'fixture-store', policyVersions: [] };
++      const context = { actorId: 'user:demo-admin', requestId: 'fixture-store', policyVersions: [] };
+       const ids = Array.from({ length: size }, (_, index) =>
+         url.searchParams.has('idWidth') || url.searchParams.get('longIds') === '1'
+           ? `filler-${index + 1}`.padEnd(
+@@ -578,7 +580,7 @@
+           allowUnclassified: true,
+           models: ids
+             .slice(start, start + 256)
+-            .map((id) => ({ id, accountId: 'local-provider', upstreamModelId: id })),
++            .map((id) => ({ id, accountId: 'demo-atlas', upstreamModelId: id })),
+         });
+       const { generation } = await models.listRouters();
+       await models.saveRouters(context, {
+@@ -629,28 +631,28 @@
+         ),
+       );
+       await db.query('DELETE FROM self_service_registered_models');
+-      await runtime.discover('local-provider', { refresh: true });
++      await runtime.discover('demo-atlas', { refresh: true });
+       const context = {
+-        actorId: 'user:fixture',
++        actorId: 'user:demo-admin',
+         requestId: 'capability-fixture',
+         policyVersions: [],
+       };
+       for (const [id, upstreamModelId, enabled] of [
+-        ['fixture/chat', 'gpt-capability-chat', true],
+-        ['fixture/chat-off', 'gpt-capability-chat', false],
++        ['fixture/chat', 'demo-atlas-chat', true],
++        ['fixture/chat-off', 'demo-atlas-chat', false],
+         ['fixture/unknown', 'vendor/opaque', true],
+         ['fixture/heuristic', 'qwen-image-edit', true],
+       ] as const)
+         await models.writeModel(context, {
+           action: 'create',
+           allowUnclassified: true,
+-          model: { id, accountId: 'local-provider', upstreamModelId, enabled },
++          model: { id, accountId: 'demo-atlas', upstreamModelId, enabled },
+         });
+       // Deliberately pre-existing enabled non-chat row: capability refresh must not silently rewrite activation.
+       const legacy = registeredModelSchema.parse({
+         id: 'fixture/image-legacy',
+-        accountId: 'local-provider',
+-        upstreamModelId: 'declared-image',
++        accountId: 'demo-atlas',
++        upstreamModelId: 'demo-image',
+         enabled: true,
+       });
+       await db.query(
+@@ -756,7 +758,11 @@
+     if (res.destroyed) return;
+     // The surrounding legacy editor is available in deployed composition; enable its navigation in this isolated self-service fixture.
+     if (url.pathname === '/management/auth/session' && response.ok) {
+-      const session = (await response.json()) as { capabilities: Record<string, unknown> };
++      const session = (await response.json()) as any;
++      session.permissions = {isAdmin:true,iamRead:true,iamWrite:true,routingRead:true,routingWrite:true};
++      session.capabilities.iamWrites = true;
++      session.capabilities.jevChoice = false;
++      session.capabilities.jevConfigWrites = true;
+       session.capabilities.routingConfiguration = true;
+       session.capabilities.approvedRegistry = true;
+       session.capabilities.routingWrites = true;
