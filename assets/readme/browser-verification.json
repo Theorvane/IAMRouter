@@ -1,0 +1,286 @@
+{
+  "console": {
+    "entries": [
+      {
+        "level": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+      },
+      {
+        "level": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+      },
+      {
+        "level": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+      },
+      {
+        "level": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+      }
+    ],
+    "truncated": false
+  },
+  "network": {
+    "entries": [
+      {
+        "path": "/?view=models&locale=en&theme=light",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.css?surface=workspace",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.js",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/session",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/routing-configurations/read",
+        "method": "POST",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/registered-models?pageSize=100",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/router-models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/provider-accounts",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/provider-accounts/discover-models",
+        "method": "POST",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/provider-accounts/discover-models",
+        "method": "POST",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/registered-models?pageSize=100",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/?view=routing&locale=en&theme=light",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.css?surface=workspace",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.js",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/session",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/routing/jev",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/routing-configurations/read",
+        "method": "POST",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/routing-configurations/read",
+        "method": "POST",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/registered-models?pageSize=100",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/router-models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/provider-accounts",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/?view=playground&locale=en&theme=light",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.css?surface=workspace",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.js",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/session",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/registered-models?pageSize=100",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/router-models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/models",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/?view=iam&locale=en&theme=light",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.css?surface=workspace",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/app.js",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/session",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/iam/users",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/iam/groups",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/iam/roles",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/v1/iam/policies",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management.css",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management.js",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/session",
+        "method": "GET",
+        "status": 401,
+        "loopback": true
+      },
+      {
+        "path": "/management/auth/bootstrap",
+        "method": "GET",
+        "status": 200,
+        "loopback": true
+      }
+    ],
+    "truncated": false
+  }
+}
