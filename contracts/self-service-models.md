@@ -246,3 +246,7 @@ Rollout notes:
 ## Explicit capability and execution eligibility (#1235 / THE-244)
 
 Read-only execution projections separate provider capability from local chat support, saved activation and model-level routing eligibility. They are excluded from strict stored/write definitions. Models activation and Routing membership remain separate; Playground/catalog filtering uses current model, account and IAM eligibility. See the [execution eligibility contract](model-execution-eligibility.md) for fields, Phase 1 compatibility, freshness limitations and the THE-245 dependency.
+
+## Playground routing diagnostics (#1245 / THE-255)
+
+The shared Playground presents allowlisted Jev fallback reasons without exposing arbitrary transport errors. A local candidate-limit or state-limit decision explicitly says Jev was not contacted. A terminal provider disposition is distinguished from planning exclusions: `attempt-limit` means outside the configured attempt plan, not that this many HTTP attempts occurred. More than eight supplied attempt-limit exclusions are initially summarized and can be expanded; actual attempt rows and other exclusion reasons stay visible. The count describes listed exclusions because existing trace storage retains at most 128. Saved budgets, schema, ordering, 404 disposition, prompt consent, accounting and trace retention stay unchanged. See [verification](../docs/verification/1245-routing-diagnostics.md).

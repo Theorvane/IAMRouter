@@ -24,6 +24,7 @@ export interface PlaygroundTurn {
   readonly trace?: PlaygroundTrace;
   readonly requestId?: string;
   open?: boolean;
+  excludedOpen?: boolean;
 }
 export interface PlaygroundTrace {
   readonly requestId?: string;
@@ -36,6 +37,7 @@ export interface PlaygroundTrace {
     readonly status?: string;
     readonly httpStatus?: number;
     readonly errorClass?: string;
+    readonly disposition?: string;
     readonly fallbackReason?: string;
     readonly latencyMs?: number;
     readonly possiblyBilled?: boolean;
@@ -45,7 +47,11 @@ export interface PlaygroundTrace {
     readonly providerId?: string;
     readonly reason?: string;
   }[];
-  readonly jev?: { readonly outcome?: string; readonly choice?: string };
+  readonly jev?: {
+    readonly outcome?: string;
+    readonly choice?: string;
+    readonly fallbackReason?: string;
+  };
 }
 export interface PlaygroundFile {
   readonly name: string;
@@ -1634,6 +1640,28 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const { trace } = turn;
     const routed = targets.find((item) => item.id === turn.target)?.kind === 'router';
     const strategies = ['priority', 'weighted', 'latency', 'jev'];
+    const plannedExclusions =
+      trace?.excluded.filter((item) => item.reason === 'attempt-limit') ?? [];
+    const summarizeExclusions = plannedExclusions.length > 8;
+    const visibleExclusions =
+      summarizeExclusions && !turn.excludedOpen
+        ? (trace?.excluded.filter((item) => item.reason !== 'attempt-limit') ?? [])
+        : (trace?.excluded ?? []);
+    const lastAttempt = trace?.attempts.at(-1);
+    const jevReasons = [
+      'candidate-limit',
+      'state-limit',
+      'invalid-options',
+      'invalid-response',
+      'below-threshold',
+      'timeout',
+      'jev-error',
+      'invalid-thresholds',
+      'jev-config-unavailable',
+      'concurrency-limited',
+      'rate-limited',
+    ];
+    const jevReason = trace?.jev?.fallbackReason;
     const place = (row: { candidateId?: string; providerId?: string; upstreamModelId?: string }) =>
       [row.upstreamModelId ?? row.candidateId, row.providerId].filter(Boolean).join(' · ');
     const row = (status: string, title: string, reason: string, aside: string) =>
@@ -1667,7 +1695,13 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
                 : t('playground.jevNoChoice'),
             )
           : undefined,
+        trace?.jev?.outcome !== 'selected' && jevReason && jevReasons.includes(jevReason)
+          ? say('span', '', t(`playground.jevReason.${jevReason}`))
+          : undefined,
       ),
+      lastAttempt?.status === 'failed' && lastAttempt.disposition === 'stop'
+        ? say('p', 'pg-muted', t('playground.stoppedBeforeBackup'))
+        : undefined,
       trace?.attempts.length
         ? el(
             'ol',
@@ -1691,11 +1725,31 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
             ),
           )
         : undefined,
-      trace?.excluded.length
+      summarizeExclusions
+        ? el(
+            'div',
+            {},
+            say(
+              'p',
+              'pg-muted',
+              t('playground.plannedExclusions', { count: plannedExclusions.length }),
+            ),
+            button(
+              `excluded:${index}`,
+              t(turn.excludedOpen ? 'playground.hideExcluded' : 'playground.showExcluded'),
+              () => {
+                turn.excludedOpen = !turn.excludedOpen;
+                renderThread();
+              },
+              { attributes: { 'aria-expanded': String(turn.excludedOpen === true) } },
+            ),
+          )
+        : undefined,
+      visibleExclusions.length
         ? el(
             'ul',
             { class: 'pg-attempts', 'aria-label': t('playground.notTried') },
-            ...trace.excluded.map((item) =>
+            ...visibleExclusions.map((item) =>
               row('excluded', place(item), skipReason(item.reason), ''),
             ),
           )

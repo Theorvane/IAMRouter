@@ -7,6 +7,8 @@ import {
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-route.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import { planRoute } from '../src/routing/plan-route.ts';
+import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 
 const candidateZ: OwnedCandidate = {
   id: 'z',
@@ -20,6 +22,149 @@ const candidateZ: OwnedCandidate = {
 };
 const candidateA: OwnedCandidate = { ...candidateZ, id: 'a' };
 const candidates = [candidateZ, candidateA];
+
+test('THE-255 large Jev fallback preserves explicit plans, contacts, 404 stops and accounting', async () => {
+  const large = Array.from({ length: 2218 }, (_, index) => ({
+    ...candidateZ,
+    id: index === 0 ? 'model/nvidia/bigcode/starcoder2-15b' : `model/routeway/fixture-${index}`,
+    providerId: index === 0 ? 'freellmapi-10-nvidia' : 'freellmapi-14-routeway',
+    registrationId: index === 0 ? 'nvidia' : 'routeway',
+    upstreamModelId: index === 0 ? 'bigcode/starcoder2-15b' : `fixture-${index}`,
+    priority: index,
+  }));
+  for (const maxAttempts of [1, 2, 32]) {
+    for (const httpStatus of [404, 503]) {
+      for (const possiblyBilled of [false, true]) {
+        let jevCalls = 0;
+        const contacted: string[] = [];
+        const traces = createRoutingTraceStore();
+        const f = fixture({
+          candidates: large,
+          registrations: [
+            { id: 'nvidia', providerId: 'freellmapi-10-nvidia', kind: 'direct' },
+            { id: 'routeway', providerId: 'freellmapi-14-routeway', kind: 'direct' },
+          ],
+          routeStrategy: 'jev',
+          maxAttempts,
+          traceStore: traces,
+          strategy: createJevStrategy({
+            enabled: true,
+            environment: 'research',
+            fetchDecision: async () => {
+              jevCalls++;
+              throw new Error('mock only');
+            },
+          }),
+        });
+        const result = await invokeOwnedRoute({
+          ...f.input,
+          ports: {
+            ...f.input.ports,
+            invokeDirect: async (candidate) => {
+              contacted.push(candidate.id);
+              if (contacted.length === 1)
+                throw new DirectProviderFailure(
+                  httpStatus === 503 ? 'server-error' : 'other',
+                  true,
+                  possiblyBilled,
+                  undefined,
+                  httpStatus,
+                );
+              return 'healthy mock backup';
+            },
+          },
+        });
+        const shouldContinue = httpStatus === 503 && maxAttempts > 1;
+        assert.equal(result.status, shouldContinue ? 'invoked' : 'failed');
+        assert.equal(jevCalls, 0);
+        assert.deepEqual(
+          contacted,
+          large.slice(0, shouldContinue ? 2 : 1).map((c) => c.id),
+        );
+        const trace = traces.get('request');
+        assert.ok(trace);
+        assert.equal(trace.jev?.fallbackReason, 'candidate-limit');
+        assert.equal(trace.maxAttempts, maxAttempts);
+        assert.equal(trace.plannedCandidates.length, maxAttempts);
+        // The existing trace store retains at most 128 exclusions; the plan itself retains all.
+        assert.equal(trace.excluded.filter((c) => c.reason === 'attempt-limit').length, 128);
+        const plan = planRoute({
+          candidates: large.map((c) => ({
+            ...c,
+            stage: c.priority,
+            transportProviderId: c.registrationId,
+          })),
+          authorizedIds: new Set(large.map((c) => c.id)),
+          strategy: 'jev',
+          jevDecision: trace.jev,
+          maxAttempts,
+          now: 0,
+        });
+        assert.equal(plan.excluded.length, 2218 - maxAttempts);
+        assert.equal(trace.attempts.length, contacted.length);
+        assert.equal(trace.attempts[0]?.possiblyBilled, possiblyBilled);
+        assert.equal(trace.attempts[0]?.providerId, 'freellmapi-10-nvidia');
+        if (shouldContinue) assert.equal(trace.attempts[1]?.providerId, 'freellmapi-14-routeway');
+        assert.equal(trace.attempts[0]?.disposition, httpStatus === 404 ? 'stop' : 'failover');
+        assert.equal(f.usage.length, contacted.length);
+        assert.ok(f.audit.some((event) => (event as { kind: string }).kind === 'owned-selection'));
+      }
+    }
+  }
+});
+
+test('THE-255 pre-dispatch skips consume no contact ordinal and authorization stays before Jev', async () => {
+  const traces = createRoutingTraceStore();
+  let jevCalls = 0;
+  const f = fixture({
+    routeStrategy: 'jev',
+    maxAttempts: 2,
+    traceStore: traces,
+    candidates: [
+      { ...candidateZ, id: 'first', priority: 0 },
+      { ...candidateZ, id: 'backup', priority: 1 },
+      { ...candidateZ, id: 'ineligible', priority: 2, capabilityEligible: false },
+    ],
+    strategy: createJevStrategy({
+      enabled: true,
+      environment: 'research',
+      fetchDecision: async () => {
+        jevCalls++;
+        return {};
+      },
+    }),
+  });
+  const result = await invokeOwnedRoute({
+    ...f.input,
+    ports: {
+      ...f.input.ports,
+      beforeAttempt: async (candidate) =>
+        candidate.id === 'first' ? { allowed: false, reason: 'cooldown' } : { allowed: true },
+    },
+  });
+  assert.equal(result.status, 'invoked');
+  assert.equal(jevCalls, 1);
+  assert.deepEqual(f.calls, ['reserve', 'backup', 'complete']);
+  assert.deepEqual(
+    traces.get('request')?.attempts.map((a) => [a.status, a.attemptNumber]),
+    [
+      ['skipped', 0],
+      ['succeeded', 1],
+    ],
+  );
+  assert.ok(
+    traces
+      .get('request')
+      ?.excluded.some((c) => c.candidateId === 'ineligible' && c.reason === 'capability'),
+  );
+  const denied = fixture({
+    principalActive: false,
+    ...(f.input.strategy ? { strategy: f.input.strategy } : {}),
+  });
+  assert.equal((await invokeOwnedRoute(denied.input)).status, 'denied');
+  assert.equal(jevCalls, 1);
+  assert.deepEqual(denied.calls, []);
+});
 
 test('OpenRouter dispatch carries the exact selected slot even with shared credentials and reordered candidates', async () => {
   const selected: unknown[] = [];

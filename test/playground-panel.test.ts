@@ -309,6 +309,77 @@ test('a router answer lists every attempt with the reason for the failure', asyn
   assert.equal(f.get('details:1').attributes['aria-expanded'], 'false');
 });
 
+test('large failed router distinguishes Jev bounds, terminal stop and planned exclusions', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const f = fixture({ locale, routers: [router('router/jev', ['one', 'two'])] });
+    await flush();
+    f.choose('router/jev');
+    f.next(502, {
+      error: { code: 'upstream_failed' },
+      trace: {
+        strategy: 'jev',
+        jev: { outcome: 'error', choice: null, fallbackReason: 'candidate-limit' },
+        attempts: [
+          attempt('one', {
+            status: 'failed',
+            httpStatus: 404,
+            errorClass: 'client-error',
+            disposition: 'stop',
+          }),
+        ],
+        excluded: Array.from({ length: 2186 }, (_, i) => ({
+          candidateId: `not-tried-${i}`,
+          providerId: 'routeway',
+          reason: 'attempt-limit',
+        })),
+      },
+    });
+    await f.say('Hi');
+    const dictionary = locale === 'en' ? en : ko;
+    assert.ok(f.text().includes(dictionary['playground.jevReason.candidate-limit']));
+    assert.ok(f.text().includes(dictionary['playground.stoppedBeforeBackup']));
+    assert.match(f.text(), /2186/u);
+    assert.doesNotMatch(f.text(), /not-tried-2185/u);
+    assert.ok(
+      all(f.root).filter((node) => node.attributes['data-status'] === 'excluded').length < 10,
+    );
+    f.click('excluded:1');
+    assert.match(f.text(), /not-tried-2185/u);
+    assert.ok(f.text().includes(dictionary['playground.skip.attemptLimit']));
+    assert.doesNotMatch(f.text(), /attempt limit was reached|최대 시도 횟수에 도달/u);
+    if (locale === 'en') {
+      assert.doesNotMatch(f.text(), /1 fallback/u);
+      assert.match(f.text(), /The provider returned Not Found \(HTTP 404\)/u);
+    }
+    assert.equal(f.get('excluded:1').attributes['aria-expanded'], 'true');
+    f.click('excluded:1');
+    assert.doesNotMatch(f.text(), /not-tried-2185/u);
+    assert.deepEqual(f.missing, []);
+  }
+});
+
+test('unknown Jev diagnostics remain generic and small exclusion lists stay visible', async () => {
+  const f = fixture();
+  await flush();
+  f.next(
+    200,
+    answer('ok', {
+      trace: {
+        jev: { outcome: 'error', fallbackReason: 'private upstream error with secret' },
+        attempts: [attempt('one')],
+        excluded: [{ candidateId: 'outside-plan', reason: 'attempt-limit' }],
+      },
+    }),
+  );
+  await f.say('Hi');
+  f.click('details:1');
+  assert.match(f.text(), /Jev made no choice/u);
+  assert.match(f.text(), /outside-plan/u);
+  assert.doesNotMatch(f.text(), /private upstream|secret/u);
+  assert.equal(f.find('excluded:1'), undefined);
+  assert.deepEqual(f.missing, []);
+});
+
 test('follow-up messages replay the conversation without failed turns', async () => {
   const f = fixture();
   await flush();
