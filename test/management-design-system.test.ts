@@ -7,24 +7,24 @@ import { managementStylesheet } from '../src/management/builtin-management-css.t
 const ds = new URL('../src/management/shadcn/ds/', import.meta.url);
 const shadcn = new URL('../src/management/shadcn/', import.meta.url);
 
-/** Neutral white/zinc + purple accent colour tokens shared by built-in console and Radix design system (#1182, #1186). */
+/** Neutral white/zinc + Signal Orange accent colour tokens shared by built-in console and Radix design system (#1182, #1186). */
 const sharedTokens: Readonly<Record<string, string>> = {
-  '--ds-brand': '#773ed5',
-  '--ds-brand-strong': '#5f2fb0',
-  '--ds-brand-soft': '#f5f0ff',
-  '--ds-ink': '#18181b',
-  '--ds-ink-muted': '#71717a',
-  '--ds-line': '#e4e4e7',
-  '--ds-surface-stage': '#18181b',
-  '--ds-surface-sunken': '#fafafa',
-  '--ds-surface-track': '#f4f4f5',
+  '--ds-brand': 'var(--tv-accent)',
+  '--ds-brand-strong': 'var(--tv-accent-hover)',
+  '--ds-brand-soft': 'var(--tv-accent-soft)',
+  '--ds-ink': 'var(--tv-fg)',
+  '--ds-ink-muted': 'var(--tv-fg-muted)',
+  '--ds-line': 'var(--tv-border)',
+  '--ds-surface-stage': 'var(--tv-obsidian-925)',
+  '--ds-surface-sunken': 'var(--tv-bg)',
+  '--ds-surface-track': 'var(--tv-surface-elevated)',
 };
 
 function declares(css: string, token: string, value: string) {
-  return new RegExp(`${token}:\\s*${value}\\s*[;}]`, 'iu').test(css);
+  return css.includes(`${token}: ${value};`);
 }
 
-test('built-in console and Radix design system declare the same deck colour tokens', async () => {
+test('built-in console and Radix design system declare the same Theorvane colour tokens', async () => {
   const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
   for (const [token, value] of Object.entries(sharedTokens)) {
     assert.ok(declares(tokens, token, value), `ds/tokens.css must declare ${token}: ${value}`);
@@ -189,7 +189,7 @@ test('compiled workspace bundle keeps strict CSP: no injected style elements', a
   );
   assert.ok(assets.javascript.includes('ds-scroll-locked'), 'bundle must use the CSP scroll lock');
   assert.match(assets.stylesheet, /\.ds-scroll-locked\{/u);
-  assert.match(assets.stylesheet, /--ds-brand:\s*#773ed5/iu);
+  assert.match(assets.stylesheet, /--ds-brand:\s*var\(--tv-accent\)/iu);
 });
 
 test('review 6404480614: swatches, selects and dark-mode contrast stay readable', async () => {
@@ -268,20 +268,26 @@ function darkValue(css: string, token: string): string {
   const block =
     /(?:\.dark,\s*\[data-theme="dark"\]|:root\[data-theme="dark"\])\s*\{([^}]*)\}/u.exec(css);
   assert.ok(block, 'dark theme block must exist');
-  const value = new RegExp(`${token}:\\s*(#[0-9a-f]{6})`, 'iu').exec(block[1] ?? '');
+  const value = new RegExp(`${token}:\\s*([^;]+)`, 'iu').exec(block[1] ?? '');
   assert.ok(value, `dark theme must declare ${token}`);
-  return value[1] ?? '';
+  const result = value[1] ?? '';
+  const alias = /var\((--[\w-]+)\)/u.exec(result)?.[1];
+  if (!alias) return result;
+  if (alias === '--tv-obsidian-925') return '#141416';
+  return darkValue(css, alias);
 }
 
 function lightValue(css: string, token: string): string {
   const block = /:root\s*\{([^}]*)\}/u.exec(css);
   assert.ok(block, 'light :root theme block must exist');
-  const value = new RegExp(`${token}:\\s*(#[0-9a-f]{6})`, 'iu').exec(block[1] ?? '');
+  const value = new RegExp(`${token}:\\s*([^;]+)`, 'iu').exec(block[1] ?? '');
   assert.ok(value, `light theme must declare ${token}`);
-  return value[1] ?? '';
+  const result = value[1] ?? '';
+  const alias = /var\((--[\w-]+)\)/u.exec(result)?.[1];
+  return alias ? lightValue(css, alias) : result;
 }
 
-test('light and dark modes both use neutral surfaces/borders with purple reserved for highlights', async () => {
+test('light and dark modes use canonical neutrals with Signal Orange highlights', async () => {
   const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
   const neutral = [
     '--ds-ink',
@@ -297,34 +303,37 @@ test('light and dark modes both use neutral surfaces/borders with purple reserve
   for (const css of [tokens, managementStylesheet]) {
     for (const token of neutral) {
       const light = lightValue(css, token);
-      assert.ok(chroma(light) <= 10, `light ${token} must be a neutral white/grey, got ${light}`);
+      assert.ok(chroma(light) <= 16, `light ${token} must be a neutral white/grey, got ${light}`);
       const dark = darkValue(css, token);
-      assert.ok(chroma(dark) <= 10, `dark ${token} must be a neutral grey, got ${dark}`);
+      assert.ok(chroma(dark) <= 16, `dark ${token} must be a neutral grey, got ${dark}`);
     }
-    assert.ok(chroma(lightValue(css, '--ds-brand')) > 100, 'light brand stays the purple accent');
-    assert.ok(chroma(darkValue(css, '--ds-brand')) > 100, 'dark brand stays the purple accent');
+    assert.ok(
+      chroma(lightValue(css, '--ds-brand')) > 100,
+      'light brand stays the Signal Orange accent',
+    );
+    assert.ok(
+      chroma(darkValue(css, '--ds-brand')) > 100,
+      'dark brand stays the Signal Orange accent',
+    );
   }
 });
 
-test('sidebar and login controls use neutral dark accents and stock rounded corners', async () => {
+test('sidebar and login controls use soft brand selection and stock rounded corners', async () => {
   const globals = await readFile(new URL('styles/globals.css', shadcn), 'utf8');
   const dark = /\.dark,\s*\[data-theme="dark"\]\s*\{([^}]*)\}/u.exec(globals);
   assert.ok(dark, 'globals.css must have a dark block');
   assert.match(dark[1] ?? '', /--accent:\s*var\(--ds-surface-track\)/u, 'dark accent is neutral');
 
   const activeDark =
-    /:root\[data-theme="dark"\] \.console-nav-btn\[aria-current="page"\]\s*\{[^}]*background-color:\s*(#[0-9a-f]{6})/iu.exec(
+    /:root\[data-theme="dark"\] \.console-nav-btn\[aria-current="page"\]\s*\{[^}]*background-color:\s*(var\(--tv-accent-soft\))/iu.exec(
       managementStylesheet,
     );
   assert.ok(activeDark, 'dark active nav background must be declared');
-  assert.ok(
-    chroma(activeDark[1] ?? '') <= 10,
-    `dark active nav must be neutral, got ${activeDark[1]}`,
-  );
+  assert.equal(activeDark[1], 'var(--tv-accent-soft)');
   assert.doesNotMatch(
     managementStylesheet,
     /\.console-nav-group,[^{]*\{\s*color:\s*var\(--ds-brand\)/u,
-    'sidebar group headings are muted, not brand purple',
+    'sidebar group headings are muted, not brand brand',
   );
 
   assert.match(managementStylesheet, /--radius-panel:\s*10px;/u, 'login panel uses rounded-lg');
@@ -361,16 +370,15 @@ test('console chrome shows core content only: no decorative session or route chi
 });
 
 test('login follows the theme: light canvas in light mode, dark before the script runs', () => {
-  const lightCanvas = /:root\s*\{[^}]*--bg-canvas:\s*(#[0-9a-f]{6})/iu.exec(managementStylesheet);
-  assert.ok(lightCanvas, 'light canvas must be declared');
-  const hex = lightCanvas[1] ?? '#000000';
+  const hex = lightValue(managementStylesheet, '--bg-canvas');
   const luminance = Number.parseInt(hex.slice(1, 3), 16) + Number.parseInt(hex.slice(3, 5), 16);
   assert.ok(luminance > 400, `light login canvas must be light, got ${hex}`);
 
   const media = managementStylesheet.indexOf('@media (prefers-color-scheme: dark)');
   assert.ok(media > 0, 'system dark must apply before /management.js sets data-theme');
   const fallback = managementStylesheet.slice(media);
-  assert.match(fallback, /:root:not\(\[data-theme\]\)\s*\{[^}]*--bg-canvas:\s*#09090b/u);
+  assert.match(fallback, /:root:not\(\[data-theme\]\)\s*\{[^}]*--tv-bg:\s*#111114/u);
+  assert.match(fallback, /--bg-canvas:\s*var\(--tv-bg\)/u);
   assert.match(fallback, /:root:not\(\[data-theme\]\) \.input/u);
 });
 

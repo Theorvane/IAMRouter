@@ -654,8 +654,8 @@ test('overview.v2 i18n keys have full en/ko parity and the built-in CSS defines 
   ]) {
     assert.ok(css.includes(token), `missing CSS rule ${token}`);
   }
-  assert.match(css, /#773ed5/u);
-  assert.match(css, /#8b5cf6/u);
+  assert.match(css, /--tv-accent:\s*#c6381f/u);
+  assert.match(css, /--tv-accent:\s*#ff6a4d/u);
 });
 
 async function loadShadcnRenderer() {

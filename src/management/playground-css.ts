@@ -96,7 +96,7 @@ export const playgroundStylesheet = `
 .pg-btn:hover { background-color: var(--ds-surface-track); }
 .pg-btn:focus-visible, .pg-field:focus-visible, .pg-range:focus-visible, .pg summary:focus-visible,
 .pg a:focus-visible, .pg-thread:focus-visible, .pg pre:focus-visible, .pg-table:focus-visible {
-  outline: 2px solid var(--ds-brand);
+  outline: 2px solid var(--tv-ring);
   outline-offset: 1px;
 }
 .pg-thread:focus-visible { outline-offset: -2px; }

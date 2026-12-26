@@ -1,0 +1,35 @@
+/* Theorvane Design System v1.0.0 — Tailwind v4 @theme bridge */
+@import "./tokens.css";
+
+@theme inline {
+  --color-tv-bg: var(--tv-bg);
+  --color-tv-surface: var(--tv-surface);
+  --color-tv-surface-elevated: var(--tv-surface-elevated);
+  --color-tv-border: var(--tv-border);
+  --color-tv-border-strong: var(--tv-border-strong);
+  --color-tv-fg: var(--tv-fg);
+  --color-tv-fg-muted: var(--tv-fg-muted);
+
+  --color-tv-accent: var(--tv-accent);
+  --color-tv-accent-hover: var(--tv-accent-hover);
+  --color-tv-accent-fg: var(--tv-accent-fg);
+  --color-tv-accent-mark: var(--tv-accent-mark);
+  --color-tv-accent-soft: var(--tv-accent-soft);
+  --color-tv-accent-soft-fg: var(--tv-accent-soft-fg);
+  --color-tv-accent-soft-border: var(--tv-accent-soft-border);
+  --color-tv-ring: var(--tv-ring);
+
+  --color-tv-orange-500: #ff6a4d;
+  --color-tv-orange-600: #f24e32;
+  --color-tv-orange-700: #c6381f;
+  --color-tv-obsidian-950: #111114;
+  --color-tv-obsidian-925: #141416;
+  --color-tv-obsidian-900: #18181c;
+  --color-tv-obsidian-850: #25262b;
+
+  --font-sans: var(--tv-font-sans);
+  --font-mono: var(--tv-font-mono);
+  --radius-sm: var(--tv-radius-sm);
+  --radius-md: var(--tv-radius-md);
+  --radius-lg: var(--tv-radius-lg);
+}

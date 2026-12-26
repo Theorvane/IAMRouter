@@ -54,7 +54,7 @@
   --destructive-foreground: var(--ds-ink-inverse);
   --border: var(--ds-line);
   --input: var(--ds-line-strong);
-  --ring: var(--ds-brand);
+  --ring: var(--tv-ring);
   color-scheme: light;
 }
 
@@ -106,4 +106,21 @@
 
 .og-no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Signal Orange: semantic colour refinements without changing component geometry. */
+[data-slot="button"][data-variant="default"]:hover:not(:disabled),
+[data-slot="button"][data-variant="primary"]:hover:not(:disabled) {
+  background-color: var(--tv-accent-hover);
+}
+[data-slot="badge"][data-variant="brand"] {
+  color: var(--tv-accent-soft-fg);
+}
+[data-slot="side-nav-item"][aria-current="page"] {
+  background-color: var(--tv-accent-soft);
+  color: var(--tv-accent-soft-fg);
+}
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--tv-ring);
+  outline-offset: 2px;
 }
