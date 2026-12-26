@@ -183,10 +183,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   const admitManagement = admissionWindow(12);
   const admitDiscovery = admissionWindow(MAX_DISCOVERIES_PER_MINUTE);
-  const identity = createPostgresIdentitySnapshotStore(connection);
-  const credentials = createPostgresProxyCredentialStore(connection);
-  async function assertPrincipal(principal: AuthenticatedPrincipal) {
-    const snapshot = await identity.loadSnapshot(principal.id);
+  async function assertPrincipal(
+    principal: AuthenticatedPrincipal,
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ) {
+    const snapshot = await createPostgresIdentitySnapshotStore(client).loadSnapshot(principal.id);
     const resolved = snapshot && resolvePolicyAttachments(snapshot);
     if (
       !snapshot?.principal.active ||
@@ -196,7 +197,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(503);
     if (principal.credentialId !== 'management-session') {
-      const credential = await credentials.findById(principal.credentialId);
+      const credential = await createPostgresProxyCredentialStore(client).findById(
+        principal.credentialId,
+      );
       if (
         !credential ||
         credential.principalId !== principal.id ||

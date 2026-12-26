@@ -11,6 +11,46 @@ const settle = async () => {
   for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
+test('129 persisted embedding bindings preserve paged Models controls and Routing settings', async () => {
+  const embeddings = {
+    available: true,
+    bindingLimit: 128,
+    models: Array.from({ length: 129 }, (_, n) => ({
+      accountId: `binding-${n}`,
+      enabled: false,
+      upstreamModelId: 'text-embedding-3-small',
+      family: 'text-embedding-3-small',
+      dimensions: 1536,
+      execution: {
+        liveEndpoint: '/v1/embeddings',
+        canActivate: true,
+        requiresConfirmation: false,
+        routingEligibility: 'model_disabled',
+      },
+    })),
+    routing: {
+      generation: 0,
+      candidates: ['binding-128'],
+      maxAttempts: 1,
+      totalTimeoutMs: 500,
+      liabilityCeilingUsd: '0.1',
+    },
+  };
+  const p = panel('models', { embeddings });
+  await settle();
+  assert.equal(p.has('Enable embedding binding-0'), true);
+  assert.equal(p.has('Enable embedding binding-128'), false);
+  await p.press('Next embedding bindings');
+  assert.equal(p.has('Enable embedding binding-128'), true);
+  await p.press('Enable embedding binding-128');
+  assert.equal(p.writes('registered-models/write').at(-1)?.accountId, 'binding-128');
+  const r = panel('routing', { embeddings });
+  await settle();
+  assert.equal(r.has('Embedding route candidates'), true);
+  await r.press('Save embedding routing');
+  assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
+});
+
 test('embedding execution projections fail closed on contradictory or extra eligibility fields', async () => {
   const execution = {
     liveEndpoint: '/v1/embeddings',

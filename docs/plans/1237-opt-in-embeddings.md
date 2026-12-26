@@ -34,3 +34,9 @@
 - Record exact red/green and rollback evidence, dependency, local/CI results and remaining limitations in draft PR.
 - Preserve synthetic 3357 saved / 2218 enabled / 34 accounts / all 2218 ordered router/custom-1 candidates. b7dbba81 compatibility is required; 755c53a6 is already incompatible above 1024 candidates.
 - No production/LXC 125, provider calls, approval, merge or deployment.
+
+## Independent review 6512107461 follow-up
+
+- P2: enforce an invocation deadline from entry, including bounded authority/SQL waits, and fence every late continuation before custody/contact. Use transaction-local PostgreSQL statement/lock timeouts without weakening authoritative rollback. Bound response waits separately from a one-second durable cleanup allowance; timed-out or uncertain commits retain existing recovery semantics and never acknowledge success. Test delayed final-account, configuration, reservation/admission and usage/finalization work through the native authenticated gateway, including cancellation and no later provider contact.
+- P3: enforce 128 as a new-binding creation limit atomically on the server. Existing larger inventories remain readable and editable, including disabled bindings; Models paginates their controls and Routing remains available. Test persisted 129-row legacy state, authenticated updates/routing, and rejection of a new binding before persistence.
+- THE-244 squash-merged into verified main b1d389c2d90301cede99d1e6b853fa2ad28c00de. Transplant only THE-245 commits onto that main, retarget the draft, and rerun checks and independent review on the final head.

@@ -673,6 +673,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function failureText(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
+    if (code === 'reason:embedding_binding_limit')
+      return tr(
+        'The embedding binding limit is reached. Existing bindings and routing remain editable.',
+        '임베딩 바인딩 한도에 도달했습니다. 기존 바인딩과 라우팅은 계속 편집할 수 있습니다.',
+      );
     if (code === 'reason:model_limit_reached') {
       const most = count(limit ?? 8192);
       const now = count(models.length);
@@ -4000,6 +4005,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
 
   /* ---------- lifecycle ---------- */
   let embeddingBusy = false;
+  let embeddingPage = 0;
   function paintEmbeddingSection(value: unknown) {
     embeddingSection.replaceChildren();
     const state = obj(value);
@@ -4013,7 +4019,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (
       !config ||
       !Array.isArray(state.models) ||
-      bindings.length > 128 ||
+      (state.bindingLimit !== undefined && !inside(state.bindingLimit, 1, 8192)) ||
       bindings.some((row) => {
         const execution = obj(row?.execution);
         return (
@@ -4066,6 +4072,19 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }
     };
     if (env.mode === 'models') {
+      embeddingPage = Math.min(embeddingPage, Math.max(0, Math.ceil(bindings.length / 128) - 1));
+      const creationLimit = typeof state.bindingLimit === 'number' ? state.bindingLimit : undefined;
+      if (creationLimit !== undefined)
+        embeddingSection.append(
+          el(
+            'p',
+            'mr-hint',
+            tr(
+              `${count(bindings.length)} saved · New binding limit: ${count(creationLimit)}. Disabled bindings still occupy a place.`,
+              `${count(bindings.length)}개 저장됨 · 새 바인딩 한도: ${count(creationLimit)}개. 꺼진 바인딩도 자리를 차지합니다.`,
+            ),
+          ),
+        );
       embeddingSection.append(
         el(
           'p',
@@ -4076,7 +4095,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           ),
         ),
       );
-      for (const row of bindings) {
+      for (const row of bindings.slice(embeddingPage * 128, (embeddingPage + 1) * 128)) {
         if (!row) continue;
         const id = str(row.accountId);
         const line = el('div', 'mr-actions');
@@ -4098,6 +4117,28 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         );
         embeddingSection.append(line);
       }
+      if (bindings.length > 128)
+        embeddingSection.append(
+          button(
+            'embedding-previous',
+            tr('Previous embedding bindings', '이전 임베딩 바인딩'),
+            () => {
+              embeddingPage--;
+              paintEmbeddingSection(value);
+            },
+            { disabled: embeddingPage === 0 },
+          ),
+          el('span', 'mr-hint', `${embeddingPage + 1} / ${Math.ceil(bindings.length / 128)}`),
+          button(
+            'embedding-next',
+            tr('Next embedding bindings', '다음 임베딩 바인딩'),
+            () => {
+              embeddingPage++;
+              paintEmbeddingSection(value);
+            },
+            { disabled: (embeddingPage + 1) * 128 >= bindings.length },
+          ),
+        );
       let accountId = '';
       embeddingSection.append(
         field(
@@ -4117,7 +4158,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               accountId,
               enabled: true,
             }),
-          { write: true },
+          {
+            write: true,
+            disabled: creationLimit !== undefined && bindings.length >= creationLimit,
+          },
         ),
       );
     } else {

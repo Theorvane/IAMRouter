@@ -163,6 +163,7 @@ export type SelfServiceErrorCode =
   | 'management_audit_unavailable'
   | 'router_payload_too_large'
   | 'model_limit_reached'
+  | 'embedding_binding_limit'
   | 'model_in_router'
   | 'model_modality_unsupported'
   | 'account_not_found'

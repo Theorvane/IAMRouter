@@ -468,6 +468,18 @@ test('embedding configuration is default-off and isolated; Models activation nev
     );
     await f.addAccount({ accountId: 'custom' });
     await assert.rejects(service.writeModel(actor, { accountId: 'custom', enabled: true }));
+    await f.connection.query('DELETE FROM self_service_embedding_routing', []);
+    await assert.rejects(service.writeModel(actor, { accountId: 'custom', enabled: false }));
+    assert.equal(
+      (
+        await f.connection.query(
+          "SELECT account_id FROM self_service_embedding_models WHERE account_id='custom'",
+          [],
+        )
+      ).rows.length,
+      0,
+      'missing inventory lock must not commit a binding',
+    );
   } finally {
     await f.close();
   }

@@ -15,6 +15,7 @@ const accountId = z
   .max(256)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._+:/@-]*$/u);
 const modelWrite = z.strictObject({ accountId, enabled: z.boolean() });
+export const EMBEDDING_BINDING_LIMIT = 128;
 export const embeddingRoutingSchema = z.strictObject({
   candidates: z
     .array(accountId)
@@ -83,13 +84,13 @@ export function createEmbeddingConfiguration(ports: EmbeddingConfigurationPorts)
     );
     if (result.rows.length !== 1) throw new SelfServiceError(503);
   }
-  async function read() {
+  async function read(client: Pick<MigrationTransaction, 'query'> = connection) {
     if (!enabled) return { available: false as const, models: [], routing: null };
-    const bindings = await connection.query(
+    const bindings = await client.query(
       'SELECT account_id,enabled FROM self_service_embedding_models ORDER BY account_id',
       [],
     );
-    const config = await connection.query(
+    const config = await client.query(
       'SELECT generation::text,definition FROM self_service_embedding_routing WHERE singleton=true',
       [],
     );
@@ -97,6 +98,7 @@ export function createEmbeddingConfiguration(ports: EmbeddingConfigurationPorts)
     const routing = routingRow.parse(config.rows[0]);
     return {
       available: true as const,
+      bindingLimit: EMBEDDING_BINDING_LIMIT,
       models: bindings.rows.map((raw) => {
         const row = rowSchema.parse(raw);
         return {
@@ -116,6 +118,21 @@ export function createEmbeddingConfiguration(ports: EmbeddingConfigurationPorts)
     const body = modelWrite.safeParse(raw);
     if (!body.success) throw new SelfServiceError(400);
     await durable.transaction(async (tx) => {
+      // Serialize new-binding admission with every other activation and routing save.
+      const locked = await tx.query(
+        'SELECT singleton FROM self_service_embedding_routing WHERE singleton=true FOR UPDATE',
+        [],
+      );
+      if (locked.rows.length !== 1) throw new SelfServiceError(503);
+      const inventory = await tx.query(
+        'SELECT count(*)::text AS count, bool_or(account_id=$1) AS present FROM self_service_embedding_models',
+        [body.data.accountId],
+      );
+      const row = z
+        .object({ count: z.coerce.number().int().nonnegative(), present: z.boolean().nullable() })
+        .parse(inventory.rows[0]);
+      if (row.present !== true && row.count >= EMBEDDING_BINDING_LIMIT)
+        throw new SelfServiceError(409, 'embedding_binding_limit');
       if (body.data.enabled) await requireAccount(body.data.accountId, tx);
       await tx.query(
         'INSERT INTO self_service_embedding_models(account_id,enabled) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET enabled=EXCLUDED.enabled',

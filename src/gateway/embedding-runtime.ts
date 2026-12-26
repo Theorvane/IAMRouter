@@ -26,6 +26,10 @@ import {
 } from '../usage/durable-reservations.ts';
 import type { AuthenticatedPrincipal } from './chat-handler.ts';
 import type { EmbeddingConfiguration } from './embedding-configuration.ts';
+import {
+  createEmbeddingDeadline,
+  createEmbeddingDeadlineConnection,
+} from './embedding-deadline.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { isUnmeasurableQuota, SelfServiceError } from './self-service-models.ts';
@@ -35,7 +39,10 @@ export interface EmbeddingRuntimePorts {
   readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
   readonly wrappingKeyFile: string;
   readonly now: () => number;
-  readonly assertPrincipal: (principal: AuthenticatedPrincipal) => Promise<void>;
+  readonly assertPrincipal: (
+    principal: AuthenticatedPrincipal,
+    client?: Pick<MigrationTransaction, 'query'>,
+  ) => Promise<void>;
   readonly httpsRequest?: HttpsRequestPort;
   readonly resolveHost?: ProviderAddressResolver;
 }
@@ -46,17 +53,7 @@ export interface EmbeddingInvocation {
   readonly signal: AbortSignal;
 }
 export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
-  const { configuration, connection, now } = ports;
-  const audit = createPostgresGatewayAuditStore(connection, now);
-  const reservations = createDurableReservations({
-    connection,
-    now,
-    resolveEvidence: async () => undefined,
-  });
-  const secret = createEncryptedProviderSecretResolver(connection, {
-    enabled: true,
-    wrappingKeyFile: ports.wrappingKeyFile,
-  });
+  const { configuration, connection: baseConnection, now } = ports;
   const running = new Map<string, number>();
   async function invoke(input: EmbeddingInvocation): Promise<Response> {
     const { principal, requestId } = input;
@@ -66,6 +63,35 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
         { status, headers: { 'cache-control': 'no-store', 'x-request-id': requestId } },
       );
     if (!configuration.enabled) return response(404, 'not_found');
+    const deadline = createEmbeddingDeadline(input.signal);
+    const signal = deadline.signal;
+    const connection = createEmbeddingDeadlineConnection(
+      baseConnection,
+      signal,
+      deadline.cleanupSignal,
+      deadline.remaining,
+    );
+    const cleanupConnection = createEmbeddingDeadlineConnection(
+      baseConnection,
+      deadline.cleanupSignal,
+      deadline.cleanupSignal,
+      deadline.cleanupRemaining,
+    );
+    const audit = createPostgresGatewayAuditStore(cleanupConnection, now);
+    const reservations = createDurableReservations({
+      connection,
+      now,
+      resolveEvidence: async () => undefined,
+    });
+    const cleanupReservations = createDurableReservations({
+      connection: cleanupConnection,
+      now,
+      resolveEvidence: async () => undefined,
+    });
+    const secret = createEncryptedProviderSecretResolver(connection, {
+      enabled: true,
+      wrappingKeyFile: ports.wrappingKeyFile,
+    });
     const attribution = {
       principalId: principal.id,
       credentialId: principal.credentialId,
@@ -83,306 +109,338 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
     }
     let handle: ReservationHandle | undefined;
     let acquired = false;
-    try {
-      await ports.assertPrincipal(principal);
-      if (
-        evaluate({
-          principalId: principal.id,
+    const execute = async () => {
+      try {
+        if ((running.get(principal.id) ?? 0) >= 4) return await deny(429, 'limit_exceeded');
+        running.set(principal.id, (running.get(principal.id) ?? 0) + 1);
+        acquired = true;
+        if (signal.aborted) throw new SelfServiceError(503);
+        await waitForStreamOperation(ports.assertPrincipal(principal, connection), signal);
+        if (
+          evaluate({
+            principalId: principal.id,
+            principalActive: principal.active,
+            statements: principal.statements,
+            action: 'llm:InvokeModel',
+            resource: `model:${EMBEDDING_ALIAS}`,
+          }).effect !== 'Allow'
+        )
+          return await deny(403, 'forbidden');
+        let request: ReturnType<typeof captureEmbeddingInput>;
+        try {
+          request = captureEmbeddingInput(input.body);
+        } catch {
+          return await deny(400, 'invalid_request');
+        }
+        const config = await waitForStreamOperation(configuration.read(connection), signal);
+        const route = config.routing;
+        if (!route) return await deny(503, 'configuration_unavailable');
+        deadline.setBudget(route.totalTimeoutMs);
+        const version = digest(config);
+        const accounts = new Map<
+          string,
+          Awaited<ReturnType<EmbeddingConfiguration['requireAccount']>>
+        >();
+        for (const id of route.candidates) {
+          if (!config.models.some((model) => model.accountId === id && model.enabled)) continue;
+          try {
+            accounts.set(
+              id,
+              await waitForStreamOperation(configuration.requireAccount(id, connection), signal),
+            );
+          } catch (error) {
+            if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
+          }
+        }
+        const fresh = async () => {
+          if (signal.aborted) throw new SelfServiceError(503);
+          await waitForStreamOperation(ports.assertPrincipal(principal, connection), signal);
+          if (
+            digest(await waitForStreamOperation(configuration.read(connection), signal)) !== version
+          )
+            throw new SelfServiceError(503);
+          if (handle) await waitForStreamOperation(reservations.assertCurrent(handle), signal);
+        };
+        let number = 0;
+        const attempts = new Map<
+          string,
+          {
+            id: string;
+            contacted: boolean;
+            retryable: boolean;
+            result?: ReturnType<typeof decodeEmbeddingOutput>;
+          }
+        >();
+        const result = await invokeOwnedRoute<ReturnType<typeof decodeEmbeddingOutput>>({
+          ...attribution,
+          requestId,
+          routeVersion: version,
+          modelAlias: EMBEDDING_ALIAS,
           principalActive: principal.active,
           statements: principal.statements,
-          action: 'llm:InvokeModel',
-          resource: `model:${EMBEDDING_ALIAS}`,
-        }).effect !== 'Allow'
-      )
-        return await deny(403, 'forbidden');
-      let request: ReturnType<typeof captureEmbeddingInput>;
-      try {
-        request = captureEmbeddingInput(input.body);
-      } catch {
-        return await deny(400, 'invalid_request');
-      }
-      const config = await configuration.read();
-      const route = config.routing;
-      if (!route) return await deny(503, 'configuration_unavailable');
-      const version = digest(config);
-      const accounts = new Map<
-        string,
-        Awaited<ReturnType<EmbeddingConfiguration['requireAccount']>>
-      >();
-      for (const id of route.candidates) {
-        if (!config.models.some((model) => model.accountId === id && model.enabled)) continue;
-        try {
-          accounts.set(id, await configuration.requireAccount(id));
-        } catch (error) {
-          if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
-        }
-      }
-      if ((running.get(principal.id) ?? 0) >= 4) return await deny(429, 'limit_exceeded');
-      running.set(principal.id, (running.get(principal.id) ?? 0) + 1);
-      acquired = true;
-      const signal = AbortSignal.any([input.signal, AbortSignal.timeout(route.totalTimeoutMs)]);
-      const fresh = async () => {
-        if (signal.aborted) throw new SelfServiceError(503);
-        await waitForStreamOperation(ports.assertPrincipal(principal), signal);
-        if (digest(await waitForStreamOperation(configuration.read(), signal)) !== version)
-          throw new SelfServiceError(503);
-        if (handle) await waitForStreamOperation(reservations.assertCurrent(handle), signal);
-      };
-      let number = 0;
-      const attempts = new Map<
-        string,
-        {
-          id: string;
-          contacted: boolean;
-          retryable: boolean;
-          result?: ReturnType<typeof decodeEmbeddingOutput>;
-        }
-      >();
-      const result = await invokeOwnedRoute<ReturnType<typeof decodeEmbeddingOutput>>({
-        ...attribution,
-        requestId,
-        routeVersion: version,
-        modelAlias: EMBEDDING_ALIAS,
-        principalActive: principal.active,
-        statements: principal.statements,
-        maxAttempts: route.maxAttempts,
-        totalTimeoutMs: route.totalTimeoutMs,
-        candidates: [...accounts.keys()].map((id) => ({
-          id,
-          registrationId: id,
-          providerId: id,
-          upstreamModelId: EMBEDDING_MODEL,
-          priority: route.candidates.indexOf(id),
-          capabilityEligible: true,
-          healthy: true,
-          quotaEligible: true,
-        })),
-        registrations: [...accounts.keys()].map((id) => ({
-          id,
-          providerId: id,
-          kind: 'direct' as const,
-        })),
-        ports: {
-          now,
-          writeAudit: audit.append,
-          reserve: async ({ candidates }) => {
-            await fresh();
-            const expiresAt = now() + route.totalTimeoutMs;
-            const admitted = await reservations.reserve({
-              ...attribution,
-              principalActive: principal.active,
-              statements: principal.statements,
-              requestId,
-              routeVersion: version,
-              modelAlias: EMBEDDING_ALIAS,
-              requestBinding: `embeddings/${randomUUID()}`,
-              expiresAt,
-              candidates: candidates.map((candidate) => ({
-                id: candidate.id,
-                providerId: candidate.providerId,
-                transportProviderId: candidate.registrationId,
-                upstreamModelId: EMBEDDING_MODEL,
-                liability: route.liabilityCeilingUsd,
-                currency: 'USD',
-                attestationId: `embedding-ceiling/${version}`,
-                validUntil: expiresAt,
-              })),
-            });
-            if (admitted.status !== 'admitted') return undefined;
-            handle = admitted.handle;
-            return {
-              complete: async () => {
-                if (handle) await reservations.complete(handle);
-              },
-            };
-          },
-          beforeAttempt: async (candidate) => {
-            await fresh();
-            if (!handle) throw new SelfServiceError(503);
-            const reservedHandle = handle;
-            const attemptId = await connection.transaction(async (tx) => {
-              await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
-                candidate.id,
-              ]);
-              const current = await configuration.requireAccount(candidate.id, tx);
-              if (canonical(current) !== canonical(accounts.get(candidate.id)))
-                throw new SelfServiceError(503);
-              if (current.quotaLimit !== null) {
-                if (
-                  isUnmeasurableQuota(current.quotaUnit) ||
-                  !Number.isSafeInteger(current.quotaLimit) ||
-                  current.quotaLimit < 1
-                )
-                  return undefined;
-                const windows: Record<string, number> = {
-                  RPD: 86400000,
-                  TPD: 86400000,
-                  RPM: 60000,
-                  TPM: 60000,
-                  RPH: 3600000,
-                  REQ_5H: 18000000,
-                  TPM_MONTH: 2678400000,
-                };
-                const resets: Record<string, number> = {
-                  midnight_utc: 86400000,
-                  midnight_pt: 90000000,
-                  rolling_24h: 86400000,
-                  rolling_5h: 18000000,
-                  rolling_1h: 3600000,
-                  rolling_1m: 60000,
-                  weekly_utc: 604800000,
-                  monthly_utc: 2678400000,
-                };
-                const window = Math.max(
-                  windows[current.quotaUnit ?? ''] ?? 0,
-                  resets[current.quotaResetPolicy ?? ''] ?? 0,
-                );
-                if (!window) return undefined;
-                const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(current.quotaUnit ?? '');
-                const used = await tx.query(
-                  'SELECT count(*)::text AS requests,COALESCE(sum(quota_units),0)::text AS tokens FROM self_service_attempt_liabilities WHERE provider_id=$1 AND occurred_at_ms >= $2',
-                  [candidate.id, Math.max(0, now() - window)],
-                );
-                const parsed = used.rows[0] as { requests: string; tokens: string };
-                const units = Number(tokens ? parsed.tokens : parsed.requests);
-                if (
-                  !Number.isSafeInteger(units) ||
-                  units + (tokens ? request.inputUnits : 1) > current.quotaLimit
-                )
-                  return undefined;
-              }
-              const id = await createDurableReservations({
-                connection: { transaction: (callback) => callback(tx) },
-                now,
-                resolveEvidence: async () => undefined,
-              }).start(reservedHandle, candidate.id);
-              if (id !== `${requestId}/managed/${number + 1}`) throw new SelfServiceError(503);
-              await tx.query(
-                'INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms,quota_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-                [
-                  id,
-                  requestId,
-                  principal.id,
-                  `embedding/${candidate.id}`,
-                  candidate.id,
-                  route.liabilityCeilingUsd,
-                  now(),
-                  request.inputUnits,
-                ],
-              );
-              return id;
-            });
-            if (!attemptId) return { allowed: false, reason: 'quota' };
-            number++;
-            attempts.set(candidate.id, { id: attemptId, contacted: false, retryable: false });
-            return { allowed: true };
-          },
-          invokeOpenRouter: async () => {
-            throw new SelfServiceError(503);
-          },
-          invokeDirect: async (candidate) => {
-            const attempt = attempts.get(candidate.id);
-            if (!attempt) throw new SelfServiceError(503);
-            try {
+          maxAttempts: route.maxAttempts,
+          totalTimeoutMs: Math.max(1, Math.floor(deadline.remaining())),
+          candidates: [...accounts.keys()].map((id) => ({
+            id,
+            registrationId: id,
+            providerId: id,
+            upstreamModelId: EMBEDDING_MODEL,
+            priority: route.candidates.indexOf(id),
+            capabilityEligible: true,
+            healthy: true,
+            quotaEligible: true,
+          })),
+          registrations: [...accounts.keys()].map((id) => ({
+            id,
+            providerId: id,
+            kind: 'direct' as const,
+          })),
+          ports: {
+            now,
+            writeAudit: audit.append,
+            reserve: async ({ candidates }) => {
               await fresh();
-              const account = await configuration.requireAccount(candidate.id);
-              if (canonical(account) !== canonical(accounts.get(candidate.id)))
-                throw new SelfServiceError(503);
-              const originPin = await resolvePublicEndpoint(
-                { origin: EMBEDDING_ORIGIN, path: '/v1/chat/completions' },
-                signal,
-                ports.resolveHost,
-              );
-              const pinned = bindAdapterRequest(originPin, {
-                path: EMBEDDING_ENDPOINT,
-                method: 'POST',
-                authHeader: 'authorization',
+              const expiresAt = now() + Math.max(1, Math.floor(deadline.remaining()));
+              const admitted = await reservations.reserve({
+                ...attribution,
+                principalActive: principal.active,
+                statements: principal.statements,
+                requestId,
+                routeVersion: version,
+                modelAlias: EMBEDDING_ALIAS,
+                requestBinding: `embeddings/${randomUUID()}`,
+                expiresAt,
+                candidates: candidates.map((candidate) => ({
+                  id: candidate.id,
+                  providerId: candidate.providerId,
+                  transportProviderId: candidate.registrationId,
+                  upstreamModelId: EMBEDDING_MODEL,
+                  liability: route.liabilityCeilingUsd,
+                  currency: 'USD',
+                  attestationId: `embedding-ceiling/${version}`,
+                  validUntil: expiresAt,
+                })),
               });
-              const key = await waitForStreamOperation(secret(account.credentialRef), signal);
-              if (!key) throw new SelfServiceError(503);
+              if (admitted.status !== 'admitted') return undefined;
+              handle = admitted.handle;
+              return {
+                complete: async () => {
+                  if (handle) await cleanupReservations.complete(handle);
+                },
+              };
+            },
+            beforeAttempt: async (candidate) => {
               await fresh();
-              if (
-                canonical(await configuration.requireAccount(candidate.id)) !== canonical(account)
-              )
-                throw new SelfServiceError(503);
-              // Set BEFORE sending: a socket error cannot prove that the provider did not receive it.
-              attempt.contacted = true;
-              const upstream = await sendPinnedJson(
-                pinned,
-                Buffer.from(request.wire),
-                key,
-                signal,
-                {
-                  maxResponseBytes: 1048576,
-                  onResponseStarted: () => {},
-                  ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
-                },
-              );
-              if (upstream.status !== 200) throw new SelfServiceError(503);
-              attempt.result = decodeEmbeddingOutput(request, upstream.body);
-              return attempt.result;
-            } catch {
-              attempt.retryable = !attempt.contacted && !signal.aborted;
-              // Only provably pre-contact failures can advance to another identical-model binding.
-              throw new DirectProviderFailure(
-                attempt.retryable ? 'server-error' : 'other',
-                attempt.contacted,
-                attempt.contacted,
-                undefined,
-                undefined,
-                attempt.contacted,
-              );
-            }
-          },
-          writeUsage: async (record) => {
-            const attempt = attempts.get(record.selectedCandidateId ?? '');
-            if (!attempt || !handle || attempt.id !== record.attemptId)
+              if (!handle) throw new SelfServiceError(503);
+              const reservedHandle = handle;
+              const attemptId = await connection.transaction(async (tx) => {
+                await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
+                  candidate.id,
+                ]);
+                const current = await configuration.requireAccount(candidate.id, tx);
+                if (canonical(current) !== canonical(accounts.get(candidate.id)))
+                  throw new SelfServiceError(503);
+                if (current.quotaLimit !== null) {
+                  if (
+                    isUnmeasurableQuota(current.quotaUnit) ||
+                    !Number.isSafeInteger(current.quotaLimit) ||
+                    current.quotaLimit < 1
+                  )
+                    return undefined;
+                  const windows: Record<string, number> = {
+                    RPD: 86400000,
+                    TPD: 86400000,
+                    RPM: 60000,
+                    TPM: 60000,
+                    RPH: 3600000,
+                    REQ_5H: 18000000,
+                    TPM_MONTH: 2678400000,
+                  };
+                  const resets: Record<string, number> = {
+                    midnight_utc: 86400000,
+                    midnight_pt: 90000000,
+                    rolling_24h: 86400000,
+                    rolling_5h: 18000000,
+                    rolling_1h: 3600000,
+                    rolling_1m: 60000,
+                    weekly_utc: 604800000,
+                    monthly_utc: 2678400000,
+                  };
+                  const window = Math.max(
+                    windows[current.quotaUnit ?? ''] ?? 0,
+                    resets[current.quotaResetPolicy ?? ''] ?? 0,
+                  );
+                  if (!window) return undefined;
+                  const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(current.quotaUnit ?? '');
+                  const used = await tx.query(
+                    'SELECT count(*)::text AS requests,COALESCE(sum(quota_units),0)::text AS tokens FROM self_service_attempt_liabilities WHERE provider_id=$1 AND occurred_at_ms >= $2',
+                    [candidate.id, Math.max(0, now() - window)],
+                  );
+                  const parsed = used.rows[0] as { requests: string; tokens: string };
+                  const units = Number(tokens ? parsed.tokens : parsed.requests);
+                  if (
+                    !Number.isSafeInteger(units) ||
+                    units + (tokens ? request.inputUnits : 1) > current.quotaLimit
+                  )
+                    return undefined;
+                }
+                const id = await createDurableReservations({
+                  connection: { transaction: (callback) => callback(tx) },
+                  now,
+                  resolveEvidence: async () => undefined,
+                }).start(reservedHandle, candidate.id);
+                if (id !== `${requestId}/managed/${number + 1}`) throw new SelfServiceError(503);
+                await tx.query(
+                  'INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms,quota_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+                  [
+                    id,
+                    requestId,
+                    principal.id,
+                    `embedding/${candidate.id}`,
+                    candidate.id,
+                    route.liabilityCeilingUsd,
+                    now(),
+                    request.inputUnits,
+                  ],
+                );
+                return id;
+              });
+              if (!attemptId) return { allowed: false, reason: 'quota' };
+              number++;
+              attempts.set(candidate.id, { id: attemptId, contacted: false, retryable: false });
+              return { allowed: true };
+            },
+            invokeOpenRouter: async () => {
               throw new SelfServiceError(503);
-            const reported = attempt.result?.usage;
-            await reservations.handoff(
-              principal.id,
-              requestId,
-              {
-                ...record,
-                upstreamBilledCost: null,
-                usage: {
-                  status: reported ? 'reported' : 'missing',
-                  promptTokens: reported?.prompt_tokens ?? null,
-                  completionTokens: reported ? 0 : null,
-                  totalTokens: reported?.total_tokens ?? null,
+            },
+            invokeDirect: async (candidate) => {
+              const attempt = attempts.get(candidate.id);
+              if (!attempt) throw new SelfServiceError(503);
+              try {
+                await fresh();
+                const account = await waitForStreamOperation(
+                  configuration.requireAccount(candidate.id, connection),
+                  signal,
+                );
+                if (canonical(account) !== canonical(accounts.get(candidate.id)))
+                  throw new SelfServiceError(503);
+                const originPin = await resolvePublicEndpoint(
+                  { origin: EMBEDDING_ORIGIN, path: '/v1/chat/completions' },
+                  signal,
+                  ports.resolveHost,
+                );
+                const pinned = bindAdapterRequest(originPin, {
+                  path: EMBEDDING_ENDPOINT,
+                  method: 'POST',
+                  authHeader: 'authorization',
+                });
+                const key = await waitForStreamOperation(secret(account.credentialRef), signal);
+                if (!key) throw new SelfServiceError(503);
+                await fresh();
+                if (
+                  canonical(
+                    await waitForStreamOperation(
+                      configuration.requireAccount(candidate.id, connection),
+                      signal,
+                    ),
+                  ) !== canonical(account)
+                )
+                  throw new SelfServiceError(503);
+                if (signal.aborted) throw new SelfServiceError(503);
+                // Set BEFORE sending: a socket error cannot prove that the provider did not receive it.
+                attempt.contacted = true;
+                const upstream = await sendPinnedJson(
+                  pinned,
+                  Buffer.from(request.wire),
+                  key,
+                  signal,
+                  {
+                    maxResponseBytes: 1048576,
+                    onResponseStarted: () => {},
+                    ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+                  },
+                );
+                if (upstream.status !== 200) throw new SelfServiceError(503);
+                attempt.result = decodeEmbeddingOutput(request, upstream.body);
+                return attempt.result;
+              } catch {
+                attempt.retryable = !attempt.contacted && !signal.aborted;
+                // Only provably pre-contact failures can advance to another identical-model binding.
+                throw new DirectProviderFailure(
+                  attempt.retryable ? 'server-error' : 'other',
+                  attempt.contacted,
+                  attempt.contacted,
+                  undefined,
+                  undefined,
+                  attempt.contacted,
+                );
+              }
+            },
+            writeUsage: async (record) => {
+              const attempt = attempts.get(record.selectedCandidateId ?? '');
+              if (!attempt || !handle || attempt.id !== record.attemptId)
+                throw new SelfServiceError(503);
+              const reported = attempt.result?.usage;
+              await cleanupReservations.handoff(
+                principal.id,
+                requestId,
+                {
+                  ...record,
+                  upstreamBilledCost: null,
+                  usage: {
+                    status: reported ? 'reported' : 'missing',
+                    promptTokens: reported?.prompt_tokens ?? null,
+                    completionTokens: reported ? 0 : null,
+                    totalTokens: reported?.total_tokens ?? null,
+                  },
                 },
-              },
-              attempt.retryable,
-              attempt.contacted && !attempt.result,
-            );
+                attempt.retryable,
+                attempt.contacted && !attempt.result,
+              );
+            },
           },
-        },
-      });
-      if (result.status === 'invoked')
-        return Response.json(result.response, {
-          headers: { 'cache-control': 'no-store', 'x-request-id': requestId },
         });
-      if (result.status === 'denied')
-        return response(
-          result.reason === 'reservation' ? 429 : 403,
-          result.reason === 'reservation' ? 'limit_exceeded' : 'forbidden',
-        );
-      if (result.reason === 'provider-failed' && result.upstreamStatus === 429)
-        return response(429, 'limit_exceeded');
-      return response(503, 'embedding_unavailable');
-    } catch {
-      try {
-        return await deny(503, 'embedding_unavailable');
-      } catch {
+        if (result.status === 'invoked')
+          return Response.json(result.response, {
+            headers: { 'cache-control': 'no-store', 'x-request-id': requestId },
+          });
+        if (result.status === 'denied')
+          return response(
+            result.reason === 'reservation' ? 429 : 403,
+            result.reason === 'reservation' ? 'limit_exceeded' : 'forbidden',
+          );
+        if (result.reason === 'provider-failed' && result.upstreamStatus === 429)
+          return response(429, 'limit_exceeded');
         return response(503, 'embedding_unavailable');
+      } catch {
+        try {
+          return await deny(503, 'embedding_unavailable');
+        } catch {
+          return response(503, 'embedding_unavailable');
+        }
+      } finally {
+        if (handle) await cleanupReservations.complete(handle).catch(() => undefined);
+        if (acquired) {
+          const count = (running.get(principal.id) ?? 1) - 1;
+          if (count) running.set(principal.id, count);
+          else running.delete(principal.id);
+        }
       }
-    } finally {
-      if (handle) await reservations.complete(handle).catch(() => undefined);
-      if (acquired) {
-        const count = (running.get(principal.id) ?? 1) - 1;
-        if (count) running.set(principal.id, count);
-        else running.delete(principal.id);
+    };
+    const operation = execute().finally(() => deadline.dispose());
+    try {
+      const result = await waitForStreamOperation(operation, signal, (late) => {
+        void late.body?.cancel().catch(() => undefined);
+      });
+      if (signal.aborted || deadline.remaining() <= 0) {
+        void result.body?.cancel().catch(() => undefined);
+        throw new SelfServiceError(503);
       }
+      return result;
+    } catch {
+      // Response deadline is independent of bounded durable cleanup; never acknowledge late success.
+      void deny(503, 'embedding_unavailable').catch(() => undefined);
+      return response(503, 'embedding_unavailable');
     }
   }
   return { enabled: configuration.enabled, configuration, invoke };
