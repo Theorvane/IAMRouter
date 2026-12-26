@@ -447,7 +447,7 @@ test('34 accounts list once each, and problems collapse into one short summary',
   assert.match(p.text(), /4 accounts need attention · 1 not supported · 1 off/u);
   assert.match(p.text(), /Cannot reach provider: timed out 2/u);
   assert.match(p.text(), /Key rejected 1/u);
-  assert.match(p.text(), /0 on · 29 available/u);
+  assert.match(p.text(), /0 activated · 0 chat-compatible · 29 in this modality/u);
   assert.ok(!p.text().includes('private upstream detail'));
   // Long explanations stay out of the page until asked for, then appear once per account.
   assert.ok(!p.text().includes('Replace the key'));
@@ -1201,7 +1201,7 @@ test('settings cannot be edited while their save is pending, and open again if i
     'Timeout (ms)',
     'Cost reserved per attempt (USD)',
     'API path',
-    'Can use tools',
+    'Allow tool requests',
     'Discard edits',
     'Remove',
   ])
@@ -2057,6 +2057,38 @@ test('router payload validation is visible and retains unsaved edits', async () 
   assert.deepEqual(p.names(), ['alpha', 'beta']);
 });
 
+test('Models labels capability provenance, local endpoint and activation independently', async () => {
+  const p = panel('models', {
+    models: [
+      registered('vision-chat', false, {
+        modality: 'chat',
+        classificationSource: 'provider',
+        inputModalities: ['text', 'image'],
+        outputModalities: ['text'],
+        execution: {
+          liveEndpoint: '/v1/chat/completions',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'model_disabled',
+        },
+      }),
+    ],
+  });
+  await settle();
+  assert.match(p.text(), /Provider-declared: Chat \(LLM\)/u);
+  assert.match(p.text(), /Inputs: text, image/u);
+  assert.match(p.text(), /Outputs: text/u);
+  assert.match(p.text(), /Live API: Chat completions/u);
+  assert.match(p.text(), /Activation: off/u);
+  assert.match(p.text(), /Routing: model is off/u);
+  await p.press('vision-chat on');
+  const write = p.writes('registered-models/write')[0] as { model?: Record<string, unknown> };
+  assert.equal('execution' in (write.model ?? {}), false);
+  await p.press('Settings for vision-chat');
+  assert.ok(p.has('Allow tool requests'));
+  assert.match(p.text(), /Operator allowance for tool requests. Provider support is separate./u);
+});
+
 test('Models separates modalities into tabs, disables activating non-chat/unknown, and preserves saved classification', async () => {
   const p = panel('models', {
     models: [
@@ -2133,6 +2165,7 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
   });
   await settle();
   // Default Chat (LLM) tab shows ONLY chat models — saved image/unknown models do NOT leak into Chat!
+  assert.match(p.text(), /2 activated · 1 chat-compatible/u);
   assert.deepEqual(p.names(), ['gpt-4o']);
   assert.ok(p.has('Chat (LLM) (1)'));
   assert.ok(p.has('Image (1)'));
@@ -2203,6 +2236,7 @@ test('Routing excludes positively identified non-chat models, keeps enabled uncl
   await settle();
   // Pre-existing image model inside saved router is shown with a skipped chip so the operator can remove it.
   assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3']);
+  assert.match(p.text(), /Live API: unavailable/u);
   assert.match(p.text(), /Skipped: not a chat model/u);
   // Candidate picker offers claude-3-7-sonnet and explicitly enabled opaque-v1 (with Unclassified badge), NEVER sora-2.
   assert.ok(p.has('Add claude-3-7-sonnet'));

@@ -10,6 +10,12 @@ type ModelModality =
   | 'rerank'
   | 'moderation'
   | 'unknown';
+interface ExecutionEligibility {
+  liveEndpoint: '/v1/chat/completions' | null;
+  canActivate: boolean;
+  requiresConfirmation: boolean;
+  routingEligibility: 'eligible' | 'model_disabled' | 'unsupported_modality';
+}
 interface RegisteredModel {
   id: string;
   accountId: string;
@@ -30,6 +36,7 @@ interface RegisteredModel {
   outputModalities?: string[];
   supportedEndpoints?: string[];
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
+  execution?: ExecutionEligibility;
 }
 interface Candidate {
   modelId: string;
@@ -99,6 +106,8 @@ interface ModelRow {
   modality: ModelModality;
   subModality?: string;
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
+  inputModalities?: string[];
+  outputModalities?: string[];
   model?: RegisteredModel;
 }
 /** What the last action on the Models page did, shown where the user is working. */
@@ -240,6 +249,57 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     (source === 'provider' || (source === undefined && modality !== 'unknown'));
   const needsConfirm = (modality: ModelModality, source?: 'provider' | 'heuristic' | 'unknown') =>
     modality !== 'chat' && !isHardBlocked(modality, source);
+  function executionOf(
+    modality: ModelModality,
+    source: RegisteredModel['classificationSource'],
+    enabled: boolean,
+  ): ExecutionEligibility {
+    const blocked = isHardBlocked(modality, source);
+    return {
+      liveEndpoint: blocked ? null : '/v1/chat/completions',
+      canActivate: !blocked,
+      requiresConfirmation: needsConfirm(modality, source),
+      routingEligibility: blocked
+        ? 'unsupported_modality'
+        : enabled
+          ? 'eligible'
+          : 'model_disabled',
+    };
+  }
+  function validExecution(row: Record<string, unknown>) {
+    if (row.execution === undefined) return true;
+    const value = obj(row.execution);
+    const expected = executionOf(
+      (row.modality ?? 'chat') as ModelModality,
+      row.classificationSource as RegisteredModel['classificationSource'],
+      row.enabled === true,
+    );
+    return (
+      value !== undefined &&
+      Object.keys(value).length === 4 &&
+      Object.entries(expected).every(([key, item]) => value[key] === item)
+    );
+  }
+  const executionFor = (model: RegisteredModel) =>
+    model.execution ??
+    executionOf(modelModalityOf(model), model.classificationSource, model.enabled);
+  function capabilityText(
+    modality: ModelModality,
+    source: RegisteredModel['classificationSource'],
+    subModality?: string,
+  ) {
+    return source === 'provider'
+      ? tr(
+          `Provider-declared: ${modalityLabel(modality, subModality)}`,
+          `공급자 명시: ${modalityLabel(modality, subModality)}`,
+        )
+      : source === 'heuristic'
+        ? tr(
+            `Inferred: ${modalityLabel(modality, subModality)}`,
+            `추정: ${modalityLabel(modality, subModality)}`,
+          )
+        : tr('Capability: unclassified', '기능: 미분류');
+  }
   let manualConfirm:
     | {
         accountId: string;
@@ -811,6 +871,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         isStringList(row.inputModalities) &&
         isStringList(row.outputModalities) &&
         isStringList(row.supportedEndpoints) &&
+        validExecution(row) &&
         (row.classificationSource === undefined ||
           row.classificationSource === 'provider' ||
           row.classificationSource === 'heuristic' ||
@@ -1251,6 +1312,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           : (discovered?.modality ?? 'chat');
       const subModality = model.subModality ?? discovered?.subModality;
       const classificationSource = model.classificationSource ?? discovered?.classificationSource;
+      const inputModalities = model.inputModalities ?? discovered?.inputModalities;
+      const outputModalities = model.outputModalities ?? discovered?.outputModalities;
       rows.push({
         key: `${model.accountId}\n${model.id}`,
         account,
@@ -1260,6 +1323,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         modality,
         ...(subModality ? { subModality } : {}),
         ...(classificationSource ? { classificationSource } : {}),
+        ...(inputModalities ? { inputModalities } : {}),
+        ...(outputModalities ? { outputModalities } : {}),
         model,
       });
     }
@@ -1278,6 +1343,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             ...(entry.classificationSource
               ? { classificationSource: entry.classificationSource }
               : {}),
+            ...(entry.inputModalities ? { inputModalities: entry.inputModalities } : {}),
+            ...(entry.outputModalities ? { outputModalities: entry.outputModalities } : {}),
           });
     }
     // Rows that were on when the page loaded stay first; switching one never makes it jump.
@@ -1631,7 +1698,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       liabilityCeilingUsd: tr('Cost reserved per attempt (USD)', '시도당 예약 비용(USD)'),
       basePath: tr('API path', 'API 경로'),
       providerSlug: tr('Runs on (OpenRouter provider)', '실행 공급자(OpenRouter)'),
-      capabilities: tr('Can use tools', '도구 사용 가능'),
+      capabilities: tr('Allow tool requests', '도구 요청 허용'),
     };
     const labelOf = (key: string) => labels[key] ?? key;
     const box = el('div', 'mr-settings');
@@ -1790,7 +1857,19 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         { className: 'mr-btn mr-btn-danger', write: true, disabled: writing > 0 },
       ),
     );
-    box.append(id, grid, tools);
+    box.append(
+      id,
+      grid,
+      tools,
+      el(
+        'p',
+        'mr-hint',
+        tr(
+          'Operator allowance for tool requests. Provider support is separate.',
+          '운영자가 도구 요청을 허용하는 설정입니다. 공급자의 지원 여부와는 별개입니다.',
+        ),
+      ),
+    );
     if (conflicts.size) {
       const shownValue = (value: unknown) =>
         value === undefined || Number.isNaN(value)
@@ -1856,6 +1935,68 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
     const main = el('td', 'mr-model-name');
     main.append(el('span', 'mr-name', name));
+    const execution = row.model
+      ? executionFor(row.model)
+      : executionOf(row.modality, row.classificationSource, false);
+    main.append(
+      el(
+        'span',
+        'mr-meta',
+        capabilityText(row.modality, row.classificationSource, row.subModality),
+      ),
+    );
+    if (row.inputModalities?.length)
+      main.append(
+        el(
+          'span',
+          'mr-meta',
+          tr(
+            `Inputs: ${row.inputModalities.join(', ')}`,
+            `입력: ${row.inputModalities.join(', ')}`,
+          ),
+        ),
+      );
+    if (row.outputModalities?.length)
+      main.append(
+        el(
+          'span',
+          'mr-meta',
+          tr(
+            `Outputs: ${row.outputModalities.join(', ')}`,
+            `출력: ${row.outputModalities.join(', ')}`,
+          ),
+        ),
+      );
+    main.append(
+      el(
+        'span',
+        'mr-meta',
+        execution.liveEndpoint
+          ? tr('Live API: Chat completions', '실행 API: 채팅 완성')
+          : tr('Live API: unavailable', '실행 API: 미지원'),
+      ),
+    );
+    main.append(
+      el(
+        'span',
+        'mr-meta',
+        on ? tr('Activation: on', '활성화: 켜짐') : tr('Activation: off', '활성화: 꺼짐'),
+      ),
+    );
+    main.append(
+      el(
+        'span',
+        'mr-meta',
+        execution.routingEligibility === 'eligible'
+          ? tr(
+              'Routing: eligible after account and access checks',
+              '라우팅: 계정 및 접근 확인 후 사용 가능',
+            )
+          : execution.routingEligibility === 'model_disabled'
+            ? tr('Routing: model is off', '라우팅: 모델이 꺼져 있음')
+            : tr('Routing: unsupported modality', '라우팅: 미지원 모달리티'),
+      ),
+    );
     const meta = [
       ...(row.model?.displayName ? [row.upstreamId] : []),
       ...(showAccount && row.account ? [row.account.label] : []),
@@ -2542,13 +2683,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function paintSummary(allRows?: readonly ModelRow[]) {
     const loading = [...catalogs.values()].filter((entry) => entry.state === 'loading').length;
-    const on = models.filter(
-      (model) =>
-        model.enabled && !isHardBlocked(modelModalityOf(model), model.classificationSource),
+    const on = models.filter((model) => model.enabled).length;
+    const compatible = models.filter(
+      (model) => executionFor(model).routingEligibility === 'eligible',
     ).length;
     const rows = allRows ?? allModelRows();
     const known = rows.filter((row) => row.modality === modalityTab).length;
-    regions.summary.textContent = `${tr(`${count(on)} on · ${count(known)} available`, `${count(on)}개 켜짐 · ${count(known)}개 사용 가능`)}${
+    regions.summary.textContent = `${tr(`${count(on)} activated · ${count(compatible)} chat-compatible · ${count(known)} in this modality`, `${count(on)}개 활성화 · ${count(compatible)}개 채팅 호환 · 이 모달리티 ${count(known)}개`)}${
       limit === undefined
         ? ''
         : tr(
@@ -3138,7 +3279,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const model = modelsById.get(entry.modelId);
     return (
       model?.enabled === true &&
-      !isHardBlocked(modelModalityOf(model), model.classificationSource) &&
+      executionFor(model).routingEligibility === 'eligible' &&
       accounts.some((account) => account.id === model.accountId && !account.blocked)
     );
   }
@@ -3186,6 +3327,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     ].filter(Boolean);
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
     const modality = model ? modelModalityOf(model) : undefined;
+    if (model && modality) {
+      main.append(
+        el(
+          'span',
+          'mr-meta',
+          capabilityText(modality, model.classificationSource, model.subModality),
+        ),
+      );
+      main.append(
+        el(
+          'span',
+          'mr-meta',
+          executionFor(model).liveEndpoint
+            ? tr('Live API: Chat completions', '실행 API: 채팅 완성')
+            : tr('Live API: unavailable', '실행 API: 미지원'),
+        ),
+      );
+    }
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
       : modality && isHardBlocked(modality, model.classificationSource)

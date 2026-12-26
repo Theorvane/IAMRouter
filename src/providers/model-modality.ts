@@ -46,6 +46,31 @@ export interface ModelClassification {
   readonly classificationSource: ClassificationSource;
 }
 
+/** Model-level compatibility only: account, IAM and runtime admission remain separate. */
+export interface ModelExecutionEligibility {
+  readonly liveEndpoint: InvocationEndpoint | null;
+  readonly canActivate: boolean;
+  readonly requiresConfirmation: boolean;
+  readonly routingEligibility: 'eligible' | 'model_disabled' | 'unsupported_modality';
+}
+
+export function modelExecutionEligibility(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+  enabled: boolean,
+): ModelExecutionEligibility {
+  const unsupported = isHardBlockedModality(classification);
+  return Object.freeze({
+    liveEndpoint: unsupported ? null : '/v1/chat/completions',
+    canActivate: !unsupported,
+    requiresConfirmation: requiresOperatorConfirmation(classification),
+    routingEligibility: unsupported
+      ? 'unsupported_modality'
+      : enabled
+        ? 'eligible'
+        : 'model_disabled',
+  });
+}
+
 const CHAT_ENDPOINTS: readonly InvocationEndpoint[] = Object.freeze(['/v1/chat/completions']);
 const NO_ENDPOINTS: readonly InvocationEndpoint[] = Object.freeze([]);
 const KNOWN_MODALITIES = new Set<string>(MODEL_MODALITIES);

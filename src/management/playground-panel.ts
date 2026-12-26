@@ -423,6 +423,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     maxOutputTokens: number;
     modality?: string;
     classificationSource?: string;
+    execution?: {
+      liveEndpoint: '/v1/chat/completions' | null;
+      canActivate: boolean;
+      requiresConfirmation: boolean;
+      routingEligibility: 'eligible' | 'model_disabled' | 'unsupported_modality';
+    };
   }
   interface Router {
     id: string;
@@ -705,7 +711,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         row.modality !== 'chat' &&
         (row.classificationSource === 'provider' ||
           (row.classificationSource === undefined && row.modality !== 'unknown'));
-      const enabled = models.rows.filter((row) => row.enabled && !hardBlocked(row));
+      const enabled = models.rows.filter(
+        (row) =>
+          row.enabled &&
+          !hardBlocked(row) &&
+          (row.execution === undefined || row.execution.routingEligibility === 'eligible'),
+      );
       const eligible = enabled.filter((row) => models.accounts.has(row.accountId));
       const usable = eligible.filter((row) => callable.has(row.id));
       const routes = routers
@@ -729,10 +740,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           (row): Target => ({
             id: row.id,
             label: row.displayName || row.id,
-            detail:
-              row.modality !== undefined && row.modality !== 'chat'
-                ? `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.unclassified')}`
-                : `${row.upstreamModelId} · ${row.accountId}`,
+            detail: `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.liveChat')}${row.modality !== undefined && row.modality !== 'chat' ? ` · ${t('playground.target.unclassified')}` : ''}`,
             kind: 'model',
             models: [row],
           }),
@@ -776,6 +784,26 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     keys.every((key) => typeof row[key] === 'string');
   const labelled = (row: Record<string, unknown>) =>
     row.displayName === undefined || typeof row.displayName === 'string';
+  function validExecution(row: Record<string, unknown>) {
+    if (row.execution === undefined) return true;
+    const value = row.execution;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const execution = value as Record<string, unknown>;
+    const blocked =
+      row.modality !== undefined &&
+      row.modality !== 'chat' &&
+      (row.classificationSource === 'provider' ||
+        (row.classificationSource === undefined && row.modality !== 'unknown'));
+    const confirmation = row.modality !== undefined && row.modality !== 'chat' && !blocked;
+    return (
+      Object.keys(execution).length === 4 &&
+      execution.liveEndpoint === (blocked ? null : '/v1/chat/completions') &&
+      execution.canActivate === !blocked &&
+      execution.requiresConfirmation === confirmation &&
+      execution.routingEligibility ===
+        (blocked ? 'unsupported_modality' : row.enabled ? 'eligible' : 'model_disabled')
+    );
+  }
   function readModels(value: unknown) {
     const body = value as { data?: unknown; accounts?: unknown };
     const rows = rowsOf(
@@ -786,6 +814,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         typeof row.enabled === 'boolean' &&
         typeof row.maxInputTokens === 'number' &&
         typeof row.maxOutputTokens === 'number' &&
+        validExecution(row) &&
         (row.modality === undefined || typeof row.modality === 'string') &&
         (row.classificationSource === undefined || typeof row.classificationSource === 'string'),
     ) as Model[];

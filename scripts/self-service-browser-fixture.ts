@@ -16,7 +16,10 @@ import { createPostgresBuiltinProviderAccountsPort } from '../src/gateway/postgr
 import { createPostgresOwnedChatHandler } from '../src/gateway/postgres-owned-chat-handler.ts';
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
-import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
+import {
+  createSelfServiceModels,
+  registeredModelSchema,
+} from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
@@ -223,6 +226,19 @@ function syntheticReply(model: string | undefined, messages: { role: string; con
   ].join('\n');
 }
 let catalogMode = 'normal';
+const capabilityCatalogue = [
+  {
+    id: 'gpt-capability-chat',
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+  },
+  {
+    id: 'declared-image',
+    architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+  },
+  { id: 'declared-embedding', architecture: { output_modalities: ['embeddings'] } },
+  { id: 'vendor/opaque' },
+  { id: 'qwen-image-edit' },
+];
 let catalogCount = 5000;
 const heldCatalogs = new Set<() => void>();
 const heldCatalogResponses = new Set<() => void>();
@@ -284,13 +300,15 @@ const upstream = createServer(async (req, res) => {
       req.url === '/v1/models'
         ? {
             data:
-              catalogMode === 'empty'
-                ? []
-                : catalogMode === 'large' && host === 'provider.example.com'
-                  ? Array.from({ length: catalogCount }, (_, index) => ({
-                      id: `large-${index + 1}`,
-                    }))
-                  : [{ id: 'upstream-a' }, { id: 'upstream-b' }],
+              catalogMode === 'capability'
+                ? capabilityCatalogue
+                : catalogMode === 'empty'
+                  ? []
+                  : catalogMode === 'large' && host === 'provider.example.com'
+                    ? Array.from({ length: catalogCount }, (_, index) => ({
+                        id: `large-${index + 1}`,
+                      }))
+                    : [{ id: 'upstream-a' }, { id: 'upstream-b' }],
           }
         : status === 503
           ? { error: 'synthetic failure' }
@@ -584,6 +602,65 @@ const server = createServer(async (req, res) => {
       if (mode !== 'slow') for (const finish of heldCatalogs) finish();
       if (mode !== 'hold-response') for (const finish of heldCatalogResponses) finish();
       reply({ catalogMode });
+      return;
+    }
+    if (url.pathname === '/fixture/capability' && req.method === 'POST') {
+      catalogMode = 'capability';
+      await db.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+          'utf8',
+        ),
+      );
+      await db.query('DELETE FROM self_service_registered_models');
+      await runtime.discover('local-provider', { refresh: true });
+      const context = {
+        actorId: 'user:fixture',
+        requestId: 'capability-fixture',
+        policyVersions: [],
+      };
+      for (const [id, upstreamModelId, enabled] of [
+        ['fixture/chat', 'gpt-capability-chat', true],
+        ['fixture/chat-off', 'gpt-capability-chat', false],
+        ['fixture/unknown', 'vendor/opaque', true],
+        ['fixture/heuristic', 'qwen-image-edit', true],
+      ] as const)
+        await models.writeModel(context, {
+          action: 'create',
+          allowUnclassified: true,
+          model: { id, accountId: 'local-provider', upstreamModelId, enabled },
+        });
+      // Deliberately pre-existing enabled non-chat row: capability refresh must not silently rewrite activation.
+      const legacy = registeredModelSchema.parse({
+        id: 'fixture/image-legacy',
+        accountId: 'local-provider',
+        upstreamModelId: 'declared-image',
+        enabled: true,
+      });
+      await db.query(
+        'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+        [legacy.id, legacy.accountId, JSON.stringify(legacy), Date.now()],
+      );
+      await db.query(
+        'UPDATE self_service_router_configuration SET generation=generation+1,routers=$1::jsonb',
+        [
+          JSON.stringify([
+            {
+              id: 'router/capability',
+              strategy: 'priority',
+              enabled: true,
+              maxAttempts: 4,
+              totalTimeoutMs: 60000,
+              sharePrompt: false,
+              candidates: [
+                { modelId: 'fixture/chat', priority: 0, weight: 1 },
+                { modelId: legacy.id, priority: 1, weight: 1 },
+              ],
+            },
+          ]),
+        ],
+      );
+      reply({ models: await models.listProjectedModels(), routers: await models.listRouters() });
       return;
     }
     if (url.pathname === '/fixture/evidence') {

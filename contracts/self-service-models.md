@@ -232,3 +232,7 @@ Rollout notes:
 - Open browser pages loaded from `9bb292d9` send projected fields back on activate or settings save until reloaded; reload open management tabs after deployment.
 - A new browser page against the `9bb292d9` server works for standard chat models, but confirming an unclassified/heuristic model returns 400 because the `9bb292d9` schema rejects `allowUnclassified`.
 - Install optional `contracts/sql/self-service-model-metadata.sql` and its least-privilege grants (also guarded in `self-service-model-grants.sql` and `lxc125-inference-grants.sql`) so console discovery and public gateway inference share identical provider-declared classifications; without it, the two instances can disagree on provider-declared models and Models displays a warning banner.
+
+## Explicit capability and execution eligibility (#1235 / THE-244)
+
+Read-only execution projections separate provider capability from local chat support, saved activation and model-level routing eligibility. They are excluded from strict stored/write definitions. Models activation and Routing membership remain separate; Playground/catalog filtering uses current model, account and IAM eligibility. See the [execution eligibility contract](model-execution-eligibility.md) for fields, Phase 1 compatibility, freshness limitations and the THE-245 dependency.
