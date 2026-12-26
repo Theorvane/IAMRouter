@@ -1806,28 +1806,40 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 service.runtime.admitDiscovery(principalId);
                 if (
                   Object.keys(body).some(
-                    (key) => !['accountId', 'basePath', 'modelId', 'refresh'].includes(key),
+                    (key) =>
+                      !['accountId', 'basePath', 'modelId', 'refresh', 'policyOnly'].includes(key),
                   ) ||
                   typeof body.accountId !== 'string' ||
                   (body.basePath !== undefined && typeof body.basePath !== 'string') ||
                   (body.modelId !== undefined && typeof body.modelId !== 'string') ||
-                  (body.refresh !== undefined && typeof body.refresh !== 'boolean')
+                  (body.refresh !== undefined && typeof body.refresh !== 'boolean') ||
+                  (body.policyOnly !== undefined && typeof body.policyOnly !== 'boolean')
                 )
                   throw new SelfServiceError(400);
-                data = await service.runtime.discover(body.accountId, {
-                  basePath: body.basePath as string | undefined,
-                  modelId: body.modelId as string | undefined,
-                  refresh: body.refresh as boolean | undefined,
-                  signal: request.signal,
-                });
-                if (body.modelId === undefined) {
-                  const discovered = data as {
-                    data: readonly (
-                      | import('../providers/model-catalog-response.ts').CatalogEntry
-                      | { id: string; chat?: false }
-                    )[];
-                  };
-                  await service.models.synchronizeModels(context, body.accountId, discovered.data);
+                if (body.policyOnly === true) {
+                  if (Object.keys(body).some((key) => !['accountId', 'policyOnly'].includes(key)))
+                    throw new SelfServiceError(400);
+                  data = await service.models.readDiscoveryPreference(body.accountId);
+                } else {
+                  data = await service.runtime.discover(body.accountId, {
+                    basePath: body.basePath as string | undefined,
+                    modelId: body.modelId as string | undefined,
+                    refresh: body.refresh as boolean | undefined,
+                    signal: request.signal,
+                  });
+                  if (body.modelId === undefined) {
+                    const discovered = data as {
+                      data: readonly (
+                        | import('../providers/model-catalog-response.ts').CatalogEntry
+                        | { id: string; chat?: false }
+                      )[];
+                    };
+                    await service.models.synchronizeModels(
+                      context,
+                      body.accountId,
+                      discovered.data,
+                    );
+                  }
                 }
               } else {
                 service.runtime.admitManagement(principalId);

@@ -1,5 +1,7 @@
 # Self-service registered models and router models (#1211 / THE-224)
 
+Future automatic inventory is additionally filtered by [account discovery policy](discovery-policy.md) (#1239 / THE-250), including every account lifecycle and Models caller. Official direct OpenAI/Google/Mistral default to all; other accounts use reviewed evidence. Existing saved rows/flags/router order are unchanged. The optional override store introduces no strict definition keys or runtime migrations; Show all is presentation-only.
+
 This contract describes the explicit self-service path in [ADR 0017](../docs/adr/0017-self-service-execution-boundary.md). It does not reinterpret static registries, owned configuration revisions or ADR 0015 `sourceAlias` routes. Those retain exact approval, independent health and settlement gates. Self-service and attested aliases must be disjoint; collisions fail closed.
 
 ## Management API for Slice 2

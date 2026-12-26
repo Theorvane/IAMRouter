@@ -206,3 +206,9 @@ The saved operator choice that enables or disables a registered model, without g
 
 **Model routing eligibility**:
 Whether an activated model is compatible with a locally implemented endpoint, subject to separate account, policy and runtime admission checks.
+
+**Discovery candidate**:
+A model identifier observed in a provider catalogue, distinct from a saved account binding, activation or router membership.
+
+**Discovery policy**:
+The operator's candidate-selection preference for future discovery on an account, separate from entitlement and activation.

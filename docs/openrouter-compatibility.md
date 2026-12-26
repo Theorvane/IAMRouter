@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Account discovery policy (#1239 / THE-250)
+
+Management recommendations and future disabled registration use the per-account discovery policy. OpenRouter stays reviewed by default and requires explicit final-provider selection at activation. Show all grants no permission or activation. Public IAM-filtered discovery/counts, binding IDs, router semantics, quota/liability/audit/usage and existing streaming gaps remain unchanged; no hosted catalogue parity or entitlement certification is claimed. See [contract](../contracts/discovery-policy.md) and [integration tests](../test/discovery-policy-store.test.ts).
+
 ## Bounded embedding endpoint (#1237 / THE-245)
 
 An independent default-off `/v1/embeddings` vertical supports only exact fixed-origin OpenAI text-embedding-3-small with 1536-dimensional float output. It does not invoke OpenRouter, broaden chat discovery, change `/api/v1/models` filtering/count or implement general OpenRouter embedding parity. Model/transport/final-provider IAM, limits, durable reservation, audit, usage, no replay after possible contact and secret/content protections apply. Strict synthetic [conformance cases](../test/embedding-vertical.test.ts) and [authenticated integration cases](../test/self-service-models.test.ts) cover the supported subset; token-array/base64 inputs, alternate providers/models/dimensions and embedding catalog discovery remain unsupported. See [endpoint contract](../contracts/opt-in-embeddings.md). Existing request/response/stream/tool/external-client gaps elsewhere remain open; no complete compatibility or live provider validity claim is made.

@@ -109,6 +109,7 @@ export interface DiscoveredModels {
   readonly object: 'list';
   readonly data: readonly (CatalogEntry | { readonly id: string })[];
   readonly skipped?: number;
+  readonly policy?: Awaited<ReturnType<SelfServiceModels['discoveryCandidates']>>['policy'];
 }
 class DiscoveryRejected extends SelfServiceError {
   readonly httpStatus: number;
@@ -1088,6 +1089,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     if (outcome instanceof SelfServiceError)
       throw new SelfServiceError(outcome.status, outcome.code);
+    // The cached inventory is raw; an override change must take effect without refetching upstream.
+    if (modelId === undefined)
+      return { ...outcome, ...(await models.discoveryCandidates(accountId, outcome.data)) };
     return outcome;
   }
   async function playground(

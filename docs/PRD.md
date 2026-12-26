@@ -1826,4 +1826,6 @@ Provider account saves attempt bounded discovery and populate Models with disabl
 
 ## Capability, activation and routing eligibility (#1235 / THE-244)
 
+Account discovery (#1239 / THE-250) defaults official direct OpenAI, Google and Mistral to all valid candidates, and other accounts to reviewed/free-evidenced candidates. Missing price stays unknown. Explicit per-account auto/all/reviewed preference is separate from billing and activation. Show all is temporary presentation only; every automatic sync caller respects policy and creates only disabled rows. Saved/legacy rows and routing order remain intact. See [contract](../contracts/discovery-policy.md) and [plan](plans/1239-discovery-policy.md).
+
 Provider-declared capability, local endpoint compatibility, saved model activation and model-level routing eligibility are distinct observations. Models owns activation; Routing owns membership/selection; Playground offers current callable chat targets. Preserve Phase 1 chat/unknown compatibility and provider non-chat denial without non-chat execution or implicit activation/router changes. See [contract](../contracts/model-execution-eligibility.md) and [plan](plans/1235-capability-eligibility.md).

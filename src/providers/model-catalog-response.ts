@@ -1,3 +1,4 @@
+import { hasExplicitFreePrice } from './discovery-policy.ts';
 import {
   type CanonicalIoModality,
   type ClassificationSource,
@@ -14,6 +15,8 @@ export const MAX_CATALOG_MODELS = 8192;
 
 export interface CatalogEntry {
   readonly id: string;
+  /** Explicit upstream zero-price declaration; absent means unknown, never free. */
+  readonly freeEvidence?: true;
   /** Present only when the entry is not a routable chat model (`modality !== 'chat'`). */
   readonly chat?: false;
   readonly modality: ModelModality;
@@ -58,9 +61,16 @@ export function parseModelCatalog(
     if (!models.has(id)) {
       models.set(id, {
         id,
+        ...(hasExplicitFreePrice(entry) ? { freeEvidence: true as const } : {}),
         ...(classification.modality === 'chat' ? {} : { chat: false as const }),
         ...classification,
       });
+    } else if (!hasExplicitFreePrice(entry)) {
+      const previous = models.get(id);
+      if (previous?.freeEvidence) {
+        const { freeEvidence: _free, ...withoutEvidence } = previous;
+        models.set(id, withoutEvidence);
+      }
     }
   }
   if (rows.length > 0 && models.size === 0) return undefined;
