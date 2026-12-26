@@ -5,6 +5,7 @@ export type FailureCause =
   | 'server-error'
   | 'timeout'
   | 'network'
+  | 'not-found'
   | 'client-error'
   | 'content-delivered'
   | 'aborted'
@@ -31,7 +32,7 @@ export interface ClassifiedRoutingFailure {
 }
 
 const NON_RETRYABLE_CLIENT_STATUSES = new Set([
-  400, 401, 402, 403, 404, 405, 406, 409, 410, 413, 415, 422,
+  400, 401, 402, 403, 405, 406, 409, 410, 413, 415, 422,
 ]);
 
 function safeHttpStatus(value: unknown): number | undefined {
@@ -42,10 +43,10 @@ function safeHttpStatus(value: unknown): number | undefined {
 
 /**
  * Classifies an upstream failure into an automatic failover or stop disposition.
- * Retryable upstream failures (HTTP 429, 5xx, 408, network/timeout) fail over when
- * no response content has been delivered to the caller. Non-retryable client errors
- * (400/401/403/404/422), post-content failures, caller aborts, and unclassified errors
- * stop immediately.
+ * Retryable upstream failures (HTTP 429, 5xx, 408, per-candidate 404 model/route not found,
+ * network/timeout) fail over when no response content has been delivered to the caller.
+ * Non-retryable client errors (400/401/403/413/422), post-content failures, caller aborts,
+ * and unclassified errors stop immediately.
  */
 export function classifyRoutingFailure(
   input: ClassifyRoutingFailureInput,
@@ -74,6 +75,15 @@ export function classifyRoutingFailure(
       cause: 'content-delivered',
       healthSignal: serverOrTimeout ? 'circuit-failure' : 'none',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+  }
+
+  if (httpStatus === 404) {
+    return {
+      disposition: 'failover',
+      cause: 'not-found',
+      healthSignal: 'circuit-failure',
+      httpStatus: 404,
     };
   }
 

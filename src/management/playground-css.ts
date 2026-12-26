@@ -230,6 +230,10 @@ textarea.pg-field { resize: vertical; }
 .pg-attempt > span { display: block; }
 .pg-attempt[data-status="failed"] > strong + span { color: var(--ds-danger); }
 .pg-attempt[data-status="succeeded"] > strong + span { color: var(--ds-success); }
+.pg-excluded-group summary { cursor: pointer; }
+.pg-excluded-group summary > strong { display: inline; font-weight: 600; }
+.pg-excluded-group summary > .pg-muted { display: block; }
+.pg-attempt-group-list { margin-top: 6px; max-height: 240px; overflow-y: auto; }
 .pg-wait { display: flex; align-items: center; gap: 8px; color: var(--ds-ink-muted); font-size: 13px; }
 .pg-elapsed { font-variant-numeric: tabular-nums; }
 .pg-dots { display: inline-flex; gap: 3px; }

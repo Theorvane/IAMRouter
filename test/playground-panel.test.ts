@@ -1120,3 +1120,114 @@ test('Playground excludes provider-declared non-chat models and keeps explicitly
   assert.equal(f.find('target:vid-1'), undefined);
   assert.equal(f.find('target:router/only-image'), undefined);
 });
+
+test('THE-255: Playground surfaces bounded EN/KO Jev fallbackReason, accurate attempt-limit wording, and collapses repeated excluded rows', async () => {
+  const excluded128 = Array.from({ length: 128 }, (_, i) => ({
+    candidateId: `model/freellmapi-14-routeway/model-${i}`,
+    providerId: 'freellmapi-14-routeway',
+    upstreamModelId: `model-${i}`,
+    stage: 32 + i,
+    reason: 'attempt-limit',
+  }));
+  const traceBody = {
+    error: { code: 'upstream_failed' },
+    trace: {
+      requestId: 'req-3b046cc4',
+      strategy: 'jev',
+      maxAttempts: 32,
+      jev: {
+        outcome: 'error',
+        choice: null,
+        fallbackReason: 'jev-error',
+      },
+      attempts: [
+        attempt('model/freellmapi-10-nvidia/bigcode/starcoder2-15b', {
+          providerId: 'freellmapi-10-nvidia',
+          upstreamModelId: 'bigcode/starcoder2-15b',
+          status: 'failed',
+          httpStatus: 404,
+          errorClass: 'not-found',
+          latencyMs: 562,
+        }),
+        attempt('model/freellmapi-10-nvidia/meta/llama-3', {
+          attemptNumber: 2,
+          providerId: 'freellmapi-10-nvidia',
+          upstreamModelId: 'meta/llama-3',
+          status: 'failed',
+          httpStatus: 503,
+          errorClass: 'server-error',
+          latencyMs: 120,
+        }),
+      ],
+      excluded: [
+        {
+          candidateId: 'model/cool/c',
+          providerId: 'cool',
+          upstreamModelId: 'cool-model',
+          stage: 0,
+          reason: 'cooldown',
+        },
+        ...excluded128,
+      ],
+    },
+  };
+
+  // Run via .toString()-serialized mountPlaygroundPanel to verify self-contained runtime helpers
+  const serializedMount = new Function(
+    `return (${mountPlaygroundPanel.toString()});`,
+  )() as typeof mountPlaygroundPanel;
+  const f = fixture({
+    routers: [router('router/custom-1', ['one', 'two'], { strategy: 'jev', maxAttempts: 32 })],
+    locale: 'en',
+    mount: serializedMount,
+  });
+  await flush();
+  f.choose('router/custom-1');
+  f.next(502, traceBody);
+  await f.say('Hello');
+
+  const enText = f.text();
+  assert.match(enText, /Jev fell back to the fallback order \(could not reach Jev\)/u);
+  assert.match(enText, /bigcode\/starcoder2-15b/u);
+  assert.match(enText, /The provider does not have this model \(HTTP 404\)/u);
+  assert.match(enText, /The provider had a server error \(HTTP 503\)/u);
+  assert.match(enText, /Cooling down after recent failures/u);
+  assert.match(enText, /128 models not tried \(outside attempt limit of 32\)/u);
+  assert.doesNotMatch(enText, /The router’s attempt limit was reached/u);
+  // Top-level excluded <ul> should have 2 direct children: 1 cooldown row + 1 collapsed group row (not 129!)
+  const excludedList = f
+    .nodes()
+    .find((node) => node.tag === 'ul' && node.attributes['aria-label'] === 'Not tried');
+  assert.ok(excludedList);
+  assert.equal(excludedList.children.length, 2);
+  assert.ok(
+    f
+      .nodes()
+      .some((node) => node.tag === 'details' && node.attributes.class === 'pg-excluded-group'),
+  );
+
+  // Switch to Korean and verify accurate wording + zero missing i18n keys
+  f.setLocale('ko');
+  const koText = f.text();
+  assert.match(koText, /Jev 대체 순서 사용 \(Jev 연결 또는 응답 오류\)/u);
+  assert.match(koText, /모델 128개 시도하지 않음 \(시도 한도 최대 32개 밖\)/u);
+  assert.doesNotMatch(koText, /라우터의 최대 시도 횟수에 도달했습니다/u);
+  assert.deepEqual(f.missing, []);
+
+  // Untrusted/unknown fallbackReason never leaks raw into UI
+  f.setLocale('en');
+  const firstExcluded = excluded128[0];
+  assert.ok(firstExcluded);
+  f.next(502, {
+    ...traceBody,
+    trace: {
+      ...traceBody.trace,
+      jev: { outcome: 'error', choice: null, fallbackReason: 'raw-secret-token-xyz' },
+      excluded: [firstExcluded],
+    },
+  });
+  await f.say('Again');
+  assert.doesNotMatch(f.text(), /raw-secret-token-xyz/u);
+  assert.match(f.text(), /Jev made no choice, so the fallback order was used/u);
+  assert.match(f.text(), /Not tried — outside the router’s attempt limit \(max 32\)/u);
+});

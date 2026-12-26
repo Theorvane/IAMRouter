@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { classifyRoutingFailure } from '../src/routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-route.ts';
+import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
@@ -96,7 +97,34 @@ test('classifyRoutingFailure fails over on 429/5xx/timeout before content delive
   assert.equal(timeout.cause, 'timeout');
   assert.equal(timeout.healthSignal, 'circuit-failure');
 
-  for (const status of [400, 401, 403, 404, 422]) {
+  const notFound = classifyRoutingFailure({
+    category: 'other',
+    httpStatus: 404,
+    contentDelivered: false,
+  });
+  assert.equal(notFound.disposition, 'failover', 'HTTP 404 must fail over to next candidate');
+  assert.equal(notFound.cause, 'not-found');
+  assert.equal(notFound.healthSignal, 'circuit-failure');
+  assert.equal(notFound.httpStatus, 404);
+
+  const notFoundAfterContent = classifyRoutingFailure({
+    category: 'other',
+    httpStatus: 404,
+    contentDelivered: true,
+  });
+  assert.equal(notFoundAfterContent.disposition, 'stop');
+  assert.equal(notFoundAfterContent.cause, 'content-delivered');
+
+  const notFoundAborted = classifyRoutingFailure({
+    category: 'other',
+    httpStatus: 404,
+    contentDelivered: false,
+    clientAborted: true,
+  });
+  assert.equal(notFoundAborted.disposition, 'stop');
+  assert.equal(notFoundAborted.cause, 'aborted');
+
+  for (const status of [400, 401, 403, 422]) {
     const client = classifyRoutingFailure({
       category: 'other',
       httpStatus: status,
@@ -730,4 +758,196 @@ test('review regressions (P1 #2a, P3 #9): concurrent half-open probe contention 
   assert.ok(orErr && typeof orErr === 'object' && 'contentDelivered' in orErr);
   assert.equal((orErr as { contentDelivered: boolean; httpStatus?: number }).httpStatus, 200);
   assert.equal((orErr as { contentDelivered: boolean }).contentDelivered, true);
+});
+
+test('THE-255: HTTP 404 fails over across multi-candidate router (2,218 candidates, maxAttempts=32) while preserving possibleDuplicate and stopping on single-candidate or 400', async () => {
+  const traceStore = createRoutingTraceStore();
+  const stateStore = createRoutingTargetStateStore({ failureThreshold: 3 });
+  let clock = 50_000;
+  const accounts = Array.from({ length: 20 }, (_, idx) =>
+    idx === 0
+      ? 'freellmapi-10-nvidia'
+      : idx === 1
+        ? 'freellmapi-14-routeway'
+        : `freellmapi-${String(idx + 20).padStart(2, '0')}-acct`,
+  );
+  const candidates: OwnedCandidate[] = Array.from({ length: 2218 }, (_, i) => {
+    const accountId =
+      i < 27
+        ? (accounts[0] ?? 'freellmapi-10-nvidia')
+        : i < 193
+          ? (accounts[1] ?? 'freellmapi-14-routeway')
+          : (accounts[2 + ((i - 193) % (accounts.length - 2))] ?? 'freellmapi-22-acct');
+    const upstreamModelId =
+      i === 0 ? 'bigcode/starcoder2-15b' : `org/model-${String(i).padStart(4, '0')}`;
+    return {
+      id: `model/${accountId}/${upstreamModelId}`,
+      registrationId: accountId,
+      providerId: accountId,
+      upstreamModelId,
+      priority: i,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    };
+  });
+  const firstCandidate = candidates[0];
+  const secondCandidate = candidates[1];
+  const firstRegistration = accounts[0];
+  assert.ok(firstCandidate && secondCandidate && firstRegistration);
+  const registrations = accounts.map((id) => ({ id, providerId: id, kind: 'direct' as const }));
+
+  const called: string[] = [];
+  const usageRecords: {
+    candidateId?: string | null;
+    possibleDuplicate: boolean;
+    possiblyBilled: boolean;
+  }[] = [];
+  const res = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-the-255-404-failover',
+    routeVersion: 'self-service/v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    routeStrategy: 'jev',
+    maxAttempts: 32,
+    totalTimeoutMs: 60_000,
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async (record) => {
+        usageRecords.push({
+          candidateId: record.selectedCandidateId,
+          possibleDuplicate: record.possibleDuplicate,
+          possiblyBilled: record.possiblyBilled,
+        });
+      },
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        called.push(candidate.id);
+        if (candidate.id === firstCandidate.id) {
+          throw new DirectProviderFailure('other', true, true, undefined, 404, false);
+        }
+        return 'ok-from-candidate-1';
+      },
+    },
+  });
+
+  assert.equal(res.status, 'invoked');
+  if (res.status === 'invoked') {
+    assert.equal(res.candidate.id, secondCandidate.id);
+    assert.equal(res.response, 'ok-from-candidate-1');
+    assert.equal(res.possiblyBilled, true);
+  }
+  assert.deepEqual(called, [firstCandidate.id, secondCandidate.id]);
+  assert.equal(usageRecords.length, 2);
+  assert.equal(usageRecords[0]?.possiblyBilled, true);
+  assert.equal(usageRecords[0]?.possibleDuplicate, false);
+  assert.equal(usageRecords[1]?.possibleDuplicate, true);
+
+  const trace = traceStore.get('req-the-255-404-failover');
+  assert.ok(trace);
+  assert.equal(trace.maxAttempts, 32);
+  assert.equal(trace.attempts.length, 2);
+  assert.equal(trace.attempts[0]?.httpStatus, 404);
+  assert.equal(trace.attempts[0]?.errorClass, 'not-found');
+  assert.equal(trace.attempts[0]?.disposition, 'failover');
+  assert.equal(trace.attempts[1]?.status, 'succeeded');
+  assert.ok(trace.excluded.length > 0);
+  assert.ok(trace.excluded.every((row) => row.reason === 'attempt-limit'));
+
+  // Single-candidate HTTP 404 stops cleanly after 1 attempt
+  const singleCalled: string[] = [];
+  const singleRes = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-the-255-single-404',
+    routeVersion: 'self-service/v1',
+    modelAlias: 'single/model',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [{ id: firstRegistration, providerId: firstRegistration, kind: 'direct' }],
+    candidates: [firstCandidate],
+    routeStrategy: 'priority',
+    maxAttempts: 1,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        singleCalled.push(candidate.id);
+        throw new DirectProviderFailure('other', true, true, undefined, 404, false);
+      },
+    },
+  });
+  assert.equal(singleRes.status, 'failed');
+  assert.deepEqual(singleCalled, [firstCandidate.id]);
+
+  // Jev shortlist selects a candidate from a later account in a 2,218-candidate router;
+  // if that Jev pick returns 404, failover proceeds cleanly into the original fallback order (#0 -> #1)
+  const jevPromotedCalls: string[] = [];
+  let shortlistedCount = 0;
+  let pickedByJev = '';
+  const jevStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    decode: (_body, options) => {
+      shortlistedCount = options.length;
+      pickedByJev = options.at(-1) ?? '';
+      return pickedByJev;
+    },
+    fetchDecision: async () => ({}),
+  });
+  const jevRes = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-the-255-jev-shortlist-404',
+    routeVersion: 'self-service/v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    strategy: jevStrategy,
+    routeStrategy: 'jev',
+    maxAttempts: 32,
+    totalTimeoutMs: 60_000,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        jevPromotedCalls.push(candidate.id);
+        if (candidate.id === pickedByJev || candidate.id === firstCandidate.id) {
+          throw new DirectProviderFailure('other', true, true, undefined, 404, false);
+        }
+        return 'ok-after-jev-and-404';
+      },
+    },
+  });
+  assert.equal(jevRes.status, 'invoked');
+  assert.ok(shortlistedCount >= 2 && shortlistedCount <= 255);
+  assert.notEqual(pickedByJev, firstCandidate.id);
+  assert.deepEqual(jevPromotedCalls, [pickedByJev, firstCandidate.id, secondCandidate.id]);
 });

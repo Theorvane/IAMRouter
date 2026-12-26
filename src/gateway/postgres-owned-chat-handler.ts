@@ -565,9 +565,13 @@ export function createPostgresOwnedChatHandler(
             : state.uncertain || (typed?.possiblyBilled ?? contacted);
         const category = state.retryable
           ? inferredCategory === 'other'
-            ? classification.cause === 'network'
-              ? 'other'
-              : 'timeout'
+            ? classification.cause === 'timeout'
+              ? 'timeout'
+              : classification.cause === 'rate-limit'
+                ? 'rate-limit'
+                : classification.cause === 'server-error'
+                  ? 'server-error'
+                  : 'other'
             : inferredCategory
           : typed?.responseStarted &&
               (typed.category === 'rate-limit' ||

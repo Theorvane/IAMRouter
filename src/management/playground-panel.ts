@@ -28,6 +28,7 @@ export interface PlaygroundTurn {
 export interface PlaygroundTrace {
   readonly requestId?: string;
   readonly strategy?: string;
+  readonly maxAttempts?: number;
   readonly attempts: readonly {
     readonly attemptNumber?: number;
     readonly candidateId?: string;
@@ -43,9 +44,14 @@ export interface PlaygroundTrace {
   readonly excluded: readonly {
     readonly candidateId?: string;
     readonly providerId?: string;
+    readonly upstreamModelId?: string;
     readonly reason?: string;
   }[];
-  readonly jev?: { readonly outcome?: string; readonly choice?: string };
+  readonly jev?: {
+    readonly outcome?: string;
+    readonly choice?: string | null;
+    readonly fallbackReason?: string;
+  };
 }
 export interface PlaygroundFile {
   readonly name: string;
@@ -1124,14 +1130,14 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     if (turn.status === 503) return error('unavailable');
     return error('unexpected');
   }
-  function attemptReason(attempt: PlaygroundTrace['attempts'][number]) {
+  function attemptReason(attempt: PlaygroundTrace['attempts'][number], maxAttempts?: number) {
     if (attempt.status === 'succeeded') return t('playground.attempt.succeeded');
-    if (attempt.status === 'skipped') return skipReason(attempt.fallbackReason);
+    if (attempt.status === 'skipped') return skipReason(attempt.fallbackReason, maxAttempts);
     const status = attempt.httpStatus ?? 0;
     const name =
       status === 401 || status === 403
         ? 'key'
-        : status === 404
+        : status === 404 || attempt.errorClass === 'not-found'
           ? 'missing'
           : status === 429 || attempt.errorClass === 'rate-limit'
             ? 'rate'
@@ -1151,7 +1157,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const text = t(`playground.attempt.${name}`);
     return status ? t('playground.attempt.withStatus', { reason: text, status }) : text;
   }
-  function skipReason(reason: string | undefined) {
+  function skipReason(reason: string | undefined, maxAttempts?: number) {
+    if (reason === 'attempt-limit') {
+      return typeof maxAttempts === 'number' && Number.isFinite(maxAttempts) && maxAttempts > 0
+        ? t('playground.skip.attemptLimitWithMax', { max: Math.trunc(maxAttempts) })
+        : t('playground.skip.attemptLimit');
+    }
     const names: Record<string, string> = {
       'iam-denied': 'iam',
       disabled: 'disabled',
@@ -1163,6 +1174,42 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       'attempt-limit': 'attemptLimit',
     };
     return t(`playground.skip.${names[reason ?? ''] ?? 'other'}`);
+  }
+  function jevSummary(jev: NonNullable<PlaygroundTrace['jev']>) {
+    if (jev.outcome === 'selected' && jev.choice) {
+      return t('playground.jevChose', { choice: jev.choice });
+    }
+    const reasonMap: Record<string, string> = {
+      'candidate-limit': 'candidateLimit',
+      'state-limit': 'stateLimit',
+      timeout: 'timeout',
+      'below-threshold': 'lowConfidence',
+      'low-confidence': 'lowConfidence',
+      disabled: 'disabled',
+      'jev-not-configured': 'notConfigured',
+      'jev-token-missing': 'tokenMissing',
+      'jev-config-unavailable': 'configUnavailable',
+      'invalid-response': 'invalidResponse',
+      'invalid-options': 'invalidOptions',
+      'invalid-thresholds': 'invalidResponse',
+      'tool-continuation': 'toolContinuation',
+      'single-candidate': 'singleCandidate',
+      'concurrency-limited': 'rateLimited',
+      'rate-limited': 'rateLimited',
+      'circuit-open': 'rateLimited',
+      'jev-error': 'transportError',
+      aborted: 'aborted',
+      error: 'transportError',
+    };
+    const key =
+      (typeof jev.fallbackReason === 'string' && reasonMap[jev.fallbackReason]) ||
+      (typeof jev.fallbackReason !== 'string' &&
+        typeof jev.outcome === 'string' &&
+        reasonMap[jev.outcome]) ||
+      '';
+    return key
+      ? t('playground.jevFallbackWithReason', { reason: t(`playground.jevReason.${key}`) })
+      : t('playground.jevNoChoice');
   }
 
   function addFiles(list: ArrayLike<PanelFile> | null | undefined) {
@@ -1634,6 +1681,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const { trace } = turn;
     const routed = targets.find((item) => item.id === turn.target)?.kind === 'router';
     const strategies = ['priority', 'weighted', 'latency', 'jev'];
+    const maxAttempts =
+      typeof trace?.maxAttempts === 'number' &&
+      Number.isFinite(trace.maxAttempts) &&
+      trace.maxAttempts > 0
+        ? Math.trunc(trace.maxAttempts)
+        : undefined;
     const place = (row: { candidateId?: string; providerId?: string; upstreamModelId?: string }) =>
       [row.upstreamModelId ?? row.candidateId, row.providerId].filter(Boolean).join(' · ');
     const row = (status: string, title: string, reason: string, aside: string) =>
@@ -1644,6 +1697,123 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         say('span', '', reason),
         aside ? say('span', 'pg-muted', aside) : undefined,
       );
+    const groupSummaryLabel = (reason: string | undefined, count: number) => {
+      if (reason === 'attempt-limit') {
+        return maxAttempts
+          ? t('playground.excludedGroup.attemptLimitWithMax', { count, max: maxAttempts })
+          : t('playground.excludedGroup.attemptLimit', { count });
+      }
+      return t('playground.excludedGroup.other', {
+        count,
+        reason: skipReason(reason, maxAttempts),
+      });
+    };
+    const groupedRow = (
+      status: string,
+      reason: string | undefined,
+      items: readonly { candidateId?: string; providerId?: string; upstreamModelId?: string }[],
+    ) => {
+      const providers = [...new Set(items.map((item) => item.providerId).filter(Boolean))];
+      const providerNote =
+        providers.length === 1
+          ? (providers[0] ?? '')
+          : providers.length > 1
+            ? t('playground.excludedGroup.providers', {
+                count: providers.length,
+                first: providers[0] ?? '',
+              })
+            : '';
+      return el(
+        'li',
+        { class: 'pg-attempt pg-attempt-group', 'data-status': status },
+        el(
+          'details',
+          { class: 'pg-excluded-group' },
+          el(
+            'summary',
+            {},
+            say('strong', '', groupSummaryLabel(reason, items.length)),
+            providerNote ? say('span', 'pg-muted', providerNote) : undefined,
+          ),
+          el(
+            'ul',
+            { class: 'pg-attempts pg-attempt-group-list' },
+            ...items.map((item) => row(status, place(item), skipReason(reason, maxAttempts), '')),
+          ),
+        ),
+      );
+    };
+    const renderAttempts = (items: PlaygroundTrace['attempts']) => {
+      const nodes: PlaygroundNode[] = [];
+      let i = 0;
+      while (i < items.length) {
+        const current = items[i];
+        if (!current) {
+          i++;
+          continue;
+        }
+        if (current.status === 'skipped') {
+          let end = i + 1;
+          while (
+            end < items.length &&
+            items[end]?.status === 'skipped' &&
+            items[end]?.fallbackReason === current.fallbackReason
+          ) {
+            end++;
+          }
+          const run = items.slice(i, end);
+          if (run.length >= 3) {
+            nodes.push(groupedRow('skipped', current.fallbackReason, run));
+            i = end;
+            continue;
+          }
+        }
+        nodes.push(
+          row(
+            current.status ?? '',
+            place(current),
+            attemptReason(current, maxAttempts),
+            current.status === 'skipped'
+              ? ''
+              : [
+                  t('playground.ms', { ms: Math.round(current.latencyMs ?? 0) }),
+                  current.status === 'failed' && current.possiblyBilled
+                    ? t('playground.maybeBilled')
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+          ),
+        );
+        i++;
+      }
+      return nodes;
+    };
+    const renderExcluded = (items: PlaygroundTrace['excluded']) => {
+      const nodes: PlaygroundNode[] = [];
+      let i = 0;
+      while (i < items.length) {
+        const current = items[i];
+        if (!current) {
+          i++;
+          continue;
+        }
+        let end = i + 1;
+        while (end < items.length && items[end]?.reason === current.reason) {
+          end++;
+        }
+        const run = items.slice(i, end);
+        if (run.length >= 3) {
+          nodes.push(groupedRow('excluded', current.reason, run));
+        } else {
+          for (const item of run) {
+            nodes.push(row('excluded', place(item), skipReason(item.reason, maxAttempts), ''));
+          }
+        }
+        i = end;
+      }
+      return nodes;
+    };
     return el(
       'div',
       {
@@ -1658,46 +1828,20 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         routed && strategies.includes(trace?.strategy ?? '')
           ? say('span', '', t(`playground.strategy.${trace?.strategy}`))
           : undefined,
-        trace?.jev
-          ? say(
-              'span',
-              '',
-              trace.jev.outcome === 'selected' && trace.jev.choice
-                ? t('playground.jevChose', { choice: trace.jev.choice })
-                : t('playground.jevNoChoice'),
-            )
-          : undefined,
+        trace?.jev ? say('span', '', jevSummary(trace.jev)) : undefined,
       ),
       trace?.attempts.length
         ? el(
             'ol',
             { class: 'pg-attempts', 'aria-label': t('playground.attempts') },
-            ...trace.attempts.map((attempt) =>
-              row(
-                attempt.status ?? '',
-                place(attempt),
-                attemptReason(attempt),
-                attempt.status === 'skipped'
-                  ? ''
-                  : [
-                      t('playground.ms', { ms: Math.round(attempt.latencyMs ?? 0) }),
-                      attempt.status === 'failed' && attempt.possiblyBilled
-                        ? t('playground.maybeBilled')
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · '),
-              ),
-            ),
+            ...renderAttempts(trace.attempts),
           )
         : undefined,
       trace?.excluded.length
         ? el(
             'ul',
             { class: 'pg-attempts', 'aria-label': t('playground.notTried') },
-            ...trace.excluded.map((item) =>
-              row('excluded', place(item), skipReason(item.reason), ''),
-            ),
+            ...renderExcluded(trace.excluded),
           )
         : undefined,
       say('p', 'pg-muted', t('playground.billingNote')),

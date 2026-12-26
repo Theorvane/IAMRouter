@@ -3208,10 +3208,10 @@ test('self-service strategies use actual weights, measured latency and the eligi
   }
 });
 
-test('429, 5xx, timeout and Jev errors fall back through the shared real execution pipeline', async (t) => {
+test('404, 429, 5xx, timeout and Jev errors fall back through the shared real execution pipeline', async (t) => {
   const f = await executionFixture();
   try {
-    for (const failure of [429, 500, 503, 'timeout', 'jev-error'] as const) {
+    for (const failure of [404, 429, 500, 503, 'timeout', 'jev-error'] as const) {
       await t.test(String(failure), async () => {
         const runtime = f.runtime({
           random: () => 0,

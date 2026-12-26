@@ -644,30 +644,80 @@ test('Sanhouse and validated Jev transports serialize state as bounded JSON stri
   assert.equal(oversized.state.length, MAX_JEV_WIRE_STATE_CHARS - 1);
 });
 
-test('Jev rejects oversized candidate sets explicitly without dropping candidates or contacting transport', async () => {
-  let calls = 0;
+test('THE-255: Jev deterministically shortlists >255 and large-state candidate pools within option and wire-state bounds while preserving provider diversity', async () => {
+  const seenRequests: { options: readonly string[]; wireLen: number; providers: Set<string> }[] =
+    [];
   const strategy = createJevStrategy({
     enabled: true,
     environment: 'research',
-    fetchDecision: async () => {
-      calls++;
-      return observed;
+    decode: (_body, options) => options.at(-1),
+    fetchDecision: async (request) => {
+      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as { state: string };
+      const parsed = JSON.parse(wire.state) as {
+        candidates: { id: string; providerId: string; upstreamModelId: string }[];
+      };
+      seenRequests.push({
+        options: request.options,
+        wireLen: wire.state.length,
+        providers: new Set(parsed.candidates.map((c) => c.providerId)),
+      });
+      return {};
     },
   });
-  for (const count of [256, 1024]) {
-    const result = await strategy.selectDetailed?.(
-      Array.from({ length: count }, (_, i) => ({ ...candidates[0]!, id: `candidate-${i}` })),
-    );
-    assert.equal(result?.jevDecision?.fallbackReason, 'candidate-limit');
-  }
+
+  const [baseFirst, baseSecond] = candidates;
+  assert.ok(baseFirst && baseSecond);
+  // 1. router/custom-1 shape: 2,218 candidates across 20 accounts
+  const accounts = Array.from({ length: 20 }, (_, idx) =>
+    idx === 0
+      ? 'freellmapi-10-nvidia'
+      : idx === 1
+        ? 'freellmapi-14-routeway'
+        : `freellmapi-${String(idx + 20).padStart(2, '0')}-acct`,
+  );
+  const catalogue = Array.from({ length: 2218 }, (_, i) => {
+    const providerId =
+      i < 27
+        ? (accounts[0] ?? 'freellmapi-10-nvidia')
+        : i < 193
+          ? (accounts[1] ?? 'freellmapi-14-routeway')
+          : (accounts[2 + ((i - 193) % (accounts.length - 2))] ?? 'freellmapi-22-acct');
+    const upstreamModelId =
+      i === 0 ? 'bigcode/starcoder2-15b' : `org/model-${String(i).padStart(4, '0')}`;
+    return {
+      id: `model/${providerId}/${upstreamModelId}`,
+      priority: i,
+      providerId,
+      upstreamModelId,
+    };
+  });
+
+  const forward = await strategy.selectDetailed?.(catalogue);
+  const reversed = await strategy.selectDetailed?.([...catalogue].reverse());
+  assert.ok(forward?.candidateId);
+  assert.equal(forward?.candidateId, reversed?.candidateId, 'shortlist must be order-independent');
+  assert.equal(seenRequests.length, 2);
+  assert.deepEqual(seenRequests[0]?.options, seenRequests[1]?.options);
+  assert.ok((seenRequests[0]?.options.length ?? 0) >= 2);
+  assert.ok((seenRequests[0]?.options.length ?? 0) <= 255);
+  assert.ok((seenRequests[0]?.wireLen ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+  // Every one of the 20 accounts must be represented in the deterministic round-robin shortlist!
+  assert.equal(seenRequests[0]?.providers.size, 20);
+
+  // 2. Long metadata pool below 255 count shortlists to fit MAX_JEV_WIRE_STATE_CHARS without truncating fields
   const long = Array.from({ length: 100 }, (_, i) => ({
-    ...candidates[0]!,
-    id: `candidate-${i}`.padEnd(256, 'x'),
+    ...baseFirst,
+    id: `candidate-${String(i).padStart(3, '0')}`.padEnd(256, 'x'),
+    priority: i,
     upstreamModelId: 'm'.repeat(256),
   }));
-  const result = await strategy.selectDetailed?.(long);
-  assert.equal(result?.jevDecision?.fallbackReason, 'state-limit');
-  assert.equal(calls, 0);
+  const longResult = await strategy.selectDetailed?.(long);
+  assert.ok(longResult?.candidateId);
+  assert.ok((seenRequests[2]?.options.length ?? 0) >= 2);
+  assert.ok((seenRequests[2]?.options.length ?? 0) < 100);
+  assert.ok((seenRequests[2]?.wireLen ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+
+  // 3. Raw wire serializer still strictly rejects oversized raw object state without truncating JSON
   assert.throws(
     () =>
       serializeJevDecisionWireBody({
@@ -677,6 +727,51 @@ test('Jev rejects oversized candidate sets explicitly without dropping candidate
       }),
     /Jev state exceeds limit/u,
   );
+
+  // 4. When fewer than 2 complete candidates fit inside MAX_JEV_WIRE_STATE_CHARS, fail closed with state-limit and 0 network calls
+  let failClosedCalls = 0;
+  const failClosed = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: async () => {
+      failClosedCalls++;
+      return observed;
+    },
+  });
+  const huge = [
+    { ...baseFirst, id: 'huge-0', description: 'd'.repeat(20_000) },
+    { ...baseSecond, id: 'huge-1', description: 'd'.repeat(20_000) },
+  ];
+  const hugeRes = await failClosed.selectDetailed?.(huge);
+  assert.equal(hugeRes?.jevDecision?.outcome, 'error');
+  assert.equal(hugeRes?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(failClosedCalls, 0);
+
+  // 5. Duplicate IDs still fail closed with invalid-options and 0 network calls
+  const dupRes = await failClosed.selectDetailed?.([baseFirst, baseFirst]);
+  assert.equal(dupRes?.jevDecision?.outcome, 'error');
+  assert.equal(dupRes?.jevDecision?.fallbackReason, 'invalid-options');
+  assert.equal(failClosedCalls, 0);
+
+  // 6. Transport failure and timeout emit bounded fallbackReason directly
+  const errRes = await createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: async () => {
+      throw new Error('egress blocked');
+    },
+  }).selectDetailed?.(candidates);
+  assert.equal(errRes?.jevDecision?.outcome, 'error');
+  assert.equal(errRes?.jevDecision?.fallbackReason, 'jev-error');
+
+  const timeoutRes = await createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    timeoutMs: 5,
+    fetchDecision: async () => new Promise(() => {}),
+  }).selectDetailed?.(candidates);
+  assert.equal(timeoutRes?.jevDecision?.outcome, 'timeout');
+  assert.equal(timeoutRes?.jevDecision?.fallbackReason, 'timeout');
 });
 
 test('Jev forwards all 255 supported options with complete structured candidate state', async () => {

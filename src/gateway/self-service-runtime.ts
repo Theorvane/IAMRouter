@@ -581,10 +581,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   fallbackReason: 'jev-error',
                 };
                 if (isToolContinuationRequest(request))
-                  return { jevDecision: { ...fallback, outcome: 'tool-continuation' } };
+                  return {
+                    jevDecision: {
+                      ...fallback,
+                      outcome: 'tool-continuation',
+                      fallbackReason: 'tool-continuation',
+                    },
+                  };
+                const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
                 try {
-                  const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
                   let client: ManagementJevChoicePort | undefined;
+                  let disabledReason: 'jev-not-configured' | 'disabled' | 'jev-token-missing' =
+                    'jev-not-configured';
                   if (ports.loadJevChoice)
                     client = await waitForStreamOperation(
                       ports.loadJevChoice(decisionSignal),
@@ -604,6 +612,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                       ? await waitForStreamOperation(store.get(), decisionSignal)
                       : undefined;
                     if (!config) client = ports.jevChoice;
+                    else if (!config.enabled) disabledReason = 'disabled';
+                    else if (!config.tokenConfigured) disabledReason = 'jev-token-missing';
                     if (config?.enabled && config.tokenConfigured)
                       client = createConfiguredJevChoiceClient({
                         ...config,
@@ -628,7 +638,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                         ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
                       });
                   }
-                  if (!client) return { jevDecision: fallback };
+                  if (!client)
+                    return {
+                      jevDecision: {
+                        outcome: 'disabled',
+                        choice: null,
+                        fallbackStrategy: 'priority',
+                        fallbackReason: disabledReason,
+                      },
+                    };
                   const decision = await waitForStreamOperation(
                     client.decide({
                       route: {
@@ -657,7 +675,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     jevDecision: decision,
                   };
                 } catch {
-                  return { jevDecision: fallback };
+                  return {
+                    jevDecision:
+                      decisionSignal.aborted && !signal.aborted
+                        ? {
+                            outcome: 'timeout',
+                            choice: null,
+                            fallbackStrategy: 'priority',
+                            fallbackReason: 'timeout',
+                          }
+                        : fallback,
+                  };
                 }
               },
             }

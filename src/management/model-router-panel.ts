@@ -3294,16 +3294,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'priority',
       label: tr('Priority', '우선순위'),
       text: tr(
-        'Always tries #1 first. If it is rate limited, times out, or has a server or network error, #2 is tried, and so on. A rejected key or unknown model stops the request.',
-        '항상 1순위부터 시도합니다. 요청 한도, 시간 초과, 서버·네트워크 오류가 나면 2순위로 넘어갑니다. 키가 거부되거나 모델을 찾을 수 없으면 요청을 중단합니다.',
+        'Always tries #1 first. If it is rate limited, missing upstream, times out, or has a server or network error, #2 is tried, and so on. A rejected key or invalid request stops the request.',
+        '항상 1순위부터 시도합니다. 요청 한도, 모델 없음(404), 시간 초과, 서버·네트워크 오류가 나면 2순위로 넘어갑니다. 키 거부나 잘못된 요청은 중단합니다.',
       ),
     },
     {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Above either limit, your ranking selects from the complete eligible set. Your ranking is the backup order when Jev is unavailable.',
-        'Jev는 사용 가능한 모델 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 한도를 넘거나 Jev를 사용할 수 없으면 사용 가능한 전체 모델에서 순위대로 선택합니다.',
+        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Larger pools use a deterministic cross-provider shortlist for Jev while keeping the complete eligible set available. Your ranking is the backup order when Jev is unavailable.',
+        'Jev는 사용 가능한 모델 최대 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 더 큰 목록은 공급자별로 고르게 추린 결정론적 후보군을 Jev에 보내며, 사용 가능한 전체 모델은 그대로 유지됩니다. Jev를 사용할 수 없으면 기존 순위가 대체 순서로 사용됩니다.',
       ),
     },
     {
