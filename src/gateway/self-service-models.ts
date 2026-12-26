@@ -21,6 +21,7 @@ import { selfServiceDialect, supportsStaticCredential } from '../providers/self-
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
+import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 const id = z
   .string()
@@ -266,21 +267,33 @@ export function createSelfServiceModels(
   const observedClassifications = new Map<string, ModelClassification>();
   const classificationKey = (accountId: string, upstreamModelId: string) =>
     `${accountId}\0${upstreamModelId}`;
-  let lastLoggedMetadataKey: string | undefined;
+  const metadataFailures = new Map<'read' | 'write', string>();
+  const metadataRetryAt = new Map<'read' | 'write', number>();
   let lastWriteDegraded = false;
-  function noteMetadataStatus(status: SharedMetadataStatus, reason?: string) {
+  function noteMetadataStatus(
+    status: SharedMetadataStatus,
+    reason?: string,
+    mode: 'read' | 'write' = 'read',
+  ) {
     if (status === 'available') {
-      lastLoggedMetadataKey = 'available';
+      metadataFailures.delete(mode);
+      metadataRetryAt.delete(mode);
       return;
     }
     const key = `${status}:${reason ?? 'unknown'}`;
-    if (lastLoggedMetadataKey === key) return;
-    lastLoggedMetadataKey = key;
-    ports.log?.({
-      event: 'self_service_model_metadata_unavailable',
-      status,
-      reason: reason ?? 'unknown',
-    });
+    if (metadataFailures.get(mode) === key) return;
+    const alreadyLogged = [...metadataFailures.values()].includes(key);
+    metadataFailures.set(mode, key);
+    if (alreadyLogged) return;
+    try {
+      ports.log?.({
+        event: 'self_service_model_metadata_unavailable',
+        status,
+        reason: reason ?? 'unknown',
+      });
+    } catch {
+      /* Optional monitoring cannot abort a save. */
+    }
   }
   function cacheClassification(
     accountId: string,
@@ -328,50 +341,67 @@ export function createSelfServiceModels(
               SELECT count(*)::int FROM pg_attribute
               WHERE attrelid = to_regclass('self_service_model_metadata')
                 AND attnum > 0 AND NOT attisdropped
-                AND attname = ANY(ARRAY[
-                  'account_id','upstream_model_id','primary_modality','sub_modality',
-                  'input_modalities','output_modalities','supported_endpoints',
-                  'classification_source','observed_at_ms'
-                ])
+                AND (attname, atttypid) IN (
+                  ('account_id','text'::regtype), ('upstream_model_id','text'::regtype),
+                  ('primary_modality','text'::regtype), ('sub_modality','text'::regtype),
+                  ('input_modalities','jsonb'::regtype), ('output_modalities','jsonb'::regtype),
+                  ('supported_endpoints','jsonb'::regtype), ('classification_source','text'::regtype),
+                  ('observed_at_ms','bigint'::regtype)
+                )
             )
             ELSE 0 END AS col_count`,
         [],
       );
       const row = selfServiceRow(result.rows[0] ?? {});
       if (row.present !== true) {
-        lastWriteDegraded = false;
-        noteMetadataStatus('missing', 'table_missing');
+        noteMetadataStatus('missing', 'table_missing', mode);
         return 'missing';
       }
       if (Number(row.col_count) !== EXPECTED_METADATA_COLUMNS) {
-        noteMetadataStatus('unavailable', 'schema_mismatch');
+        noteMetadataStatus('unavailable', 'schema_mismatch', mode);
         return 'unavailable';
       }
       if (row.rls_usable !== true) {
-        noteMetadataStatus('unavailable', 'rls_no_policy');
+        noteMetadataStatus('unavailable', 'rls_no_policy', mode);
         return 'unavailable';
       }
       if (mode === 'read' && row.can_select !== true) {
-        noteMetadataStatus('unavailable', 'missing_select_privilege');
+        noteMetadataStatus('unavailable', 'missing_select_privilege', mode);
         return 'unavailable';
       }
-      if (mode === 'write' && (row.can_insert !== true || row.can_update !== true)) {
-        noteMetadataStatus('unavailable', 'missing_write_privilege');
+      if (
+        mode === 'write' &&
+        (row.can_select !== true || row.can_insert !== true || row.can_update !== true)
+      ) {
+        noteMetadataStatus('unavailable', 'missing_write_privilege', mode);
         return 'unavailable';
       }
-      if (mode === 'write') lastWriteDegraded = false;
-      noteMetadataStatus('available');
       return 'available';
     } catch {
-      noteMetadataStatus('unavailable', 'probe_failed');
-      return 'unavailable';
+      throw new Error('Optional metadata probe unavailable');
     }
   }
   async function sharedMetadataStatus(
     client: Pick<MigrationTransaction, 'query'> = connection,
   ): Promise<SharedMetadataStatus> {
-    const status = await probeMetadataTable('read', client);
+    if (now() < (metadataRetryAt.get('read') ?? 0)) return 'unavailable';
+    const status = await optionalModelMetadata(
+      connection,
+      client === connection ? undefined : client,
+      async (tx) => {
+        const status = await probeMetadataTable('read', tx);
+        if (status === 'available')
+          await tx.query('SELECT account_id FROM self_service_model_metadata LIMIT 1', []);
+        return status;
+      },
+    );
+    if (status === undefined) {
+      noteMetadataStatus('unavailable', 'read_failed');
+      metadataRetryAt.set('read', now() + 1000);
+      return 'unavailable';
+    }
     if (status !== 'available') return status;
+    noteMetadataStatus('available');
     return lastWriteDegraded ? 'unavailable' : 'available';
   }
   function parseMetadataRow(row: Record<string, unknown>): ModelClassification | undefined {
@@ -396,33 +426,6 @@ export function createSelfServiceModels(
       supportedEndpoints,
       classificationSource,
     });
-  }
-  async function runOptionalMetadataQuery<T>(
-    inTransaction: boolean,
-    client: Pick<MigrationTransaction, 'query'>,
-    action: () => Promise<T>,
-  ): Promise<T | undefined> {
-    if (!inTransaction) {
-      try {
-        return await action();
-      } catch {
-        return undefined;
-      }
-    }
-    try {
-      await client.query('SAVEPOINT self_service_meta_sp', []);
-    } catch {
-      return undefined;
-    }
-    try {
-      const value = await action();
-      await client.query('RELEASE SAVEPOINT self_service_meta_sp', []);
-      return value;
-    } catch {
-      await client.query('ROLLBACK TO SAVEPOINT self_service_meta_sp', []).catch(() => {});
-      await client.query('RELEASE SAVEPOINT self_service_meta_sp', []).catch(() => {});
-      return undefined;
-    }
   }
   async function recordClassifications(
     accountId: string,
@@ -472,18 +475,19 @@ export function createSelfServiceModels(
       });
     }
     if (!persistable.length) return;
-    const writeStatus = await probeMetadataTable('write', client);
-    if (writeStatus !== 'available') {
-      if (writeStatus === 'unavailable') lastWriteDegraded = true;
-      return;
-    }
+    if (now() < (metadataRetryAt.get('write') ?? 0)) return;
     // Canonical PK ordering prevents deadlocks under concurrent reverse-order upserts.
     persistable.sort((a, b) =>
       a.upstreamModelId < b.upstreamModelId ? -1 : a.upstreamModelId > b.upstreamModelId ? 1 : 0,
     );
-    const written = await runOptionalMetadataQuery(inTransaction, client, () =>
-      client.query(
-        `INSERT INTO self_service_model_metadata(
+    const written = await optionalModelMetadata(
+      connection,
+      client === connection && !inTransaction ? undefined : client,
+      async (client) => {
+        const status = await probeMetadataTable('write', client);
+        if (status !== 'available') return status;
+        return client.query(
+          `INSERT INTO self_service_model_metadata(
           account_id, upstream_model_id, primary_modality, sub_modality,
           input_modalities, output_modalities, supported_endpoints,
           classification_source, observed_at_ms
@@ -508,14 +512,19 @@ export function createSelfServiceModels(
           classification_source = EXCLUDED.classification_source,
           observed_at_ms = EXCLUDED.observed_at_ms
         WHERE self_service_model_metadata.observed_at_ms <= EXCLUDED.observed_at_ms`,
-        [accountId, now(), JSON.stringify(persistable)],
-      ),
+          [accountId, now(), JSON.stringify(persistable)],
+        );
+      },
     );
     if (written === undefined) {
       lastWriteDegraded = true;
-      noteMetadataStatus('unavailable', 'write_failed');
+      noteMetadataStatus('unavailable', 'write_failed', 'write');
+      metadataRetryAt.set('write', now() + 1000);
+    } else if (typeof written === 'string') {
+      lastWriteDegraded = written === 'unavailable';
     } else {
       lastWriteDegraded = false;
+      noteMetadataStatus('available', undefined, 'write');
     }
   }
   async function loadClassifications(
@@ -524,7 +533,7 @@ export function createSelfServiceModels(
     inTransaction = false,
   ): Promise<void> {
     if (!pairs.length) return;
-    if ((await probeMetadataTable('read', client)) !== 'available') return;
+    if (now() < (metadataRetryAt.get('read') ?? 0)) return;
     const seen = new Set<string>();
     const accountIds: string[] = [];
     const upstreamIds: string[] = [];
@@ -535,21 +544,32 @@ export function createSelfServiceModels(
       accountIds.push(pair.accountId);
       upstreamIds.push(pair.upstreamModelId);
     }
-    const result = await runOptionalMetadataQuery(inTransaction, client, () =>
-      client.query(
-        `SELECT m.account_id, m.upstream_model_id, m.primary_modality, m.sub_modality,
+    const result = await optionalModelMetadata(
+      connection,
+      client === connection && !inTransaction ? undefined : client,
+      async (client) => {
+        const status = await probeMetadataTable('read', client);
+        if (status !== 'available') return status;
+        return client.query(
+          `SELECT m.account_id, m.upstream_model_id, m.primary_modality, m.sub_modality,
                 m.input_modalities, m.output_modalities, m.supported_endpoints,
                 m.classification_source
          FROM self_service_model_metadata m
          JOIN unnest($1::text[], $2::text[]) AS k(account_id, upstream_model_id)
            ON m.account_id = k.account_id AND m.upstream_model_id = k.upstream_model_id`,
-        [accountIds, upstreamIds],
-      ),
+          [accountIds, upstreamIds],
+        );
+      },
     );
     if (!result) {
       noteMetadataStatus('unavailable', 'read_failed');
+      metadataRetryAt.set('read', now() + 1000);
       return;
     }
+    if (typeof result === 'string') {
+      return;
+    }
+    noteMetadataStatus('available');
     for (const raw of result.rows) {
       const row = selfServiceRow(raw);
       const accountId = row.account_id;

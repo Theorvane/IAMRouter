@@ -15,6 +15,10 @@ export interface MigrationSource {
 }
 
 export interface MigrationTransaction {
+  /** Explicit optional work only; failed recovery still aborts the owning transaction. */
+  readonly optional?: <T>(
+    callback: (tx: MigrationTransaction) => Promise<T>,
+  ) => Promise<T | undefined>;
   readonly exec: (sql: string) => Promise<unknown>;
   readonly query: (
     sql: string,

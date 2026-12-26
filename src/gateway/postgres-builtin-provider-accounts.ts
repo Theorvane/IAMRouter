@@ -22,6 +22,7 @@ import {
   createProtectedWrappingKeyResolver,
   readProtectedWrappingKeyCustody,
 } from './builtin-management-wrapping-key-custody.ts';
+import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 function asRow(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -320,9 +321,11 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           await tx.query('DELETE FROM provider_credential_envelopes WHERE credential_ref = $1', [
             credentialRef,
           ]);
-          const metaCheck = await tx.query(
-            `SELECT CASE WHEN to_regclass('self_service_model_metadata') IS NOT NULL
+          await optionalModelMetadata(ports.connection, tx, async (tx) => {
+            const metaCheck = await tx.query(
+              `SELECT CASE WHEN to_regclass('self_service_model_metadata') IS NOT NULL
               THEN has_table_privilege(current_user, 'self_service_model_metadata', 'DELETE')
+                AND has_table_privilege(current_user, 'self_service_model_metadata', 'SELECT')
                 AND (
                   SELECT (NOT c.relrowsecurity)
                     OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
@@ -330,13 +333,14 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
                   FROM pg_class c WHERE c.oid = to_regclass('self_service_model_metadata')
                 )
               ELSE false END AS ready`,
-            [],
-          );
-          if (asRow(metaCheck.rows[0] ?? {}).ready === true) {
-            await tx.query('DELETE FROM self_service_model_metadata WHERE account_id = $1', [
-              mutation.accountId,
-            ]);
-          }
+              [],
+            );
+            if (asRow(metaCheck.rows[0] ?? {}).ready === true) {
+              await tx.query('DELETE FROM self_service_model_metadata WHERE account_id = $1', [
+                mutation.accountId,
+              ]);
+            }
+          });
           await appendAudit(tx, nowMs, context, 'delete', mutation.accountId, 'allowed');
           return { status: 'ok', account: deletedSnapshot };
         }
