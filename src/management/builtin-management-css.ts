@@ -49,9 +49,9 @@ const baseStylesheet = `
   --ds-line-soft: var(--tv-surface-elevated);
   --ds-line-strong: var(--tv-border-strong);
   --ds-success: var(--tv-success);
-  --ds-success-soft: #e6f4e8;
+  --ds-success-soft: #f0fdf4;
   --ds-warning: var(--tv-warning);
-  --ds-warning-soft: #fdf1d8;
+  --ds-warning-soft: #fffbeb;
   --ds-danger: var(--tv-danger);
   --ds-danger-soft: #fbe9e7;
 

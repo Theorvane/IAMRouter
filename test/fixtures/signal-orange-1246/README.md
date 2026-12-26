@@ -42,3 +42,16 @@ The text audit accounts for the sign-in tab indicator behind its selected label.
 - [Built-in strategy selection, dark](builtin-routing-dark-1440.png)
 
 The before images serve the base commit's built-in CSS against the same unchanged management document and synthetic fixture. The canonical CSS inputs are retained byte-for-byte; the canonical JSON is formatter-normalized without changing its values. Full local checks and exact-head CI results are recorded in the pull request.
+
+## Status contrast review follow-up
+
+Independent review 6518014654 correctly identified a gap in the original palette test: success and warning were checked against the neutral surface, rather than their retained soft backgrounds. The old light pairs measured 4.4114:1 and 4.4837:1. The follow-up retains canonical status foregrounds and changes only the light soft surfaces to #F0FDF4 (success) and #FFFBEB (warning).
+
+Native Chromium captures append a clearly labelled synthetic verification section to each actual rendered console. Shared `.mr-notice-ok`, `.mr-chip-warn` and `.mr-callout` classes are exercised in both consoles; the workspace additionally renders the actual React `Badge` success/warning variants using server-rendered component markup and its compiled utility CSS. These are targeted status fixtures, not authenticated end-to-end status operations.
+
+- [Computed status pairs](status-review-audit.json): light success **4.791446987:1**, warning **4.842409025:1** in both consoles and React Badge variants. Dark pairs remain **8.196790701:1** / **8.755435690:1**. No JavaScript errors or failed requests in this capture.
+- [Built-in light](status-review-builtin-light-1440.png) / [dark](status-review-builtin-dark-1440.png).
+- [Workspace light](status-review-workspace-light-1440.png) / [dark](status-review-workspace-dark-1440.png).
+- The regression now asserts the real soft-background pairs, with at least 4.7:1 for light and 4.5:1 for dark. It failed before the surface fix and passes after it.
+
+Earlier screenshots and audits above document the initial head. These four follow-up images document the affected status treatment after review. This targeted fix does not certify every non-text boundary or resolve the separate pre-existing boundary observations recorded by the reviewer.

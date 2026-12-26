@@ -31,3 +31,7 @@
 - Add palette bridge and style-only integration, then verify screenshots, contrast, console output and unchanged brand hashes.
 - Open an English PR with the plan, evidence and exact SHA for independent COMMENT review.
 - Risk: legacy CSS overrides can defeat tokens; inspect computed styles on actual controls. Rollback is reverting the styling commit.
+
+## Review follow-up
+
+Independent review 6518014654 found that canonical light success/warning foregrounds did not reach AA on the retained legacy soft surfaces. Keep canonical foregrounds and all dark values; lighten the two light soft surfaces, add regression assertions for the actual soft pairs, and independently capture native Chromium computed colours in both rendered consoles and React Badge variants. Preserve the existing brand manifest and THE-255 file isolation.

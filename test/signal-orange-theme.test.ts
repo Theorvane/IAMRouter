@@ -46,6 +46,14 @@ test('both consoles consume canonical Signal Orange colours with accessible text
         assert.ok(contrast(palette[fg] ?? '', palette[bg] ?? '') >= 4.5, `${mode} ${fg}/${bg}`);
       }
       assert.ok(contrast(palette.ring ?? '', palette.surface ?? '') >= 3, `${mode} focus ring`);
+      for (const status of ['success', 'warning'] as const) {
+        const soft = new RegExp(`--ds-${status}-soft:\\s*(#[0-9a-f]{6})`, 'iu').exec(block)?.[1];
+        assert.ok(soft, `${mode} ${status} soft surface must exist`);
+        assert.ok(
+          contrast(palette[status] ?? '', soft) >= (mode === 'light' ? 4.7 : 4.5),
+          `${mode} ${status} text must contrast with its actual soft surface`,
+        );
+      }
     }
     assert.doesNotMatch(css, /#773ed5|#a772f8|#5f2fb0|#8b5cf6/iu);
   }
