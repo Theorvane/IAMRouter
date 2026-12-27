@@ -644,30 +644,135 @@ test('Sanhouse and validated Jev transports serialize state as bounded JSON stri
   assert.equal(oversized.state.length, MAX_JEV_WIRE_STATE_CHARS - 1);
 });
 
-test('Jev rejects oversized candidate sets explicitly without dropping candidates or contacting transport', async () => {
-  let calls = 0;
+test('THE-263: Jev deterministically shortlists >255 and large-state pools preserving explicit priority, stable IDs, prompt-sharing consent, and bounded shortlist metadata', async () => {
+  const [baseFirst, baseSecond] = candidates;
+  assert.ok(baseFirst && baseSecond);
+  const seenRequests: { options: readonly string[]; wireState: string }[] = [];
   const strategy = createJevStrategy({
     enabled: true,
     environment: 'research',
-    fetchDecision: async () => {
-      calls++;
-      return observed;
+    decode: (_body, options) => options.at(-1),
+    fetchDecision: async (request) => {
+      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as { state: string };
+      seenRequests.push({ options: request.options, wireState: wire.state });
+      return {};
     },
   });
-  for (const count of [256, 1024]) {
-    const result = await strategy.selectDetailed?.(
-      Array.from({ length: count }, (_, i) => ({ ...candidates[0]!, id: `candidate-${i}` })),
-    );
-    assert.equal(result?.jevDecision?.fallbackReason, 'candidate-limit');
-  }
+
+  // 1. 2,124 / 2,218 candidate catalogue preserving strict explicit priority + stable ASCII ID order
+  const accounts = Array.from({ length: 20 }, (_, idx) =>
+    idx === 0
+      ? 'freellmapi-10-nvidia'
+      : idx === 1
+        ? 'freellmapi-14-routeway'
+        : `freellmapi-${String(idx + 20).padStart(2, '0')}-acct`,
+  );
+  const catalogue = Array.from({ length: 2124 }, (_, i) => {
+    const providerId =
+      i < 27
+        ? (accounts[0] ?? 'freellmapi-10-nvidia')
+        : i < 193
+          ? (accounts[1] ?? 'freellmapi-14-routeway')
+          : (accounts[2 + ((i - 193) % (accounts.length - 2))] ?? 'freellmapi-22-acct');
+    const upstreamModelId =
+      i === 0 ? 'bigcode/starcoder2-15b' : `org/model-${String(i).padStart(4, '0')}`;
+    return {
+      id: `model/${providerId}/${upstreamModelId}`,
+      priority: i,
+      providerId,
+      upstreamModelId,
+    };
+  });
+
+  const forward = await strategy.selectDetailed?.(catalogue);
+  const reversed = await strategy.selectDetailed?.([...catalogue].reverse());
+  assert.ok(forward?.candidateId);
+  assert.equal(forward?.candidateId, reversed?.candidateId, 'shortlist must be order-independent');
+  assert.equal(seenRequests.length, 2);
+  assert.deepEqual(seenRequests[0]?.options, seenRequests[1]?.options);
+  const count = seenRequests[0]?.options.length ?? 0;
+  assert.ok(count >= 2 && count <= 255);
+  assert.ok((seenRequests[0]?.wireState.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+  // Strict explicit-priority prefix: exact first `count` candidates by administratorOrder (no priority inversion!)
+  assert.deepEqual(
+    seenRequests[0]?.options,
+    catalogue.slice(0, count).map((c) => c.id),
+  );
+  assert.deepEqual(forward?.jevDecision?.shortlist, {
+    eligibleCount: 2124,
+    shortlistedCount: count,
+    omittedCount: 2124 - count,
+    reason: 'candidate-and-state-limit',
+  });
+
+  // 2. Count-only cap (300 short candidates -> exact top 255 in priority/ID order, reason='candidate-limit')
+  const shortPool = Array.from({ length: 300 }, (_, i) => ({
+    id: `c-${String(i).padStart(3, '0')}`,
+    priority: Math.floor(i / 10),
+    providerId: 'p',
+    upstreamModelId: `m${i}`,
+  }));
+  const countCapRes = await strategy.selectDetailed?.([...shortPool].reverse());
+  assert.ok(countCapRes?.candidateId);
+  assert.equal(seenRequests[2]?.options.length, 255);
+  assert.deepEqual(
+    seenRequests[2]?.options,
+    shortPool.slice(0, 255).map((c) => c.id),
+  );
+  assert.deepEqual(countCapRes?.jevDecision?.shortlist, {
+    eligibleCount: 300,
+    shortlistedCount: 255,
+    omittedCount: 45,
+    reason: 'candidate-limit',
+  });
+
+  // 3. State-only cap (<255 long-metadata candidates -> bounded prefix within 32,768 chars, reason='state-limit')
   const long = Array.from({ length: 100 }, (_, i) => ({
-    ...candidates[0]!,
-    id: `candidate-${i}`.padEnd(256, 'x'),
+    ...baseFirst,
+    id: `candidate-${String(i).padStart(3, '0')}`.padEnd(256, 'x'),
+    priority: i,
     upstreamModelId: 'm'.repeat(256),
   }));
-  const result = await strategy.selectDetailed?.(long);
-  assert.equal(result?.jevDecision?.fallbackReason, 'state-limit');
-  assert.equal(calls, 0);
+  const longResult = await strategy.selectDetailed?.(long);
+  assert.ok(longResult?.candidateId);
+  const longCount = seenRequests[3]?.options.length ?? 0;
+  assert.ok(longCount >= 2 && longCount < 100);
+  assert.ok((seenRequests[3]?.wireState.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+  assert.deepEqual(longResult?.jevDecision?.shortlist, {
+    eligibleCount: 100,
+    shortlistedCount: longCount,
+    omittedCount: 100 - longCount,
+    reason: 'state-limit',
+  });
+
+  // 4. Prompt-sharing consent respected during shortlisting (sharePrompt: false omits prompt; sharePrompt: true fits within 32,768 chars)
+  const sharedStates: string[] = [];
+  const sharedStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    sharePrompt: true,
+    requestState: {
+      signals: {
+        hasTools: false,
+        hasImage: false,
+        messageCount: 1,
+        estimatedContextTokens: 1500,
+        isToolContinuation: false,
+      },
+      messages: [{ role: 'user', text: 'hello '.repeat(1000).trim() }],
+    },
+    decode: (_body, options) => options[0],
+    fetchDecision: async (request) => {
+      sharedStates.push(JSON.parse(serializeJevDecisionWireBody(request)).state as string);
+      return {};
+    },
+  });
+  const sharedRes = await sharedStrategy.selectDetailed?.(catalogue);
+  assert.ok(sharedRes?.candidateId);
+  assert.ok((sharedStates[0]?.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+  assert.ok((sharedRes?.jevDecision?.shortlist?.shortlistedCount ?? 255) < count);
+
+  // 5. Raw wire serializer still strictly rejects oversized raw object state without truncating JSON
   assert.throws(
     () =>
       serializeJevDecisionWireBody({
@@ -677,6 +782,31 @@ test('Jev rejects oversized candidate sets explicitly without dropping candidate
       }),
     /Jev state exceeds limit/u,
   );
+
+  // 6. Fewer than 2 complete candidates fitting in 32,768 chars fails closed with state-limit and 0 network calls
+  let failClosedCalls = 0;
+  const failClosed = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: async () => {
+      failClosedCalls++;
+      return observed;
+    },
+  });
+  const huge = [
+    { ...baseFirst, id: 'huge-0', description: 'd'.repeat(20_000) },
+    { ...baseSecond, id: 'huge-1', description: 'd'.repeat(20_000) },
+  ];
+  const hugeRes = await failClosed.selectDetailed?.(huge);
+  assert.equal(hugeRes?.jevDecision?.outcome, 'error');
+  assert.equal(hugeRes?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(failClosedCalls, 0);
+
+  // 7. Duplicate IDs still fail closed with invalid-options and 0 network calls
+  const dupRes = await failClosed.selectDetailed?.([baseFirst, baseFirst]);
+  assert.equal(dupRes?.jevDecision?.outcome, 'error');
+  assert.equal(dupRes?.jevDecision?.fallbackReason, 'invalid-options');
+  assert.equal(failClosedCalls, 0);
 });
 
 test('Jev forwards all 255 supported options with complete structured candidate state', async () => {

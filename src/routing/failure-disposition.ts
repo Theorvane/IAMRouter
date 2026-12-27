@@ -5,6 +5,7 @@ export type FailureCause =
   | 'server-error'
   | 'timeout'
   | 'network'
+  | 'model-not-found'
   | 'client-error'
   | 'content-delivered'
   | 'aborted'
@@ -20,6 +21,9 @@ export interface ClassifyRoutingFailureInput {
   readonly retryAfterSeconds?: number | undefined;
   readonly clientAborted?: boolean | undefined;
   readonly networkError?: boolean | undefined;
+  readonly possiblyBilled?: boolean | undefined;
+  /** True only when an authoritative provider contract verified a nonbillable model-missing 404. */
+  readonly verifiedNonbillableModelMissing?: boolean | undefined;
 }
 
 export interface ClassifiedRoutingFailure {
@@ -43,9 +47,11 @@ function safeHttpStatus(value: unknown): number | undefined {
 /**
  * Classifies an upstream failure into an automatic failover or stop disposition.
  * Retryable upstream failures (HTTP 429, 5xx, 408, network/timeout) fail over when
- * no response content has been delivered to the caller. Non-retryable client errors
- * (400/401/403/404/422), post-content failures, caller aborts, and unclassified errors
- * stop immediately.
+ * no response content has been delivered to the caller. HTTP 404 fails over ONLY when
+ * an authoritative provider-specific contract explicitly proved a nonbillable
+ * model-missing rejection (`verifiedNonbillableModelMissing === true && possiblyBilled === false`).
+ * Unverified/ambiguous 404s, non-retryable client errors (400/401/403/422), post-content
+ * failures, caller aborts, and unclassified errors stop immediately.
  */
 export function classifyRoutingFailure(
   input: ClassifyRoutingFailureInput,
@@ -74,6 +80,19 @@ export function classifyRoutingFailure(
       cause: 'content-delivered',
       healthSignal: serverOrTimeout ? 'circuit-failure' : 'none',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+  }
+
+  if (
+    httpStatus === 404 &&
+    input.verifiedNonbillableModelMissing === true &&
+    input.possiblyBilled === false
+  ) {
+    return {
+      disposition: 'failover',
+      cause: 'model-not-found',
+      healthSignal: 'circuit-failure',
+      httpStatus: 404,
     };
   }
 

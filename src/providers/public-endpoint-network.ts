@@ -211,10 +211,12 @@ export interface PinnedJsonResponse {
   readonly status: number;
   readonly body: Uint8Array;
   readonly retryAfter?: string;
+  readonly contentType?: string;
 }
 
 /** Public catalogues exceed the chat bound: Requesty returned 1.3 MB on 2026-12-23. */
 export const MAX_CATALOG_BYTES = 8 * 1024 * 1024;
+const MAX_PINNED_ERROR_BODY_BYTES = 16384;
 
 /** Exactly one HTTPS request, using only the validated address and original TLS hostname. */
 export async function sendPinnedJson(
@@ -224,6 +226,7 @@ export async function sendPinnedJson(
   signal: AbortSignal,
   ports: {
     readonly maxResponseBytes: number;
+    readonly maxErrorBodyBytes?: number;
     readonly onResponseStarted: () => void;
     readonly request?: HttpsRequestPort;
   },
@@ -236,12 +239,17 @@ export async function sendPinnedJson(
     /[\s\p{Cc}]/u.test(key) ||
     !Number.isSafeInteger(ports.maxResponseBytes) ||
     ports.maxResponseBytes <= 0 ||
-    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576)
+    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576) ||
+    (ports.maxErrorBodyBytes !== undefined &&
+      (!Number.isSafeInteger(ports.maxErrorBodyBytes) ||
+        ports.maxErrorBodyBytes < 0 ||
+        ports.maxErrorBodyBytes > MAX_PINNED_ERROR_BODY_BYTES))
   )
     return fail();
   // Own request bytes, callbacks and pin: mutation during async I/O cannot redirect credentials.
   const payload = Buffer.from(body);
   const limit = ports.maxResponseBytes;
+  const errorLimit = ports.maxErrorBodyBytes ?? 0;
   const onStarted = ports.onResponseStarted;
   const request = ports.request ?? nativeRequest;
   return new Promise((resolve, reject) => {
@@ -308,11 +316,47 @@ export async function sendPinnedJson(
           if (!status || !Number.isSafeInteger(status) || status < 100 || status > 599)
             return failure();
           const retryAfter = response.headers['retry-after'];
-          const metadata = typeof retryAfter === 'string' ? { retryAfter } : {};
+          const contentType = response.headers['content-type'];
+          const metadata = {
+            ...(typeof retryAfter === 'string' ? { retryAfter } : {}),
+            ...(typeof contentType === 'string' ? { contentType } : {}),
+          };
           if (status < 200 || status >= 300) {
-            complete({ status, body: new Uint8Array(), ...metadata });
-            response.destroy();
-            outgoing?.destroy();
+            if (status !== 404 || errorLimit <= 0) {
+              complete({ status, body: new Uint8Array(), ...metadata });
+              response.destroy();
+              outgoing?.destroy();
+              return;
+            }
+            const errChunks: Buffer[] = [];
+            let errSize = 0;
+            let overflowed = false;
+            response.on('data', (chunk: unknown) => {
+              if (settled || overflowed) return;
+              if (!Buffer.isBuffer(chunk)) {
+                overflowed = true;
+                complete({ status, body: new Uint8Array(), ...metadata });
+                response.destroy();
+                outgoing?.destroy();
+                return;
+              }
+              if (errSize + chunk.length > errorLimit) {
+                overflowed = true;
+                complete({ status, body: new Uint8Array(), ...metadata });
+                response.destroy();
+                outgoing?.destroy();
+                return;
+              }
+              errSize += chunk.length;
+              errChunks.push(Buffer.from(chunk));
+            });
+            response.on('aborted', () => {
+              if (!overflowed) complete({ status, body: new Uint8Array(), ...metadata });
+            });
+            response.on('end', () => {
+              if (!overflowed)
+                complete({ status, body: Buffer.concat(errChunks, errSize), ...metadata });
+            });
             return;
           }
           const chunks: Buffer[] = [];

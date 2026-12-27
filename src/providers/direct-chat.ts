@@ -61,11 +61,15 @@ import {
 import { validateGoogleResponseSchema } from './google-response-schema.ts';
 import { parseRetryAfterSeconds } from './retry-after.ts';
 
+export type AuthoritativeModelNotFoundContract = 'openai-direct';
+
 export interface DirectProviderRegistration {
   readonly providerId: string;
   readonly kind: 'openai' | 'anthropic' | 'google';
   readonly credentialRef: string;
   readonly maxOutputTokens?: number;
+  /** Explicit opt-in only for verified origins with an authoritative nonbillable 404 model_not_found contract. */
+  readonly authoritativeModelNotFoundContract?: AuthoritativeModelNotFoundContract;
 }
 
 export class InvalidDirectProviderConfiguration extends Error {
@@ -102,6 +106,12 @@ export function snapshotDirectProviderRegistrations(input: unknown): DirectProvi
     ) {
       throw new InvalidDirectProviderConfiguration();
     }
+    if (
+      item.authoritativeModelNotFoundContract !== undefined &&
+      !(item.kind === 'openai' && item.authoritativeModelNotFoundContract === 'openai-direct')
+    ) {
+      throw new InvalidDirectProviderConfiguration();
+    }
     ids.add(item.providerId);
     return {
       providerId: item.providerId,
@@ -109,6 +119,9 @@ export function snapshotDirectProviderRegistrations(input: unknown): DirectProvi
       credentialRef: item.credentialRef,
       ...(typeof item.maxOutputTokens === 'number'
         ? { maxOutputTokens: item.maxOutputTokens }
+        : {}),
+      ...(item.authoritativeModelNotFoundContract === 'openai-direct'
+        ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
         : {}),
     };
   });
@@ -159,6 +172,7 @@ function fail(
   upstreamStatus?: number,
   contentDelivered?: boolean,
   networkError = false,
+  verifiedNonbillableModelMissing = false,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -168,7 +182,74 @@ function fail(
     upstreamStatus,
     contentDelivered,
     networkError,
+    verifiedNonbillableModelMissing,
   );
+}
+
+const MAX_DIRECT_ERROR_BODY_BYTES = 16384;
+
+/**
+ * Verifies the authoritative OpenAI direct `model_not_found` HTTP 404 contract:
+ * bounded UTF-8 JSON (<= 16 KiB), abort-safe, never logs/retains error text,
+ * zero phrase matching, and requires `error.type === 'invalid_request_error'`,
+ * `error.code === 'model_not_found'`, and absent `usage`.
+ */
+async function isVerifiedOpenAiModelNotFound(
+  response: Response,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (response.status !== 404) return false;
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType && contentType !== 'application/json' && !contentType.endsWith('+json')) {
+    void response.body?.cancel().catch(() => {});
+    return false;
+  }
+  const declared = response.headers.get('content-length');
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > MAX_DIRECT_ERROR_BODY_BYTES) {
+      void response.body?.cancel().catch(() => {});
+      return false;
+    }
+  }
+  if (!response.body) return false;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let totalBytes = 0;
+  let text = '';
+  let finished = false;
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    if (signal.aborted) return false;
+    for (;;) {
+      if (signal.aborted) return false;
+      const next = await waitForStreamOperation(reader.read(), signal);
+      if (signal.aborted) return false;
+      if (next.done) {
+        finished = true;
+        break;
+      }
+      totalBytes += next.value.byteLength;
+      if (totalBytes > MAX_DIRECT_ERROR_BODY_BYTES) return false;
+      text += decoder.decode(next.value, { stream: true });
+    }
+    text += decoder.decode();
+    const parsed: unknown = JSON.parse(text);
+    const root = record(parsed);
+    if (!root || root.usage !== undefined) return false;
+    const err = record(root.error);
+    if (!err) return false;
+    return err.type === 'invalid_request_error' && err.code === 'model_not_found';
+  } catch {
+    return false;
+  } finally {
+    if (!finished) void reader.cancel().catch(() => {});
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
 }
 function completion(
   id: unknown,
@@ -929,6 +1010,11 @@ export function createDirectChatTransport(
       candidate,
       clientModelAlias,
       providerKind: registration.kind,
+      ...(registration.authoritativeModelNotFoundContract === undefined
+        ? {}
+        : {
+            authoritativeModelNotFoundContract: registration.authoritativeModelNotFoundContract,
+          }),
     };
   };
 }
@@ -936,6 +1022,7 @@ export function createDirectChatTransport(
 export interface DirectChatTransportResult {
   readonly response: Response;
   readonly providerKind: DirectProviderRegistration['kind'];
+  readonly authoritativeModelNotFoundContract?: AuthoritativeModelNotFoundContract;
   readonly timeout: AbortSignal;
   readonly signal: AbortSignal;
   readonly candidate: RouteCandidate;
@@ -952,12 +1039,14 @@ export function createDirectChatInvoker(
 ) => Promise<ChatCompletion> {
   const invoke = createDirectChatTransport(ports);
   return async (candidate, request, cancellation) => {
-    const { response, providerKind, clientModelAlias, signal, timeout } = await invoke(
-      candidate,
-      request,
-      false,
-      cancellation,
-    );
+    const {
+      response,
+      providerKind,
+      authoritativeModelNotFoundContract,
+      clientModelAlias,
+      signal,
+      timeout,
+    } = await invoke(candidate, request, false, cancellation);
     if (response.status === 429)
       fail(
         'rate-limit',
@@ -978,6 +1067,11 @@ export function createDirectChatInvoker(
         response.status,
         false,
       );
+    if (response.status === 404 && authoritativeModelNotFoundContract === 'openai-direct') {
+      const verified = await isVerifiedOpenAiModelNotFound(response, signal);
+      if (verified) fail('other', false, true, undefined, 404, false, false, true);
+      fail('other', true, true, undefined, 404, false);
+    }
     if (!response.ok) fail('other', true, true, undefined, response.status, false);
     let body: unknown;
     try {

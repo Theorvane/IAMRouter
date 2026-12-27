@@ -516,6 +516,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               AbortSignal.any([attemptSignal, ...(init.signal ? [init.signal] : [])]),
               {
                 maxResponseBytes: 1048576,
+                ...(account.providerKind === 'openai' &&
+                account.origin === 'https://api.openai.com' &&
+                account.dialect === 'openai'
+                  ? { maxErrorBodyBytes: 16384 }
+                  : {}),
                 onResponseStarted: () => {},
                 ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
               },
@@ -524,8 +529,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
               {
                 status: response.status,
-                headers:
-                  response.retryAfter === undefined ? {} : { 'retry-after': response.retryAfter },
+                headers: {
+                  ...(response.retryAfter === undefined
+                    ? {}
+                    : { 'retry-after': response.retryAfter }),
+                  ...(response.contentType === undefined
+                    ? {}
+                    : { 'content-type': response.contentType }),
+                },
               },
             );
           },
@@ -547,6 +558,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             error.category === 'timeout'
               ? error.category
               : 'other';
+          const verifiedNonbillableModelMissing =
+            error instanceof DirectProviderFailure &&
+            error.verifiedNonbillableModelMissing === true &&
+            error.possiblyBilled === false;
           state.retryable =
             classifyRoutingFailure({
               category,
@@ -555,6 +570,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               contentDelivered: error.contentDelivered,
               retryAfterSeconds: error.retryAfterSeconds,
               clientAborted: signal.aborted,
+              possiblyBilled: error.possiblyBilled,
+              verifiedNonbillableModelMissing,
             }).disposition === 'failover';
           state.uncertain = error.possiblyBilled;
         }
@@ -856,6 +873,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     providerId: model.accountId,
                     kind: account.dialect === 'google' ? 'google' : 'openai',
                     credentialRef: account.credentialRef,
+                    ...(account.providerKind === 'openai' &&
+                    account.origin === 'https://api.openai.com' &&
+                    account.dialect === 'openai'
+                      ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                      : {}),
                   },
                 ],
                 timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),

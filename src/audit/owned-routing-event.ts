@@ -1,3 +1,4 @@
+import type { JevShortlistSummary } from '../routing/routing-trace.ts';
 import type { AuditAttribution } from './attribution.ts';
 
 type OwnedRoutingAuditBase = AuditAttribution & {
@@ -15,6 +16,7 @@ export type OwnedRoutingAuditEvent = OwnedRoutingAuditBase &
         readonly candidateId: string;
         readonly selection: 'strategy' | 'deterministic-fallback';
         readonly strategy: 'administrator-priority' | 'jev-research' | 'custom';
+        readonly shortlist?: JevShortlistSummary;
       }
     | {
         readonly kind: 'owned-denied';

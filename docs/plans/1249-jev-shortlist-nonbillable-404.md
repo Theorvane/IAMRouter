@@ -1,0 +1,75 @@
+# Shortlist large Jev routes and retry verified nonbillable model rejections
+
+## Issue and problem
+
+- Issue: `#1249`; Linear `THE-263` ([Linear THE-263](https://linear.app/theorvane/issue/THE-263/shortlist-large-jev-routes-and-retry-verified-nonbillable-model)), child of `THE-255`.
+- Baseline: `9e897ac734095847c4dd1ac15e4aa6ea6dbda239` (`main` after diagnostics PR #1247; strictly zero CSS/theme overlap with open Signal Orange PR #1248).
+- Problem and affected users:
+  1. Large Jev routes exceeding `MAX_JEV_OPTIONS` (255) or `MAX_JEV_WIRE_STATE_CHARS` (32,768) abort locally before contacting Jev (`candidate-limit` / `state-limit`), preventing Jev from participating in multi-thousand-candidate catalogues such as `router/custom-1` (2,218 configured / 2,124 eligible candidates).
+  2. Upstream HTTP `404` stops multi-candidate failover unconditionally even when a verified provider returns a structured, machine-readable, guaranteed-nonbillable model-not-found error. Conversely, blanket HTTP 404 retry or generic phrase matching is unsafe because third-party gateways (including NVIDIA NIM) do not provide an authoritative machine-readable model-missing code or nonbilling contract.
+
+## Scope and expected behavior
+
+- In scope:
+  1. **Deterministic bounded Jev shortlist (`src/routing/owned-strategy.ts`):**
+     - When eligible candidates exceed `MAX_JEV_OPTIONS` (255) or `MAX_JEV_WIRE_STATE_CHARS` (32,768), shortlist deterministically in exact explicit priority and stable ASCII ID order (`administratorOrder`, i.e., `priority` ascending then `id` ascending) after IAM, modality/capability, health, and runtime cooldown/circuit filtering.
+     - Preserve complete unmodified candidate objects within both caps (strict prefix cut so no lower-priority candidate jumps ahead of an earlier priority candidate). Fail closed with `fallbackReason: 'state-limit'` and zero secret/transport calls if fewer than 2 complete candidates fit.
+     - Preserve the complete eligible local fallback set behind any Jev choice or fallback, and preserve existing prompt-sharing consent, tool-continuation short-circuiting, attempt limits, deadlines, IAM, and reservation semantics.
+     - Preserve strict `RangeError` rejection in `serializeJevDecisionWireBody` for oversized raw object state.
+  2. **Bounded audit, trace, and Playground UI shortlist metadata (`src/routing/routing-trace.ts`, `src/audit/owned-routing-event.ts`, `src/shared/audit/event-projection.ts`, `src/routing/owned-route.ts`, `src/management/playground-panel.ts`, `src/management/i18n/{en,ko}.ts`):**
+     - Record optional closed-shape `shortlist: { eligibleCount, shortlistedCount, omittedCount, reason }` where `reason` is strictly `'candidate-limit' | 'state-limit' | 'candidate-and-state-limit'` (never prompts, credentials, or unbounded candidate IDs).
+     - Emit `shortlist` on `owned-selection` audit events only when shortlisting occurred (leaving non-shortlisted `owned-selection` events unchanged), strictly validated on write and read in `event-projection.ts`.
+     - Display bounded EN/KO shortlist counts and reason in Playground's existing `pg-meta` line (zero CSS changes; zero duplicate diagnostics from #1247).
+  3. **Authoritative provider-specific nonbillable model-missing HTTP 404 retry (`src/providers/direct-chat.ts`, `src/routing/invoke-jev-managed-route.ts`, `src/routing/failure-disposition.ts`, `src/gateway/self-service-runtime.ts`, `src/gateway/postgres-owned-chat-handler.ts`):**
+     - Add an explicit opt-in contract flag `authoritativeModelNotFoundContract?: 'openai-direct'` on `DirectProviderRegistration`, enabled **only** when the caller has verified `providerKind === 'openai'` and pinned origin `'https://api.openai.com'`.
+     - On HTTP `404` for verified OpenAI direct calls only, perform a bounded UTF-8 JSON read (max 16 KiB, abort-safe, never retaining or logging raw error text) and verify the exact structured contract `error.type === 'invalid_request_error'` and `error.code === 'model_not_found'` (no message/phrase matching, no `usage` object present, no content delivered). Only then emit `DirectProviderFailure` with `possiblyBilled: false` and `verifiedNonbillableModelMissing: true`.
+     - In `classifyRoutingFailure`, HTTP `404` continues to return `disposition: 'stop'` (`cause: 'client-error'`) by default and whenever `possiblyBilled !== false` or `verifiedNonbillableModelMissing !== true`. Only when `httpStatus === 404 && verifiedNonbillableModelMissing === true && possiblyBilled === false && !contentDelivered && !clientAborted` does it return `disposition: 'failover'`, `cause: 'model-not-found'`, `healthSignal: 'circuit-failure'`.
+     - Leave NVIDIA NIM (`integrate.api.nvidia.com`), Anthropic (`api.anthropic.com`), Google Gemini (`generativelanguage.googleapis.com`), OpenRouter (`openrouter.ai`), and all generic OpenAI-compatible gateways strictly terminal on HTTP `404` (`disposition: 'stop'`, `possiblyBilled: true`) due to insufficient structured/nonbilling evidence.
+  4. **Documentation & Infra coordination (`contracts/self-service-models.md`, `src/management/model-router-panel.ts`, `src/management/builtin-management-dashboard.ts`):**
+     - Document the shortlist policy, the strict OpenAI-direct-only nonbillable 404 contract, the explicit NVIDIA/Anthropic/Google/OpenRouter 404 evidence limitations, prompt-sharing consent defaults, and the separate `jev.sanhouse.kr` egress prerequisite on LXC 125 (`/opt/infra/iamrouter-1700-egress-distinct-20261223/nginx.conf`) requiring Infra/owner approval.
+- Out of scope:
+  - Production/LXC 125 changes, egress nginx edits, live provider calls, or saved router configuration mutations.
+  - CSS/styling changes (deferred to Signal Orange PR #1248).
+  - Duplicate diagnostics already delivered in PR #1247.
+  - Database SQL migrations (`migrations/001..021` untouched).
+- Permission, secret, usage, and audit effects:
+  - Existing IAM (`llm:InvokeModel`, `llm:UseProvider`), Default Deny, modality filtering (only evidenced non-chat excluded for chat), prompt-sharing consent (`sharePrompt: false` default), attempt limits, deadlines, and durable reservation fences remain unchanged.
+  - Ambiguous or `possiblyBilled: true` 404s never retry and keep conservative `possiblyBilled: true`.
+  - Audit `owned-selection` events gain an optional strictly bounded `shortlist` record (integers + 3-value enum only) when shortlisting occurs; non-shortlisted events remain byte-for-byte identical.
+
+## Design
+
+- Proposed flow and affected components:
+  - `src/routing/owned-strategy.ts`: export `selectJevShortlist` enforcing `administratorOrder` prefix selection under `MAX_JEV_OPTIONS` (255) and `MAX_JEV_WIRE_STATE_CHARS` (32,768), returning bounded `JevShortlistSummary` when candidates are omitted.
+  - `src/routing/routing-trace.ts`, `src/audit/owned-routing-event.ts`, `src/shared/audit/event-projection.ts`, `src/routing/owned-route.ts`: carry and strictly validate optional bounded `shortlist` metadata through trace sanitization, self-redaction, and PostgreSQL audit projection.
+  - `src/providers/direct-chat.ts`, `src/routing/invoke-jev-managed-route.ts`, `src/routing/failure-disposition.ts`, `src/gateway/self-service-runtime.ts`, `src/gateway/postgres-owned-chat-handler.ts`: implement opt-in OpenAI-direct structured `model_not_found` verification (16 KiB bounded JSON inspection, zero phrase matching, fail-closed on malformed/oversized/ambiguous bodies) and double-gated `classifyRoutingFailure` failover.
+  - `src/management/playground-panel.ts`, `src/management/model-router-panel.ts`, `src/management/builtin-management-dashboard.ts`, `src/management/i18n/{en,ko}.ts`: display bounded shortlist counts/reason in Playground's `pg-meta` and update Jev strategy help copy without touching CSS files or duplicating PR #1247 diagnostics.
+- Alternatives considered and reason for the choice:
+  - Cross-provider round-robin shortlisting was rejected because it reorders lower-priority candidates ahead of higher explicit administrator priorities; strict `administratorOrder` prefix selection preserves explicit priority and stable ASCII ID ordering within eligibility/health priorities.
+  - Blanket HTTP 404 retry and generic message/phrase matching were rejected because providers without a machine-readable model-missing code and nonbilling guarantee (including NVIDIA NIM, Anthropic, Google, OpenRouter, and arbitrary OpenAI-compatible gateways) cannot be distinguished from endpoint errors or potentially billed failures without fabricating safety claims.
+- Open decisions and dependencies:
+  - `jev.sanhouse.kr` egress allowlisting on LXC 125 (`/opt/infra/iamrouter-1700-egress-distinct-20261223/nginx.conf`) is a separate Infra/owner-approved prerequisite before live Jev calls succeed in production.
+  - Adding structured nonbillable 404 support for NVIDIA NIM or other providers remains blocked until authoritative vendor error schemas and nonbilling guarantees exist.
+
+## TDD plan
+
+- Red phase tests:
+  1. `test/sanhouse-strategy.test.ts`: 2,124 / 2,218 candidate counts, 255-option cap, 32,768 serialized-byte cap (with and without `sharePrompt`), deterministic explicit-priority + stable-ID ordering independent of input permutation, valid Jev choice and fallback, `<2` fitting candidates failing closed with `state-limit` and 0 transport/secret calls, and bounded `shortlist` metadata with zero prompt/credential/ID leakage.
+  2. `test/phase1-routing-planner.test.ts` & `test/owned-audit-projection.test.ts`: `classifyRoutingFailure` stops on bare HTTP 404, stops on `verifiedNonbillableModelMissing: true` with `possiblyBilled: true`, and fails over ONLY when `httpStatus === 404 && verifiedNonbillableModelMissing === true && possiblyBilled === false && !contentDelivered && !clientAborted`; end-to-end 2,218-candidate Jev shortlist + full local fallback + unchanged `maxAttempts`/deadline/IAM/reservation behavior; strict `owned-selection` audit projection validation (accepts valid bounded `shortlist`, rejects malformed/extra/secret keys).
+  3. `test/self-service-models.test.ts`: direct OpenAI (`https://api.openai.com`) 404 with `{ error: { type: 'invalid_request_error', code: 'model_not_found' } }` fails over with `possiblyBilled: false`; ambiguous OpenAI 404 (wrong code / plain text / phrase-only message / oversized body) stops; NVIDIA NIM (`https://integrate.api.nvidia.com`) 404 stops even if body carries OpenAI-shaped JSON; reservation/usage/attempt-limit/deadline/IAM semantics stay unchanged.
+  4. `test/playground-panel.test.ts`: Playground displays bounded EN/KO shortlist counts/reason cleanly (including via `.toString()` serialization) while preserving all PR #1247 stop/exclusion diagnostics and rejecting unknown shortlist reasons.
+- Refactoring and full-check commands:
+  - `npm run typecheck`, `biome check`, `scripts/check.py`, `npm run compatibility:check`, and full `npm test` + hosted GitHub Actions CI.
+
+## Delivery
+
+- Implementation steps:
+  1. Write failing TDD tests across routing, strategy, audit projection, self-service execution, and Playground UI; confirm red.
+  2. Implement deterministic priority-preserving Jev shortlist, bounded audit/trace/UI shortlist exposure, and verified OpenAI-direct-only nonbillable 404 failover; confirm green.
+  3. Update `contracts/self-service-models.md` and UI copy; verify full test suite and checks.
+  4. Push `feat/1249-jev-shortlist-nonbillable-404`, open PR against `main` (gated draft if PR #1248 has not yet landed, or rebased on `main` once #1248 lands), wait for exact-head CI and independent review, and report back on `THE-263`.
+- Risks and rollback or recovery:
+  - Zero SQL migrations and zero changes to persisted model/router `z.strictObject` JSONB definitions.
+  - Rollback caveat: if a shortlisted `owned-selection` audit event containing the optional `shortlist` object is written to `gateway_audit_events`, older audit readers prior to this PR (such as `0883b113`) strictly reject unknown keys on `owned-selection` until restored or updated; non-shortlisted `owned-selection` rows omit `shortlist` and remain 100% compatible.
+- Verification evidence to include in the pull request:
+  - Exact red/green runs, full CI and local check counts, explicit provider 404 evidence table (including NVIDIA limitation), `jev.sanhouse.kr` egress prerequisite, and rollback caveat.

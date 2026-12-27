@@ -4501,7 +4501,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'management-muted',
               tr(
                 'routing.settings.jevHint',
-                'Jev supports 255 eligible targets and 32,768 characters of complete state; larger sets use the configured fallback over all eligible targets.',
+                'Jev evaluates up to 255 eligible targets and 32,768 characters of complete state; larger sets use a deterministic priority-ordered shortlist for Jev while keeping all eligible targets in fallback order.',
               ),
             ),
           );

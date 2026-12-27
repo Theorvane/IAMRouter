@@ -16,6 +16,15 @@ export interface JevDecisionOption {
   readonly probability: number;
 }
 
+export type JevShortlistReason = 'candidate-limit' | 'state-limit' | 'candidate-and-state-limit';
+
+export interface JevShortlistSummary {
+  readonly eligibleCount: number;
+  readonly shortlistedCount: number;
+  readonly omittedCount: number;
+  readonly reason: JevShortlistReason;
+}
+
 export interface JevDecisionSummary {
   readonly outcome:
     | 'selected'
@@ -35,6 +44,8 @@ export interface JevDecisionSummary {
   readonly fallbackReason?: string;
   readonly probabilities_calibrated?: boolean;
   readonly mode?: 'live' | 'simulated';
+  /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
+  readonly shortlist?: JevShortlistSummary;
 }
 
 export interface PlannedExclusion {
@@ -155,6 +166,26 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           : {}),
         ...(trace.jev.mode === 'live' || trace.jev.mode === 'simulated'
           ? { mode: trace.jev.mode }
+          : {}),
+        ...(trace.jev.shortlist &&
+        (trace.jev.shortlist.reason === 'candidate-limit' ||
+          trace.jev.shortlist.reason === 'state-limit' ||
+          trace.jev.shortlist.reason === 'candidate-and-state-limit')
+          ? (() => {
+              const eligibleCount = safeInt(trace.jev.shortlist.eligibleCount);
+              const shortlistedCount = Math.min(
+                eligibleCount,
+                safeInt(trace.jev.shortlist.shortlistedCount),
+              );
+              return {
+                shortlist: Object.freeze({
+                  eligibleCount,
+                  shortlistedCount,
+                  omittedCount: Math.max(0, eligibleCount - shortlistedCount),
+                  reason: trace.jev.shortlist.reason,
+                }),
+              };
+            })()
           : {}),
       })
     : undefined;
