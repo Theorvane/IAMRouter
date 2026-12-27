@@ -8,6 +8,7 @@ import type { VerifiedSsoIdentity } from '../identity/rfc9068-sso-access-tokens.
 import { ROUTING_CONFIGURATION_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
   type ApprovedConfigurationRegistry,
@@ -462,6 +463,12 @@ export function createOwnedConfigurationExecutor(ports: {
                 await audit('missing', target);
                 return failure(404, 'not_found');
               }
+              if (
+                saved.configuration.providers.some(
+                  (p) => !isExecutableProviderDestination(p.kind, p.origin),
+                )
+              )
+                throw new InvalidOwnedConfiguration();
               const registryVersion = attestOwnedConfiguration(
                 saved.configuration,
                 await ports.loadRegistry(tx),
@@ -557,6 +564,12 @@ export function createOwnedConfigurationExecutor(ports: {
                   )
                 : parsed.data.configuration;
             const configuration = parseOwnedConfiguration(rawConfiguration);
+            if (
+              configuration.providers.some(
+                (p) => !isExecutableProviderDestination(p.kind, p.origin),
+              )
+            )
+              throw new InvalidOwnedConfiguration();
             await validateNamedRoutingModelIds(configuration, tx);
             const registryVersion = attestOwnedConfiguration(configuration, rawRegistry);
             const imported =

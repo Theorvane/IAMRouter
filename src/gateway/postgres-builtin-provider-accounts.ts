@@ -1,3 +1,4 @@
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import {
   CLOUDFLARE_ACCOUNT_ID_PATTERN,
   isSafePublicHttpsOrigin,
@@ -227,6 +228,10 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
       return await durable.transaction(async (tx) => {
         const nowMs = currentTime();
         if (mutation.action === 'create') {
+          if (!isExecutableProviderDestination(mutation.providerKind, mutation.origin)) {
+            await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
+            return { status: 'invalid' };
+          }
           const existing = await tx.query(
             'SELECT account_id FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE',
             [mutation.accountId],
@@ -311,6 +316,22 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
         const existingProviderKind = String(existingRow.provider_kind ?? '');
         if (typeof credentialRef !== 'string' || !credentialRef) {
           throw new Error('Provider account store unavailable');
+        }
+
+        const proposedOrigin =
+          mutation.action === 'update' && mutation.origin !== undefined
+            ? mutation.origin
+            : existingRow.origin;
+        const activates =
+          mutation.action === 'rotate-credential' ||
+          ((mutation.action === 'update' || mutation.action === 'set-enabled') && mutation.enabled);
+        const changesOrigin = mutation.action === 'update' && mutation.origin !== undefined;
+        if (
+          (activates || changesOrigin) &&
+          !isExecutableProviderDestination(existingProviderKind, proposedOrigin)
+        ) {
+          await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'invalid');
+          return { status: 'invalid' };
         }
 
         if (mutation.action === 'delete') {

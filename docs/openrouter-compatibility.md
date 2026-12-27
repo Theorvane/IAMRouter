@@ -1631,3 +1631,8 @@ Registered-model management reads distinguish classification provenance, live ca
 ## Optional self-service metadata reliability (#1233)
 
 Optional classification schema/grant/query failures retain the existing cache/ID fallback without aborting authoritative management saves. This changes neither compatible request/response shapes nor executable endpoints, IAM, limits, audit or usage controls. The shared-metadata notice reflects the console role only; fallback can still differ from a separately configured gateway. Existing external-client and modality conformance remains required and no complete compatibility claim is added. See [contract](../contracts/self-service-models.md) and [plan](plans/1233-metadata-isolation.md).
+
+
+## Retired OpenRouter execution (THE-267 / #1253)
+
+Known OpenRouter destinations, including explicit custom origins, are unavailable before provider secrets, DNS/network or reservation. Local /v1 and /api/v1 client compatibility and unrelated approved generic providers remain. Stored accounts, flags, models, metadata, mappings, audit/usage and ordered router definitions remain readable without rewriting rows or migrations. Active catalog, discovery/final-provider lookup and hosted dispatch are retired; an old binary can restore connectivity and needs a separate guarded rollback decision. See [plan](plans/1253-retire-openrouter.md), [contract](../contracts/retired-provider-destinations.md) and [ADR 0018](adr/0018-retire-openrouter-execution.md). This supersedes older hosted-provider requirements, not local wire compatibility, and makes no production egress claim.

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
+import { assertExecutableProviderDestination } from '../providers/destination-policy.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { createEncryptedProviderStore } from '../storage/encrypted-provider-storage.ts';
 
@@ -139,6 +140,13 @@ export function normalizeJevEndpointUrl(raw: unknown): {
   };
 }
 
+/** New writes/execution use this gate; historical reads use syntax-only normalization. */
+export function normalizeExecutableJevEndpointUrl(raw: unknown) {
+  const normalized = normalizeJevEndpointUrl(raw);
+  assertExecutableProviderDestination(undefined, normalized.origin);
+  return normalized;
+}
+
 export function normalizeOptionalJevModel(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'string') {
@@ -204,9 +212,9 @@ export function parseJevConfigWriteInput(
   }
   let normalizedEndpoint: { readonly origin: string; readonly endpointUrl: string };
   try {
-    normalizedEndpoint = normalizeJevEndpointUrl(endpointRaw);
+    normalizedEndpoint = normalizeExecutableJevEndpointUrl(endpointRaw);
     if (input.endpointUrl !== undefined && input.origin !== undefined) {
-      const originCheck = normalizeJevEndpointUrl(input.origin);
+      const originCheck = normalizeExecutableJevEndpointUrl(input.origin);
       if (originCheck.origin !== normalizedEndpoint.origin) {
         return { ok: false, message: 'endpointUrl and origin must match' };
       }
@@ -265,13 +273,13 @@ export function parseJevConfigTestInput(
   const endpointRaw = input.endpointUrl ?? input.origin;
   if (endpointRaw !== undefined && endpointRaw.trim().length > 0) {
     try {
-      const normalized = normalizeJevEndpointUrl(endpointRaw);
+      const normalized = normalizeExecutableJevEndpointUrl(endpointRaw);
       if (
         input.endpointUrl !== undefined &&
         input.origin !== undefined &&
         input.origin.trim().length > 0
       ) {
-        const originCheck = normalizeJevEndpointUrl(input.origin);
+        const originCheck = normalizeExecutableJevEndpointUrl(input.origin);
         if (originCheck.origin !== normalized.origin) {
           return { ok: false, message: 'endpointUrl and origin must match' };
         }
@@ -414,7 +422,7 @@ export function createInMemoryJevConfigStore(options?: {
       return record ? { ...record } : undefined;
     },
     async put(context, input) {
-      const normalized = normalizeJevEndpointUrl(input.endpointUrl);
+      const normalized = normalizeExecutableJevEndpointUrl(input.endpointUrl);
       const model = normalizeOptionalJevModel(input.model);
       const nowMs = now();
       let tokenConfigured = record?.tokenConfigured ?? false;

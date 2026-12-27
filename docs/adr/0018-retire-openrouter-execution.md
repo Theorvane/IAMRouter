@@ -1,0 +1,5 @@
+# Retire known OpenRouter destinations without deleting history
+
+THE-267 owner decision e22054 retires the built-in OpenRouter transport and every known OpenRouter destination, including explicitly configured custom origins, while retaining local client compatibility and unrelated approved generic providers. Preserve stored account/model/mapping/metadata/audit records and ordered routing documents as historical/read-compatible data; runtime availability is distinct from stored enabled flags. This accepts explicit unavailable legacy routes and separate operator migration/rollback work instead of destructive cleanup or automatic credential/provider conversion, and supersedes the hosted-execution portions of ADRs 0003, 0004 and 0009.
+
+Origin policy uses canonical URL host labels with exact `openrouter.ai` or controlled subdomain matching before provider secrets, DNS, connect/request or admission. It does not claim to identify opaque third-party forwarding. An older binary can restore hosted behavior even though data is intact; rollback must retain destination denial and is not a reason to alter migration history or erase records.

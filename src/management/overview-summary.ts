@@ -4,7 +4,7 @@ import {
   computeNextResetMs,
   computeQuotaWindowStartMs,
   evaluateQuotaStatus,
-  getProviderCatalogEntry,
+  getStoredProviderCatalogEntry,
   isProviderAccountKind,
   isTokenQuotaUnit,
   type ProviderAccountKind,
@@ -212,10 +212,10 @@ function safeInt(value: unknown): number | null {
 function normalizeProviderKey(raw: string | null | undefined): string {
   if (!raw || raw.trim().length === 0) return 'unattributed';
   const trimmed = raw.trim().toLowerCase();
-  const catalog = getProviderCatalogEntry(trimmed);
+  const catalog = getStoredProviderCatalogEntry(trimmed);
   if (catalog) return catalog.kind;
   const prefix = trimmed.split(/[-:/]/u)[0] ?? trimmed;
-  return getProviderCatalogEntry(prefix)?.kind ?? trimmed;
+  return getStoredProviderCatalogEntry(prefix)?.kind ?? trimmed;
 }
 
 function fallbackColorSlot(providerId: string): number {
@@ -693,7 +693,7 @@ export async function readOverviewSummary(
           const accountId = String(row.account_id ?? '');
           const providerKind = row.provider_kind as ProviderAccountKind;
           const label = String(row.label ?? accountId);
-          const catalog = getProviderCatalogEntry(providerKind);
+          const catalog = getStoredProviderCatalogEntry(providerKind);
           const tier =
             row.billing_tier === 'free' ||
             row.billing_tier === 'account' ||
@@ -782,7 +782,7 @@ export async function readOverviewSummary(
     const providerUsageList: OverviewProviderUsageItem[] = [...providerBuckets.values()]
       .sort((a, b) => b.tokens - a.tokens || a.providerId.localeCompare(b.providerId))
       .map((bucket) => {
-        const catalog = getProviderCatalogEntry(bucket.providerId);
+        const catalog = getStoredProviderCatalogEntry(bucket.providerId);
         const tier: ProviderBillingTier =
           configuredTierByKind.get(bucket.providerId) ?? catalog?.billingTier ?? 'payg';
         return {
@@ -826,7 +826,7 @@ export async function readOverviewSummary(
     for (const row of matchingPoolRows) {
       freePoolTotalCapacity += row.limit;
       freePoolTotalUsed += Math.min(row.limit, row.used);
-      const catalog = getProviderCatalogEntry(row.providerKind);
+      const catalog = getStoredProviderCatalogEntry(row.providerKind);
       const existing = freePoolMap.get(row.providerKind);
       if (existing) {
         existing.used += Math.min(row.limit, row.used);

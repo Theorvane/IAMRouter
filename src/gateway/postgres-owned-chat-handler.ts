@@ -7,15 +7,14 @@ import {
 import type { OwnedConfiguration } from '../configuration/owned-configuration.ts';
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import {
+  assertExecutableProviderDestination,
+  isExecutableProviderDestination,
+} from '../providers/destination-policy.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
 import { createRegisteredDirectFunctionStreamInvoker } from '../providers/direct-function-stream.ts';
 import { createRegisteredDirectTextStreamInvoker } from '../providers/direct-text-stream.ts';
-import {
-  createOpenRouterChatInvoker,
-  OpenRouterChatFailure,
-} from '../providers/openrouter-chat.ts';
-import { createOpenRouterFunctionStreamInvoker } from '../providers/openrouter-function-stream.ts';
-import { createOpenRouterTextStreamInvoker } from '../providers/openrouter-stream.ts';
+import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import type { HealthDestination, HealthEvidence } from '../routing/automatic-health.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
@@ -260,7 +259,9 @@ export function createPostgresOwnedChatHandler(
       snapshot: current,
       route,
       principal,
-      destinations: await destinations(current, route, principal),
+      destinations: (await destinations(current, route, principal)).filter((d) =>
+        isExecutableProviderDestination(d.provider.kind, d.provider.origin),
+      ),
     });
     return Object.freeze({ kind: 'owned', version: current.version, reference });
   }
@@ -300,7 +301,9 @@ export function createPostgresOwnedChatHandler(
       return { status: 'denied', reason: 'no-candidates' };
     }
     const bounded = boundedRequest(input.request, scope.destinations, !!input.onFrame);
-    const selected = bounded.destinations,
+    const selected = bounded.destinations.filter((d) =>
+        isExecutableProviderDestination(d.provider.kind, d.provider.origin),
+      ),
       approval = scope.snapshot.approval;
     const request = bounded.request;
     const functions = functionRequest(request);
@@ -325,6 +328,7 @@ export function createPostgresOwnedChatHandler(
         }),
       )
       .digest('hex')}`;
+    if (!selected.length) return { status: 'denied', reason: 'no-candidates' };
     const admission = await reservations.reserve({
       ...base,
       principalActive: principal.active,
@@ -388,7 +392,12 @@ export function createPostgresOwnedChatHandler(
       }
     }
     async function invoke(destination: Destination): Promise<ChatCompletion> {
+      const provider = destination.provider;
+      const providerKind = provider.kind;
+      if (providerKind === 'openrouter') throw new OwnedRuntimeUnavailable();
+      assertExecutableProviderDestination(provider.kind, provider.origin);
       await fresh(destination);
+      assertExecutableProviderDestination(provider.kind, provider.origin);
       const id = await reservations.start(handle, destination.candidate.id);
       if (id !== `${requestId}/managed/${++attemptNumber}`) throw new OwnedRuntimeUnavailable();
       const state = { id, uncertain: false, retryable: false, allowUncertainFailover: false };
@@ -397,6 +406,7 @@ export function createPostgresOwnedChatHandler(
       const timeout = AbortSignal.timeout(
         Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
       );
+      assertExecutableProviderDestination(destination.provider.kind, destination.provider.origin);
       const cancellation = AbortSignal.any([signal, timeout]);
       const upstream = {
         timeoutMs: approval.providerTimeoutMs,
@@ -439,48 +449,33 @@ export function createPostgresOwnedChatHandler(
       try {
         if (delivery) {
           streamCompletion = await delivery.invoke((onDelta) =>
-            destination.provider.kind === 'openrouter'
-              ? (functions
-                  ? createOpenRouterFunctionStreamInvoker
-                  : createOpenRouterTextStreamInvoker)({
-                  ...upstream,
+            (functions
+              ? createRegisteredDirectFunctionStreamInvoker
+              : createRegisteredDirectTextStreamInvoker)({
+              ...upstream,
+              registrations: [
+                {
+                  providerId: destination.provider.id,
+                  kind: providerKind,
                   credentialRef: destination.provider.credentialRef,
-                })(
-                  {
-                    upstreamModelId: destination.candidate.upstreamModelId,
-                    authorizedProviderSlugs: [destination.candidate.providerSlug ?? ''],
-                  },
-                  request,
-                  onDelta,
-                  cancellation,
-                )
-              : (functions
-                  ? createRegisteredDirectFunctionStreamInvoker
-                  : createRegisteredDirectTextStreamInvoker)({
-                  ...upstream,
-                  registrations: [
-                    {
-                      providerId: destination.provider.id,
-                      kind: destination.provider.kind,
-                      credentialRef: destination.provider.credentialRef,
-                      maxOutputTokens: destination.entry.maxOutputTokens,
-                      ...(destination.provider.kind === 'openai' &&
-                      destination.provider.origin === 'https://api.openai.com'
-                        ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
-                        : {}),
-                    },
-                  ],
-                })(
-                  {
-                    id: destination.candidate.id,
-                    kind: 'managed',
-                    providerId: destination.candidate.providerId,
-                    upstreamModelId: destination.candidate.upstreamModelId,
-                  },
-                  request,
-                  onDelta,
-                  cancellation,
-                ),
+                  maxOutputTokens: destination.entry.maxOutputTokens,
+                  ...(destination.provider.kind === 'openai' &&
+                  destination.provider.origin === 'https://api.openai.com'
+                    ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                    : {}),
+                },
+              ],
+            })(
+              {
+                id: destination.candidate.id,
+                kind: 'managed',
+                providerId: destination.candidate.providerId,
+                upstreamModelId: destination.candidate.upstreamModelId,
+              },
+              request,
+              onDelta,
+              cancellation,
+            ),
           );
           input.onStreamComplete?.();
           successfulDestination = destination;
@@ -499,41 +494,29 @@ export function createPostgresOwnedChatHandler(
             ...(streamCompletion.usage === undefined ? {} : { usage: streamCompletion.usage }),
           };
         }
-        const operation =
-          destination.provider.kind === 'openrouter'
-            ? createOpenRouterChatInvoker({
-                ...upstream,
-                credentialRef: destination.provider.credentialRef,
-              })(
-                {
-                  upstreamModelId: destination.candidate.upstreamModelId,
-                  authorizedProviderSlugs: [destination.candidate.providerSlug ?? ''],
-                },
-                request,
-              )
-            : createDirectChatInvoker({
-                ...upstream,
-                registrations: [
-                  {
-                    providerId: destination.provider.id,
-                    kind: destination.provider.kind,
-                    credentialRef: destination.provider.credentialRef,
-                    maxOutputTokens: destination.entry.maxOutputTokens,
-                    ...(destination.provider.kind === 'openai' &&
-                    destination.provider.origin === 'https://api.openai.com'
-                      ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
-                      : {}),
-                  },
-                ],
-              })(
-                {
-                  id: destination.candidate.id,
-                  kind: 'managed',
-                  providerId: destination.candidate.providerId,
-                  upstreamModelId: destination.candidate.upstreamModelId,
-                },
-                request,
-              );
+        const operation = createDirectChatInvoker({
+          ...upstream,
+          registrations: [
+            {
+              providerId: destination.provider.id,
+              kind: providerKind,
+              credentialRef: destination.provider.credentialRef,
+              maxOutputTokens: destination.entry.maxOutputTokens,
+              ...(destination.provider.kind === 'openai' &&
+              destination.provider.origin === 'https://api.openai.com'
+                ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                : {}),
+            },
+          ],
+        })(
+          {
+            id: destination.candidate.id,
+            kind: 'managed',
+            providerId: destination.candidate.providerId,
+            upstreamModelId: destination.candidate.upstreamModelId,
+          },
+          request,
+        );
         const response = await waitForStreamOperation(operation, cancellation);
         successfulDestination = destination;
         return response;
@@ -763,11 +746,9 @@ export function createPostgresOwnedChatHandler(
         ...(targetStateStore === undefined ? {} : { targetStateStore }),
         ...(traceStore === undefined ? {} : { traceStore }),
         ...(strategy === undefined ? {} : { strategy }),
-        registrations: scope.snapshot.configuration.providers.map((p) =>
-          p.kind === 'openrouter'
-            ? { id: p.id, providerId: p.id, kind: 'openrouter', credentialRef: p.credentialRef }
-            : { id: p.id, providerId: p.id, kind: 'direct' },
-        ),
+        registrations: scope.snapshot.configuration.providers
+          .filter((p) => isExecutableProviderDestination(p.kind, p.origin))
+          .map((p) => ({ id: p.id, providerId: p.id, kind: 'direct' as const })),
         ports: {
           now,
           writeAudit: audit.append,
@@ -784,17 +765,6 @@ export function createPostgresOwnedChatHandler(
           invokeDirect: async (candidate) => {
             const d = selected.find((entry) => entry.candidate.id === candidate.id);
             if (!d || d.provider.kind === 'openrouter') throw new OwnedRuntimeUnavailable();
-            return invoke(d);
-          },
-          invokeOpenRouter: async (reference, attempt, candidateId) => {
-            const d = selected.find((entry) => entry.candidate.id === candidateId);
-            if (
-              d?.provider.kind !== 'openrouter' ||
-              reference !== d.provider.credentialRef ||
-              attempt.upstreamModelId !== d.candidate.upstreamModelId ||
-              canonical(attempt.authorizedProviderSlugs) !== canonical([d.candidate.providerSlug])
-            )
-              throw new OwnedRuntimeUnavailable();
             return invoke(d);
           },
           writeUsage: async (usage) => {

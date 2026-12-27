@@ -16,7 +16,7 @@ const STATIC_BEARER = new Set([
 ]);
 
 export function selfServiceDialect(providerKind: string): SelfServiceDialect | undefined {
-  if (providerKind === 'openrouter') return 'openrouter';
+  if (providerKind === 'openrouter') return undefined;
   const protocol = getProviderCatalogEntry(providerKind)?.protocol;
   if (protocol === 'openai' || protocol === 'openai_compat') return 'openai';
   if (protocol === 'google') return 'google';
@@ -58,11 +58,7 @@ export function listRequest(
   openRouterModelId?: string,
 ): DialectRequest | undefined {
   const bearer = { key: secret, authHeader: 'authorization' as const };
-  if (dialect === 'openrouter')
-    return {
-      ...bearer,
-      path: openRouterModelId ? `/api/v1/models/${openRouterModelId}/endpoints` : '/api/v1/models',
-    };
+  if (dialect === 'openrouter' || openRouterModelId !== undefined) return undefined;
   if (dialect === 'google')
     return { path: '/v1beta/models?pageSize=1000', key: secret, authHeader: 'x-goog-api-key' };
   if (dialect === 'cloudflare') {
@@ -85,7 +81,7 @@ export function chatRequest(
   secret: string,
 ): DialectRequest | undefined {
   const bearer = { key: secret, authHeader: 'authorization' as const };
-  if (dialect === 'openrouter') return { ...bearer, path: '/api/v1/chat/completions' };
+  if (dialect === 'openrouter') return undefined;
   if (dialect === 'google')
     return /^[A-Za-z0-9._-]+$/u.test(upstreamModelId)
       ? {

@@ -165,21 +165,6 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
     colorSlot: 1,
   },
   {
-    kind: 'openrouter',
-    name: 'OpenRouter',
-    category: 'free_tier',
-    billingTier: 'free',
-    protocol: 'openai_compat',
-    defaultOrigin: 'https://openrouter.ai',
-    apiBasePath: '/api/v1',
-    signupUrl: 'https://openrouter.ai/keys',
-    authMechanism: 'api_key',
-    keylessAllowed: false,
-    extraHeaders: { 'X-Title': 'IAMRouter' },
-    defaultQuota: { unit: 'RPD', limit: 50, rpm: 20, resetPolicy: 'midnight_utc' },
-    colorSlot: 3,
-  },
-  {
     kind: 'groq',
     name: 'Groq',
     category: 'free_tier',
@@ -717,12 +702,32 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
   },
 ]);
 
+/** Historical defaults only; never included in new-account choices or execution admission. */
+export type StoredProviderDefaults = Pick<
+  ProviderCatalogEntry,
+  'kind' | 'name' | 'billingTier' | 'authMechanism' | 'defaultQuota' | 'colorSlot'
+>;
+const RETIRED_PROVIDER_DEFAULTS: StoredProviderDefaults = {
+  kind: 'openrouter',
+  name: 'OpenRouter',
+  billingTier: 'free',
+  authMechanism: 'api_key',
+  defaultQuota: { unit: 'RPD', limit: 50, rpm: 20, resetPolicy: 'midnight_utc' },
+  colorSlot: 3,
+};
+
+export function getStoredProviderCatalogEntry(kind: string): StoredProviderDefaults | undefined {
+  return kind.trim().toLowerCase() === 'openrouter'
+    ? RETIRED_PROVIDER_DEFAULTS
+    : getProviderCatalogEntry(kind);
+}
+
 const CATALOG_BY_KIND = new Map<string, ProviderCatalogEntry>(
   PROVIDER_CATALOG.map((entry) => [entry.kind, entry]),
 );
 
 export function isProviderAccountKind(value: unknown): value is ProviderAccountKind {
-  return typeof value === 'string' && CATALOG_BY_KIND.has(value);
+  return typeof value === 'string' && (PROVIDER_ACCOUNT_KINDS as readonly string[]).includes(value);
 }
 
 export function getProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {

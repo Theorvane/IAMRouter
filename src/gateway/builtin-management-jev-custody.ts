@@ -22,7 +22,7 @@ import {
 } from '../routing/sanhouse-choice.ts';
 import {
   DEFAULT_JEV_TIMEOUT_MS,
-  normalizeJevEndpointUrl,
+  normalizeExecutableJevEndpointUrl,
 } from './builtin-management-jev-config.ts';
 
 export const APPROVED_JEV_ORIGIN = new URL(SANHOUSE_DECISIONS_URL).origin;
@@ -360,7 +360,7 @@ export function createConfiguredJevChoiceClient(config: {
   readonly resolveHost?: ProviderAddressResolver;
   readonly maxResponseBytes?: number;
 }): ManagementJevChoicePort {
-  const normalized = normalizeJevEndpointUrl(config.endpointUrl);
+  const normalized = normalizeExecutableJevEndpointUrl(config.endpointUrl);
   const configuredTimeoutMs = config.timeoutMs ?? DEFAULT_JEV_TIMEOUT_MS;
   const defaultSharePrompt = config.defaultSharePrompt === true;
   const configuredModel =

@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { normalizeAssistantResponse } from './assistant-response.ts';
 import { normalizeChatUsage } from './chat-usage.ts';
+import { assertExecutableProviderDestination } from './destination-policy.ts';
 import type { ChatCompletion } from './direct-chat.ts';
 import { getProviderCatalogEntry, type ProviderAccountKind } from './provider-catalog.ts';
 import {
@@ -240,6 +241,7 @@ async function readBoundedResponseJson(response: Response, maxBytes: number): Pr
 export function createOpenAiCompatibleProviderAdapter(
   config: OpenAiCompatibleProviderAdapterConfig,
 ) {
+  assertExecutableProviderDestination(config.providerKind, config.origin);
   const catalogEntry = getProviderCatalogEntry(config.providerKind);
   if (!catalogEntry) {
     throw new Error('Unsupported provider kind');
@@ -273,6 +275,7 @@ export function createOpenAiCompatibleProviderAdapter(
       const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
       try {
+        assertExecutableProviderDestination(catalogEntry.kind, pinnedOrigin);
         // Resolve DNS and verify every resolved IP is public before opening any connection.
         if (resolveHost) {
           const answers = await resolveHost(pinnedHostname);

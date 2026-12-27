@@ -1,3 +1,4 @@
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
 
 export { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
@@ -359,6 +360,7 @@ async function resolvePinnedJevTarget(
     throw new JevSsrfBlockedError();
   }
   if (
+    !isExecutableProviderDestination(undefined, parsed.origin) ||
     parsed.protocol !== 'https:' ||
     parsed.username !== '' ||
     parsed.password !== '' ||
@@ -582,6 +584,7 @@ export function createValidatedJevTransport(ports: {
 }): (request: JevChoiceRequest, signal: AbortSignal) => Promise<unknown> {
   const parsed = new URL(ports.endpointUrl);
   if (
+    !isExecutableProviderDestination(undefined, parsed.origin) ||
     parsed.protocol !== 'https:' ||
     parsed.username !== '' ||
     parsed.password !== '' ||
@@ -710,6 +713,7 @@ export async function executeJevConnectionTest(ports: {
   try {
     const parsed = new URL(ports.endpointUrl);
     if (
+      !isExecutableProviderDestination(undefined, parsed.origin) ||
       parsed.protocol !== 'https:' ||
       parsed.username !== '' ||
       parsed.password !== '' ||

@@ -9,6 +9,7 @@ import {
   type JevConfigWriteInput,
   JevOriginChangeRequiresTokenError,
   type ManagementJevConfigStorePort,
+  normalizeExecutableJevEndpointUrl,
   normalizeJevEndpointUrl,
   normalizeOptionalJevModel,
   type StoredJevConfigRecord,
@@ -162,7 +163,7 @@ export function createPostgresBuiltinJevConfigStore(ports: {
       context: JevConfigAuditContext,
       input: JevConfigWriteInput,
     ): Promise<StoredJevConfigRecord> {
-      const normalized = normalizeJevEndpointUrl(input.endpointUrl);
+      const normalized = normalizeExecutableJevEndpointUrl(input.endpointUrl);
       const model = normalizeOptionalJevModel(input.model);
       const tokenTrimmed =
         input.token !== undefined && input.token.trim().length > 0

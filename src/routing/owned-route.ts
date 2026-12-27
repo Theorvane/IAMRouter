@@ -1,10 +1,6 @@
 import type { AuditAttribution } from '../audit/attribution.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
-import {
-  type OpenRouterChatAttempt,
-  OpenRouterChatFailure,
-  validOpenRouterSlug,
-} from '../providers/openrouter-chat.ts';
+import { type OpenRouterChatAttempt, OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import type { UsageRecord } from '../usage/record-usage.ts';
 import { authorizeCandidates, type RouteCandidate } from './authorize-candidates.ts';
 import {
@@ -112,7 +108,7 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly writeUsage: (record: UsageRecord) => Promise<void>;
     readonly writeAudit: (event: OwnedAuditEvent) => Promise<void>;
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
-    readonly invokeOpenRouter: (
+    readonly invokeOpenRouter?: (
       credentialRef: string,
       attempt: OpenRouterChatAttempt,
       /** Selected immutable slot; new durable compositions require this identity. */
@@ -179,8 +175,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
   if (
     typeof ports.reserve !== 'function' ||
     typeof ports.writeUsage !== 'function' ||
-    typeof ports.invokeDirect !== 'function' ||
-    typeof ports.invokeOpenRouter !== 'function'
+    typeof ports.invokeDirect !== 'function'
   )
     return deny('configuration');
   const registrations = new Map(
@@ -224,13 +219,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         statements,
       }).effect === 'Allow';
     const validRegistrationBinding =
-      registration !== undefined &&
-      (registration.kind === 'direct'
-        ? registration.providerId === candidate.providerId
-        : registration.kind === 'openrouter' &&
-          !!registration.credentialRef &&
-          validOpenRouterSlug(candidate.upstreamModelId) &&
-          validOpenRouterSlug(candidate.providerSlug));
+      registration?.kind === 'direct' && registration.providerId === candidate.providerId;
     if (modelAndFinalIds.has(candidate.id) && transportPermitted && validRegistrationBinding) {
       authorizedIds.add(candidate.id);
     }
@@ -536,16 +525,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             if (!owned || !registration) throw new DirectProviderFailure('other', false, false);
             attempted = true;
             try {
-              if (registration.kind === 'direct') return await ports.invokeDirect(candidate);
-              if (!owned.providerSlug) throw new DirectProviderFailure('other', false, false);
-              return await ports.invokeOpenRouter(
-                registration.credentialRef,
-                {
-                  upstreamModelId: owned.upstreamModelId,
-                  authorizedProviderSlugs: [owned.providerSlug],
-                },
-                owned.id,
-              );
+              if (registration.kind !== 'direct')
+                throw new DirectProviderFailure('other', false, false);
+              return await ports.invokeDirect(candidate);
             } catch (error) {
               if (error instanceof DirectProviderFailure) throw error;
               if (error instanceof OpenRouterChatFailure)

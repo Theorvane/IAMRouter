@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
+import { isExecutableProviderDestination } from './destination-policy.ts';
 
 const id = z
   .string()
@@ -19,6 +20,7 @@ const endpoint = z.strictObject({
       try {
         const url = new URL(value);
         return (
+          isExecutableProviderDestination(undefined, value) &&
           url.protocol === 'https:' &&
           url.origin === value &&
           !url.port &&

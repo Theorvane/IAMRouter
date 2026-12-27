@@ -15,6 +15,7 @@ import {
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import { assertExecutableProviderDestination } from '../providers/destination-policy.ts';
 import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import type {
   HttpsRequestPort,
@@ -1333,6 +1334,7 @@ export function createBuiltinManagementOperations(
           };
         }
         const targetOrigin = new URL(endpointUrl).origin;
+        assertExecutableProviderDestination(undefined, targetOrigin);
         const originMatchesEffective =
           effective.config.origin !== null && targetOrigin === effective.config.origin;
         const model = parsed.data.model !== undefined ? parsed.data.model : effective.config.model;

@@ -4,6 +4,7 @@ import { request as nativeRequest, type RequestOptions } from 'node:https';
 import { isIP } from 'node:net';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { capturePublicEndpointTarget } from './administrator-endpoint-binding.ts';
+import { isKnownRetiredHostname } from './destination-policy.ts';
 
 /** Closed classification only; the message never carries resolver, socket or response detail. */
 export type EndpointFailureReason =
@@ -235,6 +236,7 @@ export async function sendPinnedJson(
   const target = typeof pin === 'object' && pin !== null ? pins.get(pin) : undefined;
   if (
     !target ||
+    isKnownRetiredHostname(target.hostname) ||
     signal.aborted ||
     !key ||
     /[\s\p{Cc}]/u.test(key) ||
