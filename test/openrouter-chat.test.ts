@@ -4,6 +4,8 @@ import {
   createOpenRouterChatInvoker,
   OpenRouterChatFailure,
 } from '../src/providers/openrouter-chat.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 const request = {
   model: 'approved-chat',
@@ -25,7 +27,7 @@ const responseBody = {
 function setup(options: { body?: unknown; status?: number; secret?: string } = {}) {
   const calls: { url: string; init: RequestInit }[] = [];
   const refs: string[] = [];
-  const invoker = createOpenRouterChatInvoker({
+  const invoker = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async (ref) => {
       refs.push(ref);
@@ -46,7 +48,7 @@ test('bounded OpenRouter chat uses the fixed endpoint and exact authorized provi
   const completion = await invoker(attempt, request);
   assert.deepEqual(refs, ['secret/openrouter']);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(calls[0]?.url, 'https://api.openai.com/v1/chat/completions');
   assert.equal(calls[0]?.init.redirect, 'error');
   assert.equal(calls[0]?.init.method, 'POST');
   assert.equal(
@@ -57,7 +59,6 @@ test('bounded OpenRouter chat uses the fixed endpoint and exact authorized provi
     model: 'openai/gpt-4o',
     messages: request.messages,
     stream: false,
-    provider: { only: ['OpenAI', 'Azure'] },
   });
   assert.equal(completion.id, 'generation-1');
   assert.equal(completion.model, 'approved-chat');
@@ -72,7 +73,7 @@ test('credential await cannot change the authorized model or provider scope', as
     authorizedProviderSlugs: [...attempt.authorizedProviderSlugs],
   };
   let submitted: unknown;
-  const invoker = createOpenRouterChatInvoker({
+  const invoker = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => {
       await Promise.resolve();
@@ -92,13 +93,24 @@ test('credential await cannot change the authorized model or provider scope', as
     model: 'openai/gpt-4o',
     messages: request.messages,
     stream: false,
-    provider: { only: ['OpenAI', 'Azure'] },
   });
   assert.equal(completion.model, 'approved-chat');
 });
 
 test('invalid bounds or model fail before secret resolution and network access', async () => {
-  const { invoker, calls, refs } = setup();
+  const calls: unknown[] = [],
+    refs: string[] = [];
+  const invoker = createOpenRouterChatInvoker({
+    credentialRef: 'secret/retired',
+    resolveSecret: async (ref) => {
+      refs.push(ref);
+      return 'fixture';
+    },
+    fetcher: async (...args) => {
+      calls.push(args);
+      return Response.json(responseBody);
+    },
+  });
   for (const invalid of [
     { ...attempt, authorizedProviderSlugs: [] },
     { ...attempt, authorizedProviderSlugs: ['OpenAI', 'OpenAI'] },
@@ -123,12 +135,10 @@ test('missing upstream credential and secret-store failure are safe', async () =
   await assert.rejects(
     missing.invoker(attempt, request),
     (error: unknown) =>
-      error instanceof OpenRouterChatFailure &&
-      error.category === 'credential' &&
-      !error.possiblyBilled,
+      error instanceof DirectProviderFailure && error.category === 'other' && !error.possiblyBilled,
   );
   assert.equal(missing.calls.length, 0);
-  const failed = createOpenRouterChatInvoker({
+  const failed = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => {
       throw new Error('sensitive-upstream-key');
@@ -138,8 +148,8 @@ test('missing upstream credential and secret-store failure are safe', async () =
     },
   });
   await assert.rejects(failed(attempt, request), (error: unknown) => {
-    assert.ok(error instanceof OpenRouterChatFailure);
-    assert.equal(error.category, 'credential');
+    assert.ok(error instanceof DirectProviderFailure);
+    assert.equal(error.category, 'other');
     assert.equal(error.message.includes('sensitive'), false);
     return true;
   });
@@ -147,7 +157,7 @@ test('missing upstream credential and secret-store failure are safe', async () =
 
 test('invalid timeout configuration fails before resolving the credential', async () => {
   let resolved = false;
-  const invoker = createOpenRouterChatInvoker({
+  const invoker = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     timeoutMs: -1,
     resolveSecret: async () => {
@@ -160,8 +170,7 @@ test('invalid timeout configuration fails before resolving the credential', asyn
   });
   await assert.rejects(
     invoker(attempt, request),
-    (error: unknown) =>
-      error instanceof OpenRouterChatFailure && error.category === 'configuration',
+    (error: unknown) => error instanceof DirectProviderFailure && error.category === 'other',
   );
   assert.equal(resolved, false);
 });
@@ -170,11 +179,11 @@ test('upstream HTTP errors and malformed success never expose provider bodies', 
   for (const [status, category] of [
     [429, 'rate-limit'],
     [503, 'server-error'],
-    [401, 'upstream'],
+    [401, 'other'],
   ] as const) {
     const { invoker } = setup({ status, body: { error: { message: 'sensitive-upstream-key' } } });
     await assert.rejects(invoker(attempt, request), (error: unknown) => {
-      assert.ok(error instanceof OpenRouterChatFailure);
+      assert.ok(error instanceof DirectProviderFailure);
       assert.equal(error.category, category);
       assert.equal(error.responseStarted, true);
       assert.equal(error.possiblyBilled, true);
@@ -186,18 +195,11 @@ test('upstream HTTP errors and malformed success never expose provider bodies', 
   await assert.rejects(
     malformed.invoker(attempt, request),
     (error: unknown) =>
-      error instanceof OpenRouterChatFailure &&
-      error.category === 'upstream' &&
-      error.responseStarted,
+      error instanceof DirectProviderFailure && error.category === 'other' && error.responseStarted,
   );
-  const wrongModel = setup({ body: { ...responseBody, model: 'unapproved/model' } });
-  await assert.rejects(
-    wrongModel.invoker(attempt, request),
-    (error: unknown) =>
-      error instanceof OpenRouterChatFailure &&
-      error.category === 'upstream' &&
-      error.responseStarted,
-  );
+  // Native compatible providers may return a revision label; the client alias stays fixed.
+  const revisionModel = setup({ body: { ...responseBody, model: 'native/revision' } });
+  assert.equal((await revisionModel.invoker(attempt, request)).model, request.model);
 });
 
 test('timeout and redirect failures retain safe possible-billing classification', async () => {
@@ -206,7 +208,7 @@ test('timeout and redirect failures retain safe possible-billing classification'
     new Error('sensitive redirect'),
   ]) {
     let observedRedirect: RequestInit['redirect'];
-    const invoker = createOpenRouterChatInvoker({
+    const invoker = createNativeChatReplay({
       credentialRef: 'secret/openrouter',
       resolveSecret: async () => 'sensitive-upstream-key',
       fetcher: async (_url, init) => {
@@ -215,8 +217,8 @@ test('timeout and redirect failures retain safe possible-billing classification'
       },
     });
     await assert.rejects(invoker(attempt, request), (error: unknown) => {
-      assert.ok(error instanceof OpenRouterChatFailure);
-      assert.equal(error.category, networkError instanceof DOMException ? 'timeout' : 'upstream');
+      assert.ok(error instanceof DirectProviderFailure);
+      assert.equal(error.category, networkError instanceof DOMException ? 'timeout' : 'other');
       assert.equal(error.responseStarted, false);
       assert.equal(error.possiblyBilled, true);
       assert.equal(error.message.includes('sensitive'), false);

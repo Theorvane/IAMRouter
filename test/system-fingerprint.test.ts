@@ -5,10 +5,10 @@ import OpenAI from 'openai';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 function fixture(
-  kind: 'openai' | 'openrouter',
+  _kind: 'openai' | 'openai-replay',
   content: unknown,
   refusal: unknown,
   finish = 'stop',
@@ -65,7 +65,7 @@ function fixture(
     resolveSecret,
     fetcher,
   });
-  const delegated = createOpenRouterChatInvoker({
+  const delegated = createNativeChatReplay({
     credentialRef: 'secret/reference',
     resolveSecret,
     fetcher,
@@ -87,23 +87,11 @@ function fixture(
                 : []),
             ],
     }),
-    resolveRoute: async () =>
-      kind === 'openai'
-        ? { version: 'v1', candidates: [candidate] }
-        : {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [{ ...candidate, kind: 'delegated' }],
-          },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => gate !== 'limit',
     resolveSecret,
     writeAudit: async (event) => {
-      if (
-        gate === 'audit' ||
-        (gate === 'outcome-audit' &&
-          (event.kind === 'attempt' || event.kind === 'delegated-attempt'))
-      )
+      if (gate === 'audit' || (gate === 'outcome-audit' && event.kind === 'attempt'))
         throw new Error('private audit');
       audits.push(event);
     },
@@ -126,7 +114,7 @@ function request(path: string) {
     body: JSON.stringify(input),
   });
 }
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: exact optional fingerprints survive both prefixes and blocked outcomes`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const fingerprint of [undefined, null, '', 'fp-private-backend', '백엔드'])
@@ -315,7 +303,7 @@ test('compatible projection clones completions and preserves opaque responses', 
 });
 
 test('managed/delegated unknown fingerprints are explicit null on both bases', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = fixture(kind, 'private answer', undefined);
     const compatible = await f.handler(request('/api/v1/chat/completions'));
     assert.equal(compatible.status, 200);
@@ -326,7 +314,7 @@ test('managed/delegated unknown fingerprints are explicit null on both bases', a
   }
 });
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: official OpenRouter SDK accepts compatible unknown fingerprint`, async () => {
     const f = fixture(kind, 'response', undefined);
     const server = createNodeRequestServer(f.handler);
@@ -354,13 +342,13 @@ for (const kind of ['openai', 'openrouter'] as const) {
 }
 
 test('delegated service tier survives the public compatible completion boundary', async () => {
-  const f = fixture('openrouter', 'response', undefined, 'stop', '', undefined, 'private-tier');
+  const f = fixture('openai-replay', 'response', undefined, 'stop', '', undefined, 'private-tier');
   const response = await f.handler(request('/api/v1/chat/completions'));
   assert.equal(response.status, 200);
   assert.equal(((await response.json()) as Record<string, unknown>).service_tier, 'private-tier');
 });
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: optional service tier survives ordinary, refusal, filter and tool responses`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const tier of [undefined, null, '', 'private-tier', '등급\ndata: unsafe'])
@@ -466,7 +454,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
             { id: 'candidate', kind: 'managed', providerId: 'provider', upstreamModelId: 'model' },
             input,
           )
-        : await createOpenRouterChatInvoker({ ...ports, credentialRef: 'ref' })(
+        : await createNativeChatReplay({ ...ports, credentialRef: 'ref' })(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             input,
           );
@@ -503,7 +491,7 @@ test('native Anthropic and Gemini do not translate unrelated service tier fields
 });
 
 test('response tier metadata does not permit unrecognized request tier controls', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
       const f = fixture(kind, 'response', undefined, 'stop', '', undefined, 'private-tier');
       const incoming = new Request(`http://localhost${path}`, {
@@ -517,7 +505,7 @@ test('response tier metadata does not permit unrecognized request tier controls'
       assert.equal(f.usage.length, 0);
     }
 });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: OpenAI SDK preserves supplied service tier on both bases`, async () => {
     for (const base of ['/v1', '/api/v1']) {
       const f = fixture(kind, 'response', undefined, 'stop', '', 'fp_fixture', 'default');
@@ -542,7 +530,7 @@ for (const kind of ['openai', 'openrouter'] as const)
     }
   });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: unknown fingerprint projection cannot bypass required persistence`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const gate of ['ledger', 'outcome-audit'])

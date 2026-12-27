@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function completion(kind: Kind) {
   if (kind === 'anthropic')
@@ -65,12 +65,12 @@ function fixture(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const direct =
-    kind === 'openrouter'
+    kind === 'openai-replay'
       ? undefined
       : createDirectChatInvoker({
           registrations: [
@@ -84,7 +84,7 @@ function fixture(
           resolveSecret,
           fetcher,
         });
-  const delegated = createOpenRouterChatInvoker({
+  const delegated = createNativeChatReplay({
     credentialRef: 'secret/reference',
     resolveSecret,
     fetcher,
@@ -102,15 +102,7 @@ function fixture(
       policyVersions: [],
       statements: options.deny ? [] : [{ effect: 'Allow', actions: ['*'], resources: ['*'] }],
     }),
-    resolveRoute: async () =>
-      kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [candidate],
-          }
-        : { version: 'v1', candidates: [candidate] },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => !options.limited,
     resolveSecret,
     writeAudit: async (event) => {
@@ -218,7 +210,7 @@ for (const kind of kinds) {
 }
 test('invalid public stop returns numeric request denial before credential work', async () => {
   for (const stop of [1, {}, [null], ['1', '2', '3', '4', '5']]) {
-    const f = fixture('openrouter');
+    const f = fixture('openai-replay');
     const response = await f.handler(httpRequest('/api/v1/chat/completions', stop));
     assert.equal(response.status, 400);
     const body = (await response.json()) as {
@@ -231,7 +223,7 @@ test('invalid public stop returns numeric request denial before credential work'
   }
 });
 test('stop preserves IAM, limits, mandatory audit and provider failure accounting', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     for (const [options, status] of [
       [{ deny: true }, 403],
       [{ limited: true }, 429],

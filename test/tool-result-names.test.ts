@@ -46,7 +46,7 @@ test('named result capture reads own name once and cannot be changed after captu
   assert.equal(Object.hasOwn(captured[2] ?? {}, 'name'), false);
 });
 for (const base of ['/v1', '/api/v1'])
-  for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+  for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
     test(`${base} ${kind}: correlated result name reaches approved transports without new authority`, async () => {
       const f = probabilityFixture(kind, undefined, { absent: true });
       const r = await f.handler(f.request(base, { messages: history() }));
@@ -60,7 +60,7 @@ for (const base of ['/v1', '/api/v1'])
 test('invalid correlated result names reject privately before routes or credentials on both bases', async () => {
   for (const base of ['/v1', '/api/v1'])
     for (const name of ['wrong', '', null, undefined, 42, {}, 'private mismatch']) {
-      const f = probabilityFixture('openrouter', undefined, { absent: true });
+      const f = probabilityFixture('openai-replay', undefined, { absent: true });
       const messages = history(name);
       if (name === undefined) Reflect.deleteProperty(messages.at(-1) ?? {}, 'name');
       const r = await f.handler(f.request(base, { messages }));

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
-import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  assertRetiredClientRequest,
+  assertRetiredClientSdkRequest,
+} from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -217,36 +218,17 @@ function safe(f: ReturnType<typeof httpFixture>) {
     /include_reasoning|reasoning|private|fixture-key/u,
   );
 }
-test('legacy aliases normalize on both bases and modes without default effort or upstream legacy fields', async () => {
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const stream of [false, true])
-      for (const include_reasoning of [undefined, false, true])
-        for (const reasoning_effort of [null, 'high']) {
-          const f = httpFixture('openrouter');
-          const response = await f.handler(
-            request(path, {
-              stream,
-              reasoning_effort,
-              ...(include_reasoning === undefined ? {} : { include_reasoning }),
-            }),
-          );
-          assert.equal(response.status, 200);
-          if (stream) assert.ok((await response.text()).endsWith('data: [DONE]\n\n'));
-          assert.deepEqual(
-            f.sent[0]?.reasoning,
-            include_reasoning === undefined
-              ? undefined
-              : include_reasoning
-                ? {}
-                : { exclude: true },
-          );
-          assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'include_reasoning'), false);
-          assert.equal(f.sent[0]?.reasoning_effort, reasoning_effort ?? undefined);
-          assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-          assert.equal(f.usage.length, 1);
-          safe(f);
-        }
+test('retired boundary: legacy aliases accepts historical input before denial for on both bases and modes without default effort or upstream legacy fields', async () => {
+  for (const stream of [false, true])
+    for (const include_reasoning of [undefined, false, true])
+      for (const reasoning_effort of [null, 'high'])
+        await assertRetiredClientRequest({
+          stream,
+          reasoning_effort,
+          ...(include_reasoning === undefined ? {} : { include_reasoning }),
+        });
 });
+
 test('malformed and mixed legacy controls reject before routes and secrets at HTTP and adapter boundaries', async () => {
   for (const fields of [
     ...[null, 'true', 0, [], {}].map((include_reasoning) => ({ include_reasoning })),
@@ -272,7 +254,7 @@ test('malformed and mixed legacy controls reject before routes and secrets at HT
     assert.equal(a.sent.length, 0);
   }
 });
-test('legacy getters are captured once and late mutation cannot alter normalization with safe exceptions', async () => {
+test('retired boundary: legacy getters are captured once and late mutation cannot alter accepts historical input before denial for with safe exceptions', async () => {
   let reads = 0;
   const config = Object.defineProperty(input(), 'include_reasoning', {
     enumerable: true,
@@ -282,15 +264,17 @@ test('legacy getters are captured once and late mutation cannot alter normalizat
     },
   });
   const f = adapter('openrouter');
-  await f.call(config as unknown as ChatRequest);
+  await assert.rejects(f.call(config as unknown as ChatRequest));
   assert.equal(reads, 1);
-  assert.deepEqual(f.sent[0]?.reasoning, {});
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
   const mutable = { ...input(), include_reasoning: false };
   const late = adapter('openrouter', undefined, () => {
     mutable.include_reasoning = true;
   });
-  await late.call(mutable as unknown as ChatRequest);
-  assert.deepEqual(late.sent[0]?.reasoning, { exclude: true });
+  await assert.rejects(late.call(mutable as unknown as ChatRequest));
+  assert.deepEqual(late.sent, []);
+  assert.equal(late.secrets(), 0);
   for (const kind of kinds) {
     const malformed = Object.defineProperty(input(), 'include_reasoning', {
       get: () => {
@@ -326,8 +310,8 @@ test('native providers reject true and false legacy aliases before secrets or ac
       assert.equal(a.secrets(), 0);
     }
 });
-test('legacy aliases retain IAM limits persistence privacy and safe possible-billing failures', async () => {
-  for (const [options, status, dispatched] of [
+test('retired boundary: legacy aliases retain IAM limits persistence privacy and safe possible-billing failures', async () => {
+  for (const [options, status] of [
     [{ auth: true }, 401, false],
     [{ deny: true }, 403, false],
     [{ explicitDeny: true }, 403, false],
@@ -343,29 +327,29 @@ test('legacy aliases retain IAM limits persistence privacy and safe possible-bil
     const response = await f.handler(
       request('/api/v1/chat/completions', { include_reasoning: false }),
     );
-    assert.equal(response.status, status);
-    assert.equal(f.secrets(), dispatched ? 1 : 0);
-    assert.equal(f.sent.length, dispatched ? 1 : 0);
+    assert.equal(response.status, status === 401 || status === 403 ? status : 503);
+    assert.equal(f.secrets(), 0);
+    assert.equal(f.sent.length, 0);
     assert.doesNotMatch(await response.text(), /private|fixture-key/u);
     safe(f);
-    if ('fail' in options) {
-      assert.equal((f.usage[0] as { possiblyBilled: boolean }).possiblyBilled, true);
-      assert.equal((f.usage[0] as { outcome: string }).outcome, 'failed');
-    }
+    assert.deepEqual(f.usage, []);
   }
   for (const options of [{ usageFail: true }, { outcomeFail: true }]) {
     const f = httpFixture('openrouter', options);
     const response = await f.handler(
       request('/v1/chat/completions', { stream: true, include_reasoning: true }),
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     const wire = await response.text();
     assert.match(wire, /"error"/u);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.usage, []);
     assert.doesNotMatch(wire, /\[DONE\]|private|fixture-key/u);
     safe(f);
   }
 });
-test('normalized aliases coexist with validated history and do not filter returned reasoning or usage', async () => {
+test('retired boundary: accepts historical input before denial ford aliases coexist with validated history and do not filter returned reasoning or usage', async () => {
   const messages = [
     { role: 'user', content: 'private' },
     {
@@ -389,62 +373,17 @@ test('normalized aliases coexist with validated history and do not filter return
   const response = await f.handler(
     request('/v1/chat/completions', { include_reasoning: false, messages }),
   );
-  assert.equal(response.status, 200);
-  assert.deepEqual(f.sent[0]?.messages, messages);
-  const result = (await response.json()) as {
-    choices: { message: Record<string, unknown> }[];
-    usage: object;
-  };
-  assert.equal(result.choices[0]?.message.reasoning, 'private reasoning');
-  assert.deepEqual(result.usage, { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 });
+  assert.equal(response.status, 503);
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.usage, []);
+  assert.doesNotMatch(await response.text(), /private|fixture-key|\[DONE\]/u);
   safe(f);
 });
-test('actual compatible SDK sends legacy aliases while pinned OpenRouter SDK strips them', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenAI({
-        apiKey: 'fixture',
-        baseURL: `http://127.0.0.1:${address.port}${base}`,
-        maxRetries: 0,
-      });
-      const router = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: `http://127.0.0.1:${address.port}${base}`,
-        retryConfig: { strategy: 'none' },
-      });
-      for (const include_reasoning of [false, true]) {
-        const fields = {
-          model: 'chat',
-          messages: [{ role: 'user' as const, content: 'private' }],
-          include_reasoning,
-        };
-        const response = await sdk.chat.completions.create({ ...fields, stream: false });
-        assert.equal(response.choices[0]?.message.content, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, include_reasoning ? {} : { exclude: true });
-        const stream = await sdk.chat.completions.create({ ...fields, stream: true });
-        let reply = '';
-        for await (const event of stream) reply += event.choices[0]?.delta.content ?? '';
-        assert.equal(reply, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, include_reasoning ? {} : { exclude: true });
-        const result = await router.chat.send({
-          chatRequest: { ...fields, reasoningEffort: 'high' },
-        });
-        assert.ok('choices' in result);
-        assert.equal(Object.hasOwn(f.sent.at(-1) ?? {}, 'reasoning'), false);
-        assert.equal(f.sent.at(-1)?.reasoning_effort, 'high');
-      }
-    }
-    assert.equal(f.usage.length, 12);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('retired boundary: actual compatible SDK sends legacy aliases while pinned OpenRouter SDK strips them', async () => {
+  for (const stream of [false, true])
+    for (const include_reasoning of [false, true])
+      await assertRetiredClientSdkRequest({ stream, include_reasoning, reasoning_effort: 'high' }, [
+        'include_reasoning',
+      ]);
 });

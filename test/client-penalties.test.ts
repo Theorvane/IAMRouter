@@ -4,9 +4,9 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -48,13 +48,13 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -72,8 +72,8 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -119,14 +119,7 @@ function httpFixture(
     }),
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
@@ -238,7 +231,7 @@ for (const kind of kinds) {
   });
 }
 test('HTTP/native penalty scalars remain captured during credential resolution', async () => {
-  for (const kind of ['openai', 'google', 'openrouter'] as const) {
+  for (const kind of ['openai', 'google', 'openai-replay'] as const) {
     const payload: Record<string, unknown> = input({
       frequency_penalty: -1,
       presence_penalty: 0.5,
@@ -266,7 +259,7 @@ test('malformed HTTP penalties reject before route/secret with safe denial audit
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const field of ['frequency_penalty', 'presence_penalty'])
       for (const value of invalids) {
-        const f = httpFixture('openrouter');
+        const f = httpFixture('openai-replay');
         const response = await f.handler(request(path, { [field]: value }));
         assert.equal(response.status, 400);
         assert.equal(f.routes(), 0);
@@ -349,7 +342,7 @@ test('penalties retain safe failed-provider audit and usage', async () => {
 });
 
 test('combined response format and penalty controls survive both HTTP paths and SDK serialization', async () => {
-  for (const kind of ['openai', 'google', 'openrouter'] as const) {
+  for (const kind of ['openai', 'google', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const server = createNodeRequestServer(f.handler);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -393,7 +386,7 @@ test('combined response format and penalty controls survive both HTTP paths and 
 });
 
 test('combined native format and penalties are captured before credential awaits', async () => {
-  for (const kind of ['openai', 'google', 'openrouter'] as const) {
+  for (const kind of ['openai', 'google', 'openai-replay'] as const) {
     const format = { type: 'json_object' };
     const payload: Record<string, unknown> = input({
       response_format: format,

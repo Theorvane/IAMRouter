@@ -5,10 +5,13 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
+import { assertRetiredClientRequest } from './helpers/retired-client-request.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -67,7 +70,7 @@ function adapter(
       return new Response(
         chunk({ content: 'reply' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -78,13 +81,13 @@ function adapter(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -98,7 +101,7 @@ function adapter(
           fetcher,
         });
   return {
-    stream: createOpenRouterTextStreamInvoker({
+    stream: createNativeTextReplay({
       credentialRef: 'secret/reference',
       resolveSecret,
       fetcher,
@@ -107,8 +110,8 @@ function adapter(
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -162,20 +165,12 @@ function httpFixture(
           },
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.outcomeFail && (event.kind === 'delegated-attempt' || event.kind === 'attempt'))
-        throw new Error('private history audit');
+      if (options.outcomeFail && event.kind === 'attempt') throw new Error('private history audit');
       if (options.audit) throw new Error('private fixture');
       audits.push(event);
     },
@@ -183,7 +178,7 @@ function httpFixture(
       if (options.usageFail) throw new Error('private history usage');
       usage.push(record);
     },
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
     resolveVerifiedProviderSlug: async () => 'provider',
@@ -213,7 +208,7 @@ function request(path: string, fields: Record<string, unknown> = {}) {
 
 function upstream(message: object, known = true, finish: string | null = 'length') {
   return {
-    ...body('openrouter'),
+    ...body('openai-replay'),
     choices: [{ index: 0, message: { role: 'assistant', ...message }, finish_reason: finish }],
     ...(known ? {} : { usage: undefined }),
   };
@@ -222,7 +217,7 @@ function safe(f: ReturnType<typeof httpFixture>) {
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /reasoning|private|fixture-key/u);
 }
 test('length completions preserve canonical null content without requiring reasoning payload on both bases and routes', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const content of [undefined, null, ''])
         for (const extra of [
@@ -254,7 +249,7 @@ test('length completions preserve canonical null content without requiring reaso
         }
 });
 test('malformed fields and inconsistent tools still fail while unsupported finish without payload remains rejected', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const message of [
       { content: 1 },
       { content: [] },
@@ -279,13 +274,15 @@ test('malformed fields and inconsistent tools still fail while unsupported finis
       safe(f);
     }
   for (const finish of [null, 'tool_calls', 'function_call', 'unknown']) {
-    const f = httpFixture('openrouter', { responses: [upstream({ content: null }, true, finish)] });
+    const f = httpFixture('openai-replay', {
+      responses: [upstream({ content: null }, true, finish)],
+    });
     assert.equal((await f.handler(request('/v1/chat/completions'))).status, 502);
     safe(f);
   }
 });
 test('no-text length retains authentication IAM limits and required audit usage delivery gates', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const [options, status, dispatched] of [
       [{ auth: true }, 401, false],
       [{ deny: true }, 403, false],
@@ -310,7 +307,7 @@ test('no-text length retains authentication IAM limits and required audit usage 
     }
 });
 test('no-text length preserves known or missing usage without inferring zero output or billed cost', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const known of [false, true]) {
       const f = httpFixture(kind, { responses: [upstream({}, known)] });
       const response = await f.handler(request('/v1/chat/completions'));
@@ -330,21 +327,17 @@ test('no-text length preserves known or missing usage without inferring zero out
       safe(f);
     }
 });
-test('delegated exclusion budget and legacy controls coexist with no-text length without becoming required', async () => {
+test('retired no-text length controls remain unavailable without provider work', async () => {
   for (const fields of [
     {},
     { reasoning: { exclude: true } },
     { reasoning: { max_tokens: 1024, exclude: true } },
     { include_reasoning: false },
-  ]) {
-    const f = httpFixture('openrouter', { responses: [upstream({ content: null })] });
-    assert.equal((await f.handler(request('/v1/chat/completions', fields))).status, 200);
-    assert.equal((f.usage[0] as { outcome: string }).outcome, 'succeeded');
-    safe(f);
-  }
+  ])
+    await assertRetiredClientRequest(fields);
 });
 test('actual OpenAI and OpenRouter SDK sockets retain no-text length responses on both bases and routes', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const message of [{}, { content: null }]) {
       const f = httpFixture(kind, {
         responses: Array.from({ length: 4 }, () => upstream(message)),

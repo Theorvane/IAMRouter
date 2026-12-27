@@ -182,15 +182,13 @@ test('delegated mapping callback updates cannot introduce a different provider o
       },
     },
   });
-  assert.equal(result.status, 'invoked');
-  assert.deepEqual(mappings, [
-    ['openai', 'approved/model'],
-    ['anthropic', 'approved/model'],
+  assert.deepEqual(result, { status: 'denied', reason: 'configuration' });
+  assert.deepEqual(mappings, []);
+  assert.equal(attempt, undefined);
+  assert.deepEqual(sources, [
+    candidate('one', 'openai', 'delegated'),
+    candidate('two', 'anthropic', 'delegated'),
   ]);
-  assert.deepEqual(attempt, {
-    upstreamModelId: 'approved/model',
-    authorizedProviderSlugs: ['openai', 'anthropic'],
-  });
   assert.equal(JSON.stringify(events).includes('changed-'), false);
 });
 

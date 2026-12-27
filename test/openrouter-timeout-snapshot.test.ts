@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import {
-  createOpenRouterChatInvoker,
-  OpenRouterChatFailure,
-  type OpenRouterChatPorts,
-} from '../src/providers/openrouter-chat.ts';
+  createNativeChatReplay,
+  type NativeReplayPorts,
+} from './helpers/native-replay-invokers.ts';
 
 const attempt = { upstreamModelId: 'openai/gpt', authorizedProviderSlugs: ['OpenAI'] };
 const request = { model: 'chat', messages: [{ role: 'user' as const, content: 'Hello' }] };
@@ -19,7 +19,7 @@ for (const initial of [undefined, 30_000]) {
   test(`retains ${initial === undefined ? 'default' : 'supplied'} timeout across secret lookup`, async () => {
     let secrets = 0;
     let fetches = 0;
-    const ports: OpenRouterChatPorts & { timeoutMs?: number } = {
+    const ports: NativeReplayPorts & { timeoutMs?: number } = {
       credentialRef: 'fixture-ref',
       ...(initial === undefined ? {} : { timeoutMs: initial }),
       resolveSecret: async () => {
@@ -35,16 +35,16 @@ for (const initial of [undefined, 30_000]) {
         return Response.json(completion);
       },
     };
-    const invoke = createOpenRouterChatInvoker(ports);
+    const invoke = createNativeChatReplay(ports);
     assert.equal((await invoke(attempt, request)).choices[0].message.content, 'Hi');
     assert.equal(secrets, 1);
     assert.equal(fetches, 1);
     await assert.rejects(invoke(attempt, request), (error: unknown) => {
-      assert.ok(error instanceof OpenRouterChatFailure);
-      assert.equal(error.category, 'configuration');
+      assert.ok(error instanceof DirectProviderFailure);
+      assert.equal(error.category, 'other');
       assert.equal(error.responseStarted, false);
       assert.equal(error.possiblyBilled, false);
-      assert.equal(error.message, 'OpenRouter chat attempt failed');
+      assert.equal(error.message, 'Direct provider attempt failed');
       return true;
     });
     assert.equal(secrets, 1);
@@ -54,7 +54,7 @@ for (const initial of [undefined, 30_000]) {
 
 test('initially invalid delegated timeout performs no credential or network work', async () => {
   let calls = 0;
-  const invoke = createOpenRouterChatInvoker({
+  const invoke = createNativeChatReplay({
     credentialRef: 'fixture-ref',
     timeoutMs: -1,
     resolveSecret: async () => {
@@ -69,8 +69,8 @@ test('initially invalid delegated timeout performs no credential or network work
   await assert.rejects(
     invoke(attempt, request),
     (error: unknown) =>
-      error instanceof OpenRouterChatFailure &&
-      error.category === 'configuration' &&
+      error instanceof DirectProviderFailure &&
+      error.category === 'other' &&
       !error.possiblyBilled &&
       !error.responseStarted,
   );

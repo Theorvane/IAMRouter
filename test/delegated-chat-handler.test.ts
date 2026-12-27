@@ -99,28 +99,14 @@ test('delegated HTTP route sends only IAM-authorized final-provider slugs', asyn
     },
   });
   const response = await handler(request());
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ...completion, system_fingerprint: null });
-  assert.deepEqual(calls, [
-    'authenticate',
-    'route',
-    'map:openai:openai/gpt-4o',
-    'limit',
-    'audit:delegated-selection',
-    'openrouter',
-    'audit:delegated-attempt',
-  ]);
+  assert.equal(response.status, 503);
+  assert.deepEqual(calls, ['authenticate', 'route', 'audit:delegated-denied']);
   assert.deepEqual(
     audit.map((event) => (event as { kind: string }).kind),
-    ['delegated-selection', 'delegated-attempt'],
+    ['delegated-denied'],
   );
-  for (const event of audit) {
-    assert.deepEqual(
-      (event as { authorizedProviderSlugs?: readonly string[] }).authorizedProviderSlugs,
-      ['azure'],
-    );
-  }
-  assert.equal(JSON.stringify(audit).includes('proxy-token'), false);
+  assert.equal((audit[0] as { reason: string }).reason, 'configuration');
+  assert.doesNotMatch(JSON.stringify(audit), /proxy-token|Hello/u);
 });
 
 function fixture() {
@@ -214,7 +200,7 @@ test('delegated route rejects absent, failed, malformed, and ambiguous provider 
     assert.equal(response.status, 503);
     assert.equal(state.limitCalls, 0);
     assert.equal(state.upstreamCalls, 0);
-    assert.equal((state.audit[0] as { reason: string }).reason, 'mapping-unavailable');
+    assert.equal((state.audit[0] as { reason: string }).reason, 'configuration');
     assert.equal((await response.text()).includes('sensitive'), false);
   }
 
@@ -236,7 +222,7 @@ test('delegated route rejects absent, failed, malformed, and ambiguous provider 
   })(request());
   assert.equal(response.status, 503);
   assert.equal(state.upstreamCalls, 0);
-  assert.equal((state.audit[0] as { reason: string }).reason, 'mapping-unavailable');
+  assert.equal((state.audit[0] as { reason: string }).reason, 'configuration');
 });
 
 test('delegated limit denial and failure stop before selection and upstream calls', async () => {
@@ -248,19 +234,19 @@ test('delegated limit denial and failure stop before selection and upstream call
   ]) {
     const { ports, state } = fixture();
     const response = await createChatHandler({ ...ports, checkLimit })(request());
-    assert.equal(response.status, 429);
+    assert.equal(response.status, 503);
     assert.equal(state.upstreamCalls, 0);
     assert.deepEqual(
       state.audit.map((event) => (event as { kind: string }).kind),
       ['delegated-denied'],
     );
-    assert.equal((state.audit[0] as { reason: string }).reason, 'limit');
+    assert.equal((state.audit[0] as { reason: string }).reason, 'configuration');
     assert.equal((await response.text()).includes('sensitive'), false);
   }
 });
 
 test('required selection audit blocks invocation and failed outcome audit never replays it', async () => {
-  for (const failKind of ['delegated-selection', 'delegated-attempt']) {
+  for (const failKind of ['delegated-selection', 'delegated-attempt', 'delegated-denied']) {
     const { ports, state } = fixture();
     const response = await createChatHandler({
       ...ports,
@@ -273,15 +259,15 @@ test('required selection audit blocks invocation and failed outcome audit never 
     assert.equal(response.status, 503);
     assert.equal(
       ((await response.json()) as { error: { code: string } }).error.code,
-      'audit_unavailable',
+      failKind === 'delegated-denied' ? 'audit_unavailable' : 'route_unavailable',
     );
-    assert.equal(state.upstreamCalls, failKind === 'delegated-selection' ? 0 : 1);
+    assert.equal(state.upstreamCalls, 0);
     assert.equal(JSON.stringify(state.audit).includes('sensitive'), false);
   }
 });
 
 test('safe upstream failure is attributed and never replays a possibly billed call', async () => {
-  for (const [category, status] of [
+  for (const [category] of [
     ['rate-limit', 502],
     ['credential', 503],
     ['configuration', 503],
@@ -298,14 +284,11 @@ test('safe upstream failure is attributed and never replays a possibly billed ca
         );
       },
     })(request());
-    assert.equal(response.status, status);
-    assert.equal(state.upstreamCalls, 1);
-    assert.equal((state.audit[1] as { kind: string }).kind, 'delegated-attempt');
-    assert.equal((state.audit[1] as { failureCategory: string }).failureCategory, category);
-    assert.equal(
-      (state.audit[1] as { possiblyBilled: boolean }).possiblyBilled,
-      category !== 'credential',
-    );
+    assert.equal(response.status, 503);
+    assert.equal(state.upstreamCalls, 0);
+    assert.equal(state.mappingCalls, 0);
+    assert.equal(state.limitCalls, 0);
+    assert.equal((state.audit[0] as { reason: string }).reason, 'configuration');
   }
 });
 
@@ -320,11 +303,11 @@ test('post-call usage handoff failure returns a safe error without replaying inf
   assert.equal(response.status, 503);
   assert.equal(
     ((await response.json()) as { error: { code: string } }).error.code,
-    'usage_unavailable',
+    'route_unavailable',
   );
-  assert.equal(state.upstreamCalls, 1);
-  assert.equal((state.audit[1] as { kind: string }).kind, 'usage-handoff-failed');
-  assert.equal((state.audit[1] as { attemptId: string }).attemptId, 'req-guard/delegated/1');
-  assert.equal((state.audit[1] as { outcome: string }).outcome, 'succeeded');
-  assert.equal(JSON.stringify(state.audit).includes('sensitive'), false);
+  assert.equal(state.upstreamCalls, 0);
+  assert.equal(state.mappingCalls, 0);
+  assert.equal(state.limitCalls, 0);
+  assert.equal((state.audit[0] as { reason: string }).reason, 'configuration');
+  assert.doesNotMatch(JSON.stringify(state.audit), /sensitive/u);
 });

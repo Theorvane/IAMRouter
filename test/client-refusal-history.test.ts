@@ -6,10 +6,13 @@ import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler
 import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
+import { assertRetiredClientRequest } from './helpers/retired-client-request.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -68,7 +71,7 @@ function adapter(
       return new Response(
         chunk({ content: 'reply' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -79,13 +82,13 @@ function adapter(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -99,7 +102,7 @@ function adapter(
           fetcher,
         });
   return {
-    stream: createOpenRouterTextStreamInvoker({
+    stream: createNativeTextReplay({
       credentialRef: 'secret/reference',
       resolveSecret,
       fetcher,
@@ -108,8 +111,8 @@ function adapter(
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -163,20 +166,12 @@ function httpFixture(
           },
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.outcomeFail && (event.kind === 'delegated-attempt' || event.kind === 'attempt'))
-        throw new Error('private history audit');
+      if (options.outcomeFail && event.kind === 'attempt') throw new Error('private history audit');
       if (options.audit) throw new Error('private fixture');
       audits.push(event);
     },
@@ -184,7 +179,7 @@ function httpFixture(
       if (options.usageFail) throw new Error('private history usage');
       usage.push(record);
     },
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
     resolveVerifiedProviderSlug: async () => 'provider',
@@ -225,7 +220,7 @@ function safe(f: ReturnType<typeof httpFixture>) {
 const refusal = 'private refusal 拒否\n\ndata: forged';
 const calls = [{ id: 'call', type: 'function', function: { name: 'lookup', arguments: '{}' } }];
 test('assistant refusal histories preserve nullable empty and Unicode fields on both routes and bases', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const value of [null, '', refusal])
         for (const content of [undefined, null, 'private text']) {
@@ -241,7 +236,7 @@ test('assistant refusal histories preserve nullable empty and Unicode fields on 
         }
 });
 test('refusal retains complete tool groups and rejects incomplete or non-assistant history', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const messages = [
       { role: 'user', content: 'private' },
       { role: 'assistant', refusal, tool_calls: calls },
@@ -297,7 +292,7 @@ test('refusal retains complete tool groups and rejects incomplete or non-assista
   }
 });
 test('refusal history captures getters once and remains immutable during credentials', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     let reads = 0;
     const message = Object.defineProperty({ role: 'assistant', content: 'private' }, 'refusal', {
       enumerable: true,
@@ -366,7 +361,7 @@ test('unsupported native refusal histories reject before credentials including n
     }
 });
 test('refusal histories retain auth IAM limits persistence privacy and failure accounting', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const [options, status] of [
       [{ auth: true }, 401],
       [{ deny: true }, 403],
@@ -391,7 +386,7 @@ test('refusal histories retain auth IAM limits persistence privacy and failure a
     }
 });
 test('actual OpenAI and OpenRouter SDK sockets replay refusal histories through both bases', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const server = createNodeRequestServer(f.handler);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -456,60 +451,9 @@ test('delegated refusal history coexists with reasoning and retains stream failu
     reasoning: 'private reasoning',
     reasoning_details: [{ type: 'reasoning.text', text: 'private detail' }],
   };
-  const f = httpFixture('openrouter');
-  assert.equal(
-    (await f.handler(request('/v1/chat/completions', { messages: history(fields) }))).status,
-    200,
-  );
-  assert.deepEqual((f.sent[0]?.messages as unknown[] | undefined)?.[1], {
-    role: 'assistant',
-    ...fields,
-  });
-  safe(f);
-  for (const [options, status] of [
-    [{ auth: true }, 401],
-    [{ deny: true }, 403],
-    [{ explicitDeny: true }, 403],
-    [{ denyAction: 'llm:UseProvider' }, 403],
-    [{ limit: true }, 429],
-    [{ audit: true }, 503],
-    [{ fail: true }, 502],
-    [{ usageFail: true }, 200],
-    [{ outcomeFail: true }, 200],
-  ] as const) {
-    const blocked = httpFixture('openrouter', options);
-    const response = await blocked.handler(
-      request('/api/v1/chat/completions', { messages: history(fields), stream: true }),
-    );
-    assert.equal(response.status, status);
-    const text = await response.text();
-    if (options.usageFail || options.outcomeFail) {
-      assert.match(text, /error/u);
-      assert.doesNotMatch(text, /\[DONE\]/u);
-    }
-    assert.doesNotMatch(text, /private|fixture-key/u);
-    safe(blocked);
-  }
-  for (const kind of ['openai', 'openrouter'] as const) {
-    const { usage: _usage, ...missing } = body(kind) as Record<string, unknown>;
-    const unknown = httpFixture(kind, { responses: [missing] });
-    assert.equal(
-      (
-        await unknown.handler(
-          request('/v1/chat/completions', { messages: history({ content: null, refusal }) }),
-        )
-      ).status,
-      200,
-    );
-    const usage = (unknown.usage[0] as { usage: { status: string; totalTokens: number | null } })
-      .usage;
-    assert.equal(usage.status, 'missing');
-    assert.equal(usage.totalTokens, null);
-    safe(unknown);
-  }
-  const inherited = Object.assign(Object.create({ refusal }), {
-    role: 'assistant',
-    content: 'private',
-  });
-  assert.deepEqual(snapshotChatMessages([inherited]), [{ role: 'assistant', content: 'private' }]);
+  for (const stream of [false, true])
+    await assertRetiredClientRequest({
+      messages: history(fields),
+      ...(stream ? { stream: true } : {}),
+    });
 });

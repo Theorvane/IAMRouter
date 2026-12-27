@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
 import { chatRequestToJSON } from '@openrouter/sdk/models/chatrequest';
 import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
 import { normalizeClientTextMessages } from '../src/gateway/client-text-messages.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
+import { assertRetiredClientRequest } from './helpers/retired-client-request.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -70,7 +71,7 @@ function adapter(
       return new Response(
         chunk({ content: 'reply' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -81,13 +82,13 @@ function adapter(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -101,7 +102,7 @@ function adapter(
           fetcher,
         });
   return {
-    stream: createOpenRouterTextStreamInvoker({
+    stream: createNativeTextReplay({
       credentialRef: 'secret/reference',
       resolveSecret,
       fetcher,
@@ -110,8 +111,8 @@ function adapter(
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -165,20 +166,12 @@ function httpFixture(
           },
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.outcomeFail && (event.kind === 'delegated-attempt' || event.kind === 'attempt'))
-        throw new Error('private history audit');
+      if (options.outcomeFail && event.kind === 'attempt') throw new Error('private history audit');
       if (options.audit) throw new Error('private fixture');
       audits.push(event);
     },
@@ -186,7 +179,7 @@ function httpFixture(
       if (options.usageFail) throw new Error('private history usage');
       usage.push(record);
     },
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
     resolveVerifiedProviderSlug: async () => 'provider',
@@ -230,7 +223,7 @@ function parts(value: string = refusal) {
 }
 const calls = [{ id: 'call', type: 'function', function: { name: 'lookup', arguments: '{}' } }];
 test('single assistant refusal part normalizes exact values across both bases and routes', async () => {
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const value of ['', refusal]) {
         const f = httpFixture(kind);
@@ -253,7 +246,7 @@ test('single assistant refusal part normalizes exact values across both bases an
       }
 });
 test('refusal parts preserve complete function groups and delegated metadata without resolving pending calls', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const messages = [
       { role: 'user', content: 'private' },
       { role: 'assistant', content: parts(), tool_calls: calls },
@@ -276,28 +269,11 @@ test('refusal parts preserve complete function groups and delegated metadata wit
     );
     assert.equal(bad.routes(), 0);
   }
-  const f = httpFixture('openrouter');
   const metadata = {
     reasoning: 'private reasoning',
     reasoning_details: [{ type: 'reasoning.text', signature: 'private signature' }],
   };
-  assert.equal(
-    (
-      await f.handler(
-        request('/api/v1/chat/completions', {
-          messages: history({ content: parts(), ...metadata }),
-        }),
-      )
-    ).status,
-    200,
-  );
-  assert.deepEqual((f.sent[0]?.messages as unknown[] | undefined)?.[1], {
-    role: 'assistant',
-    content: null,
-    refusal,
-    ...metadata,
-  });
-  safe(f);
+  await assertRetiredClientRequest({ messages: history({ content: parts(), ...metadata }) });
 });
 test('invalid mixed duplicate conflicting and non-assistant refusal parts reject before routing', async () => {
   for (const fields of [
@@ -309,7 +285,7 @@ test('invalid mixed duplicate conflicting and non-assistant refusal parts reject
     { content: [{ type: 'refusal', refusal, extra: 'private' }] },
     ...[null, '', refusal].map((value) => ({ content: parts(), refusal: value })),
   ]) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     const response = await f.handler(
       request('/v1/chat/completions', { messages: history(fields) }),
     );
@@ -320,7 +296,7 @@ test('invalid mixed duplicate conflicting and non-assistant refusal parts reject
     safe(f);
   }
   for (const role of ['system', 'developer', 'user', 'tool']) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     assert.equal(
       (await f.handler(request('/v1/chat/completions', { messages: [{ role, content: parts() }] })))
         .status,
@@ -374,7 +350,7 @@ test('refusal parts retain native rejection auth IAM limits persistence failures
     assert.equal(f.secrets(), 0);
     safe(f);
   }
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const [options, status] of [
       [{ auth: true }, 401],
       [{ deny: true }, 403],
@@ -397,8 +373,8 @@ test('refusal parts retain native rejection auth IAM limits persistence failures
       if (options.fail) assert.equal(f.usage.length, 1);
       safe(f);
     }
-  const { usage: _usage, ...missing } = body('openrouter') as Record<string, unknown>;
-  const f = httpFixture('openrouter', { responses: [missing] });
+  const { usage: _usage, ...missing } = body('openai-replay') as Record<string, unknown>;
+  const f = httpFixture('openai-replay', { responses: [missing] });
   assert.equal(
     (await f.handler(request('/v1/chat/completions', { messages: history({ content: parts() }) })))
       .status,
@@ -427,7 +403,7 @@ test('actual OpenAI SDK translates refusal parts on both routes and bases while 
     ).messages,
     [{ role: 'assistant', content: null, refusal }],
   );
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const server = createNodeRequestServer(f.handler);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -445,7 +421,7 @@ test('actual OpenAI SDK translates refusal parts on both routes and bases while 
         ];
         const result = await sdk.chat.completions.create({ model: 'chat', messages });
         assert.equal(result.choices[0]?.message.content, 'reply');
-        if (kind === 'openrouter') {
+        if (kind === 'openai-replay') {
           const stream = await sdk.chat.completions.create({
             model: 'chat',
             messages,

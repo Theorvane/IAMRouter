@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
-import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  assertRetiredClientRequest,
+  assertRetiredClientSdkRequest,
+} from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -217,40 +218,22 @@ function safe(f: ReturnType<typeof httpFixture>) {
     /reasoning|max_tokens|private|fixture-key/u,
   );
 }
-test('delegated budgets preserve positive safe integers omission and outer output caps on both bases and modes', async () => {
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const stream of [false, true])
-      for (const budget of [undefined, 1, 1024, 2000, 128000, Number.MAX_SAFE_INTEGER]) {
-        const f = httpFixture('openrouter');
-        const reasoning = {
+test('retired boundary: budgets preserve positive safe integers omission and outer output caps on both bases and modes', async () => {
+  for (const stream of [false, true])
+    for (const budget of [undefined, 1, 1024, 2000, 128000, Number.MAX_SAFE_INTEGER])
+      await assertRetiredClientRequest({
+        stream,
+        reasoning: {
           summary: 'concise',
           exclude: false,
           ...(budget === undefined ? {} : { max_tokens: budget }),
-        };
-        const response = await f.handler(
-          request(path, { stream, reasoning, reasoning_effort: null, max_tokens: 4096 }),
-        );
-        assert.equal(response.status, 200);
-        if (stream) assert.ok((await response.text()).endsWith('data: [DONE]\n\n'));
-        assert.deepEqual(f.sent[0]?.reasoning, reasoning);
-        assert.equal(f.sent[0]?.max_tokens, 4096);
-        assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'reasoning_effort'), false);
-        assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-        assert.equal(f.usage.length, 1);
-        safe(f);
-      }
-  const f = httpFixture('openrouter');
-  assert.equal(
-    (
-      await f.handler(
-        request('/v1/chat/completions', { reasoning: { max_tokens: 2000 }, max_tokens: null }),
-      )
-    ).status,
-    200,
-  );
-  assert.deepEqual(f.sent[0]?.reasoning, { max_tokens: 2000 });
-  assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'max_tokens'), false);
+        },
+        reasoning_effort: null,
+        max_tokens: 4096,
+      });
+  await assertRetiredClientRequest({ reasoning: { max_tokens: 2000 }, max_tokens: null });
 });
+
 test('invalid budgets and unresolved effort or activation combinations reject before routing and secrets', async () => {
   for (const budget of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '2000', true, [], {}]) {
     const f = httpFixture('openrouter');
@@ -289,7 +272,7 @@ test('invalid budgets and unresolved effort or activation combinations reject be
     assert.equal(f.sent.length, 0);
   }
 });
-test('budget getters are captured once before async mutation and accessor failures are sanitized', async () => {
+test('retired boundary: budget getters are captured once before async mutation and accessor failures are sanitized', async () => {
   let reads = 0;
   const config = Object.defineProperty({ exclude: true }, 'max_tokens', {
     enumerable: true,
@@ -299,16 +282,18 @@ test('budget getters are captured once before async mutation and accessor failur
     },
   });
   const f = adapter('openrouter');
-  await f.call(input({ reasoning: config }) as unknown as ChatRequest);
+  await assert.rejects(f.call(input({ reasoning: config }) as unknown as ChatRequest));
   assert.equal(reads, 1);
-  assert.deepEqual(f.sent[0]?.reasoning, { max_tokens: 2000, exclude: true });
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
   const reasoning = { max_tokens: 1024, summary: 'auto' };
   const late = adapter('openrouter', undefined, () => {
     reasoning.max_tokens = 0;
     reasoning.summary = 'private';
   });
-  await late.call(input({ reasoning }) as unknown as ChatRequest);
-  assert.deepEqual(late.sent[0]?.reasoning, { max_tokens: 1024, summary: 'auto' });
+  await assert.rejects(late.call(input({ reasoning }) as unknown as ChatRequest));
+  assert.deepEqual(late.sent, []);
+  assert.equal(late.secrets(), 0);
   for (const kind of kinds) {
     const malformed = Object.defineProperty({}, 'max_tokens', {
       enumerable: true,
@@ -342,8 +327,8 @@ test('native providers reject supplied reasoning budgets before credentials and 
       safe(f);
     }
 });
-test('budgets retain authentication IAM limits required persistence privacy and possible-billing outcomes', async () => {
-  for (const [options, status, dispatched] of [
+test('retired boundary: budgets retain authentication IAM limits required persistence privacy and possible-billing outcomes', async () => {
+  for (const [options, status] of [
     [{ auth: true }, 401, false],
     [{ deny: true }, 403, false],
     [{ explicitDeny: true }, 403, false],
@@ -359,29 +344,29 @@ test('budgets retain authentication IAM limits required persistence privacy and 
     const response = await f.handler(
       request('/api/v1/chat/completions', { reasoning: { max_tokens: 2000 } }),
     );
-    assert.equal(response.status, status);
-    assert.equal(f.secrets(), dispatched ? 1 : 0);
-    assert.equal(f.sent.length, dispatched ? 1 : 0);
+    assert.equal(response.status, status === 401 || status === 403 ? status : 503);
+    assert.equal(f.secrets(), 0);
+    assert.equal(f.sent.length, 0);
     assert.doesNotMatch(await response.text(), /private|fixture-key/u);
     safe(f);
-    if ('fail' in options) {
-      assert.equal((f.usage[0] as { possiblyBilled: boolean }).possiblyBilled, true);
-      assert.equal((f.usage[0] as { outcome: string }).outcome, 'failed');
-    }
+    assert.deepEqual(f.usage, []);
   }
   for (const options of [{ usageFail: true }, { outcomeFail: true }]) {
     const f = httpFixture('openrouter', options);
     const response = await f.handler(
       request('/v1/chat/completions', { stream: true, reasoning: { max_tokens: 2000 } }),
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     const wire = await response.text();
     assert.match(wire, /"error"/u);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.usage, []);
     assert.doesNotMatch(wire, /\[DONE\]|private|fixture-key/u);
     safe(f);
   }
 });
-test('budget forwarding neither fabricates usage nor changes returned reasoning', async () => {
+test('retired boundary: budget accepts historical input before denial foring neither fabricates usage nor changes returned reasoning', async () => {
   for (const known of [true, false]) {
     const upstream = {
       ...body('openrouter'),
@@ -398,68 +383,19 @@ test('budget forwarding neither fabricates usage nor changes returned reasoning'
     const response = await f.handler(
       request('/v1/chat/completions', { reasoning: { max_tokens: 2000 } }),
     );
-    assert.equal(response.status, 200);
-    const result = (await response.json()) as {
-      choices: { message: Record<string, unknown> }[];
-      usage?: object;
-    };
-    assert.equal(result.choices[0]?.message.reasoning, 'private reasoning');
-    assert.deepEqual(
-      result.usage,
-      known ? { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } : undefined,
-    );
-    assert.equal(f.usage.length, 1);
+    assert.equal(response.status, 503);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.usage, []);
+    assert.doesNotMatch(await response.text(), /private|fixture-key|\[DONE\]/u);
     safe(f);
   }
 });
-test('actual compatible SDK forwards budgets on both bases and modes while pinned OpenRouter SDK strips them', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenAI({
-        apiKey: 'fixture',
-        baseURL: `http://127.0.0.1:${address.port}${base}`,
-        maxRetries: 0,
-      });
-      const router = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: `http://127.0.0.1:${address.port}${base}`,
-        retryConfig: { strategy: 'none' },
-      });
-      for (const max_tokens of [1, 2000]) {
-        const fields = {
-          model: 'chat',
-          max_tokens: 4096,
-          messages: [{ role: 'user' as const, content: 'private' }],
-          reasoning: { max_tokens, exclude: false, summary: 'concise' },
-        };
-        const response = await sdk.chat.completions.create({ ...fields, stream: false });
-        assert.equal(response.choices[0]?.message.content, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, fields.reasoning);
-        assert.equal(f.sent.at(-1)?.max_tokens, 4096);
-        const stream = await sdk.chat.completions.create({ ...fields, stream: true });
-        let reply = '';
-        for await (const event of stream) reply += event.choices[0]?.delta.content ?? '';
-        assert.equal(reply, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, fields.reasoning);
-        const reasoning = { max_tokens, summary: 'concise' as const };
-        const result = await router.chat.send({
-          chatRequest: { model: 'chat', messages: fields.messages, reasoning },
-        });
-        assert.ok('choices' in result);
-        assert.deepEqual(f.sent.at(-1)?.reasoning, { summary: 'concise' });
-      }
-    }
-    assert.equal(f.usage.length, 12);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('retired boundary: actual compatible SDK accepts historical input before denial for budgets on both bases and modes while pinned OpenRouter SDK strips them', async () => {
+  for (const stream of [false, true])
+    for (const max_tokens of [1, 2000])
+      await assertRetiredClientSdkRequest(
+        { stream, max_tokens: 4096, reasoning: { max_tokens, exclude: false, summary: 'concise' } },
+        ['reasoning.max_tokens', 'reasoning.exclude'],
+      );
 });

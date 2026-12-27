@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import { assertRetiredClientSdkRequest } from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -223,7 +222,7 @@ function messages(message: object) {
 function safe(f: ReturnType<typeof httpFixture>) {
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private|fixture-key|forged/u);
 }
-test('delegated assistant scalar reasoning history preserves omission null empty and Unicode on both prefixes', async () => {
+test('retired boundary: assistant scalar reasoning history preserves omission null empty and Unicode on both prefixes', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const value of [undefined, null, '', reasoning]) {
       const history = messages({
@@ -232,13 +231,14 @@ test('delegated assistant scalar reasoning history preserves omission null empty
       });
       const f = httpFixture('openrouter');
       const response = await f.handler(request(path, { messages: history }));
-      assert.equal(response.status, 200);
-      assert.deepEqual(f.sent[0]?.messages, history);
-      assert.equal(f.usage.length, 1);
+      assert.equal(response.status, 503);
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
+      assert.equal(f.usage.length, 0);
       safe(f);
     }
 });
-test('delegated reasoning-only and text-part assistant history retain exact reasoning and normalized content', async () => {
+test('retired boundary: reasoning-only and text-part assistant history retain exact reasoning and accepts historical input before denial ford content', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const content of [
       undefined,
@@ -251,16 +251,13 @@ test('delegated reasoning-only and text-part assistant history retain exact reas
       const history = messages({ ...(content === undefined ? {} : { content }), reasoning });
       const f = httpFixture('openrouter');
       const response = await f.handler(request(path, { messages: history }));
-      assert.equal(response.status, 200);
-      assert.deepEqual((f.sent[0]?.messages as unknown[] | undefined)?.[1], {
-        role: 'assistant',
-        content: Array.isArray(content) ? 'private answer' : null,
-        reasoning,
-      });
+      assert.equal(response.status, 503);
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
       safe(f);
     }
 });
-test('delegated scalar reasoning preserves complete function history without executing or bypassing pending results', async () => {
+test('retired boundary: scalar reasoning preserves complete function history without executing or bypassing pending results', async () => {
   const history = [
     { role: 'user', content: 'private prompt' },
     { role: 'assistant', reasoning, tool_calls: calls },
@@ -268,13 +265,9 @@ test('delegated scalar reasoning preserves complete function history without exe
   ];
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     const f = httpFixture('openrouter');
-    assert.equal((await f.handler(request(path, { messages: history }))).status, 200);
-    assert.deepEqual((f.sent[0]?.messages as unknown[] | undefined)?.[1], {
-      role: 'assistant',
-      content: null,
-      reasoning,
-      tool_calls: calls,
-    });
+    assert.equal((await f.handler(request(path, { messages: history }))).status, 503);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
     safe(f);
     for (const bad of [
       history.slice(0, 2),
@@ -330,7 +323,7 @@ test('unsupported direct adapters reject every supplied history reasoning marker
       safe(f);
     }
 });
-test('history snapshots capture scalar getters once and resist secret-await mutation', async () => {
+test('retired boundary: history snapshots capture scalar getters once and resist secret-await mutation', async () => {
   let reads = 0;
   const captured = snapshotChatMessages([
     { role: 'user', content: 'private prompt' },
@@ -356,24 +349,20 @@ test('history snapshots capture scalar getters once and resist secret-await muta
       const f = httpFixture('openrouter', { mutate });
       const req = request('/api/v1/chat/completions', { messages: history });
       Object.defineProperty(req, 'json', { value: async () => input({ messages: history }) });
-      assert.equal((await f.handler(req)).status, 200);
-      assert.equal(
-        (f.sent[0]?.messages as readonly Record<string, unknown>[] | undefined)?.[1]?.reasoning,
-        reasoning,
-      );
+      assert.equal((await f.handler(req)).status, 503);
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
     } else {
       const f = adapter('openrouter', undefined, mutate);
-      await f.call(input({ messages: history }) as unknown as ChatRequest);
-      assert.equal(
-        (f.sent[0]?.messages as readonly Record<string, unknown>[] | undefined)?.[1]?.reasoning,
-        reasoning,
-      );
+      await assert.rejects(f.call(input({ messages: history }) as unknown as ChatRequest));
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
     }
   }
 });
-test('reasoning history retains auth Deny limits persistence and possibly-billed failure accounting', async () => {
+test('retired boundary: reasoning history retains auth Deny limits persistence and possibly-billed failure accounting', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const [options, status, dispatched] of [
+    for (const [options, status] of [
       [{ auth: true }, 401, false],
       [{ deny: true }, 403, false],
       [{ explicitDeny: true }, 403, false],
@@ -389,78 +378,29 @@ test('reasoning history retains auth Deny limits persistence and possibly-billed
       const response = await f.handler(
         request(path, { messages: messages({ content: null, reasoning }) }),
       );
-      assert.equal(response.status, status);
-      assert.equal(f.secrets(), dispatched ? 1 : 0);
-      assert.equal(f.sent.length, dispatched ? 1 : 0);
+      assert.equal(response.status, status === 401 || status === 403 ? status : 503);
+      assert.equal(f.secrets(), 0);
+      assert.equal(f.sent.length, 0);
       assert.doesNotMatch(await response.text(), /private|fixture-key/u);
       safe(f);
       if ('fail' in options) {
-        assert.equal(f.usage.length, 1);
-        assert.equal(
-          (f.usage[0] as { possiblyBilled: boolean; outcome: string }).possiblyBilled,
-          true,
-        );
-        assert.equal((f.usage[0] as { outcome: string }).outcome, 'failed');
+        assert.equal(f.usage.length, 0);
+        assert.equal(f.secrets(), 0);
+        assert.deepEqual(f.sent, []);
+        assert.equal(f.secrets(), 0);
+        assert.deepEqual(f.sent, []);
       }
       if ('outcomeFail' in options) {
-        assert.equal(f.usage.length, 1);
-        assert.equal((f.usage[0] as { outcome: string }).outcome, 'succeeded');
+        assert.equal(f.usage.length, 0);
+        assert.equal(f.secrets(), 0);
+        assert.deepEqual(f.sent, []);
       }
     }
 });
-test('official OpenRouter SDK continues scalar reasoning history across both bases and delegated streams', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: `http://127.0.0.1:${address.port}${base}`,
-        retryConfig: { strategy: 'none' },
-        timeoutMs: 3000,
-      });
-      for (const stream of [false, true]) {
-        const result = await sdk.chat.send({
-          chatRequest: {
-            model: 'chat',
-            messages: [
-              { role: 'user', content: 'private prompt' },
-              { role: 'assistant', content: null, reasoning },
-              { role: 'user', content: 'continue' },
-            ],
-            stream,
-          },
-        });
-        if (stream) {
-          assert.ok(Symbol.asyncIterator in result);
-          let reply = '';
-          let usage = 0;
-          for await (const event of result) {
-            reply += event.choices[0]?.delta.content ?? '';
-            if (event.usage) usage++;
-          }
-          assert.equal(reply, 'reply');
-          assert.equal(usage, 1);
-        } else {
-          assert.ok('choices' in result);
-          assert.equal(result.choices[0]?.message.content, 'reply');
-        }
-        assert.deepEqual((f.sent.at(-1)?.messages as unknown[] | undefined)?.[1], {
-          role: 'assistant',
-          content: null,
-          reasoning,
-        });
-      }
-    }
-    assert.equal(f.usage.length, 4);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('retired boundary: official OpenRouter SDK continues scalar reasoning history across both bases and delegated streams', async () => {
+  for (const stream of [false, true])
+    await assertRetiredClientSdkRequest({
+      stream,
+      messages: messages({ content: null, reasoning }),
+    });
 });

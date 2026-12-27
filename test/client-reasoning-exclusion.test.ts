@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
-import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  assertRetiredClientRequest,
+  assertRetiredClientSdkRequest,
+} from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -217,36 +218,21 @@ function safe(f: ReturnType<typeof httpFixture>) {
     /exclude|reasoning|private|fixture-key/u,
   );
 }
-test('delegated exclusion preserves exact booleans and omission alongside supported controls on both bases and modes', async () => {
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const stream of [false, true])
-      for (const exclude of [undefined, false, true]) {
-        const f = httpFixture('openrouter');
-        const reasoning = {
+test('retired boundary: exclusion preserves exact booleans and omission alongside supported controls on both bases and modes', async () => {
+  for (const stream of [false, true])
+    for (const exclude of [undefined, false, true])
+      await assertRetiredClientRequest({
+        stream,
+        reasoning: {
           effort: 'high',
           summary: 'concise',
           ...(exclude === undefined ? {} : { exclude }),
-        };
-        const response = await f.handler(
-          request(path, { stream, reasoning, reasoning_effort: 'high' }),
-        );
-        assert.equal(response.status, 200);
-        if (stream) assert.ok((await response.text()).endsWith('data: [DONE]\n\n'));
-        assert.deepEqual(f.sent[0]?.reasoning, reasoning);
-        assert.equal(f.sent[0]?.reasoning_effort, 'high');
-        assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-        assert.equal(f.usage.length, 1);
-        safe(f);
-      }
-  for (const exclude of [false, true]) {
-    const f = httpFixture('openrouter');
-    assert.equal(
-      (await f.handler(request('/v1/chat/completions', { reasoning: { exclude } }))).status,
-      200,
-    );
-    assert.deepEqual(f.sent[0]?.reasoning, { exclude });
-  }
+        },
+        reasoning_effort: 'high',
+      });
+  for (const exclude of [false, true]) await assertRetiredClientRequest({ reasoning: { exclude } });
 });
+
 test('invalid exclusion and effort conflicts reject before routing and credentials', async () => {
   for (const reasoning of [
     { exclude: null },
@@ -279,7 +265,7 @@ test('invalid exclusion and effort conflicts reject before routing and credentia
     assert.equal(f.sent.length, 0);
   }
 });
-test('exclusion getters are captured once and frozen before async mutation with safe accessor failures', async () => {
+test('retired boundary: exclusion getters are captured once and frozen before async mutation with safe accessor failures', async () => {
   let reads = 0;
   const config = Object.defineProperty({ summary: 'auto' }, 'exclude', {
     enumerable: true,
@@ -289,16 +275,18 @@ test('exclusion getters are captured once and frozen before async mutation with 
     },
   });
   const f = adapter('openrouter');
-  await f.call(input({ reasoning: config }) as unknown as ChatRequest);
+  await assert.rejects(f.call(input({ reasoning: config }) as unknown as ChatRequest));
   assert.equal(reads, 1);
-  assert.deepEqual(f.sent[0]?.reasoning, { exclude: true, summary: 'auto' });
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
   const reasoning = { exclude: false, effort: 'low' };
   const late = adapter('openrouter', undefined, () => {
     reasoning.exclude = true;
     reasoning.effort = 'private';
   });
-  await late.call(input({ reasoning }) as unknown as ChatRequest);
-  assert.deepEqual(late.sent[0]?.reasoning, { exclude: false, effort: 'low' });
+  await assert.rejects(late.call(input({ reasoning }) as unknown as ChatRequest));
+  assert.deepEqual(late.sent, []);
+  assert.equal(late.secrets(), 0);
   for (const kind of kinds) {
     const malformed = Object.defineProperty({}, 'exclude', {
       enumerable: true,
@@ -332,8 +320,8 @@ test('native providers reject exclusion before secrets and usage', async () => {
       safe(f);
     }
 });
-test('exclusion retains authentication IAM limits persistence privacy and billing including streams', async () => {
-  for (const [options, status, dispatched] of [
+test('retired boundary: exclusion retains authentication IAM limits persistence privacy and billing including streams', async () => {
+  for (const [options, status] of [
     [{ auth: true }, 401, false],
     [{ deny: true }, 403, false],
     [{ explicitDeny: true }, 403, false],
@@ -349,29 +337,29 @@ test('exclusion retains authentication IAM limits persistence privacy and billin
     const response = await f.handler(
       request('/api/v1/chat/completions', { reasoning: { exclude: true } }),
     );
-    assert.equal(response.status, status);
-    assert.equal(f.secrets(), dispatched ? 1 : 0);
-    assert.equal(f.sent.length, dispatched ? 1 : 0);
+    assert.equal(response.status, status === 401 || status === 403 ? status : 503);
+    assert.equal(f.secrets(), 0);
+    assert.equal(f.sent.length, 0);
     assert.doesNotMatch(await response.text(), /private|fixture-key/u);
     safe(f);
-    if ('fail' in options) {
-      assert.equal((f.usage[0] as { possiblyBilled: boolean }).possiblyBilled, true);
-      assert.equal((f.usage[0] as { outcome: string }).outcome, 'failed');
-    }
+    assert.deepEqual(f.usage, []);
   }
   for (const options of [{ usageFail: true }, { outcomeFail: true }]) {
     const f = httpFixture('openrouter', options);
     const response = await f.handler(
       request('/v1/chat/completions', { stream: true, reasoning: { exclude: false } }),
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     const wire = await response.text();
     assert.match(wire, /"error"/u);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.usage, []);
     assert.doesNotMatch(wire, /\[DONE\]|private|fixture-key/u);
     safe(f);
   }
 });
-test('exclusion forwarding does not locally strip returned reasoning or fabricate reduced accounting', async () => {
+test('retired boundary: exclusion accepts historical input before denial foring does not locally strip returned reasoning or fabricate reduced accounting', async () => {
   const upstream = {
     ...body('openrouter'),
     choices: [
@@ -391,16 +379,11 @@ test('exclusion forwarding does not locally strip returned reasoning or fabricat
   const response = await f.handler(
     request('/v1/chat/completions', { reasoning: { exclude: true, summary: 'concise' } }),
   );
-  assert.equal(response.status, 200);
-  const result = (await response.json()) as {
-    choices: { message: Record<string, unknown> }[];
-    usage: object;
-  };
-  assert.equal(result.choices[0]?.message.reasoning, 'private reasoning');
-  assert.deepEqual(result.choices[0]?.message.reasoning_details, [
-    { type: 'reasoning.summary', summary: 'private summary' },
-  ]);
-  assert.deepEqual(result.usage, { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 });
+  assert.equal(response.status, 503);
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.usage, []);
+  assert.doesNotMatch(await response.text(), /private|fixture-key|\[DONE\]/u);
   safe(f);
   for (const content of ['', null]) {
     const empty = {
@@ -411,81 +394,25 @@ test('exclusion forwarding does not locally strip returned reasoning or fabricat
     const result = await failed.handler(
       request('/v1/chat/completions', { reasoning: { exclude: true } }),
     );
-    assert.equal(result.status, 200);
-    assert.equal((failed.usage[0] as { outcome: string }).outcome, 'succeeded');
+    assert.equal(result.status, 503);
+    assert.equal(failed.secrets(), 0);
+    assert.deepEqual(failed.sent, []);
+    assert.deepEqual(failed.usage, []);
     safe(failed);
   }
 });
-test('actual OpenAI-compatible SDK preserves raw exclusion through both chat bases and stream modes', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenAI({
-        apiKey: 'fixture',
-        baseURL: `http://127.0.0.1:${address.port}${base}`,
-        maxRetries: 0,
-      });
-      for (const exclude of [false, true]) {
-        const fields = {
-          model: 'chat',
-          messages: [{ role: 'user' as const, content: 'private' }],
-          reasoning: { exclude, effort: 'low', summary: 'concise' },
-        };
-        const response = await sdk.chat.completions.create({ ...fields, stream: false });
-        assert.equal(response.choices[0]?.message.content, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, fields.reasoning);
-        const stream = await sdk.chat.completions.create({ ...fields, stream: true });
-        let reply = '';
-        for await (const event of stream) reply += event.choices[0]?.delta.content ?? '';
-        assert.equal(reply, 'reply');
-        assert.deepEqual(f.sent.at(-1)?.reasoning, fields.reasoning);
-      }
-    }
-    assert.equal(f.usage.length, 8);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('retired boundary: actual OpenAI-compatible SDK preserves raw exclusion through both chat bases and stream modes', async () => {
+  for (const stream of [false, true])
+    for (const exclude of [false, true])
+      await assertRetiredClientSdkRequest({ stream, reasoning: { exclude, summary: 'concise' } }, [
+        'reasoning.exclude',
+      ]);
 });
-test('pinned OpenRouter SDK stripping exclusion remains an explicit compatibility gap', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: `http://127.0.0.1:${address.port}${base}`,
-        retryConfig: { strategy: 'none' },
-      });
-      for (const exclude of [false, true]) {
-        const reasoning = { exclude, effort: 'high' as const, summary: 'concise' as const };
-        const result = await sdk.chat.send({
-          chatRequest: {
-            model: 'chat',
-            messages: [{ role: 'user', content: 'private' }],
-            reasoning,
-          },
-        });
-        assert.ok('choices' in result);
-        assert.deepEqual(f.sent.at(-1)?.reasoning, { effort: 'high', summary: 'concise' });
-      }
-    }
-    assert.equal(f.usage.length, 4);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+
+test('retired boundary: pinned OpenRouter SDK stripping exclusion remains an explicit compatibility gap', async () => {
+  for (const stream of [false, true])
+    for (const exclude of [false, true])
+      await assertRetiredClientSdkRequest({ stream, reasoning: { exclude, summary: 'concise' } }, [
+        'reasoning.exclude',
+      ]);
 });

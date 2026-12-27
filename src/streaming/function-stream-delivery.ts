@@ -66,10 +66,12 @@ export function createFunctionStreamDelivery(input: {
           throw new DirectProviderFailure('other', true, true);
         usageLogprobs = snapshotChatLogprobs(complete.usageLogprobs);
         const nativeFinishReason: unknown = complete.nativeFinishReason;
+        const serviceTier: unknown = complete.serviceTier;
+        const systemFingerprint: unknown = complete.systemFingerprint;
         if (
-          nativeFinishReason !== undefined &&
-          nativeFinishReason !== null &&
-          typeof nativeFinishReason !== 'string'
+          [nativeFinishReason, serviceTier, systemFingerprint].some(
+            (value) => value !== undefined && value !== null && typeof value !== 'string',
+          )
         )
           throw new DirectProviderFailure('other', true, true);
         return {
@@ -78,11 +80,13 @@ export function createFunctionStreamDelivery(input: {
           model: complete.model,
           finishReason: complete.finishReason,
           usage: snapshotChatUsage(complete.usage),
-          ...(nativeFinishReason === undefined ? {} : { nativeFinishReason }),
-          ...(complete.serviceTier === undefined ? {} : { serviceTier: complete.serviceTier }),
-          ...(complete.systemFingerprint === undefined
+          ...(nativeFinishReason === undefined
             ? {}
-            : { systemFingerprint: complete.systemFingerprint }),
+            : { nativeFinishReason: nativeFinishReason as string | null }),
+          ...(serviceTier === undefined ? {} : { serviceTier: serviceTier as string | null }),
+          ...(systemFingerprint === undefined
+            ? {}
+            : { systemFingerprint: systemFingerprint as string | null }),
         };
       } catch (error) {
         if (emitted || input.signal?.aborted)

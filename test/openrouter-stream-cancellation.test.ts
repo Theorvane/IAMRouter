@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import {
-  OpenRouterChatFailure,
-  type OpenRouterChatPorts,
-} from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
-import { invokeDelegatedTextStream } from '../src/streaming/invoke-delegated-text-stream.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
+import { invokeManagedTextStream } from '../src/streaming/invoke-managed-text-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import type { NativeReplayPorts } from './helpers/native-replay-invokers.ts';
+import { createNativeTextReplay } from './helpers/native-replay-invokers.ts';
 
 const encoder = new TextEncoder();
 const request = { model: 'chat', messages: [{ role: 'user' as const, content: 'private prompt' }] };
@@ -45,8 +43,8 @@ function successfulResponse() {
   });
 }
 
-function invoker(ports: Partial<OpenRouterChatPorts> = {}) {
-  return createOpenRouterTextStreamInvoker({
+function invoker(ports: Partial<NativeReplayPorts> = {}) {
+  return createNativeTextReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => 'private-key',
     fetcher: async () => successfulResponse(),
@@ -54,13 +52,13 @@ function invoker(ports: Partial<OpenRouterChatPorts> = {}) {
   });
 }
 
-function failure(started: boolean, billed: boolean, category = 'upstream') {
+function failure(started: boolean, billed: boolean, category = 'other') {
   return (error: unknown) => {
-    assert.ok(error instanceof OpenRouterChatFailure);
+    assert.ok(error instanceof DirectProviderFailure);
     assert.equal(error.category, category);
     assert.equal(error.responseStarted, started);
     assert.equal(error.possiblyBilled, billed);
-    assert.equal(error.message, 'OpenRouter chat attempt failed');
+    assert.equal(error.message, 'Direct provider attempt failed');
     assert.equal(JSON.stringify(error).includes('private'), false);
     return true;
   };
@@ -264,20 +262,19 @@ test('delegated cancellation records one possibly billed failed attempt and no t
       );
     },
   });
-  const running = invokeDelegatedTextStream({
+  const running = invokeManagedTextStream({
     principalId: 'user-1',
     credentialId: 'credential-1',
     policyVersions: [],
     principalActive: true,
     requestId: 'req-cancel',
     routeVersion: 'v1',
-    credentialRef: 'secret/openrouter',
     modelAlias: 'chat',
     request,
     candidates: [
       {
         id: 'candidate-1',
-        kind: 'delegated',
+        kind: 'managed',
         upstreamModelId: attempt.upstreamModelId,
         providerId: 'openai',
       },
@@ -291,14 +288,14 @@ test('delegated cancellation records one possibly billed failed attempt and no t
     },
     ports: {
       checkLimit: async () => true,
-      resolveVerifiedProviderSlug: async () => 'OpenAI',
+      resolveSecret: async () => assert.fail('unexpected selector credential'),
       writeUsage: async (record) => {
         records.push(record);
       },
       writeAudit: async (event) => {
         audits.push(event);
       },
-      invokeOpenRouterTextStream: (_ref, scope, chat, callback) =>
+      invokeDirectTextStream: (scope, chat, callback) =>
         invokeStream(scope, chat, callback, cancellation.signal),
     },
   });
@@ -306,7 +303,7 @@ test('delegated cancellation records one possibly billed failed attempt and no t
   cancellation.abort('private reason');
   assert.deepEqual(await running, {
     status: 'failed',
-    reason: 'upstream-failed',
+    reason: 'provider-failed',
     possiblyBilled: true,
   });
   assert.equal(calls, 1);
@@ -353,20 +350,19 @@ test('pre-dispatch cancellation has decision audit but no billable usage handoff
       return 'private-key';
     },
   });
-  const result = await invokeDelegatedTextStream({
+  const result = await invokeManagedTextStream({
     principalId: 'user-1',
     credentialId: 'credential-1',
     policyVersions: [],
     principalActive: true,
     requestId: 'req-early',
     routeVersion: 'v1',
-    credentialRef: 'secret/openrouter',
     modelAlias: 'chat',
     request,
     candidates: [
       {
         id: 'candidate-1',
-        kind: 'delegated',
+        kind: 'managed',
         upstreamModelId: attempt.upstreamModelId,
         providerId: 'openai',
       },
@@ -379,21 +375,22 @@ test('pre-dispatch cancellation has decision audit but no billable usage handoff
     },
     ports: {
       checkLimit: async () => true,
-      resolveVerifiedProviderSlug: async () => 'OpenAI',
+      resolveSecret: async () => assert.fail('unexpected selector credential'),
       writeUsage: async (record) => {
         records.push(record);
       },
       writeAudit: async (event) => {
         audits.push(event);
       },
-      invokeOpenRouterTextStream: (_ref, scope, chat, callback) =>
+      invokeDirectTextStream: (scope, chat, callback) =>
         invokeStream(scope, chat, callback, cancellation.signal),
     },
   });
-  assert.deepEqual(result, { status: 'failed', reason: 'upstream-failed', possiblyBilled: false });
+  assert.deepEqual(result, { status: 'failed', reason: 'provider-failed' });
+  assert.equal('possiblyBilled' in result ? result.possiblyBilled : false, false);
   assert.equal(records.length, 0);
   assert.equal(secrets, 0);
-  assert.equal(audits.length, 2);
+  assert.equal(audits.length, 3);
   assert.equal(JSON.stringify(audits).includes('private'), false);
 });
 

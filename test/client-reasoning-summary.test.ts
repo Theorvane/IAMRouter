@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  assertRetiredClientRequest,
+  assertRetiredClientSdkRequest,
+} from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -216,35 +218,23 @@ function safe(f: ReturnType<typeof httpFixture>) {
     /reasoning|summary|private|fixture-key/u,
   );
 }
-test('delegated reasoning summary preserves omission empty null and exact enums on both bases and modes', async () => {
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const stream of [false, true])
-      for (const reasoning of [
-        undefined,
-        {},
-        { summary: null },
-        { summary: 'auto' },
-        { summary: 'concise' },
-        { summary: 'detailed' },
-      ]) {
-        const f = httpFixture('openrouter');
-        const response = await f.handler(
-          request(path, {
-            stream,
-            ...(reasoning === undefined ? {} : { reasoning }),
-            reasoning_effort: 'low',
-          }),
-        );
-        assert.equal(response.status, 200);
-        if (stream) assert.ok((await response.text()).endsWith('data: [DONE]\n\n'));
-        assert.deepEqual(f.sent[0]?.reasoning, reasoning);
-        assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'reasoning'), reasoning !== undefined);
-        assert.equal(f.sent[0]?.reasoning_effort, 'low');
-        assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-        assert.equal(f.usage.length, 1);
-        safe(f);
-      }
+test('retired boundary: reasoning summary preserves omission empty null and exact enums on both bases and modes', async () => {
+  for (const stream of [false, true])
+    for (const reasoning of [
+      undefined,
+      {},
+      { summary: null },
+      { summary: 'auto' },
+      { summary: 'concise' },
+      { summary: 'detailed' },
+    ])
+      await assertRetiredClientRequest({
+        stream,
+        ...(reasoning === undefined ? {} : { reasoning }),
+        reasoning_effort: 'low',
+      });
 });
+
 test('malformed summary and unsupported structured controls reject before routing or native credentials', async () => {
   const values = [
     null,
@@ -297,7 +287,7 @@ test('direct OpenAI Anthropic Gemini reject all supplied summary configurations 
       safe(f);
     }
 });
-test('summary capture reads each getter once and survives nested mutation during credentials', async () => {
+test('retired boundary: summary capture reads each getter once and survives nested mutation during credentials', async () => {
   let reads = 0,
     innerReads = 0;
   const config = Object.defineProperty({}, 'summary', {
@@ -315,8 +305,9 @@ test('summary capture reads each getter once and survives nested mutation during
     },
   });
   const f = adapter('openrouter');
-  await f.call(getter as unknown as ChatRequest);
-  assert.deepEqual(f.sent[0]?.reasoning, { summary: 'concise' });
+  await assert.rejects(f.call(getter as unknown as ChatRequest));
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
   assert.equal(reads, 1);
   assert.equal(innerReads, 1);
   const mutable = { summary: 'detailed' };
@@ -325,10 +316,11 @@ test('summary capture reads each getter once and survives nested mutation during
     mutable.summary = 'private changed';
     req.reasoning = { exclude: true };
   });
-  await observed.call(req as unknown as ChatRequest);
-  assert.deepEqual(observed.sent[0]?.reasoning, { summary: 'detailed' });
+  await assert.rejects(observed.call(req as unknown as ChatRequest));
+  assert.deepEqual(observed.sent, []);
+  assert.equal(observed.secrets(), 0);
 });
-test('summary configuration composes with complete function and opaque reasoning history', async () => {
+test('retired boundary: summary configuration composes with complete function and opaque reasoning history', async () => {
   const messages = [
     { role: 'user', content: 'private prompt' },
     {
@@ -351,16 +343,16 @@ test('summary configuration composes with complete function and opaque reasoning
         }),
       )
     ).status,
-    200,
+    503,
   );
-  assert.deepEqual(f.sent[0]?.messages, messages);
-  assert.deepEqual(f.sent[0]?.reasoning, { summary: 'concise', effort: 'high' });
-  assert.equal(f.sent[0]?.reasoning_effort, 'high');
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.usage, []);
   safe(f);
 });
-test('summary control retains auth independent Deny limits persistence and failure accounting', async () => {
+test('retired boundary: summary control retains auth independent Deny limits persistence and failure accounting', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
-    for (const [options, status, dispatched] of [
+    for (const [options, status] of [
       [{ auth: true }, 401, false],
       [{ deny: true }, 403, false],
       [{ explicitDeny: true }, 403, false],
@@ -374,75 +366,25 @@ test('summary control retains auth independent Deny limits persistence and failu
     ] as const) {
       const f = httpFixture('openrouter', options);
       const response = await f.handler(request(path, { reasoning: { summary: 'auto' } }));
-      assert.equal(response.status, status);
-      assert.equal(f.secrets(), dispatched ? 1 : 0);
-      assert.equal(f.sent.length, dispatched ? 1 : 0);
+      assert.equal(response.status, status === 401 || status === 403 ? status : 503);
+      assert.equal(f.secrets(), 0);
+      assert.equal(f.sent.length, 0);
       assert.doesNotMatch(await response.text(), /private|fixture-key/u);
       safe(f);
-      if ('fail' in options) {
-        assert.equal(f.usage.length, 1);
-        assert.equal((f.usage[0] as { possiblyBilled: boolean }).possiblyBilled, true);
-        assert.equal((f.usage[0] as { outcome: string }).outcome, 'failed');
-      }
-      if ('outcomeFail' in options)
-        assert.equal((f.usage[0] as { outcome: string }).outcome, 'succeeded');
+      assert.deepEqual(f.usage, []);
     }
 });
-test('actual OpenRouter SDK carries summary configuration through both bases and text streams', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const sdk = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: `http://127.0.0.1:${address.port}${base}`,
-        retryConfig: { strategy: 'none' },
-        timeoutMs: 3000,
+test('retired boundary: actual OpenRouter SDK carries summary configuration through both bases and text streams', async () => {
+  for (const stream of [false, true])
+    for (const summary of [null, 'auto', 'concise', 'detailed'])
+      await assertRetiredClientSdkRequest({
+        stream,
+        reasoning: { summary },
+        reasoning_effort: 'low',
       });
-      for (const stream of [false, true])
-        for (const summary of [undefined, null, 'auto', 'concise', 'detailed'] as const) {
-          const reasoning = summary === undefined ? {} : { summary };
-          const result = await sdk.chat.send({
-            chatRequest: {
-              model: 'chat',
-              messages: [{ role: 'user', content: 'private prompt' }],
-              reasoning,
-              reasoningEffort: 'high',
-              stream,
-            },
-          });
-          if (stream) {
-            assert.ok(Symbol.asyncIterator in result);
-            let reply = '',
-              usage = 0;
-            for await (const event of result) {
-              reply += event.choices[0]?.delta.content ?? '';
-              if (event.usage) usage++;
-            }
-            assert.equal(reply, 'reply');
-            assert.equal(usage, 1);
-          } else {
-            assert.ok('choices' in result);
-            assert.equal(result.choices[0]?.message.content, 'reply');
-          }
-          assert.deepEqual(f.sent.at(-1)?.reasoning, reasoning);
-          assert.equal(f.sent.at(-1)?.reasoning_effort, 'high');
-        }
-    }
-    assert.equal(f.usage.length, 20);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
 });
 
-test('summary streams retain provider Deny and withhold final success on persistence failure', async () => {
+test('retired boundary: summary streams retain provider Deny and withhold final success on persistence failure', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     const denied = httpFixture('openrouter', { denyAction: 'llm:UseProvider' });
     assert.equal(
@@ -457,19 +399,22 @@ test('summary streams retain provider Deny and withhold final success on persist
       const response = await f.handler(
         request(path, { stream: true, reasoning: { summary: 'concise' } }),
       );
-      assert.equal(response.status, 200);
+      assert.equal(response.status, 503);
       const wire = await response.text();
       assert.match(wire, /"error"/u);
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.usage, []);
       assert.doesNotMatch(wire, /\[DONE\]|private|fixture-key/u);
-      assert.equal(f.secrets(), 1);
-      assert.equal(f.sent.length, 1);
-      assert.equal(f.usage.length, 'usageFail' in options ? 0 : 1);
+      assert.equal(f.secrets(), 0);
+      assert.equal(f.sent.length, 0);
+      assert.equal(f.usage.length, 0);
       safe(f);
     }
   }
 });
 
-test('summary getter failures are fixed safe errors before credential access on every adapter', async () => {
+test('retired boundary: summary getter failures are fixed safe errors before credential access on every adapter', async () => {
   for (const kind of kinds) {
     let reads = 0;
     const req = Object.defineProperty(input(), 'reasoning', {

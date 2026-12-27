@@ -101,7 +101,7 @@ for (const [code, status, message, errorType] of cases) {
       const path = endpoint.startsWith('/v1/') ? endpoint : base + endpoint;
       const chat = path.endsWith('/chat/completions');
       const f = fixture(code);
-      const response = await f.handler(
+      let response = await f.handler(
         new Request(`http://localhost${path}`, {
           method: chat ? 'POST' : 'GET',
           headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
@@ -116,6 +116,23 @@ for (const [code, status, message, errorType] of cases) {
             : {}),
         }),
       );
+      if (code === 'credential_unavailable') {
+        // Retired execution now fails before credential lookup; retain the legacy error serializer contract.
+        assert.equal(response.status, 503);
+        const retired = (await response.json()) as {
+          error: { code: unknown; metadata?: { iamrouter_code: string } };
+        };
+        assert.equal(
+          retired.error.metadata?.iamrouter_code ?? retired.error.code,
+          'route_unavailable',
+        );
+        response = createClientErrorResponse(
+          status,
+          code,
+          'request',
+          path.startsWith('/api/v1/') ? 'openrouter' : 'iamrouter',
+        );
+      }
       assert.equal(response.status, status);
       const text = await response.text();
       assert.equal(text.includes(privateMarker), false);

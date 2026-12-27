@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatRequest } from '../src/gateway/chat-handler.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
-import type { DelegatedRouteAuditEvent } from '../src/routing/invoke-delegated-route.ts';
+import type { ManagedRouteAuditEvent } from '../src/routing/invoke-jev-managed-route.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { invokeDelegatedTextStream } from '../src/streaming/invoke-delegated-text-stream.ts';
+import { invokeManagedTextStream } from '../src/streaming/invoke-managed-text-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
 const request: ChatRequest = {
@@ -13,13 +14,13 @@ const request: ChatRequest = {
 const candidates = [
   {
     id: 'allowed',
-    kind: 'delegated' as const,
+    kind: 'managed' as const,
     upstreamModelId: 'openai/example',
     providerId: 'openai',
   },
   {
     id: 'denied',
-    kind: 'delegated' as const,
+    kind: 'managed' as const,
     upstreamModelId: 'openai/example',
     providerId: 'other',
   },
@@ -33,8 +34,8 @@ function fixture() {
   const order: string[] = [];
   const frames: string[] = [];
   const usage: UsageRecord[] = [];
-  const audit: DelegatedRouteAuditEvent[] = [];
-  const input: Parameters<typeof invokeDelegatedTextStream>[0] = {
+  const audit: ManagedRouteAuditEvent[] = [];
+  const input: Parameters<typeof invokeManagedTextStream>[0] = {
     principalId: 'principal-1',
     credentialId: 'proxy-credential',
     policyVersions: [],
@@ -42,7 +43,6 @@ function fixture() {
     modelAlias: 'approved-chat',
     requestId: 'req-1',
     routeVersion: 'v1',
-    credentialRef: 'secret/openrouter',
     candidates,
     statements,
     request,
@@ -51,10 +51,7 @@ function fixture() {
       frames.push(frame);
     },
     ports: {
-      resolveVerifiedProviderSlug: async (providerId) => {
-        order.push('map');
-        return providerId === 'openai' ? 'OpenAI' : undefined;
-      },
+      resolveSecret: async () => assert.fail('unexpected selector credential'),
       checkLimit: async () => {
         order.push('limit');
         return true;
@@ -67,13 +64,9 @@ function fixture() {
         order.push('usage');
         usage.push(record);
       },
-      invokeOpenRouterTextStream: async (ref, attempt, chat, onDelta) => {
+      invokeDirectTextStream: async (attempt, chat, onDelta) => {
         order.push('invoke');
-        assert.equal(ref, 'secret/openrouter');
-        assert.deepEqual(attempt, {
-          upstreamModelId: 'openai/example',
-          authorizedProviderSlugs: ['OpenAI'],
-        });
+        assert.deepEqual(attempt, candidates[0]);
         assert.deepEqual(chat, request);
         await onDelta({
           kind: 'delta',
@@ -106,18 +99,18 @@ function fixture() {
 
 test('passes authorized text through IAM, limit, usage and audit before final frames', async () => {
   const f = fixture();
-  const result = await invokeDelegatedTextStream(f.input);
+  const result = await invokeManagedTextStream(f.input);
   assert.equal(result.status, 'invoked');
   if (result.status !== 'invoked') return;
   assert.deepEqual(f.order, [
-    'map',
     'limit',
-    'audit:delegated-selection',
+    'audit:selection-started',
+    'audit:decision',
     'invoke',
     'frame',
     'frame',
     'usage',
-    'audit:delegated-attempt',
+    'audit:attempt',
   ]);
   assert.equal(f.frames.length, 2);
   assert.equal(f.frames[0]?.includes('approved-chat'), true);
@@ -130,7 +123,7 @@ test('passes authorized text through IAM, limit, usage and audit before final fr
     completionTokens: 2,
     totalTokens: 5,
   });
-  assert.equal(f.audit[1]?.kind, 'delegated-attempt');
+  assert.equal(f.audit[2]?.kind, 'attempt');
   assert.deepEqual(
     result.finalFrames.map((frame) => (frame.startsWith('data: [DONE]') ? '[DONE]' : 'usage')),
     ['usage', '[DONE]'],
@@ -157,7 +150,7 @@ test('model/provider IAM and limit denials send no frames or upstream calls', as
       ports:
         variant === 'limit' ? { ...f.input.ports, checkLimit: async () => false } : f.input.ports,
     };
-    const result = await invokeDelegatedTextStream(input);
+    const result = await invokeManagedTextStream(input);
     assert.equal(result.status, 'denied');
     assert.equal(f.frames.length, 0);
     assert.equal(f.usage.length, 0);
@@ -165,20 +158,29 @@ test('model/provider IAM and limit denials send no frames or upstream calls', as
   }
 });
 
-test('missing trusted streaming invoker fails configuration before a provider call', async () => {
+test('retired coordinator without trusted invoker denies before provider work', async () => {
   const f = fixture();
-  const { invokeOpenRouterTextStream: _unused, ...ports } = f.input.ports;
-  const result = await invokeDelegatedTextStream({ ...f.input, ports });
+  const result = await invokeDelegatedTextStream({
+    ...f.input,
+    credentialRef: 'secret/retired',
+    candidates: candidates.map((c) => ({ ...c, kind: 'delegated' as const })),
+    ports: {
+      checkLimit: async () => assert.fail('retired quota'),
+      resolveVerifiedProviderSlug: async () => assert.fail('retired mapping'),
+      writeUsage: async () => assert.fail('retired usage'),
+      writeAudit: async () => {},
+    },
+  });
   assert.deepEqual(result, { status: 'denied', reason: 'configuration' });
-  assert.equal(f.frames.length, 0);
-  assert.equal(f.usage.length, 0);
+  assert.deepEqual(f.frames, []);
+  assert.deepEqual(f.usage, []);
   assert.equal(f.order.includes('invoke'), false);
 });
 
 test('upstream and output failures keep a failed possibly billed record without final frames', async () => {
   for (const variant of ['upstream', 'output'] as const) {
     const f = fixture();
-    const result = await invokeDelegatedTextStream({
+    const result = await invokeManagedTextStream({
       ...f.input,
       ...(variant === 'output'
         ? {
@@ -191,23 +193,23 @@ test('upstream and output failures keep a failed possibly billed record without 
         variant === 'upstream'
           ? {
               ...f.input.ports,
-              invokeOpenRouterTextStream: async () => {
-                throw new OpenRouterChatFailure('upstream', true, true);
+              invokeDirectTextStream: async () => {
+                throw new DirectProviderFailure('other', true, true);
               },
             }
           : f.input.ports,
     });
-    assert.deepEqual(result, { status: 'failed', reason: 'upstream-failed', possiblyBilled: true });
+    assert.deepEqual(result, { status: 'failed', reason: 'provider-failed', possiblyBilled: true });
     assert.equal(f.usage[0]?.outcome, 'failed');
     assert.equal(f.usage[0]?.possiblyBilled, true);
-    assert.equal(f.audit.at(-1)?.kind, 'delegated-attempt');
+    assert.equal(f.audit.at(-1)?.kind, 'attempt');
   }
 });
 
 test('usage or success-audit handoff failure never returns terminal success frames', async () => {
   for (const variant of ['usage', 'audit'] as const) {
     const f = fixture();
-    const result = await invokeDelegatedTextStream({
+    const result = await invokeManagedTextStream({
       ...f.input,
       ports: {
         ...f.input.ports,
@@ -219,7 +221,7 @@ test('usage or success-audit handoff failure never returns terminal success fram
             }
           : {
               writeAudit: async (event) => {
-                if (event.kind === 'delegated-attempt') throw new Error('private audit');
+                if (event.kind === 'attempt') throw new Error('private audit');
                 f.audit.push(event);
               },
             }),
@@ -233,11 +235,11 @@ test('usage or success-audit handoff failure never returns terminal success fram
 
 test('inconsistent trusted stream outcome cannot be accounted as success', async () => {
   const f = fixture();
-  const result = await invokeDelegatedTextStream({
+  const result = await invokeManagedTextStream({
     ...f.input,
     ports: {
       ...f.input.ports,
-      invokeOpenRouterTextStream: async () => ({
+      invokeDirectTextStream: async () => ({
         status: 'complete',
         id: 'gen-1',
         model: 'approved-chat',
@@ -252,11 +254,11 @@ test('inconsistent trusted stream outcome cannot be accounted as success', async
 
 test('missing final usage remains missing in the ledger and sends only DONE', async () => {
   const f = fixture();
-  const result = await invokeDelegatedTextStream({
+  const result = await invokeManagedTextStream({
     ...f.input,
     ports: {
       ...f.input.ports,
-      invokeOpenRouterTextStream: async (_ref, _attempt, _request, onDelta) => {
+      invokeDirectTextStream: async (_attempt, _request, onDelta) => {
         await onDelta({
           kind: 'delta',
           id: 'gen-1',
@@ -288,7 +290,7 @@ test('missing final usage remains missing in the ledger and sends only DONE', as
 test('frame callbacks receive frozen identity-only metadata', async () => {
   const f = fixture();
   const identities: unknown[] = [];
-  const result = await invokeDelegatedTextStream({
+  const result = await invokeManagedTextStream({
     ...f.input,
     onFrame: async (frame, identity) => {
       assert.equal(Object.isFrozen(identity), true);
@@ -309,10 +311,10 @@ test('frame callbacks receive frozen identity-only metadata', async () => {
 
 test('stream tier final handoff captures once and keeps callback identity/accounting metadata clean', async () => {
   const f = fixture(),
-    original = f.input.ports.invokeOpenRouterTextStream;
+    original = f.input.ports.invokeDirectTextStream;
   assert.ok(original);
   let reads = 0;
-  const result = await invokeDelegatedTextStream({
+  const result = await invokeManagedTextStream({
     ...f.input,
     onFrame: async (frame, identity) => {
       assert.equal(Object.isFrozen(identity), true);
@@ -321,9 +323,8 @@ test('stream tier final handoff captures once and keeps callback identity/accoun
     },
     ports: {
       ...f.input.ports,
-      invokeOpenRouterTextStream: async (ref, attempt, chat, onDelta, signal) => {
+      invokeDirectTextStream: async (attempt, chat, onDelta, signal) => {
         const outcome = await original(
-          ref,
           attempt,
           chat,
           (delta) => onDelta({ ...delta, serviceTier: 'private-delta-tier' }),
