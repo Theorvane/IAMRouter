@@ -8106,7 +8106,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     ];
   }
 
+  const appearanceButtons = new Map<string, DashboardNode>();
   function renderSettings(): DashboardNode[] {
+    appearanceButtons.clear();
     const paletteGroup = el('div', 'settings-option-grid');
     paletteGroup.setAttribute('role', 'group');
     paletteGroup.setAttribute('aria-label', tr('theme.palette', 'Color palette'));
@@ -8115,7 +8117,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       button.setAttribute('type', 'button');
       button.setAttribute('data-palette-option', palette.id);
       button.setAttribute('aria-pressed', String(env.theme?.getPalette?.() === palette.id));
-      button.addEventListener('click', () => env.theme?.setPalette?.(palette.id));
+      appearanceButtons.set(`palette:${palette.id}`, button);
+      button.addEventListener('click', () => {
+        env.theme?.setPalette?.(palette.id);
+        appearanceButtons.get(`palette:${palette.id}`)?.focus();
+      });
       paletteGroup.append(button);
     }
     const activeLocale: 'en' | 'ko' = env.i18n ? env.i18n.getLocale() : 'en';
@@ -8186,6 +8192,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       );
       btn.setAttribute('type', 'button');
       btn.setAttribute('data-theme-option', opt.id);
+      appearanceButtons.set(`mode:${opt.id}`, btn);
       btn.setAttribute('aria-pressed', String(activeThemePref === opt.id));
       btn.addEventListener('click', (event) => {
         event.preventDefault();
@@ -8195,6 +8202,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         } else {
           render();
         }
+        appearanceButtons.get(`mode:${opt.id}`)?.focus();
       });
       themeGroup.append(btn);
     }

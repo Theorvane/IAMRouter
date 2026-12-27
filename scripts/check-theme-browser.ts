@@ -232,6 +232,22 @@ try {
           }
         }
     }
+    if (surface === 'builtin') {
+      assert.equal(
+        await evaluate(
+          `(() => {const button=document.querySelector('[data-palette-option="catppuccin"]');button.focus();button.click();return document.activeElement.dataset.paletteOption === 'catppuccin';})()`,
+        ),
+        true,
+        'palette activation retains focus after settings update',
+      );
+      assert.equal(
+        await evaluate(
+          `(() => {const button=document.querySelector('[data-theme-option="light"]');button.focus();button.click();return document.activeElement.dataset.themeOption === 'light';})()`,
+        ),
+        true,
+        'mode activation retains focus after settings update',
+      );
+    }
     await send('Input.dispatchKeyEvent', {
       type: 'keyDown',
       key: 'Tab',
