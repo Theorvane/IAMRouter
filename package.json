@@ -48,6 +48,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@theorvane/design-system": "https://github.com/Theorvane/design-system/releases/download/v2.4.0/theorvane-design-system-2.4.0.tgz",
     "jose": "6.2.12",
     "pg": "^8.23.0",
     "zod": "4.6.6"

@@ -1,6 +1,6 @@
 import { Check, Globe, Monitor, Moon, Sun } from 'lucide-react';
 import type { Locale } from '../../i18n/index.ts';
-import type { ThemePreference } from '../../theme/index.ts';
+import { THEMES, type ThemeId, type ThemePreference } from '../../theme/index.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
 import {
@@ -18,7 +18,7 @@ import { cn } from '../lib/utils.ts';
 
 export function SettingsView() {
   const { locale, setLocale, t } = useI18n();
-  const { preference, resolved, setTheme } = useTheme();
+  const { palette, setPalette, preference, resolved, setTheme } = useTheme();
 
   const languageOptions: readonly {
     readonly code: Locale;
@@ -164,6 +164,21 @@ export function SettingsView() {
                 );
               })}
             </fieldset>
+            <label className="flex flex-col gap-2 text-sm font-medium">
+              {t('theme.palette')}
+              <select
+                aria-label={t('theme.palette')}
+                value={palette}
+                onChange={(event) => setPalette(event.target.value as ThemeId)}
+                className="rounded-md border border-input bg-background p-3 text-foreground"
+              >
+                {THEMES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <p className="text-xs text-muted-foreground">
               {t('theme.effectiveStatus', {
                 resolved: resolved === 'dark' ? t('theme.dark') : t('theme.light'),
@@ -173,7 +188,7 @@ export function SettingsView() {
         </Card>
       </div>
 
-      <Alert>
+      <Alert variant="neutral">
         <AlertDescription>{t('settings.localOnlyNote')}</AlertDescription>
       </Alert>
     </section>

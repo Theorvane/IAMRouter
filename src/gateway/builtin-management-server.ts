@@ -32,6 +32,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/playground/test', { method: 'POST', maxBytes: 262144, deadlineMs: 125000 }],
   ['/management', { method: 'GET', maxBytes: 0 }],
   ['/management.js', { method: 'GET', maxBytes: 0 }],
+  ['/management-theme.js', { method: 'GET', maxBytes: 0 }],
   ['/management.css', { method: 'GET', maxBytes: 0 }],
   ['/favicon.svg', { method: 'GET', maxBytes: 0 }],
   ['/favicon-16.png', { method: 'GET', maxBytes: 0 }],

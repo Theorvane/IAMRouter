@@ -472,6 +472,7 @@ test('separate socket boundary uses trusted origin and rejects noncanonical targ
   try {
     assert.equal(await get('/management/v1/me'), 200);
     assert.equal(await get('/management.css'), 200);
+    assert.equal(await get('/management-theme.js'), 200);
     // 10th allowlisted path: /management/auth/signup accepts POST with bounded Content-Length
     const signupStatus = await new Promise<number>((resolve, reject) => {
       const payload = '{"account":"owner"}';
@@ -515,7 +516,7 @@ test('separate socket boundary uses trusted origin and rejects noncanonical targ
       }),
       403,
     );
-    assert.equal(calls, 3);
+    assert.equal(calls, 4);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));

@@ -87,6 +87,9 @@ export interface DashboardI18n {
   subscribe?(listener: (locale: 'en' | 'ko') => void): () => void;
 }
 export interface DashboardTheme {
+  getPalette?(): string;
+  getPalettes?(): readonly { readonly id: string; readonly label: string }[];
+  setPalette?(next: string): void;
   getPreference(): 'system' | 'light' | 'dark';
   getResolved(): 'light' | 'dark';
   setPreference(next: 'system' | 'light' | 'dark'): void;
@@ -8104,6 +8107,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
 
   function renderSettings(): DashboardNode[] {
+    const paletteGroup = el('div', 'settings-option-grid');
+    paletteGroup.setAttribute('role', 'group');
+    paletteGroup.setAttribute('aria-label', tr('theme.palette', 'Color palette'));
+    for (const palette of env.theme?.getPalettes?.() ?? []) {
+      const button = text('button', 'settings-option-card', palette.label);
+      button.setAttribute('type', 'button');
+      button.setAttribute('data-palette-option', palette.id);
+      button.setAttribute('aria-pressed', String(env.theme?.getPalette?.() === palette.id));
+      button.addEventListener('click', () => env.theme?.setPalette?.(palette.id));
+      paletteGroup.append(button);
+    }
     const activeLocale: 'en' | 'ko' = env.i18n ? env.i18n.getLocale() : 'en';
     const activeThemePref: 'system' | 'light' | 'dark' = env.theme
       ? env.theme.getPreference()
@@ -8218,6 +8232,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'Choose between System, Light, and Dark appearance. Saved only in this browser.',
           ),
         ),
+        paletteGroup,
         themeGroup,
         el(
           'div',
