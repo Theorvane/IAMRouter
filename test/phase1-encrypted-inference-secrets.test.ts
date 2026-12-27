@@ -548,16 +548,14 @@ test('review regressions (P1 #2b, P2 #4, P2 #7): half-open failover without 503 
   assert.equal(openConnectionCalled, false);
   assert.ok(reports.length > 0);
 
-  // P2 #4 (OpenRouter transport): pre-response fetch failure sets networkError: true
+  // Retired transport must stop before the former pre-response network failure can occur.
   let orNetErr: unknown;
   try {
     await invokeOpenRouterChatTransport(
       {
         credentialRef: 'or-key',
-        resolveSecret: async () => 'sk-or-test',
-        fetcher: async () => {
-          throw new TypeError('fetch failed');
-        },
+        resolveSecret: async () => assert.fail('retired credential lookup'),
+        fetcher: async () => assert.fail('retired provider fetch'),
       },
       { upstreamModelId: 'openai/gpt-4o', authorizedProviderSlugs: ['openai'] },
       { model: 'auto', messages: [{ role: 'user', content: 'hi' }] },
@@ -567,7 +565,9 @@ test('review regressions (P1 #2b, P2 #4, P2 #7): half-open failover without 503 
     orNetErr = err;
   }
   assert.ok(orNetErr instanceof OpenRouterChatFailure);
-  assert.equal(orNetErr.networkError, true);
+  assert.equal(orNetErr.networkError, false);
+  assert.equal(orNetErr.category, 'configuration');
+  assert.equal(orNetErr.possiblyBilled, false);
 
   // P1 #2b & P2 #4 against real createPostgresOwnedChatHandler (PGlite):
   // 1) Pre-response network error on stage 1 fails over cleanly to stage 2

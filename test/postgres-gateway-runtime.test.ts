@@ -440,23 +440,18 @@ test('dual runtime migrates before configuration and invokes both persisted rout
         headers: { authorization: `Bearer ${issued.token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ model, messages: [{ role: 'user', content: 'fixture request' }] }),
       });
-      assert.equal(response.status, 200);
-      assert.equal(((await response.json()) as { model: string }).model, model);
+      assert.equal(response.status, model === 'or-chat' ? 503 : 200);
+      if (model === 'or-chat') await response.text();
+      else assert.equal(((await response.json()) as { model: string }).model, model);
     }
-    assert.deepEqual(secrets, ['secret/openai', 'secret/openrouter']);
-    assert.deepEqual(hosts, [
-      'https://api.openai.com/v1/chat/completions',
-      'https://openrouter.ai/api/v1/chat/completions',
-    ]);
+    assert.deepEqual(secrets, ['secret/openai']);
+    assert.deepEqual(hosts, ['https://api.openai.com/v1/chat/completions']);
     const usage = await db.query<{ record: { routeKind: string } }>(
       'SELECT record FROM usage_records',
     );
-    assert.deepEqual(usage.rows.map((row) => row.record.routeKind).sort(), [
-      'delegated',
-      'managed',
-    ]);
+    assert.deepEqual(usage.rows.map((row) => row.record.routeKind).sort(), ['managed']);
     const audit = await db.query<{ kind: string }>('SELECT kind FROM gateway_audit_events');
-    assert.ok(audit.rows.some((row) => row.kind === 'delegated-selection'));
+    assert.ok(audit.rows.some((row) => row.kind === 'delegated-denied'));
     assert.ok(audit.rows.some((row) => row.kind === 'decision'));
   } finally {
     const closing = runtime.close();

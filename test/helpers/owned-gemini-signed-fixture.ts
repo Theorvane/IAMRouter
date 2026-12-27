@@ -56,8 +56,8 @@ export async function fixture(options: { stream?: boolean; functions?: boolean }
     },
     {
       id: 'router',
-      kind: 'openrouter' as const,
-      origin: 'https://openrouter.ai',
+      kind: 'openai' as const,
+      origin: 'https://api.openai.com',
       credentialRef: 'secret:router',
     },
   ];
@@ -73,9 +73,9 @@ export async function fixture(options: { stream?: boolean; functions?: boolean }
     {
       id: 'router-slot',
       transportProviderId: 'router',
-      providerId: 'final-openai',
+      providerId: 'router',
       upstreamModelId: 'openai/gemini-fixture',
-      providerSlug: 'OpenAI',
+      providerSlug: null,
       priority: 1,
     },
   ];

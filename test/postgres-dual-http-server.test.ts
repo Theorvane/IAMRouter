@@ -140,6 +140,16 @@ async function fixture(direct = true) {
             usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
           },
         ];
+        if (state.streamFailure)
+          return new Response(
+            'data: ' +
+              JSON.stringify(frames[0]) +
+              '\n\n' +
+              'data: ' +
+              JSON.stringify({ error: { code: 502, message: 'private-stream-failure' } }) +
+              '\n\n',
+            { headers: { 'content-type': 'text/event-stream' } },
+          );
         return new Response(
           frames.map((chunk) => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') +
             'data: [DONE]\n\n',
@@ -244,22 +254,28 @@ async function fixture(direct = true) {
 test('one persisted socket and token invoke both route kinds and retain content-free history', async () => {
   const { db, base, headers, call, close, secrets, hosts, issued } = await fixture();
   try {
+    const catalogBefore = await db.query('SELECT * FROM catalog_routes ORDER BY route_id');
+    const modelsBefore = await db.query('SELECT * FROM catalog_models ORDER BY alias');
+    const mappingsBefore = await db.query(
+      'SELECT * FROM openrouter_provider_mappings ORDER BY provider_id',
+    );
     for (const model of ['direct-chat', 'or-chat']) {
       const response = await call(model);
-      assert.equal(response.status, 200);
+      assert.equal(response.status, model === 'or-chat' ? 503 : 200);
+      if (model === 'or-chat') {
+        await response.text();
+        continue;
+      }
       const body = (await response.json()) as { model: string };
       assert.equal(body.model, model);
     }
-    assert.deepEqual(secrets, ['secret/openai', 'secret/openrouter']);
-    assert.deepEqual(hosts, [
-      'https://api.openai.com/v1/chat/completions',
-      'https://openrouter.ai/api/v1/chat/completions',
-    ]);
+    assert.deepEqual(secrets, ['secret/openai']);
+    assert.deepEqual(hosts, ['https://api.openai.com/v1/chat/completions']);
     const models = await fetch(`${base}/v1/models`, { headers });
     assert.equal(models.status, 200);
     assert.deepEqual(
       ((await models.json()) as { data: { id: string }[] }).data.map((item) => item.id).sort(),
-      ['direct-chat', 'or-chat'],
+      ['direct-chat'],
     );
     for (const path of ['usage', 'audit']) {
       const response = await fetch(`${base}/v1/${path}`, { headers });
@@ -277,31 +293,40 @@ test('one persisted socket and token invoke both route kinds and retain content-
     const usage = await db.query<{ record: { routeKind: string } }>(
       'SELECT record FROM usage_records',
     );
-    assert.deepEqual(usage.rows.map((item) => item.record.routeKind).sort(), [
-      'delegated',
-      'managed',
-    ]);
+    assert.deepEqual(usage.rows.map((item) => item.record.routeKind).sort(), ['managed']);
+    assert.deepEqual(
+      (await db.query('SELECT * FROM catalog_routes ORDER BY route_id')).rows,
+      catalogBefore.rows,
+    );
+    assert.deepEqual(
+      (await db.query('SELECT * FROM catalog_models ORDER BY alias')).rows,
+      modelsBefore.rows,
+    );
+    assert.deepEqual(
+      (await db.query('SELECT * FROM openrouter_provider_mappings ORDER BY provider_id')).rows,
+      mappingsBefore.rows,
+    );
   } finally {
     await close();
   }
 });
 
 test('persisted dual composition streams both bases and stores sanitized interruption metadata', async () => {
-  const { db, base, headers, close, state } = await fixture(false);
+  const { db, base, headers, close, state } = await fixture();
   try {
     for (const prefix of ['/v1', '/api/v1']) {
       const response = await fetch(`${base}${prefix}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          model: 'or-chat',
+          model: 'direct-chat',
           messages: [{ role: 'user', content: 'private-prompt' }],
           stream: true,
         }),
       });
       assert.equal(response.status, 200);
       const text = await response.text();
-      assert.ok(text.includes('"model":"or-chat"'));
+      assert.ok(text.includes('"model":"direct-chat"'));
       assert.ok(text.endsWith('data: [DONE]\n\n'));
     }
     state.streamFailure = true;
@@ -309,7 +334,7 @@ test('persisted dual composition streams both bases and stores sanitized interru
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: 'or-chat',
+        model: 'direct-chat',
         messages: [{ role: 'user', content: 'private-prompt' }],
         stream: true,
       }),
@@ -323,7 +348,14 @@ test('persisted dual composition streams both bases and stores sanitized interru
     );
     assert.deepEqual(
       audit.rows.map((row) => row.details),
-      [{ routeVersion: 'v1', modelAlias: 'or-chat', outcome: 'failed', upstreamCompleted: false }],
+      [
+        {
+          routeVersion: 'v1',
+          modelAlias: 'direct-chat',
+          outcome: 'failed',
+          upstreamCompleted: false,
+        },
+      ],
     );
     const usage = await db.query<{ record: { outcome: string } }>(
       'SELECT record FROM usage_records ORDER BY attempt_id',
@@ -357,7 +389,7 @@ test('mapping, IAM and limit denials block contact; secret/upstream/audit failur
       "UPDATE openrouter_provider_mappings SET enabled = true, verified = true WHERE provider_id = 'openai'",
     );
     state.limit = false;
-    assert.equal((await call()).status, 429);
+    assert.equal((await call()).status, 503);
     state.limit = true;
     await db.exec(
       `INSERT INTO iam_policies VALUES ('deny', 'v1', '[{"effect":"Deny","actions":["llm:UseProvider"],"resources":["provider:openai"]}]'); INSERT INTO iam_principal_policies VALUES ('service-1', 'deny')`,
@@ -368,17 +400,18 @@ test('mapping, IAM and limit denials block contact; secret/upstream/audit failur
     await db.exec("DELETE FROM iam_principal_policies WHERE policy_id = 'deny'");
     state.secret = false;
     assert.equal((await call()).status, 503);
-    assert.deepEqual(secrets, ['secret/openrouter']);
+    assert.deepEqual(secrets, []);
     assert.deepEqual(hosts, []);
     state.secret = true;
     state.upstreamStatus = 503;
-    const failed = await call();
+    const failed = await call('direct-chat');
     assert.equal(failed.status, 502);
     assert.equal((await failed.text()).includes('private-upstream-failure'), false);
-    assert.deepEqual(hosts, ['https://openrouter.ai/api/v1/chat/completions']);
+    assert.deepEqual(hosts, ['https://api.openai.com/v1/chat/completions']);
+    assert.deepEqual(secrets, ['secret/openai']);
     await db.exec('DROP TABLE gateway_audit_events');
     assert.equal((await call()).status, 503);
-    assert.equal(secrets.length, 2);
+    assert.equal(secrets.length, 1);
     assert.equal(hosts.length, 1);
   } finally {
     await close();
@@ -389,7 +422,7 @@ test('delegated-only construction works and revoked tokens stop both paths befor
   const { call, close, tokens, issued, secrets, hosts } = await fixture(false);
   try {
     const response = await call();
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     await response.text();
     await tokens.revoke({
       credentialId: issued.credentialId,
@@ -397,8 +430,8 @@ test('delegated-only construction works and revoked tokens stop both paths befor
       requestId: 'revoked',
     });
     for (const model of ['direct-chat', 'or-chat']) assert.equal((await call(model)).status, 401);
-    assert.deepEqual(secrets, ['secret/openrouter']);
-    assert.deepEqual(hosts, ['https://openrouter.ai/api/v1/chat/completions']);
+    assert.deepEqual(secrets, []);
+    assert.deepEqual(hosts, []);
   } finally {
     await close();
   }
@@ -434,12 +467,12 @@ test('registration bootstrap failure rejects safely before transport or secret l
 });
 
 test('persisted dual composition activates scoped function streams and complete tool results on both bases', async () => {
-  const f = await fixture(false);
+  const f = await fixture();
   try {
     for (const prefix of ['/v1', '/api/v1']) {
       const messages: object[] = [{ role: 'user', content: 'private prompt' }];
       const body = {
-        model: 'or-chat',
+        model: 'direct-chat',
         messages,
         stream: true,
         tools: [{ type: 'function', function: { name: 'lookup' } }],
@@ -474,7 +507,7 @@ test('persisted dual composition activates scoped function streams and complete 
       const second = await call();
       assert.equal(second.status, 200);
       const final = await second.text();
-      assert.ok(final.includes('private final answer'));
+      assert.ok(final.includes('private-response'));
       assert.ok(final.endsWith('data: [DONE]\n\n'));
     }
     const records = await f.db.query<{ record: unknown }>('SELECT record FROM usage_records');
@@ -483,17 +516,17 @@ test('persisted dual composition activates scoped function streams and complete 
       'SELECT details FROM gateway_audit_events',
     );
     assert.equal(JSON.stringify([records.rows, audit.rows]).includes('private'), false);
-    assert.ok(f.hosts.every((host) => host === 'https://openrouter.ai/api/v1/chat/completions'));
+    assert.ok(f.hosts.every((host) => host === 'https://api.openai.com/v1/chat/completions'));
   } finally {
     await f.close();
   }
 });
 
 test('persisted function streams deny before secrets and sanitize partial failures', async () => {
-  const f = await fixture(false);
+  const f = await fixture();
   try {
     const body = {
-      model: 'or-chat',
+      model: 'direct-chat',
       messages: [{ role: 'user', content: 'private prompt' }],
       stream: true,
       tools: [{ type: 'function', function: { name: 'lookup' } }],

@@ -76,8 +76,8 @@ async function setupOwnedJevFixture(
     },
     {
       id: 'router',
-      kind: 'openrouter' as const,
-      origin: 'https://openrouter.ai',
+      kind: 'openai' as const,
+      origin: 'https://api.openai.com',
       credentialRef: 'secret:router',
     },
   ];
@@ -94,9 +94,9 @@ async function setupOwnedJevFixture(
     {
       id: 'router-strong',
       transportProviderId: 'router',
-      providerId: 'final-anthropic',
+      providerId: 'router',
       upstreamModelId: 'anthropic/claude-strong',
-      providerSlug: 'Anthropic',
+      providerSlug: null,
       priority: 1,
       description: 'Strong reasoning model for debugging, architecture, and hard tasks.',
     },
@@ -260,7 +260,9 @@ async function setupOwnedJevFixture(
           object: 'chat.completion',
           created: 1,
           model: String(body.model),
-          ...(url.includes('openrouter') ? { provider: 'Anthropic' } : {}),
+          ...(String(init?.body).includes('anthropic/claude-strong')
+            ? { provider: 'Anthropic' }
+            : {}),
           choices: [
             {
               index: 0,
@@ -412,7 +414,7 @@ test('owned gateway routes via mocked Sanhouse Jev across direct and OpenRouter 
     assert.equal(state.signals.requestedMaxOutput, 512);
 
     assert.equal(f.upstreamCalls.length, 1);
-    assert.equal(f.upstreamCalls[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(f.upstreamCalls[0]?.url, 'https://api.openai.com/v1/chat/completions');
     assert.equal(f.upstreamCalls[0]?.body.model, 'anthropic/claude-strong');
 
     const events = await f.auditEvents();
@@ -455,7 +457,7 @@ test('owned gateway enforces IAM before Jev and short-circuits single eligible c
     statements: [
       { effect: 'Allow', actions: ['llm:InvokeModel'], resources: ['model:auto'] },
       { effect: 'Allow', actions: ['llm:UseProvider'], resources: ['provider:direct'] },
-      { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:final-anthropic'] },
+      { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:router'] },
     ],
   });
   try {

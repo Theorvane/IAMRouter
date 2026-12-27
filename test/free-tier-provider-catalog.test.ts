@@ -22,13 +22,12 @@ import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.t
 
 test('native provider catalog includes core and FreeLLMAPI free-tier providers with strict HTTPS origins', () => {
   assert.ok(PROVIDER_CATALOG.length >= 35, 'catalog must cover core and free-tier providers');
-  assert.equal(PROVIDER_ACCOUNT_KINDS.length, PROVIDER_CATALOG.length);
+  assert.equal(PROVIDER_ACCOUNT_KINDS.length, PROVIDER_CATALOG.length + 1);
 
   for (const required of [
     'openai',
     'anthropic',
     'google',
-    'openrouter',
     'groq',
     'cerebras',
     'nvidia',
@@ -84,7 +83,12 @@ test('native provider catalog includes core and FreeLLMAPI free-tier providers w
   assert.equal(isTokenQuotaUnit('TPM' as never), true);
   assert.equal(getProviderCatalogEntry('nvidia')?.forceSingleToolCall, true);
   assert.equal(getProviderCatalogEntry('google')?.defaultQuota?.resetPolicy, 'midnight_pt');
-  assert.equal(getProviderCatalogEntry('openrouter')?.defaultQuota?.limit, 50);
+  assert.equal(isProviderAccountKind('openrouter'), true);
+  assert.equal(getProviderCatalogEntry('openrouter'), undefined);
+  assert.equal(
+    listProviderCatalog().some((row) => String(row.kind) === 'openrouter'),
+    false,
+  );
   assert.equal(getProviderCatalogEntry('groq')?.defaultQuota?.limit, 1000);
   assert.equal(getProviderCatalogEntry('openai')?.billingTier, 'payg');
   assert.equal(getProviderCatalogEntry('openai')?.defaultQuota, null);

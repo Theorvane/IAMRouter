@@ -96,8 +96,8 @@ async function fixture(
     },
     {
       id: 'router',
-      kind: 'openrouter' as const,
-      origin: 'https://openrouter.ai',
+      kind: 'openai' as const,
+      origin: 'https://api.openai.com',
       credentialRef: 'secret:router',
     },
   ];
@@ -113,9 +113,9 @@ async function fixture(
     {
       id: 'router-slot',
       transportProviderId: 'router',
-      providerId: 'final-openai',
+      providerId: 'router',
       upstreamModelId: 'openai/gpt-fixture',
-      providerSlug: 'OpenAI',
+      providerSlug: null,
       priority: 1,
     },
   ];
@@ -266,7 +266,7 @@ async function fixture(
     });
     return Response.json({
       ...complete,
-      ...(String(url).includes('openrouter')
+      ...(String(init?.body).includes('openai/gpt-fixture')
         ? { provider: 'OpenAI', model: 'openai/gpt-fixture' }
         : {}),
     });
@@ -563,7 +563,7 @@ test('source-bound named IDs execute distinct chains with exact source approvals
         url: String(url),
         body: JSON.parse(String(init?.body)) as Record<string, unknown>,
       });
-      return String(url).includes('openrouter')
+      return String(init?.body).includes('openai/gpt-fixture')
         ? Response.json({ error: { message: 'synthetic outage' } }, { status: 503 })
         : Response.json(complete);
     });
@@ -789,7 +789,7 @@ for (const base of ['/v1', '/api/v1'])
       'model:chat',
       'provider:direct',
       'provider:router',
-      'provider:final-openai',
+      'provider:router',
       'quota',
       'capability',
       'expired',
@@ -1115,8 +1115,7 @@ for (const base of ['/v1', '/api/v1'])
               });
             }
             if (router)
-              for (const contact of f.contacts)
-                assert.deepEqual(contact.body.provider, { only: ['OpenAI'] });
+              for (const contact of f.contacts) assert.equal(contact.body.provider, undefined);
             const usage = (await f.db.query('SELECT record FROM usage_records')).rows as {
               record: { outcome: string; usage: { totalTokens: number } };
             }[];
@@ -1169,12 +1168,7 @@ for (const stream of [false, true]) {
       }
     });
   }
-  for (const resource of [
-    'model:chat',
-    'provider:direct',
-    'provider:router',
-    'provider:final-openai',
-  ]) {
+  for (const resource of ['model:chat', 'provider:direct', 'provider:router', 'provider:router']) {
     test(`owned function IAM ${resource} denial stream=${stream} never reaches denied destination`, async () => {
       const f = await fixture({ functions: true, stream });
       try {
@@ -1182,7 +1176,7 @@ for (const stream of [false, true]) {
           JSON.stringify([...allow, { effect: 'Deny', actions: ['llm:*'], resources: [resource] }]),
         ]);
         f.setFetcher(async (url, init) => {
-          const router = String(url).includes('openrouter');
+          const router = String(init?.body).includes('openai/gpt-fixture');
           f.contacts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
           return stream
             ? functionResponse(
@@ -1265,7 +1259,7 @@ for (const stream of [false, true]) {
       assert.equal(response.status, 200);
       assert.match(await response.text(), /weather/);
       assert.equal(f.contacts.length, 1);
-      assert.deepEqual(f.contacts[0]?.body.provider, { only: ['OpenAI'] });
+      assert.equal(f.contacts[0]?.body.provider, undefined);
       assert.equal((await f.db.query('SELECT record FROM usage_records')).rows.length, 2);
     } finally {
       await f.close();
@@ -1861,7 +1855,7 @@ test('late lease expiry or limit revocation cannot turn cleanup acknowledgement 
   }
 });
 
-test('a wrong OpenRouter response identity is unknown and cannot fall back to a different provider', async () => {
+test('native revision model labels retain the client alias without fallback', async () => {
   const f = await fixture();
   try {
     const published = structuredClone(f.configuration);
@@ -1873,13 +1867,15 @@ test('a wrong OpenRouter response identity is unknown and cannot fall back to a 
       f.contacts.push({ url: String(url), body: {} });
       return Response.json({ ...complete, model: 'wrong-model', provider: 'OpenAI' });
     });
-    assert.equal((await f.call('/api/v1/chat/completions', requestBody())).status, 502);
+    const response = await f.call('/api/v1/chat/completions', requestBody());
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { model: string }).model, 'chat');
     assert.equal(f.contacts.length, 1);
-    assert.equal(f.contacts[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(f.contacts[0]?.url, 'https://api.openai.com/v1/chat/completions');
     const row = (await f.db.query('SELECT record FROM usage_records')).rows[0] as {
       record: { outcome: string };
     };
-    assert.equal(row.record.outcome, 'unknown');
+    assert.equal(row.record.outcome, 'succeeded');
   } finally {
     await f.close();
   }
@@ -1951,7 +1947,7 @@ test('fresh credential and complete model/transport/final IAM denial precede pro
       'model:chat',
       'provider:direct',
       'provider:router',
-      'provider:final-openai',
+      'provider:router',
     ]) {
       const statements =
         resource === 'model:chat'
@@ -2118,8 +2114,8 @@ test('actual OpenRouter contact has one approved final-provider slug and one usa
     ]);
     assert.equal((await f.call('/api/v1/chat/completions', requestBody())).status, 200);
     assert.equal(f.contacts.length, 1);
-    assert.equal(f.contacts[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
-    assert.deepEqual(f.contacts[0]?.body.provider, { only: ['OpenAI'] });
+    assert.equal(f.contacts[0]?.url, 'https://api.openai.com/v1/chat/completions');
+    assert.equal(f.contacts[0]?.body.provider, undefined);
     const rows = (await f.db.query('SELECT record FROM usage_records')).rows as {
       record: { attemptId: string; selectedCandidateId: string; routeKind: string };
     }[];
@@ -2184,7 +2180,7 @@ test('proven pre-contact timeout can use another admitted slot, uncertain dispat
     );
     assert.equal((await f.call('/v1/chat/completions', requestBody())).status, 200);
     assert.equal(f.contacts.length, 1);
-    assert.equal(f.contacts[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(f.contacts[0]?.url, 'https://api.openai.com/v1/chat/completions');
     const rows = (await f.db.query('SELECT record FROM usage_records ORDER BY attempt_id'))
       .rows as { record: { selectedCandidateId: string; attemptId: string } }[];
     assert.deepEqual(
@@ -2620,14 +2616,14 @@ test('owned OpenRouter text streaming enforces one final-provider slug and one u
     assert.equal(response.status, 200);
     assert.match(await response.text(), /data: \[DONE\]/);
     assert.equal(f.contacts.length, 1);
-    assert.deepEqual(f.contacts[0]?.body.provider, { only: ['OpenAI'] });
+    assert.equal(f.contacts[0]?.body.provider, undefined);
     const rows = (await f.db.query('SELECT attempt_id,record FROM usage_records')).rows as {
       attempt_id: string;
       record: { actualInferenceProviderId: string };
     }[];
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.attempt_id, 'request-1/managed/1');
-    assert.equal(rows[0]?.record.actualInferenceProviderId, 'final-openai');
+    assert.equal(rows[0]?.record.actualInferenceProviderId, 'router');
   } finally {
     await f.close();
   }
@@ -2670,7 +2666,7 @@ for (const [kind, action] of [
   });
 }
 
-for (const resource of ['model:chat', 'provider:router', 'provider:final-openai', 'default-deny']) {
+for (const resource of ['model:chat', 'provider:router', 'provider:router', 'default-deny']) {
   test(`owned stream ${resource} denial contacts no provider or secret`, async () => {
     const f = await fixture({ stream: true });
     try {
@@ -2825,7 +2821,7 @@ for (const base of ['/v1', '/api/v1'])
             assert.equal(
               String(url),
               router
-                ? 'https://openrouter.ai/api/v1/chat/completions'
+                ? 'https://api.openai.com/v1/chat/completions'
                 : 'https://api.openai.com/v1/chat/completions',
             );
             f.contacts.push({
@@ -2864,7 +2860,7 @@ for (const base of ['/v1', '/api/v1'])
                 ? 'model:chat'
                 : mode === 'transport-deny'
                   ? `provider:${router ? 'router' : 'direct'}`
-                  : `provider:${router ? 'final-openai' : 'direct'}`;
+                  : `provider:${router ? 'router' : 'direct'}`;
             await f.client.query('UPDATE iam_policies SET statements=$1::jsonb', [
               JSON.stringify(
                 mode === 'default-deny'

@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  createOpenRouterChatInvoker,
-  OpenRouterChatFailure,
-} from '../src/providers/openrouter-chat.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-route.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 const candidateZ: OwnedCandidate = {
   id: 'z',
@@ -170,36 +167,34 @@ test('THE-255 pre-dispatch skips consume no contact ordinal and authorization st
   assert.deepEqual(denied.calls, []);
 });
 
-test('OpenRouter dispatch carries the exact selected slot even with shared credentials and reordered candidates', async () => {
+test('native dispatch carries the exact selected slot across reordered registrations and fallback', async () => {
   const selected: unknown[] = [];
   const f = fixture({
     candidates: [
-      { ...candidateZ, id: 'a', registrationId: 'one', providerSlug: 'OpenAI', priority: 1 },
-      { ...candidateZ, id: 'b', registrationId: 'two', providerSlug: 'OpenAI', priority: 0 },
+      { ...candidateZ, id: 'a', providerId: 'transport-one', registrationId: 'one', priority: 1 },
+      { ...candidateZ, id: 'b', providerId: 'transport-two', registrationId: 'two', priority: 0 },
     ],
     registrations: [
       {
         id: 'one',
         providerId: 'transport-one',
-        kind: 'openrouter',
-        credentialRef: 'secret:shared',
+        kind: 'direct',
       },
       {
         id: 'two',
         providerId: 'transport-two',
-        kind: 'openrouter',
-        credentialRef: 'secret:shared',
+        kind: 'direct',
       },
     ],
   });
-  const invoke = async (...args: readonly unknown[]) => {
-    selected.push(args[2]);
-    if (selected.length === 1) throw new OpenRouterChatFailure('timeout', false, false);
+  const invoke = async (candidate: { readonly id: string }) => {
+    selected.push(candidate.id);
+    if (selected.length === 1) throw new DirectProviderFailure('timeout', false, false);
     return 'fixture response';
   };
   const result = await invokeOwnedRoute({
     ...f.input,
-    ports: { ...f.input.ports, invokeOpenRouter: invoke },
+    ports: { ...f.input.ports, invokeDirect: invoke },
   });
   assert.equal(result.status, 'invoked');
   assert.deepEqual(selected, ['b', 'a']);
@@ -314,8 +309,10 @@ test('OpenRouter needs transport and final-provider permission and uses a single
       },
     },
   });
-  assert.equal(result.status, 'invoked');
-  assert.equal(attempts, 1);
+  assert.equal(result.status, 'denied');
+  assert.equal(attempts, 0);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.usage, []);
 });
 test('reservation denial failure and reconciliation failure are explicit and fail closed', async () => {
   for (const reserve of [
@@ -497,7 +494,7 @@ test('strategy receives only eligible metadata and may select a nondefault desti
     },
   );
 });
-test('mixed transport fallback composes the existing OpenRouter adapter and records distinct attempts', async () => {
+test('native transport fallback composes the real adapter and records distinct attempts', async () => {
   const f = fixture({
     candidates: [
       candidateA,
@@ -505,16 +502,15 @@ test('mixed transport fallback composes the existing OpenRouter adapter and reco
         ...candidateZ,
         registrationId: 'router',
         upstreamModelId: 'openai/gpt',
-        providerSlug: 'OpenAI',
+        providerId: 'backup',
       },
     ],
     registrations: [
       { id: 'direct', providerId: 'openai', kind: 'direct' },
       {
         id: 'router',
-        providerId: 'openrouter',
-        kind: 'openrouter',
-        credentialRef: 'secret/router',
+        providerId: 'backup',
+        kind: 'direct',
       },
     ],
   });
@@ -531,22 +527,24 @@ test('mixed transport fallback composes the existing OpenRouter adapter and reco
     ...f.input,
     ports: {
       ...f.input.ports,
-      invokeDirect: async () => {
-        throw new DirectProviderFailure('timeout', false, false);
-      },
-      invokeOpenRouter: async (credentialRef, attempt) =>
-        createOpenRouterChatInvoker({
-          credentialRef,
+      invokeDirect: async (candidate) => {
+        if (candidate.id === candidateA.id)
+          throw new DirectProviderFailure('timeout', false, false);
+        const completion = await createNativeChatReplay({
+          credentialRef: 'secret/native',
           resolveSecret: async () => 'fixture-key',
           fetcher: async (url, init) => {
             calls++;
-            assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+            assert.equal(url, 'https://api.openai.com/v1/chat/completions');
             const body = JSON.parse(String(init?.body));
-            assert.deepEqual(body.provider, { only: ['OpenAI'] });
+            assert.equal(body.provider, undefined);
             assert.equal(body.models, undefined);
             return new Response(JSON.stringify(response));
           },
-        })(attempt, { model: 'chat', messages: [{ role: 'user', content: 'fixture prompt' }] }),
+        })(candidate, { model: 'chat', messages: [{ role: 'user', content: 'fixture prompt' }] });
+        assert.equal(completion.choices[0]?.message.content, 'Hi');
+        return 'fixture response';
+      },
     },
   });
   assert.equal(result.status, 'invoked');
