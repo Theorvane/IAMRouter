@@ -745,6 +745,7 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
     const model = models.find((row) => row.accountId === 'openrouter');
     assert.ok(model);
     const accounts = await f.accounts.list(actor);
+    assert.equal(model.enabled, false);
     await assert.rejects(
       f.service.writeModel(actor, { action: 'set-enabled', id: model.id, enabled: true }),
     );

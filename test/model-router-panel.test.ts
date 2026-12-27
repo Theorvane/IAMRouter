@@ -2640,3 +2640,29 @@ test('Blocker 1/2/3 UI: shared metadata notice (EN/KO), heuristic non-chat confi
   await pKo.press('확인 후 켜기');
   assert.equal(pKo.writes('registered-models/write').at(-1)?.allowUnclassified, true);
 });
+
+for (const locale of ['en', 'ko'] as const)
+  test(`serialized panel explains retired accounts in ${locale} without discovery`, async () => {
+    let requests = 0;
+    const p = panel('models', {
+      locale,
+      eligibility: [{ accountId: 'one', eligible: false, reason: 'account_provider_retired' }],
+      discover: () => {
+        requests++;
+        return { status: 400, body: { reason: 'account_provider_retired' } };
+      },
+    });
+    await settle();
+    await p.press(locale === 'ko' ? '세부 정보' : 'Details');
+    assert.match(
+      p.text(),
+      locale === 'ko' ? /지원이 종료된 공급자 대상/u : /Retired provider destination/u,
+    );
+    assert.match(
+      p.text(),
+      locale === 'ko' ? /저장된 기록은 유지됩니다/u : /Saved records are preserved/u,
+    );
+    if (locale === 'ko')
+      assert.doesNotMatch(p.text(), /Retired provider destination|Saved records are preserved/u);
+    assert.equal(requests, 0);
+  });

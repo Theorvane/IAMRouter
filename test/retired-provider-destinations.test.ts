@@ -395,7 +395,7 @@ test('legacy account/model/router metadata reads preserve every row and order wh
     assert.equal(
       (await noCustody.write(actor, { action: 'set-enabled', accountId: 'retired', enabled: true }))
         .status,
-      'invalid',
+      'ok',
     );
     assert.deepEqual(await f.service.listModels(), modelsBefore);
     assert.deepEqual(await f.service.listRouters(), routersBefore);

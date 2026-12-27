@@ -112,6 +112,7 @@ export interface BuiltinManagementProviderAccountsPort {
   readonly list: (
     context: ProviderAccountAuditContext,
   ) => Promise<readonly RedactedProviderAccount[]>;
+  /** Compare saved bindings; reject retired activation, rotation and rebinding before custody. */
   readonly write: (
     context: ProviderAccountAuditContext,
     mutation: ProviderAccountWriteAction,
@@ -308,7 +309,9 @@ export function parseProviderAccountWriteAction(
 ): ProviderAccountWriteAction | undefined {
   const parsed = writeActionSchema.safeParse(value);
   if (!parsed.success) return undefined;
+  // An update can resubmit a saved origin; the writer compares its stored binding.
   if (
+    parsed.data.action !== 'update' &&
     'origin' in parsed.data &&
     parsed.data.origin !== undefined &&
     !isExecutableProviderDestination(undefined, parsed.data.origin)

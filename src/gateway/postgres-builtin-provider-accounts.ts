@@ -324,11 +324,17 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             : existingRow.origin;
         const activates =
           mutation.action === 'rotate-credential' ||
-          ((mutation.action === 'update' || mutation.action === 'set-enabled') && mutation.enabled);
-        const changesOrigin = mutation.action === 'update' && mutation.origin !== undefined;
+          ((mutation.action === 'update' || mutation.action === 'set-enabled') &&
+            mutation.enabled &&
+            existingRow.enabled !== true);
+        const changesOrigin =
+          mutation.action === 'update' &&
+          mutation.origin !== undefined &&
+          mutation.origin !== existingRow.origin;
         if (
           (activates || changesOrigin) &&
-          !isExecutableProviderDestination(existingProviderKind, proposedOrigin)
+          (!isExecutableProviderDestination(existingProviderKind, existingRow.origin) ||
+            !isExecutableProviderDestination(existingProviderKind, proposedOrigin))
         ) {
           await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'invalid');
           return { status: 'invalid' };
@@ -423,7 +429,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
 
         if (mutation.action === 'update') {
           let nextOrigin = String(existingRow.origin ?? '');
-          if (mutation.origin !== undefined) {
+          if (mutation.origin !== undefined && changesOrigin) {
             const updateCatalog = getProviderCatalogEntry(existingProviderKind);
             if (!updateCatalog) {
               await appendAudit(tx, nowMs, context, 'update', mutation.accountId, 'invalid');
