@@ -9,8 +9,8 @@ import type {
   DirectOpenAITextStreamCompletion,
   DirectOpenAITextStreamPayload,
 } from './direct-openai-text-response.ts';
-import type { StreamModelScope } from './openrouter-stream-chunks.ts';
 import { parseSseDataEvents } from './parse-sse-data-events.ts';
+import type { StreamModelScope } from './stream-chunks.ts';
 import { waitForStreamOperation } from './wait-for-stream-operation.ts';
 
 type Delta = Extract<DirectOpenAITextStreamPayload, { kind: 'delta' }>;
