@@ -22,24 +22,24 @@ const icons = [
 
 /** SHA-256 of every file in the approved Handoff (r11cld-2) kit. */
 const kit: Readonly<Record<string, string>> = {
-  'apple-touch-icon-180.png': '63697e5870ef9aacdd459861f43ce93428436de72dfe244572d06f4620bab865',
-  'favicon-16.png': 'e70dfb7202dcfcac69b25fca45d1ae05ce1ca55c1a32391a957223a7740c12ac',
-  'favicon-32.png': '842525d1683fa35c46789fb2b6da945bde45703623611a44b4c910d73df10235',
-  'iamrouter-favicon.svg': 'cf9fd97af3abccd715f3b825af8d6e9577ac822144eb47165ea85f9b229e0b6e',
-  'iamrouter-icon-light.svg': '341823a49fdafeed5af2a91ae6f0ca954350c18950eaa623126726d898a3e9c7',
-  'iamrouter-icon.svg': '1764e3a726479eca69a86b2b2318598972c3d70e22b9cba934b730c3421405d8',
-  'iamrouter-lockup-dark.svg': 'ff8645332d6b046ee757c873bdb2d29de64bd310a7a8ebf48e2a2c9285260da5',
-  'iamrouter-lockup-light.svg': 'ace93bb103e2421bf9a1d1fbf68766e1b2c59aeaa6ab686a50a0d9895f62170a',
+  'apple-touch-icon-180.png': 'a04006b20b962cc1e41495fd7ba59c846c25bc6a8a1a39de6ba3a5655e1b107a',
+  'favicon-16.png': 'a852b833087b215a080d525af977411f86cc2f282bc3ab9e41b0826224cecdd4',
+  'favicon-32.png': '71485eeb07199eee49a6809f4c9fec6fe7cc3086fe254d84dd579807c42a9df4',
+  'iamrouter-favicon.svg': 'f6e78386487b6842b6b1f42f92764cc10fdf0ac74d26446ebe2167ba18d632c8',
+  'iamrouter-icon-light.svg': 'b8b136f3cf6914655e560a78c95d46ffa423021a34599cd59573a03eba20698a',
+  'iamrouter-icon.svg': '219c0bbf5c431a4be8829955efffe23ee741010980ebf05f22f90910bd102a9c',
+  'iamrouter-lockup-dark.svg': '51f87b509c56f2a777ed77b1d8df92ad979b4e3ccc4056b8fff6a56ee2467334',
+  'iamrouter-lockup-light.svg': 'ed607aa3c04dbe6ddd68aa8dc817aee6acc82978bda4981724ba94cd37db391f',
   'iamrouter-lockup-stacked.svg':
-    '82a8f66575a300e2b8f1466240f13c53c8f4ed954f3cd77bb162b9a792ed1667',
-  'iamrouter-mark-dark.svg': '45b54ea22243bfd8e449c9e1f14c932857d89efd13cab966c5c48b84488b1322',
-  'iamrouter-mark-light.svg': '5cc4a721c97ffd435292e7bab867a97acb0905e51fb97cfa7a09fb0597332b43',
+    '2c7f8845e38d67f56662d42a6c1af08e4160db4a8e8b0bd031108a0cc47b921f',
+  'iamrouter-mark-dark.svg': 'ca15b7a2881c91f4ef542be964029674665e7d85e2379c823bcbeed61a34e058',
+  'iamrouter-mark-light.svg': '82a01ad07d803e8aed05995610da61e751c205268ec264c264883f245342bfe5',
   'iamrouter-mark-mono-dark.svg':
     '1e10b638950441aa8956081296c23953f62a8865afd558139e7447938bbb79b6',
   'iamrouter-mark-mono-light.svg':
     '3a09de4d0cc965d34b54b9bf3ec2fa3cd535b6a023151251b848dce71ca7ff47',
-  'icon-192.png': '2d04ec80d92842f212f243d4285d9657dc82c3549843717f5e50158db85ea132',
-  'icon-512.png': 'f8e3ba613ae6393b9cf441af1f4ce6157149518fffb554e08965d6711a6625ec',
+  'icon-192.png': 'bcf5ee17047ead3031bc12068df538209c6a1fdf12824a0b6943f2c8d1578b55',
+  'icon-512.png': '9263266bed111d059d30810c0ce3d3aba2b185dd49696a686f0bcdf36f68fb2b',
 };
 
 const asset = (name: string) => readFile(new URL(`../assets/brand/${name}`, import.meta.url));
@@ -107,6 +107,32 @@ function elementsIn(markup: string) {
 
 const kitMark = async (theme: 'light' | 'dark') =>
   elementsIn((await asset(`iamrouter-mark-${theme}.svg`)).toString('utf8'));
+
+test('v2 recolours only Handoff accent attributes and preserves mono variants and PNG sizes', async () => {
+  const geometry = JSON.parse(
+    await readFile(
+      new URL('fixtures/signal-magenta-v2-1246/svg-geometry.json', import.meta.url),
+      'utf8',
+    ),
+  ) as Record<string, string>;
+  for (const [name, expected] of Object.entries(geometry)) {
+    const source = (await asset(name)).toString('utf8');
+    const normalized = source.replace(/#(?:FF6A4D|F24E32|F9674B|FF4D94|EA1C6F)/giu, '#ACCENT');
+    assert.equal(createHash('sha256').update(normalized).digest('hex'), expected, name);
+    assert.doesNotMatch(source, /#FF6A4D|#F24E32|#F9674B/iu);
+  }
+  for (const [name, size] of [
+    ['favicon-16.png', 16],
+    ['favicon-32.png', 32],
+    ['apple-touch-icon-180.png', 180],
+    ['icon-192.png', 192],
+    ['icon-512.png', 512],
+  ] as const) {
+    const png = await asset(name);
+    assert.equal(png.readUInt32BE(16), size, `${name} width`);
+    assert.equal(png.readUInt32BE(20), size, `${name} height`);
+  }
+});
 
 /** An inline mark has the kit geometry, themed colours and no document-wide IDs. */
 async function assertHandoff(shapes: readonly { tag: string; attributes: Shape }[]) {

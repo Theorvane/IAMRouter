@@ -1,6 +1,14 @@
-# Signal Orange theme
+# Signal Magenta/Pink v2 theme
 
-## Issue and problem
+## Superseding owner decision
+
+Owner decision 57d2eeaa (item 1806) replaces the orange theme with Signal Magenta/Pink v2. Reconcile remote head d123fe31 (including main 9e897ac7) before edits; preserve the merged routing diagnostics and THE-263 boundaries. Adopt the exact approved v2 colour pairs and semantic status surfaces, recolour only existing Handoff accent attributes, preserve all SVG geometry and mono files, rerender the five PNG sizes, and update pinned asset hashes. Keep this PR draft for fresh exact-head COMMENT review and CI; prior orange approval is superseded. Validate actual light/dark console, sign-in, status, CTA, selected and focus states, including non-text boundaries, with native Chromium and full checks.
+
+Canonical v2 source: Theorvane/design-system PR 1 at 4b1ed24a2f53465ecaacc4967ded8371e5b76ff6. Light focus retains EA1C6F and adds a strong accent outer indicator; interactive borders and selected boundaries use canonical muted ink/accent to address the inherited low-contrast boundary patterns.
+
+## Original v1 implementation history
+
+### Issue and problem
 
 - Issue: #1246; [THE-257](https://linear.app/theorvane/issue/THE-257).
 - Both consoles and sign-in still use a purple accent instead of the approved Theorvane Signal Orange v1.0.0 palette.

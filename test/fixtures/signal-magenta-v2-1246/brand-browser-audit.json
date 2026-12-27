@@ -1,0 +1,254 @@
+{
+  "evidence": [
+    {
+      "theme": "light",
+      "rows": [
+        {
+          "name": "favicon-16.png",
+          "width": 16,
+          "height": 16,
+          "center": [241, 74, 141, 255],
+          "antialiasing": "Subpixel circle coverage blends the approved SVG fill with its tile at 16px"
+        },
+        {
+          "name": "favicon-32.png",
+          "width": 32,
+          "height": 32,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "apple-touch-icon-180.png",
+          "width": 180,
+          "height": 180,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "icon-192.png",
+          "width": 192,
+          "height": 192,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "icon-512.png",
+          "width": 512,
+          "height": 512,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "iamrouter-mark-light.svg",
+          "bounds": {
+            "x": 32,
+            "y": 30,
+            "width": 64,
+            "height": 68
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-icon-light.svg",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-lockup-light.svg",
+          "bounds": {
+            "x": 27.200000762939453,
+            "y": 19.600000381469727,
+            "width": 249.52000427246094,
+            "height": 40.80000305175781
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 360,
+            "height": 80
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-lockup-stacked.svg",
+          "bounds": {
+            "x": 35.31999969482422,
+            "y": 14,
+            "width": 149.3599853515625,
+            "height": 111.68000793457031
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 220,
+            "height": 140
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-mark-mono-dark.svg",
+          "bounds": {
+            "x": 32,
+            "y": 30,
+            "width": 64,
+            "height": 68
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-favicon.svg",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        }
+      ]
+    },
+    {
+      "theme": "dark",
+      "rows": [
+        {
+          "name": "favicon-16.png",
+          "width": 16,
+          "height": 16,
+          "center": [241, 74, 141, 255],
+          "antialiasing": "Subpixel circle coverage blends the approved SVG fill with its tile at 16px"
+        },
+        {
+          "name": "favicon-32.png",
+          "width": 32,
+          "height": 32,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "apple-touch-icon-180.png",
+          "width": 180,
+          "height": 180,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "icon-192.png",
+          "width": 192,
+          "height": 192,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "icon-512.png",
+          "width": 512,
+          "height": 512,
+          "center": [255, 77, 148, 255]
+        },
+        {
+          "name": "iamrouter-mark-dark.svg",
+          "bounds": {
+            "x": 32,
+            "y": 30,
+            "width": 64,
+            "height": 68
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-icon.svg",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-lockup-dark.svg",
+          "bounds": {
+            "x": 27.200000762939453,
+            "y": 19.600000381469727,
+            "width": 249.52000427246094,
+            "height": 40.80000305175781
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 360,
+            "height": 80
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-mark-mono-light.svg",
+          "bounds": {
+            "x": 32,
+            "y": 30,
+            "width": 64,
+            "height": 68
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        },
+        {
+          "name": "iamrouter-favicon.svg",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "viewBox": {
+            "x": 0,
+            "y": 0,
+            "width": 128,
+            "height": 128
+          },
+          "within": true
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "failures": []
+}

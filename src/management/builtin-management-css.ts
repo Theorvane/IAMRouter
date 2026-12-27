@@ -4,8 +4,6 @@ import { playgroundStylesheet } from './playground-css.ts';
 /** Built-in /management stylesheet; colours follow the owner's presentation deck (#1182). */
 const baseStylesheet = `
 :root {
-  /* Theorvane Signal Orange v1.0.0 colour bridge. Geometry stays unchanged. */
-  --tv-obsidian-925: #141416;
   --tv-bg: #fafafa;
   --tv-surface: #ffffff;
   --tv-surface-elevated: #f4f4f6;
@@ -13,20 +11,26 @@ const baseStylesheet = `
   --tv-border-strong: #cfd1d8;
   --tv-fg: #141416;
   --tv-fg-muted: #5a5c66;
-  --tv-accent: #c6381f;
-  --tv-accent-hover: #b2301a;
+  --tv-accent: #c8135b;
+  --tv-accent-hover: #b00f50;
   --tv-accent-fg: #ffffff;
-  --tv-accent-mark: #f24e32;
-  --tv-accent-soft: #fff1ed;
-  --tv-accent-soft-fg: #b2301a;
-  --tv-accent-soft-border: #ffc9ba;
-  --tv-ring: #f24e32;
-  --tv-success: #15803d;
-  --tv-warning: #b45309;
+  --tv-accent-mark: #ea1c6f;
+  --tv-accent-soft: #fff0f6;
+  --tv-accent-soft-fg: #b00f50;
+  --tv-accent-soft-border: #ffb8d5;
+  --tv-ring: #ea1c6f;
+  --tv-success: #157038;
+  --tv-warning: #9a4a06;
   --tv-danger: #b91c1c;
   --tv-info: #1d4ed8;
+  --tv-success-soft: #eefbf3;
+  --tv-warning-soft: #fef6e7;
+  --tv-danger-soft: #fef2f2;
+  --tv-info-soft: #eff6ff;
+  /* Theorvane Signal Magenta/Pink v2.0.0 colour bridge. Geometry stays unchanged. */
+  --tv-obsidian-925: #141416;
   /* Colour tokens (#1182, neutral light/dark surfaces #1186): same --ds-* names and values as
-     src/management/shadcn/ds/tokens.css. Neutral white/zinc surfaces with Signal Orange strictly for highlights. */
+     src/management/shadcn/ds/tokens.css. Neutral white/zinc surfaces with Signal Magenta/Pink strictly for highlights. */
   --ds-brand: var(--tv-accent);
   --ds-brand-strong: var(--tv-accent-hover);
   --ds-brand-soft: var(--tv-accent-soft);
@@ -35,7 +39,7 @@ const baseStylesheet = `
 
   /* Handoff brand mark: rails and dot. For the mark only. */
   --ds-mark-ink: #141416;
-  --ds-mark-dot: #f24e32;
+  --ds-mark-dot: #ea1c6f;
   --ds-ink: var(--tv-fg);
   --ds-ink-muted: var(--tv-fg-muted);
   --ds-ink-subtle: var(--tv-fg-muted);
@@ -49,11 +53,13 @@ const baseStylesheet = `
   --ds-line-soft: var(--tv-surface-elevated);
   --ds-line-strong: var(--tv-border-strong);
   --ds-success: var(--tv-success);
-  --ds-success-soft: #f0fdf4;
+  --ds-success-soft: var(--tv-success-soft);
   --ds-warning: var(--tv-warning);
-  --ds-warning-soft: #fffbeb;
+  --ds-warning-soft: var(--tv-warning-soft);
   --ds-danger: var(--tv-danger);
-  --ds-danger-soft: #fbe9e7;
+  --ds-danger-soft: var(--tv-danger-soft);
+  --ds-info: var(--tv-info);
+  --ds-info-soft: var(--tv-info-soft);
 
   /* Palette: crisp neutral light canvas in light mode, matching neutral dark mode. */
   --bg-canvas: var(--tv-bg);
@@ -66,7 +72,7 @@ const baseStylesheet = `
   --bg-panel: var(--tv-surface-elevated);
   --border-panel: var(--tv-border);
   --border-panel-inner: var(--tv-border);
-  --border-field: var(--tv-border-strong);
+  --border-field: var(--tv-fg-muted);
   --shadow-panel: rgba(24, 24, 27, 0.03);
 
   --ink-primary: var(--tv-fg);
@@ -80,13 +86,13 @@ const baseStylesheet = `
   --line-rule: var(--tv-border);
   --focus-ring: var(--tv-ring);
 
-  --state-pass-bg: #e8f7ee;
-  --state-pass-text: #173d2c;
-  --state-pass-border: #3b8251;
+  --state-pass-bg: var(--tv-success-soft);
+  --state-pass-text: var(--tv-success);
+  --state-pass-border: var(--tv-success);
 
-  --state-err-bg: #fbf3f3;
-  --state-err-text: #8b3a3a;
-  --state-err-border: #b44444;
+  --state-err-bg: var(--tv-danger-soft);
+  --state-err-text: var(--tv-danger);
+  --state-err-border: var(--tv-danger);
 
   /* Typography (strict CSP: system fonts only) */
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -761,7 +767,7 @@ body {
 }
 
 .btn-secondary:hover {
-  border-color: var(--ink-primary);
+  border-color: var(--tv-fg-muted);
 }
 
 .btn-secondary:active {
@@ -886,8 +892,9 @@ body {
 }
 
 /* Focus rings */
-:focus-visible {
+:root body :focus-visible {
   outline: 2px solid var(--focus-ring);
+  box-shadow: 0 0 0 5px var(--tv-accent);
   outline-offset: 2px;
   transition: outline-color 120ms ease;
 }
@@ -977,14 +984,14 @@ body {
   --v4-soft: var(--tv-surface-elevated);
   --v4-acc: var(--tv-accent);
   --v4-accbg: var(--tv-accent-soft);
-  --v4-ok: #0f6234;
-  --v4-okbg: #e6f4e8;
-  --v4-warn: #855300;
-  --v4-warnbg: #fdf1d8;
-  --v4-bad: #b02a22;
-  --v4-badbg: #fbe9e7;
-  --v4-vio: #235268;
-  --v4-viobg: #e8f0f4;
+  --v4-ok: var(--tv-success);
+  --v4-okbg: var(--tv-success-soft);
+  --v4-warn: var(--tv-warning);
+  --v4-warnbg: var(--tv-warning-soft);
+  --v4-bad: var(--tv-danger);
+  --v4-badbg: var(--tv-danger-soft);
+  --v4-vio: var(--tv-info);
+  --v4-viobg: var(--tv-info-soft);
   position: relative;
   z-index: 1;
   width: 100%;
@@ -1105,6 +1112,7 @@ body {
 .console-nav-btn[aria-current="page"] {
   background-color: var(--tv-accent-soft);
   color: var(--tv-accent-soft-fg);
+  box-shadow: inset 0 0 0 1px var(--tv-accent);
 }
 
 .console-nav-btn[aria-current="page"] svg {
@@ -2652,7 +2660,7 @@ body {
 }
 
 .input:hover {
-  border-color: var(--ds-brand-line);
+  border-color: var(--tv-accent);
 }
 
 .input:focus,
@@ -2674,14 +2682,14 @@ body {
 }
 
 .btn-secondary {
-  border-color: var(--ds-line);
+  border-color: var(--tv-fg-muted);
   color: var(--ds-ink);
 }
 
 .btn-secondary:hover,
 .console .btn-secondary:hover:not(:disabled),
 .console .inline-switch-btn:hover:not(:disabled) {
-  border-color: var(--ds-brand);
+  border-color: var(--tv-fg-muted);
   color: var(--ds-brand);
 }
 
@@ -2763,6 +2771,7 @@ body {
 .console-nav-btn[aria-current="page"] {
   background-color: var(--tv-accent-soft);
   color: var(--tv-accent-soft-fg);
+  box-shadow: inset 0 0 0 1px var(--tv-accent);
 }
 
 .console-avatar {
@@ -3821,12 +3830,12 @@ body {
   --ov2-accent-hover: var(--tv-accent-hover);
   --ov2-accent-soft: var(--tv-accent-soft);
   --ov2-accent-text: var(--tv-accent-soft-fg);
-  --ov2-ok-bg: #ecfdf5;
-  --ov2-ok-text: #047857;
-  --ov2-warn-bg: #fffbeb;
-  --ov2-warn-text: #b45309;
-  --ov2-danger-bg: #fef2f2;
-  --ov2-danger-text: #b91c1c;
+  --ov2-ok-bg: var(--tv-success-soft);
+  --ov2-ok-text: var(--tv-success);
+  --ov2-warn-bg: var(--tv-warning-soft);
+  --ov2-warn-text: var(--tv-warning);
+  --ov2-danger-bg: var(--tv-danger-soft);
+  --ov2-danger-text: var(--tv-danger);
   --ov2-track: var(--tv-border);
   --ov2-c1: var(--tv-accent);
   --ov2-c2: #2563eb;
@@ -4098,6 +4107,8 @@ body {
   .ov2-kpis { grid-template-columns: 1fr; }
 }
 
+input.input, select.input, textarea.input, .console .input { border-color: var(--tv-fg-muted); }
+
 /* ---------- High-contrast Dark Theme (Login + v4 Console) ---------- */
 :root[data-theme="dark"] {
   --tv-bg: #111114;
@@ -4107,18 +4118,22 @@ body {
   --tv-border-strong: #383a44;
   --tv-fg: #f4f4f6;
   --tv-fg-muted: #9a9ca6;
-  --tv-accent: #ff6a4d;
-  --tv-accent-hover: #ff8066;
+  --tv-accent: #ff4d94;
+  --tv-accent-hover: #ff6ea8;
   --tv-accent-fg: #141416;
-  --tv-accent-mark: #ff6a4d;
-  --tv-accent-soft: #2a1916;
-  --tv-accent-soft-fg: #ff947e;
-  --tv-accent-soft-border: #5c2b22;
-  --tv-ring: #ff6a4d;
+  --tv-accent-mark: #ff4d94;
+  --tv-accent-soft: #2a121d;
+  --tv-accent-soft-fg: #ff8ab8;
+  --tv-accent-soft-border: #7a0a37;
+  --tv-ring: #ff4d94;
   --tv-success: #4ade80;
   --tv-warning: #fbbf24;
   --tv-danger: #f87171;
   --tv-info: #60a5fa;
+  --tv-success-soft: #18181c;
+  --tv-warning-soft: #18181c;
+  --tv-danger-soft: #18181c;
+  --tv-info-soft: #18181c;
   color-scheme: dark;
   /* Deck colour tokens, dark values (same names as src/management/shadcn/ds/tokens.css). */
   --ds-brand: var(--tv-accent);
@@ -4129,7 +4144,7 @@ body {
 
   /* Handoff brand mark: rails and dot. For the mark only. */
   --ds-mark-ink: #ffffff;
-  --ds-mark-dot: #ff6a4d;
+  --ds-mark-dot: #ff4d94;
   --ds-ink: var(--tv-fg);
   --ds-ink-muted: var(--tv-fg-muted);
   --ds-ink-subtle: var(--tv-fg-muted);
@@ -4143,11 +4158,13 @@ body {
   --ds-line-soft: var(--tv-surface-elevated);
   --ds-line-strong: var(--tv-border-strong);
   --ds-success: var(--tv-success);
-  --ds-success-soft: #13301f;
+  --ds-success-soft: var(--tv-success-soft);
   --ds-warning: var(--tv-warning);
-  --ds-warning-soft: #33270d;
+  --ds-warning-soft: var(--tv-warning-soft);
   --ds-danger: var(--tv-danger);
-  --ds-danger-soft: #3b1815;
+  --ds-danger-soft: var(--tv-danger-soft);
+  --ds-info: var(--tv-info);
+  --ds-info-soft: var(--tv-info-soft);
   --bg-canvas: var(--tv-bg);
   --bg-glow: color-mix(in srgb, var(--tv-accent-mark) 8%, transparent);
   --bg-card: var(--tv-surface);
@@ -4158,7 +4175,7 @@ body {
   --bg-panel: var(--tv-surface-elevated);
   --border-panel: var(--tv-border);
   --border-panel-inner: var(--tv-border);
-  --border-field: var(--tv-border-strong);
+  --border-field: var(--tv-fg-muted);
   --shadow-panel: rgba(0, 0, 0, 0.28);
 
   --ink-primary: var(--tv-fg);
@@ -4172,13 +4189,13 @@ body {
   --line-rule: var(--tv-border);
   --focus-ring: var(--tv-ring);
 
-  --state-pass-bg: #102a1d;
-  --state-pass-text: #86efac;
-  --state-pass-border: #22c55e;
+  --state-pass-bg: var(--tv-success-soft);
+  --state-pass-text: var(--tv-success);
+  --state-pass-border: var(--tv-success);
 
-  --state-err-bg: #2c1417;
-  --state-err-text: #fca5a5;
-  --state-err-border: #ef4444;
+  --state-err-bg: var(--tv-danger-soft);
+  --state-err-text: var(--tv-danger);
+  --state-err-border: var(--tv-danger);
 }
 
 :root[data-theme="dark"] .route-pill,
@@ -4218,6 +4235,8 @@ body {
   color: var(--tv-fg);
 }
 
+:root[data-theme="dark"] .input { border-color: var(--tv-fg-muted); }
+
 :root[data-theme="dark"] .input:focus,
 :root[data-theme="dark"] select.input:focus,
 :root[data-theme="dark"] textarea.input:focus {
@@ -4239,7 +4258,7 @@ body {
 :root[data-theme="dark"] .inline-switch-btn,
 :root[data-theme="dark"] .pill-btn {
   background-color: #202023;
-  border-color: #38383b;
+  border-color: var(--tv-fg-muted);
   color: var(--tv-fg);
 }
 
@@ -4247,7 +4266,7 @@ body {
 :root[data-theme="dark"] .inline-switch-btn:hover:not(:disabled),
 :root[data-theme="dark"] .pill-btn:hover:not(:disabled) {
   background-color: #2b2b2e;
-  border-color: #52525b;
+  border-color: var(--tv-fg-muted);
   color: #ffffff;
 }
 
@@ -4303,6 +4322,7 @@ body {
 :root[data-theme="dark"] .badge-vio {
   background-color: var(--tv-accent-soft);
   color: var(--tv-accent-soft-fg);
+  box-shadow: inset 0 0 0 1px var(--tv-accent);
   border-color: var(--tv-accent-soft-border);
 }
 
@@ -4320,14 +4340,14 @@ body {
   --v4-soft: var(--tv-surface-elevated);
   --v4-acc: var(--tv-accent);
   --v4-accbg: var(--tv-accent-soft);
-  --v4-ok: #4ade80;
-  --v4-okbg: #102a1d;
-  --v4-warn: #fbbf24;
-  --v4-warnbg: #2e2108;
-  --v4-bad: #f87171;
-  --v4-badbg: #311417;
-  --v4-vio: #7dd3fc;
-  --v4-viobg: #122836;
+  --v4-ok: var(--tv-success);
+  --v4-okbg: var(--tv-success-soft);
+  --v4-warn: var(--tv-warning);
+  --v4-warnbg: var(--tv-warning-soft);
+  --v4-bad: var(--tv-danger);
+  --v4-badbg: var(--tv-danger-soft);
+  --v4-vio: var(--tv-info);
+  --v4-viobg: var(--tv-info-soft);
   background-color: var(--tv-bg);
   color: var(--v4-ink);
 }
@@ -4357,6 +4377,7 @@ body {
 :root[data-theme="dark"] .console-nav-btn[aria-current="page"] {
   background-color: var(--tv-accent-soft);
   color: var(--tv-accent-soft-fg);
+  box-shadow: inset 0 0 0 1px var(--tv-accent);
 }
 
 :root[data-theme="dark"] .console-nav-btn[aria-current="page"] svg {
@@ -4684,12 +4705,12 @@ body {
   --ov2-accent-hover: var(--tv-accent-hover);
   --ov2-accent-soft: var(--tv-accent-soft);
   --ov2-accent-text: var(--tv-accent-soft-fg);
-  --ov2-ok-bg: rgba(16, 185, 129, 0.14);
-  --ov2-ok-text: #34d399;
-  --ov2-warn-bg: rgba(245, 158, 11, 0.15);
-  --ov2-warn-text: #fbbf24;
-  --ov2-danger-bg: rgba(239, 68, 68, 0.16);
-  --ov2-danger-text: #f87171;
+  --ov2-ok-bg: var(--tv-success-soft);
+  --ov2-ok-text: var(--tv-success);
+  --ov2-warn-bg: var(--tv-warning-soft);
+  --ov2-warn-text: var(--tv-warning);
+  --ov2-danger-bg: var(--tv-danger-soft);
+  --ov2-danger-text: var(--tv-danger);
   --ov2-track: var(--tv-border);
   --ov2-c1: var(--tv-accent);
   --ov2-c2: #3b82f6;

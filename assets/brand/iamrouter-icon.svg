@@ -15,5 +15,5 @@
   <rect width="128" height="128" rx="28" fill="url(#iamrouter-handoff-icon-bg)"/>
   <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.25" stroke="url(#iamrouter-handoff-icon-rim)" stroke-width="1.5"/>
   <path d="M32 64V98M96 30V64" stroke="#FFFFFF" stroke-width="14.8" stroke-linecap="round"/>
-  <circle cx="64" cy="64" r="8.5" fill="#FF6A4D"/>
+  <circle cx="64" cy="64" r="8.5" fill="#FF4D94"/>
 </svg>

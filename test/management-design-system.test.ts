@@ -7,7 +7,7 @@ import { managementStylesheet } from '../src/management/builtin-management-css.t
 const ds = new URL('../src/management/shadcn/ds/', import.meta.url);
 const shadcn = new URL('../src/management/shadcn/', import.meta.url);
 
-/** Neutral white/zinc + Signal Orange accent colour tokens shared by built-in console and Radix design system (#1182, #1186). */
+/** Neutral white/zinc + Signal Magenta/Pink accent colour tokens shared by built-in console and Radix design system (#1182, #1186). */
 const sharedTokens: Readonly<Record<string, string>> = {
   '--ds-brand': 'var(--tv-accent)',
   '--ds-brand-strong': 'var(--tv-accent-hover)',
@@ -287,7 +287,7 @@ function lightValue(css: string, token: string): string {
   return alias ? lightValue(css, alias) : result;
 }
 
-test('light and dark modes use canonical neutrals with Signal Orange highlights', async () => {
+test('light and dark modes use canonical neutrals with Signal Magenta/Pink highlights', async () => {
   const tokens = await readFile(new URL('tokens.css', ds), 'utf8');
   const neutral = [
     '--ds-ink',
@@ -309,11 +309,11 @@ test('light and dark modes use canonical neutrals with Signal Orange highlights'
     }
     assert.ok(
       chroma(lightValue(css, '--ds-brand')) > 100,
-      'light brand stays the Signal Orange accent',
+      'light brand stays the Signal Magenta/Pink accent',
     );
     assert.ok(
       chroma(darkValue(css, '--ds-brand')) > 100,
-      'dark brand stays the Signal Orange accent',
+      'dark brand stays the Signal Magenta/Pink accent',
     );
   }
 });

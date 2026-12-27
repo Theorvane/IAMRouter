@@ -41,7 +41,7 @@ export const modelRouterPanelStylesheet = `
   font: inherit;
   color: var(--ds-ink);
   background: var(--ds-surface);
-  border: 1px solid var(--ds-line-strong);
+  border: 1px solid var(--tv-fg-muted);
   border-radius: 8px;
   cursor: pointer;
 }
@@ -70,7 +70,7 @@ export const modelRouterPanelStylesheet = `
   padding: 0;
   border: 0;
   border-radius: 12px;
-  background: var(--ds-line-strong);
+  background: var(--tv-fg-muted);
   cursor: pointer;
 }
 .mr-switch[aria-checked="true"] { background: var(--ds-brand); }
@@ -96,7 +96,7 @@ export const modelRouterPanelStylesheet = `
   font: inherit;
   color: var(--ds-ink);
   background: var(--ds-surface);
-  border: 1px solid var(--ds-line-strong);
+  border: 1px solid var(--tv-fg-muted);
   border-radius: 8px;
 }
 .mr-check { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 24px; min-height: 32px; cursor: pointer; }
@@ -109,7 +109,7 @@ export const modelRouterPanelStylesheet = `
 .mr-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; align-self: flex-start; padding: 2px; border-radius: 10px; background: var(--ds-surface-track); }
 .mr-toolbar > .mr-segments { align-self: flex-end; }
 .mr-segment { min-height: 32px; padding: 4px 12px; border-color: transparent; background: transparent; color: var(--ds-ink-muted); }
-.mr-segment[aria-pressed="true"] { background: var(--tv-accent-soft); border-color: var(--tv-accent-soft-border); color: var(--tv-accent-soft-fg); font-weight: 500; }
+.mr-segment[aria-pressed="true"] { background: var(--tv-accent-soft); border-color: var(--tv-accent); color: var(--tv-accent-soft-fg); font-weight: 500; }
 
 .mr-group, .mr-card, .mr-issues, .mr-disclosure {
   border: 1px solid var(--ds-line);

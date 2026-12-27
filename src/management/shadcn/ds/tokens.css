@@ -1,14 +1,12 @@
 /* IAMRouter colour tokens (#1182, neutral light/dark surfaces #1186).
  *
  * Crisp neutral white/zinc surfaces and borders in both Light and Dark themes, keeping the
- * deck Signal Orange strictly as a restrained accent (primary buttons, active navigation icon,
+ * deck Signal Magenta/Pink strictly as a restrained accent (primary buttons, active navigation icon,
  * focus rings, and selected highlight pills). Only colours are themed; component geometry
- * (radius, borders, shadows, spacing) stays the shadcn/ui default. The built-in
+ * (radius, border widths and spacing) stays the shadcn/ui default; focus uses a two-tone indicator. The built-in
  * /management stylesheet declares the same --ds-* colour names and values.
  */
 :root {
-  /* Theorvane Signal Orange v1.0.0 colour bridge. Geometry stays unchanged. */
-  --tv-obsidian-925: #141416;
   --tv-bg: #fafafa;
   --tv-surface: #ffffff;
   --tv-surface-elevated: #f4f4f6;
@@ -16,19 +14,25 @@
   --tv-border-strong: #cfd1d8;
   --tv-fg: #141416;
   --tv-fg-muted: #5a5c66;
-  --tv-accent: #c6381f;
-  --tv-accent-hover: #b2301a;
+  --tv-accent: #c8135b;
+  --tv-accent-hover: #b00f50;
   --tv-accent-fg: #ffffff;
-  --tv-accent-mark: #f24e32;
-  --tv-accent-soft: #fff1ed;
-  --tv-accent-soft-fg: #b2301a;
-  --tv-accent-soft-border: #ffc9ba;
-  --tv-ring: #f24e32;
-  --tv-success: #15803d;
-  --tv-warning: #b45309;
+  --tv-accent-mark: #ea1c6f;
+  --tv-accent-soft: #fff0f6;
+  --tv-accent-soft-fg: #b00f50;
+  --tv-accent-soft-border: #ffb8d5;
+  --tv-ring: #ea1c6f;
+  --tv-success: #157038;
+  --tv-warning: #9a4a06;
   --tv-danger: #b91c1c;
   --tv-info: #1d4ed8;
-  /* Brand (Signal Orange accent reserved for highlights only) */
+  --tv-success-soft: #eefbf3;
+  --tv-warning-soft: #fef6e7;
+  --tv-danger-soft: #fef2f2;
+  --tv-info-soft: #eff6ff;
+  /* Theorvane Signal Magenta/Pink v2.0.0 colour bridge. Geometry stays unchanged. */
+  --tv-obsidian-925: #141416;
+  /* Brand (Signal Magenta/Pink accent reserved for highlights only) */
   --ds-brand: var(--tv-accent);
   --ds-brand-strong: var(--tv-accent-hover);
   --ds-brand-soft: var(--tv-accent-soft);
@@ -37,7 +41,7 @@
 
   /* Handoff brand mark: rails and dot. For the mark only. */
   --ds-mark-ink: #141416;
-  --ds-mark-dot: #f24e32;
+  --ds-mark-dot: #ea1c6f;
 
   /* Ink (neutral zinc) */
   --ds-ink: var(--tv-fg);
@@ -60,13 +64,13 @@
 
   /* Semantic status */
   --ds-success: var(--tv-success);
-  --ds-success-soft: #f0fdf4;
+  --ds-success-soft: var(--tv-success-soft);
   --ds-warning: var(--tv-warning);
-  --ds-warning-soft: #fffbeb;
+  --ds-warning-soft: var(--tv-warning-soft);
   --ds-danger: var(--tv-danger);
-  --ds-danger-soft: #fbe9e7;
+  --ds-danger-soft: var(--tv-danger-soft);
   --ds-info: var(--tv-info);
-  --ds-info-soft: #e8f0f4;
+  --ds-info-soft: var(--tv-info-soft);
 
   /* Overview chart series, meter tracks and accent highlights (#1194) */
   --ds-chart-1: var(--tv-accent);
@@ -80,7 +84,7 @@
   --ds-highlight-ink: var(--tv-accent-soft-fg);
 }
 
-/* Dark theme: neutral zinc canvas, cards and borders. The deck Signal Orange is kept only
+/* Dark theme: neutral zinc canvas, cards and borders. The deck Signal Magenta/Pink is kept only
    as a restrained accent (primary actions, active navigation, focus, selection). */
 .dark,
 [data-theme="dark"] {
@@ -91,18 +95,22 @@
   --tv-border-strong: #383a44;
   --tv-fg: #f4f4f6;
   --tv-fg-muted: #9a9ca6;
-  --tv-accent: #ff6a4d;
-  --tv-accent-hover: #ff8066;
+  --tv-accent: #ff4d94;
+  --tv-accent-hover: #ff6ea8;
   --tv-accent-fg: #141416;
-  --tv-accent-mark: #ff6a4d;
-  --tv-accent-soft: #2a1916;
-  --tv-accent-soft-fg: #ff947e;
-  --tv-accent-soft-border: #5c2b22;
-  --tv-ring: #ff6a4d;
+  --tv-accent-mark: #ff4d94;
+  --tv-accent-soft: #2a121d;
+  --tv-accent-soft-fg: #ff8ab8;
+  --tv-accent-soft-border: #7a0a37;
+  --tv-ring: #ff4d94;
   --tv-success: #4ade80;
   --tv-warning: #fbbf24;
   --tv-danger: #f87171;
   --tv-info: #60a5fa;
+  --tv-success-soft: #18181c;
+  --tv-warning-soft: #18181c;
+  --tv-danger-soft: #18181c;
+  --tv-info-soft: #18181c;
   --ds-brand: var(--tv-accent);
   --ds-brand-strong: var(--tv-accent-hover);
   --ds-brand-soft: var(--tv-accent-soft);
@@ -111,7 +119,7 @@
 
   /* Handoff brand mark: rails and dot. For the mark only. */
   --ds-mark-ink: #ffffff;
-  --ds-mark-dot: #ff6a4d;
+  --ds-mark-dot: #ff4d94;
 
   --ds-ink: var(--tv-fg);
   --ds-ink-muted: var(--tv-fg-muted);
@@ -130,13 +138,13 @@
   --ds-line-strong: var(--tv-border-strong);
 
   --ds-success: var(--tv-success);
-  --ds-success-soft: #13301f;
+  --ds-success-soft: var(--tv-success-soft);
   --ds-warning: var(--tv-warning);
-  --ds-warning-soft: #33270d;
+  --ds-warning-soft: var(--tv-warning-soft);
   --ds-danger: var(--tv-danger);
-  --ds-danger-soft: #3b1815;
+  --ds-danger-soft: var(--tv-danger-soft);
   --ds-info: var(--tv-info);
-  --ds-info-soft: #13293a;
+  --ds-info-soft: var(--tv-info-soft);
 
   --ds-chart-1: var(--tv-accent);
   --ds-chart-2: #3b82f6;

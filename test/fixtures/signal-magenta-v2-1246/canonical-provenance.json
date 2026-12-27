@@ -1,0 +1,23 @@
+{
+  "repository": "Theorvane/design-system",
+  "pullRequest": 1,
+  "commit": "4b1ed24a2f53465ecaacc4967ded8371e5b76ff6",
+  "normalization": "Repository formatter only; parsed JSON and whitespace-insensitive CSS equality verified",
+  "files": [
+    {
+      "name": "tokens.json",
+      "sourceSHA256": "6fdaa5fa6bbac33c6c2c43447dc5e22568cd771b1afab455b403e603716fb5b2",
+      "vendoredSHA256": "8e948d96718f5563b40e825d458b6edfda41f75eea3faedfafacd3f64c1e8c6d"
+    },
+    {
+      "name": "tokens.css",
+      "sourceSHA256": "e78d309d2ce50635f68e32cfeb48eed333b14305e4818a30d8b76fe1e3712057",
+      "vendoredSHA256": "a60c1cf6da6c1ddb02dd06e07e617217c01156f85f38019a6d4bfab4e83c8ed7"
+    },
+    {
+      "name": "tailwind.css",
+      "sourceSHA256": "ab3a37b91df79128f62770dab5b24a6f22a857ed5e77af5940bf5753e76a3372",
+      "vendoredSHA256": "ab3a37b91df79128f62770dab5b24a6f22a857ed5e77af5940bf5753e76a3372"
+    }
+  ]
+}

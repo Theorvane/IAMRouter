@@ -1,0 +1,50 @@
+[
+  {
+    "kind": "signin",
+    "theme": "light",
+    "count": 13,
+    "bad": []
+  },
+  {
+    "kind": "signin",
+    "theme": "dark",
+    "count": 13,
+    "bad": []
+  },
+  {
+    "kind": "signin-sso",
+    "theme": "light",
+    "count": 16,
+    "bad": []
+  },
+  {
+    "kind": "signin-sso",
+    "theme": "dark",
+    "count": 16,
+    "bad": []
+  },
+  {
+    "kind": "builtin",
+    "theme": "light",
+    "count": 54,
+    "bad": []
+  },
+  {
+    "kind": "builtin",
+    "theme": "dark",
+    "count": 54,
+    "bad": []
+  },
+  {
+    "kind": "workspace",
+    "theme": "light",
+    "count": 56,
+    "bad": []
+  },
+  {
+    "kind": "workspace",
+    "theme": "dark",
+    "count": 56,
+    "bad": []
+  }
+]

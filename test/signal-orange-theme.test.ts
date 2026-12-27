@@ -16,7 +16,7 @@ function contrast(a: string, b: string): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-test('both consoles consume canonical Signal Orange colours with accessible text pairs', async () => {
+test('both consoles consume canonical Signal Magenta/Pink colours with accessible text pairs', async () => {
   const base = new URL('../src/management/shadcn/ds/', import.meta.url);
   const tokens = await readFile(new URL('tokens.css', base), 'utf8');
   const canonical = JSON.parse(await readFile(new URL('theorvane/tokens.json', base), 'utf8'));
@@ -28,7 +28,10 @@ test('both consoles consume canonical Signal Orange colours with accessible text
       ['light', light],
       ['dark', dark],
     ] as const) {
-      const palette = canonical.semantic[mode] as Record<string, string>;
+      const raw = canonical.semantic[mode] as Record<string, { $value: { hex: string } }>;
+      const palette = Object.fromEntries(
+        Object.entries(raw).map(([key, token]) => [key, token.$value.hex]),
+      );
       for (const [key, value] of Object.entries(palette)) {
         assert.ok(block.includes(`--tv-${kebab(key)}: ${value.toLowerCase()};`), `${mode} ${key}`);
       }
@@ -46,8 +49,22 @@ test('both consoles consume canonical Signal Orange colours with accessible text
         assert.ok(contrast(palette[fg] ?? '', palette[bg] ?? '') >= 4.5, `${mode} ${fg}/${bg}`);
       }
       assert.ok(contrast(palette.ring ?? '', palette.surface ?? '') >= 3, `${mode} focus ring`);
-      for (const status of ['success', 'warning'] as const) {
-        const soft = new RegExp(`--ds-${status}-soft:\\s*(#[0-9a-f]{6})`, 'iu').exec(block)?.[1];
+      for (const surface of ['bg', 'surface', 'surfaceElevated', 'accentSoft']) {
+        assert.ok(
+          contrast(palette.accent ?? '', palette[surface] ?? '') >= 4.5,
+          `${mode} strong focus/selection boundary on ${surface}`,
+        );
+      }
+      assert.ok(
+        contrast(palette.fgMuted ?? '', palette.surface ?? '') >= 4.5,
+        `${mode} input boundary`,
+      );
+      for (const status of ['success', 'warning', 'danger', 'info'] as const) {
+        const softToken = new RegExp(`--ds-${status}-soft:\\s*([^;]+)`, 'iu').exec(block)?.[1];
+        const ref = /var\((--tv-[\w-]+)\)/u.exec(softToken ?? '')?.[1];
+        const soft = ref
+          ? new RegExp(`${ref}:\\s*(#[0-9a-f]{6})`, 'iu').exec(block)?.[1]
+          : softToken;
         assert.ok(soft, `${mode} ${status} soft surface must exist`);
         assert.ok(
           contrast(palette[status] ?? '', soft) >= (mode === 'light' ? 4.7 : 4.5),
@@ -56,5 +73,30 @@ test('both consoles consume canonical Signal Orange colours with accessible text
       }
     }
     assert.doesNotMatch(css, /#773ed5|#a772f8|#5f2fb0|#8b5cf6/iu);
+  }
+});
+
+test('approved v2 accent and status pairs replace the superseded orange palette', async () => {
+  const css = await readFile(
+    new URL('../src/management/shadcn/ds/tokens.css', import.meta.url),
+    'utf8',
+  );
+  for (const source of [css, managementStylesheet]) {
+    for (const value of [
+      '#c8135b',
+      '#b00f50',
+      '#ea1c6f',
+      '#ff4d94',
+      '#ff6ea8',
+      '#ff8ab8',
+      '#2a121d',
+      '#fff0f6',
+      '#157038',
+      '#eefbf3',
+      '#9a4a06',
+      '#fef6e7',
+    ])
+      assert.ok(source.includes(value), value);
+    assert.doesNotMatch(source, /#c6381f|#b2301a|#ff6a4d|#f24e32/iu);
   }
 });
