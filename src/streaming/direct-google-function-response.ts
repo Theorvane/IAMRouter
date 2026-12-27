@@ -9,9 +9,9 @@ import type {
   DirectOpenAIFunctionStreamCompletion,
   DirectOpenAIFunctionStreamPayload,
 } from './direct-openai-function-response.ts';
-import { OpenRouterFunctionStreamSequence } from './openrouter-function-stream-sequence.ts';
-import type { StreamModelScope } from './openrouter-stream-chunks.ts';
+import { FunctionStreamSequence } from './function-stream-sequence.ts';
 import { parseSseDataEvents } from './parse-sse-data-events.ts';
+import type { StreamModelScope } from './stream-chunks.ts';
 import { waitForStreamOperation } from './wait-for-stream-operation.ts';
 
 type Delta = Extract<DirectOpenAIFunctionStreamPayload, { kind: 'delta' }>;
@@ -59,7 +59,7 @@ export async function consumeDirectGoogleFunctionResponse(
     !response.body
   )
     return fail(response);
-  const sequence = new OpenRouterFunctionStreamSequence();
+  const sequence = new FunctionStreamSequence();
   let delivered = false;
   try {
     const fixed = Object.freeze({

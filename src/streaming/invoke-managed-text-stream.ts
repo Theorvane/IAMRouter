@@ -9,9 +9,9 @@ import {
   type JevManagedRoutePorts,
   type JevManagedRouteResult,
 } from '../routing/invoke-jev-managed-route.ts';
+import { encodeTextSse } from './client-sse.ts';
 import type { DirectOpenAITextStreamCompletion } from './direct-openai-text-response.ts';
-import type { StreamChunkIdentity } from './invoke-delegated-text-stream.ts';
-import { encodeOpenRouterTextSse } from './openrouter-client-sse.ts';
+import type { StreamChunkIdentity } from './stream-chunks.ts';
 
 type Complete = Omit<DirectOpenAITextStreamCompletion, 'usageLogprobs'>;
 export interface ManagedTextStreamInput extends Omit<JevManagedRouteInput<Complete>, 'ports'> {
@@ -90,7 +90,7 @@ export function createTextStreamDelivery(input: {
             created: delta.created,
             model: delta.model,
           });
-          const frame = encodeOpenRouterTextSse(delta);
+          const frame = encodeTextSse(delta);
           if (frame === undefined) throw new DirectProviderFailure('other', true, true);
           if (delta.finishReason !== null)
             state.terminal = { ...identity, finishReason: delta.finishReason };
@@ -129,7 +129,7 @@ export function createTextStreamDelivery(input: {
     },
     finalFrames(response: Complete): readonly string[] {
       if (!state.terminal) throw new DirectProviderFailure('other', true, true);
-      const usage = encodeOpenRouterTextSse({
+      const usage = encodeTextSse({
         kind: 'usage',
         ...state.terminal,
         usage: response.usage,

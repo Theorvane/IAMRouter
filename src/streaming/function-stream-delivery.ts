@@ -1,10 +1,10 @@
 import { type ChatLogprobs, snapshotChatLogprobs } from '../providers/chat-logprobs.ts';
 import { snapshotChatUsage } from '../providers/chat-usage.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
+import { encodeFunctionSse } from './client-sse.ts';
 import type { DirectOpenAIFunctionStreamCompletion } from './direct-openai-function-response.ts';
-import type { StreamChunkIdentity } from './invoke-delegated-text-stream.ts';
 import type { ManagedFunctionStreamInput } from './invoke-managed-function-stream.ts';
-import { encodeOpenRouterFunctionSse } from './openrouter-client-sse.ts';
+import type { StreamChunkIdentity } from './stream-chunks.ts';
 
 type Complete = Omit<DirectOpenAIFunctionStreamCompletion, 'usageLogprobs' | 'toolCalls'>;
 /** Shared framing/identity checks; the caller supplies the authorized execution lifecycle. */
@@ -47,7 +47,7 @@ export function createFunctionStreamDelivery(input: {
             created: delta.created,
             model: delta.model,
           });
-          const frame = encodeOpenRouterFunctionSse(delta);
+          const frame = encodeFunctionSse(delta);
           if (frame === undefined) throw new DirectProviderFailure('other', true, true);
           if (delta.finishReason !== null)
             state.terminal = { ...identity, finishReason: delta.finishReason };
@@ -86,7 +86,7 @@ export function createFunctionStreamDelivery(input: {
     },
     finalFrames(response: Complete): readonly string[] {
       if (!state.terminal) throw new DirectProviderFailure('other', true, true);
-      const usage = encodeOpenRouterFunctionSse({
+      const usage = encodeFunctionSse({
         kind: 'usage',
         ...state.terminal,
         usage: response.usage,
