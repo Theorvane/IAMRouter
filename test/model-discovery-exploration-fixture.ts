@@ -1,6 +1,6 @@
 import { discoveryModel } from './model-discovery-filters-fixture.ts';
 
-export function explorationCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function explorationCatalog(kind: 'managed' | 'generic' = 'managed') {
   return [
     discoveryModel('unknown', {
       kind,

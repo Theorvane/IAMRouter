@@ -41,7 +41,7 @@ const cases: [string, string[]][] = [
 ];
 for (const [query, expected] of cases)
   test(`authorized exploration ${query || 'omitted'} keeps exact matching order and counts`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const f = discoveryFixture(explorationCatalog(kind));
       const original = f.models.map((m) => m.alias);
       const body = await listed(f, query);

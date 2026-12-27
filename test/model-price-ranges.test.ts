@@ -20,7 +20,7 @@ async function listed(f: ReturnType<typeof discoveryFixture>, query: string): Pr
   priceRangePrivacy(f);
   return (await response.json()) as Page;
 }
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'generic'] as const) {
   test(`${kind} four price bounds use inclusive base USD per million values`, async () => {
     const f = discoveryFixture(priceRangeCatalog(kind));
     const original = structuredClone(f.models);

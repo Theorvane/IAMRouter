@@ -26,7 +26,7 @@ async function socket(
     );
   }
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`installed OpenRouter user listing consumes ${kind} pages, explicit bearer and fresh IAM`, async () => {
     const f = discoveryFixture(countCatalog(kind).filter((m) => m.alias !== 'basic'));
     const paths: URL[] = [];
@@ -71,7 +71,11 @@ for (const kind of ['managed', 'delegated'] as const)
           limit: 1,
           outputModalities: 'text',
         });
-        f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+        f.statements.push({
+          effect: 'Deny',
+          actions: ['*'],
+          resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+        });
         const next = await first.next();
         assert.ok(next);
         assert.deepEqual(next.result.data, []);

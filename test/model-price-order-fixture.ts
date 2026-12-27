@@ -11,14 +11,14 @@ export function pricedModel(
   alias: string,
   prompt: string,
   completion: string,
-  kind: 'managed' | 'delegated' = 'managed',
+  kind: 'managed' | 'generic' = 'managed',
 ) {
   const model = discoveryModel(alias, { name: `Price ${alias}`, kind });
   assert.ok(model.openRouterMetadata);
   Object.assign(model.openRouterMetadata, { pricing: { prompt, completion } });
   return model;
 }
-export function priceOrderCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function priceOrderCatalog(kind: 'managed' | 'generic' = 'managed') {
   const provider = pricedModel('private-provider', '0', '0', kind);
   Object.assign(provider.routes[0]?.candidates[0] ?? {}, { providerId: 'private-provider' });
   const disabled = pricedModel('disabled', '0', '0', kind);

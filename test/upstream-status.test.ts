@@ -3,7 +3,7 @@ import test from 'node:test';
 import { probabilityFixture, probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const) {
+  for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const) {
     for (const status of [429, 503])
       for (const hint of [undefined, '7'])
         test(`upstream status ${base} ${kind} ${status} hint=${hint}: exact compatible status and legacy isolation`, async () => {

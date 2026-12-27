@@ -60,7 +60,7 @@ test('HTTP-date leap day and latest canonical year', () => {
 });
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     for (const mode of ['nonstream', 'text', 'function'] as const)
       for (const status of [429, 503])
         test(`HTTP-date public ${base} ${kind} ${mode} ${status}`, async (t) => {

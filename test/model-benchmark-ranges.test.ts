@@ -19,7 +19,7 @@ const expected = {
 };
 for (const index of indices) {
   test(`${index} bounds are inclusive on both route kinds and exclude unknown scores`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const f = discoveryFixture(rangeCatalog(kind));
       const original = structuredClone(f.models);
       const page = await listed(f, `?min_${index}=5&max_${index}=7`);

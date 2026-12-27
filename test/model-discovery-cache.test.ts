@@ -26,7 +26,7 @@ function noStore(response: Response, status: number) {
   assert.equal(response.headers.get('x-request-id'), 'request');
   assert.equal(response.headers.get('etag'), null);
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const base of ['/v1', '/api/v1'])
     test(`${kind} ${base} listing never stores successful, paged or freshly denied discovery`, async () => {
       const f = discoveryFixture(countCatalog(kind));
@@ -36,7 +36,11 @@ for (const kind of ['managed', 'delegated'] as const)
         noStore(page, 200);
         const body = (await page.json()) as { data: { id: string }[]; links: { next: string } };
         assert.equal(body.data.length, 1);
-        f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+        f.statements.push({
+          effect: 'Deny',
+          actions: ['*'],
+          resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+        });
         const next = await f.handler(request(body.links.next));
         noStore(next, 200);
         const empty: unknown = await next.json();

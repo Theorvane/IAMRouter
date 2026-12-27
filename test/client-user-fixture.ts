@@ -8,7 +8,7 @@ export function clientUserFixture(
 ) {
   return probabilityFixture(kind, undefined, {
     ...options,
-    ...(options.stream && (kind === 'openai' || kind === 'openrouter')
+    ...(options.stream && (kind === 'openai' || kind === 'openai-replay' || kind === 'openrouter')
       ? {
           reply: () =>
             probabilityStreamResponse(

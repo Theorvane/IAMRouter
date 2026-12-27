@@ -35,7 +35,7 @@ const invalid = [
   { private: '💡'.repeat(513) },
 ];
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = {
@@ -56,8 +56,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.deepEqual(f.sent[0]?.metadata, metadata);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'metadata'), metadata !== undefined);
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(Object.hasOwn(Object.prototype, 'private'), false);
@@ -105,7 +104,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         metadataPrivacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed/beyond-bound metadata fails before routes or secrets`, async () => {
       for (const base of bases)
@@ -151,7 +150,7 @@ for (const kind of ['anthropic', 'google'] as const)
       metadataPrivacy(f);
     }
   });
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: top-level and nested accessors capture once before mutable secret awaits`, async () => {
       let rootReads = 0,

@@ -99,7 +99,7 @@ import {
   discoveryPrivacy,
 } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'generic'] as const) {
   test(`published capabilities traverse ${kind} HTTP with fresh authorization and audit`, async () => {
     const f = discoveryFixture([
       discoveryModel(row.id, {
@@ -129,7 +129,11 @@ for (const kind of ['managed', 'delegated'] as const) {
         /unrelated-private-label|private\/canonical|upstream|credentialRef/u,
       );
       assert.deepEqual(await client.detail(row.id), { state: 'ready', data: listed.data[0] });
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       assert.deepEqual(await client.list(), { state: 'ready', data: [] });
       assert.deepEqual(await client.detail(row.id), { state: 'missing' });
       assert.equal(f.events.length, 4);

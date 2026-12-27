@@ -80,7 +80,7 @@ for (const scenario of ['normal', 'throw', 'custom-error'] as const)
       scenario === 'custom-error' ? failure : undefined,
     );
   });
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`installed SDKs consume ${kind} no-store discovery and fresh provider IAM over sockets`, async () => {
     const f = discoveryFixture(countCatalog(kind).filter((model) => model.alias !== 'basic'));
     const received: string[] = [];
@@ -100,7 +100,11 @@ for (const kind of ['managed', 'delegated'] as const)
       });
       const first = await sdk.models.list({ limit: 1, outputModalities: 'text' });
       assert.equal(first.result.data.length, 1);
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       const next = await first.next();
       assert.ok(next);
       assert.deepEqual(next.result.data, []);

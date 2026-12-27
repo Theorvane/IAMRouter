@@ -12,7 +12,8 @@ import { createOpenRouterFunctionStreamInvoker } from '../src/providers/openrout
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
-export type ProbabilityKind = 'openai' | 'openrouter' | 'anthropic' | 'google';
+/** The replay lane ports former hosted transport assertions to the native OpenAI mock. */
+export type ProbabilityKind = 'openai' | 'openai-replay' | 'openrouter' | 'anthropic' | 'google';
 export const probabilityToken = {
   token: 'private token 思考\n\ndata: forged',
   logprob: -9999,
@@ -69,7 +70,7 @@ export function probabilityFixture(
         String(url),
         kind === 'openrouter'
           ? 'https://openrouter.ai/api/v1/chat/completions'
-          : kind === 'openai'
+          : kind === 'openai' || kind === 'openai-replay'
             ? 'https://api.openai.com/v1/chat/completions'
             : kind === 'anthropic'
               ? 'https://api.anthropic.com/v1/messages'
@@ -132,7 +133,7 @@ export function probabilityFixture(
     registrations: [
       {
         providerId: 'provider',
-        kind: kind === 'openrouter' ? ('openai' as const) : kind,
+        kind: kind === 'openrouter' || kind === 'openai-replay' ? ('openai' as const) : kind,
         credentialRef: 'secret/reference',
         ...(kind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
       },

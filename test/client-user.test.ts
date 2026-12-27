@@ -15,7 +15,7 @@ test('client user retains the existing complete HTTP body size limit', async () 
     assert.doesNotMatch(await response.text(), /private|fixture-.*key/u);
   }
 });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       test(`${kind} ${mode} stream=${stream}: exact client user strings and omission survive both bases`, async () => {
@@ -35,8 +35,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             if (stream) assert.ok(body.endsWith('data: [DONE]\n\n'));
             assert.equal(f.sent[0]?.user, user);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'user'), user !== undefined);
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             clientUserPrivacy(f);
@@ -88,7 +87,7 @@ for (const kind of ['openai', 'openrouter'] as const)
           }
         });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed client user values reject before routes and secrets`, async () => {
       for (const base of bases)
@@ -129,7 +128,7 @@ for (const kind of ['anthropic', 'google'] as const) {
     }
   });
 }
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: mutable caller user is captured once before secrets`, async () => {
       let reads = 0;

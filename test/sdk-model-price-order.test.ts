@@ -42,7 +42,7 @@ async function socket(
   }
 }
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const sort of priceSorts)
     test(`installed SDKs consume exact ${sort} order on ${kind} discovery and subsequent pages`, async () => {
       const f = discoveryFixture(

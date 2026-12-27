@@ -67,7 +67,7 @@ import {
   discoveryPrivacy,
 } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'generic'] as const) {
   test(`published descriptive metadata traverses ${kind} gateway HTTP with fresh policy and audit`, async () => {
     const publication = discoveryModel('team/model', { kind, name: '公開 Model', context: null });
     assert.ok(publication.openRouterMetadata);
@@ -99,7 +99,11 @@ for (const kind of ['managed', 'delegated'] as const) {
       assert.equal(listed.data[0]?.context_length, null);
       assert.doesNotMatch(JSON.stringify(listed), /private\/canonical|upstream|credentialRef/u);
       assert.deepEqual(await client.detail('team/model'), { state: 'ready', data: listed.data[0] });
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       assert.deepEqual(await client.list(), { state: 'ready', data: [] });
       assert.deepEqual(await client.detail('team/model'), { state: 'missing' });
       assert.equal(f.events.length, 4);

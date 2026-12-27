@@ -26,7 +26,7 @@ async function lookup(
   );
   return response;
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`${kind} exact model reads preserve captured rich discovery fields and require private audit`, async () => {
     const f = discoveryFixture(singleModelCatalog(kind));
     const list = await f.handler(f.request());

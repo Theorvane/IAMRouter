@@ -7,7 +7,7 @@ import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { allRanges, rangeCatalog } from './model-benchmark-ranges-fixture.ts';
 import { discoveryFixture, discoveryPrivacy } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`installed SDKs combine every benchmark bound and paginate ${kind} discovery with fresh IAM`, async () => {
     const f = discoveryFixture(rangeCatalog(kind).filter((model) => model.alias !== 'basic'));
     const queries: URLSearchParams[] = [];
@@ -54,7 +54,11 @@ for (const kind of ['managed', 'delegated'] as const)
       for (const query of queries)
         for (const [name, value] of Object.entries(allRanges)) assert.equal(query.get(name), value);
       const first = await router.models.list(options);
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       const second = await first.next();
       assert.ok(second);
       assert.equal(second.result.totalCount, 0);

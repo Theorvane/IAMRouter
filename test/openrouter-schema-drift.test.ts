@@ -888,16 +888,17 @@ test('offline pin rejects corrupt projection and unsafe provenance', () => {
   assert.throws(() => validateSchemaPin(corrupt), /Invalid schema pin/);
 });
 
-test('fixed-source fetch uses no credentials or redirects and returns matching source', async () => {
-  const downloaded = await fetchOfficialSchema(async (url, init) => {
-    assert.equal(String(url), 'https://openrouter.ai/openapi.json');
-    assert.equal(init?.redirect, 'error');
-    assert.equal(init?.credentials, 'omit');
-    assert.equal(init?.headers, undefined);
-    assert.ok(init?.signal);
-    return Response.json(source());
-  });
-  assert.equal(compareOfficialSchema(downloaded, pinned), true);
+test('retired fixed-source refresh never enters its transport and historical source still compares', async () => {
+  let calls = 0;
+  await assert.rejects(
+    fetchOfficialSchema(async () => {
+      calls++;
+      return Response.json(source());
+    }),
+    { message: 'Official schema unavailable' },
+  );
+  assert.equal(calls, 0);
+  assert.equal(compareOfficialSchema(source(), pinned), true);
 });
 
 test('transport, HTTP, malformed and oversized sources use fixed failure messages', async () => {

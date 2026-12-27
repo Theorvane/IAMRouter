@@ -10,7 +10,7 @@ import {
 } from './nonstream-logprobs-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
-const supported = ['openai', 'openrouter'] as const;
+const supported = ['openai', 'openai-replay'] as const;
 const token = (fields: Record<string, unknown>) => ({ ...probabilityToken, ...fields });
 const controls = [
   {},
@@ -35,11 +35,8 @@ for (const kind of supported) {
         );
         assert.equal(f.records.length, 1);
         assert.equal(f.records[0]?.usage.totalTokens, 3);
-        assert.equal(
-          f.records[0]?.actualInferenceProviderId,
-          kind === 'openrouter' ? null : 'provider',
-        );
-        if (kind === 'openrouter') assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+        assert.equal(f.records[0]?.actualInferenceProviderId, 'provider');
+        assert.equal(f.sent[0]?.provider, undefined);
         probabilityPrivacy(f);
       }
     });
@@ -286,7 +283,7 @@ const malformedControls = [
     top_logprobs,
   })),
 ];
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const) {
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const) {
   test(`${kind}: invalid controls reject before routing and adapter secrets`, async () => {
     for (const fields of malformedControls) {
       for (const base of bases) {
@@ -325,11 +322,11 @@ for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const) {
             }),
           );
           assert.equal(response.status, 502);
-          assert.equal(f.counts().secrets, kind === 'openai' || kind === 'openrouter' ? 1 : 0);
+          assert.equal(f.counts().secrets, kind === 'openai' || kind === 'openai-replay' ? 1 : 0);
         }
         const f = probabilityFixture(kind);
         await assert.rejects(() => f.stream(functions, fields));
-        const opened = kind === 'openai' || kind === 'openrouter' ? 1 : 0;
+        const opened = kind === 'openai' || kind === 'openai-replay' ? 1 : 0;
         assert.equal(f.counts().secrets, opened);
         assert.equal(f.sent.length, opened);
       }

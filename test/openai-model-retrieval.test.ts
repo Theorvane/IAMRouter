@@ -31,7 +31,7 @@ async function retrieve(
   assert.doesNotMatch(JSON.stringify(f.events), /fixture\/|canonical|modelAlias|alias_target/u);
   return response;
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const base of bases)
     test(`${kind} ${base} OpenAI retrieval returns exact bare listing rows, including basic aliases`, async () => {
       const f = discoveryFixture([

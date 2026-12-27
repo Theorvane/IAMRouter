@@ -42,7 +42,7 @@ async function socket(
   }
 }
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const sort of benchmarkSorts)
     test(`installed SDKs preserve ${sort} and authorized ${kind} ordering across pages`, async () => {
       const f = discoveryFixture(

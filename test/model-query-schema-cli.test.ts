@@ -223,6 +223,11 @@ async function controlledLive(mode: string) {
       source.paths['/models/user'].parameters.push(userPin.projection.parameters.offset);
     // The downloaded source was constructed before drift mutations, and shares the selected objects.
     await writeFile(join(directory, 'source.json'), JSON.stringify(source));
+    if (mode === 'oversized-local-source')
+      await writeFile(join(directory, 'source.json'), 'x'.repeat(8 * 1024 * 1024 + 1));
+    if (mode === 'malformed-local-source')
+      await writeFile(join(directory, 'source.json'), 'private invalid JSON');
+    if (mode === 'null-local-source') await writeFile(join(directory, 'source.json'), 'null');
     const pins = [...originals];
     if (mode === 'invalid-model-pin' || mode === 'stale-model-pin')
       pins[1] = JSON.stringify(modelPin);
@@ -247,7 +252,7 @@ async function controlledLive(mode: string) {
         if (${JSON.stringify(mode)}==='transport-error') throw new Error('private downloaded content and credentials');
         return new Response(fs.readFileSync(${JSON.stringify(join(directory, 'source.json'))}), {status:200});
       };
-      process.argv=[process.execPath,${JSON.stringify(script)},'--live'];
+      process.argv=[process.execPath,${JSON.stringify(script)},...(${JSON.stringify(mode)}==='transport-error'?['--live']:['--source-file',${JSON.stringify(join(directory, 'source.json'))}])];
       await import(${JSON.stringify(pathToFileURL(script).href)});`;
     const result = spawnSync(
       process.execPath,
@@ -268,14 +273,7 @@ async function controlledLive(mode: string) {
       assert.ok(name);
       assert.equal(await readFile(join(directory, 'contracts', name), 'utf8'), pins[i]);
     }
-    if (calls.count)
-      assert.deepEqual(calls, {
-        count: 1,
-        url: 'https://openrouter.ai/openapi.json',
-        redirect: 'error',
-        credentials: 'omit',
-        headers: null,
-      });
+    assert.equal(calls.count, 0, 'Historical schema comparison must never fetch');
     assert.equal(`${result.stdout}${result.stderr}`.includes('private'), false);
     return { result, calls };
   } finally {
@@ -283,10 +281,10 @@ async function controlledLive(mode: string) {
   }
 }
 
-test('live compatibility validates all six pins against one bounded credential-free download', async () => {
+test('offline source comparison validates all six pins without provider traffic', async () => {
   const { result, calls } = await controlledLive('unchanged');
   assert.equal(result.status, 0);
-  assert.equal(calls.count, 1);
+  assert.equal(calls.count, 0);
   assert.equal(
     result.stdout,
     'PASS selected OpenRouter request schema unchanged\nPASS selected OpenRouter model-query schema unchanged\nPASS selected OpenRouter model-response schema unchanged\nPASS selected OpenRouter model-count schema unchanged\nPASS selected OpenRouter single-model schema unchanged\nPASS selected OpenRouter user-model schema unchanged\n',
@@ -326,10 +324,10 @@ for (const mode of [
   'min_output_price-drift',
   'max_output_price-drift',
 ])
-  test(`live ${mode} reports the selected subset and preserves all pins`, async () => {
+  test(`offline ${mode} reports the selected subset and preserves all pins`, async () => {
     const { result, calls } = await controlledLive(mode);
     assert.equal(result.status, 1);
-    assert.equal(calls.count, 1);
+    assert.equal(calls.count, 0);
     const chatDrift = [
       'chat-drift',
       'both-drift',
@@ -390,8 +388,9 @@ for (const mode of [
       `${chatDrift ? 'FAIL selected OpenRouter request schema drift; review the pin and contracts\n' : ''}${modelDrift ? 'FAIL selected OpenRouter model-query schema drift; review the pin and contracts\n' : ''}${responseDrift ? 'FAIL selected OpenRouter model-response schema drift; review the pin and contracts\n' : ''}${countDrift ? 'FAIL selected OpenRouter model-count schema drift; review the pin and contracts\n' : ''}${singleDrift ? 'FAIL selected OpenRouter single-model schema drift; review the pin and contracts\n' : ''}${userDrift ? 'FAIL selected OpenRouter user-model schema drift; review the pin and contracts\n' : ''}`,
     );
   });
-test('live transport failures expose only the safe fixed diagnostic and do not write pins', async () => {
-  const { result } = await controlledLive('transport-error');
+test('retired live refresh rejects before fetch with the safe fixed diagnostic and intact pins', async () => {
+  const { result, calls } = await controlledLive('transport-error');
+  assert.equal(calls.count, 0);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, safeFailure);
@@ -409,7 +408,7 @@ for (const mode of [
   'invalid-user-pin',
   'stale-user-pin',
 ])
-  test(`live ${mode} rejects before fetching or reporting success`, async () => {
+  test(`offline ${mode} rejects before fetching or reporting success`, async () => {
     const { result, calls } = await controlledLive(mode);
     assert.equal(result.status, 1);
     assert.equal(calls.count, 0);
@@ -417,6 +416,9 @@ for (const mode of [
     assert.equal(result.stderr, safeFailure);
   });
 for (const mode of [
+  'oversized-local-source',
+  'malformed-local-source',
+  'null-local-source',
   'invalid-model-source',
   'invalid-response-source',
   'invalid-image-source',
@@ -433,7 +435,7 @@ for (const mode of [
   test(`malformed selected ${mode} withholds all success output and preserves pins`, async () => {
     const { result, calls } = await controlledLive(mode);
     assert.equal(result.status, 1);
-    assert.equal(calls.count, 1);
+    assert.equal(calls.count, 0);
     assert.equal(result.stdout, '');
     assert.equal(result.stderr, safeFailure);
   });

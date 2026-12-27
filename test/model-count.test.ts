@@ -13,7 +13,7 @@ async function counted(f: ReturnType<typeof discoveryFixture>, query = '') {
   assert.deepEqual(Object.keys(body as object), ['data']);
   return body;
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const [query, count] of [
     ['', 4],
     ['?output_modalities=text', 4],
