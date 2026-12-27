@@ -1,3 +1,4 @@
+import { THEMES } from '@theorvane/design-system/themes';
 import { validateBuiltinManagementSsoOrigin } from '../gateway/builtin-management-sso-config.ts';
 import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import { BRAND_ICON_LINKS, BRAND_ICONS } from './brand-icons.ts';
@@ -10,6 +11,7 @@ import {
   mountPlaygroundPanel,
   parsePlaygroundMarkdown,
 } from './playground-panel.ts';
+import { themePrepaintScript } from './theme/assets.ts';
 import { THEME_STORAGE_KEY } from './theme/index.ts';
 
 /** Serialized typed source; the runtime strips erasable types, so this is plain JavaScript. */
@@ -25,6 +27,9 @@ const script = `(function () {
   const I18N_DICTS = ${i18nBundleJson};
   const LOCALE_KEY = ${JSON.stringify(LOCALE_STORAGE_KEY)};
   const THEME_KEY = ${JSON.stringify(THEME_STORAGE_KEY)};
+  const PALETTES = ${JSON.stringify(THEMES)};
+  let palette = safeStorageGet('iamrouter.palette');
+  if (!PALETTES.some(function (p) { return p.id === palette; })) palette = 'theorvane';
   const mountManagementDashboard = ${dashboardSource};
   const mountModelRouterPanel = ${mountModelRouterPanel.toString()};
   const createPlaygroundSession = ${createPlaygroundSession.toString()};
@@ -139,6 +144,8 @@ const script = `(function () {
       if (!el) return;
       if (typeof el.setAttribute === 'function') {
         el.setAttribute('data-theme', resolvedTheme);
+        el.setAttribute('data-theme-mode', resolvedTheme);
+        el.setAttribute('data-palette', palette);
         el.setAttribute('data-theme-preference', themePreference);
       }
       if (el.classList && typeof el.classList.toggle === 'function') {
@@ -163,6 +170,14 @@ const script = `(function () {
   }
 
   const theme = {
+    getPalette: function () { return palette; },
+    getPalettes: function () { return PALETTES; },
+    setPalette: function (next) {
+      palette = PALETTES.some(function (p) { return p.id === next; }) ? next : 'theorvane';
+      safeStorageSet('iamrouter.palette', palette);
+      syncDocTheme();
+      for (const listener of themeListeners) listener({ preference: themePreference, resolved: resolvedTheme });
+    },
     getPreference: function () { return themePreference; },
     getResolved: function () { return resolvedTheme; },
     setPreference: function (next) {
@@ -180,6 +195,23 @@ const script = `(function () {
       return function () { themeListeners.delete(listener); };
     },
   };
+
+  const paletteSelect = document.getElementById('appearance-palette');
+  const modeSelect = document.getElementById('appearance-mode');
+  if (paletteSelect) {
+    for (const p of PALETTES) {
+      const option = document.createElement('option');
+      option.value = p.id;
+      option.textContent = p.label;
+      paletteSelect.appendChild(option);
+    }
+    paletteSelect.value = palette;
+    paletteSelect.addEventListener('change', function () { theme.setPalette(paletteSelect.value); });
+  }
+  if (modeSelect) {
+    modeSelect.value = themePreference;
+    modeSelect.addEventListener('change', function () { theme.setPreference(modeSelect.value); });
+  }
 
   function tr(key, fallback, vars) {
     return i18n.t(key, fallback, vars);
@@ -1075,6 +1107,7 @@ const document = `<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>IAMRouter — Management Console</title>
   ${BRAND_ICON_LINKS}
+  <script src="/management-theme.js"></script>
   <link rel="stylesheet" href="/management.css">
 </head>
 <body>
@@ -1101,6 +1134,12 @@ const document = `<!DOCTYPE html>
         </div>
       </header>
 
+      <div class="appearance-controls">
+        <label for="appearance-palette">Color palette / 색상 팔레트</label>
+        <select id="appearance-palette" aria-label="Color palette / 색상 팔레트"></select>
+        <label for="appearance-mode">Appearance / 화면 모드</label>
+        <select id="appearance-mode"><option value="system">System / 시스템</option><option value="light">Light / 라이트</option><option value="dark">Dark / 다크</option></select>
+      </div>
       <div class="header-copy">
         <h1 class="title" id="login-title"><span id="login-title-line1">Unified Built-in</span><br><span id="login-title-line2">Management Login Screen</span></h1>
         <p class="description" id="login-description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
@@ -1411,7 +1450,12 @@ export function managementBrowserResponse(
       : undefined;
   const url = new URL(request.url);
   const icon = BRAND_ICONS.get(url.pathname);
-  if (!icon && !['/management', '/management.js', '/management.css'].includes(url.pathname))
+  if (
+    !icon &&
+    !['/management', '/management.js', '/management.css', '/management-theme.js'].includes(
+      url.pathname,
+    )
+  )
     return undefined;
   const html = url.pathname === '/management';
   const css = url.pathname === '/management.css';
@@ -1459,7 +1503,15 @@ export function managementBrowserResponse(
           ? 'text/css; charset=utf-8'
           : 'application/javascript; charset=utf-8',
   };
-  const body = html ? document : icon ? icon.body : css ? managementStylesheet : script;
+  const body = html
+    ? document
+    : icon
+      ? icon.body
+      : css
+        ? managementStylesheet
+        : url.pathname === '/management-theme.js'
+          ? themePrepaintScript
+          : script;
   return new Response(valid ? body : '', {
     status: valid ? 200 : 403,
     headers,

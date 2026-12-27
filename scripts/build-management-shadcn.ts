@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { modelRouterPanelStylesheet } from '../src/management/model-router-panel-css.ts';
 import { playgroundStylesheet } from '../src/management/playground-css.ts';
+import { paletteStylesheet } from '../src/management/theme/assets.ts';
 
 export interface ShadcnPreviewBanner {
   readonly title: string;
@@ -46,7 +47,10 @@ export async function buildManagementShadcnAssets(
       cwd: root,
     });
     const stylesheet =
-      (await readFile(cssOut, 'utf8')) + modelRouterPanelStylesheet + playgroundStylesheet;
+      (await readFile(cssOut, 'utf8')) +
+      modelRouterPanelStylesheet +
+      playgroundStylesheet +
+      paletteStylesheet;
     if (/url\(\s*['"]?https?:|@import\s+url\s*\(/iu.test(stylesheet)) {
       throw new Error('Compiled shadcn stylesheet must not reference external URLs');
     }

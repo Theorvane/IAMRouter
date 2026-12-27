@@ -804,14 +804,22 @@ try {
     document.querySelector('#signin-btn').click();
   `);
   await waitCondition(
-    "!document.querySelector('#session-view').classList.contains('is-hidden') && document.querySelector('#principal-name').textContent === 'human:owner.bootstrap' && document.querySelector('#console-content')?.textContent.includes('synthetic-owner-chat')",
+    "!document.querySelector('#session-view').classList.contains('is-hidden') && document.querySelector('#principal-name').textContent === 'human:owner.bootstrap'",
+  );
+  // Overview is now the default landing page. Verify the same enrolled model
+  // through the authenticated catalog boundary instead of assuming a Models landing.
+  assert.equal(
+    await cdp.evaluate(
+      `fetch('/management/v1/models',{mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json'}}).then(r=>r.json()).then(body=>body.data.some(model=>model.id==='synthetic-owner-chat'))`,
+    ),
+    true,
   );
   await delay(500);
   // Unified dashboard: ten sections (Account in #1174, Playground in #1180, Settings in #1181); runtimes without usage/routing/provider custody ports state that honestly.
   assert.equal(await cdp.evaluate("document.querySelectorAll('.console-nav-btn').length"), 10);
   assert.equal(
     await cdp.evaluate(
-      "document.querySelector('#console-content').textContent.includes('not configured on this runtime')",
+      "document.querySelector('#console-content').textContent.includes('Provider accounts are not available.')",
     ),
     true,
   );
@@ -924,8 +932,11 @@ try {
       .length > bootstrapCountBeforeClick,
     'SSO submit must refresh /management/auth/bootstrap before native form submission',
   );
-  await waitCondition(
-    "document.querySelector('#console-content')?.textContent.includes('synthetic-sso-chat')",
+  assert.equal(
+    await cdp.evaluate(
+      `fetch('/management/v1/models',{mode:'same-origin',credentials:'same-origin',headers:{'x-iamrouter-management':'1',accept:'application/json'}}).then(r=>r.json()).then(body=>body.data.some(model=>model.id==='synthetic-sso-chat'))`,
+    ),
+    true,
   );
   await delay(600);
 

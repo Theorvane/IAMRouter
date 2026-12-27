@@ -400,6 +400,11 @@ test('built-in dashboard keeps header/sidebar clean and switches locale and them
   assert.equal(docEl.lang, 'ko');
   assert.equal(storage.getItem(LOCALE_STORAGE_KEY), 'ko');
   assert.equal(theme.getPreference(), 'dark');
+  assert.equal(
+    all(root).find((node) => node.attributes['data-theme-option'] === 'dark')?.focused,
+    true,
+    'the replacement mode control retains keyboard focus after rendering',
+  );
   assert.equal(docEl.attrs['data-theme'], 'dark');
   assert.equal(storage.getItem(THEME_STORAGE_KEY), 'dark');
   assert.match(content(root), /설정/);

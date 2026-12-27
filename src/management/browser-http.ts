@@ -1,5 +1,6 @@
 import { createNodeRequestServer } from '../gateway/node-request-server.ts';
 import { BRAND_ICON_LINKS, BRAND_ICONS } from './brand-icons.ts';
+import { themePrepaintScript } from './theme/assets.ts';
 
 export interface ManagementBrowserHttpOptions {
   /** Trusted, bundled PUBLIC JavaScript build artifact; never credentials or user HTML.
@@ -16,7 +17,7 @@ export interface ManagementBrowserHttpOptions {
   readonly application: (request: Request) => Promise<Response>;
 }
 
-const document = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title>${BRAND_ICON_LINKS}<link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>`;
+const document = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IAMRouter management</title>${BRAND_ICON_LINKS}<script src="/management-theme.js"></script><link rel="stylesheet" href="/management/app.css"></head><body><main id="app"><h1>IAMRouter management</h1><p role="status" aria-live="polite">Loading application. Sign-in and permission checks are required before private data can be shown.</p></main><noscript>JavaScript is required for this management application.</noscript><script type="module" src="/management/app.js"></script></body></html>`;
 
 // Fixed public presentation only; no values from requests or model metadata.
 // Strict CSP style-src 'self': zero @import, zero external fonts/images/URLs, zero inline styles.
@@ -224,10 +225,12 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
   const { javascript, application, stylesheet: customStylesheet = stylesheet } = options;
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
+    const prepaint = url.pathname === '/management-theme.js';
     const script = url.pathname === '/management/app.js';
     const style = url.pathname === '/management/app.css';
     const icon = BRAND_ICONS.get(url.pathname);
     if (
+      !prepaint &&
       !script &&
       !style &&
       !icon &&
@@ -263,13 +266,22 @@ export function createManagementBrowserHandler(options: ManagementBrowserHttpOpt
       return respond('Invalid request', 400);
     headers.set(
       'content-type',
-      script
+      script || prepaint
         ? 'text/javascript; charset=utf-8'
         : style
           ? 'text/css; charset=utf-8'
           : (icon?.contentType ?? 'text/html; charset=utf-8'),
     );
-    return respond(script ? javascript : style ? customStylesheet : (icon?.body ?? document), 200);
+    return respond(
+      prepaint
+        ? themePrepaintScript
+        : script
+          ? javascript
+          : style
+            ? customStylesheet
+            : (icon?.body ?? document),
+      200,
+    );
   };
 }
 

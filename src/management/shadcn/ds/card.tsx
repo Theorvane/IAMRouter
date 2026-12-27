@@ -4,7 +4,7 @@ import { cn } from '../lib/utils.ts';
 
 /** Standard shadcn/ui card geometry; colours come from the deck tokens. */
 const cardVariants = cva(
-  'flex min-w-0 flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm',
+  'flex min-w-0 flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground',
   {
     variants: {
       tone: {

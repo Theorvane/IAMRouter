@@ -2745,3 +2745,9 @@ Known OpenRouter destinations, including explicit custom origins, are unavailabl
 ## Provider-neutral streaming boundary (THE-267 slice 1, #1251)
 
 An isolated regression process refuses OpenRouter/delegated module loading and provider fetch while executing native OpenAI/Anthropic/Google consumer/invoker and managed delivery suites. Neutral-boundary tests preserve exact SSE fields, unknown usage, signature assembly, terminal ordering and legacy function/error-constructor identity. Existing direct/delegated and both-base client conformance remains required. Provider preset removal, saved-route changes, custom destination policy and the full zero-request matrix are excluded from this slice. See [plan](plans/1251-neutral-stream-primitives.md) and [contract](../contracts/provider-neutral-streams.md).
+# THE-270 browser-local appearance
+
+- Both management consoles and the real built-in sign-in offer seven independent palette choices: Theorvane (default), Catppuccin, Tokyo Night, Nord, GitHub, Gruvbox and Solarized. System/light/dark mode remains independent and retains its existing local preference key.
+- Reload restores validated browser-local choices before stylesheet paint using a same-origin script under the current CSP. Invalid/unavailable storage defaults safely; preferences never become server/account/authentication state. Switching preserves typed credentials and current console state.
+- The exact official 2.4.0 release package is anonymously installable with lockfile integrity verification in local, CI and Docker contexts, without registry credentials or workflow trust changes.
+- All 14 variants retain accessible semantic text/status/focus pairs and responsive keyboard access. The 16-entry Handoff manifest (15 files and one source module) remains byte-identical. Models/Routing responsibilities, authentication controls and the THE-267 OpenRouter retirement invariant remain unchanged.

@@ -1,3 +1,13 @@
+import { applyTheme, THEMES, type ThemeId } from '@theorvane/design-system/themes';
+
+export type { ThemeId };
+export { THEMES };
+
+export const PALETTE_STORAGE_KEY = 'iamrouter.palette';
+export function normalizePalette(value: unknown): ThemeId {
+  return THEMES.find((theme) => theme.id === value)?.id ?? 'theorvane';
+}
+
 export const SUPPORTED_THEMES = ['system', 'light', 'dark'] as const;
 
 export type ThemePreference = (typeof SUPPORTED_THEMES)[number];
@@ -35,6 +45,8 @@ export interface ThemeState {
 }
 
 export interface ThemeController {
+  getPalette(): ThemeId;
+  setPalette(next: ThemeId): void;
   getPreference(): ThemePreference;
   getResolved(): ResolvedTheme;
   setPreference(next: ThemePreference): void;
@@ -110,6 +122,10 @@ function applyThemeToDocument(
 export function createThemeController(options: ThemeOptions = {}): ThemeController {
   const storage = options.storage;
   const docEl = options.documentElement;
+  let palette: ThemeId = 'theorvane';
+  try {
+    palette = normalizePalette(storage?.getItem(PALETTE_STORAGE_KEY));
+  } catch {}
   let mediaQuery: ThemeMediaQueryList | undefined;
   try {
     mediaQuery = options.matchMedia?.('(prefers-color-scheme: dark)');
@@ -125,7 +141,26 @@ export function createThemeController(options: ThemeOptions = {}): ThemeControll
     normalizeTheme(options.initialPreference) ?? stored ?? DEFAULT_THEME;
   let resolved: ResolvedTheme = resolveTheme(preference, prefersDark);
 
-  applyThemeToDocument(docEl, preference, resolved);
+  const apply = () => {
+    if (docEl) {
+      // Keep the established mode attribute for existing console selectors. Named
+      // package selectors are mapped to data-palette by the server CSS bridge.
+      applyTheme(
+        {
+          setAttribute: (name: string, value: string) =>
+            docEl.setAttribute(name === 'data-theme' ? 'data-palette' : name, value),
+          classList: {
+            toggle: (token: string, force?: boolean) =>
+              Boolean(docEl.classList?.toggle?.(token, force)),
+          },
+        } as unknown as NonNullable<Parameters<typeof applyTheme>[0]>,
+        palette,
+        resolved,
+      );
+    }
+    applyThemeToDocument(docEl, preference, resolved);
+  };
+  apply();
 
   const listeners = new Set<(state: ThemeState) => void>();
 
@@ -141,7 +176,7 @@ export function createThemeController(options: ThemeOptions = {}): ThemeControll
     const nextResolved = resolveTheme(preference, prefersDark);
     if (nextResolved !== resolved) {
       resolved = nextResolved;
-      applyThemeToDocument(docEl, preference, resolved);
+      apply();
       notify();
     }
   };
@@ -151,6 +186,15 @@ export function createThemeController(options: ThemeOptions = {}): ThemeControll
   }
 
   return {
+    getPalette: () => palette,
+    setPalette(next: ThemeId) {
+      palette = normalizePalette(next);
+      try {
+        storage?.setItem(PALETTE_STORAGE_KEY, palette);
+      } catch {}
+      apply();
+      notify();
+    },
     getPreference: () => preference,
     getResolved: () => resolved,
     setPreference(next: ThemePreference) {
@@ -159,7 +203,7 @@ export function createThemeController(options: ThemeOptions = {}): ThemeControll
       preference = normalized;
       resolved = nextResolved;
       writeStoredTheme(storage, normalized);
-      applyThemeToDocument(docEl, preference, resolved);
+      apply();
       notify();
     },
     subscribe(listener) {

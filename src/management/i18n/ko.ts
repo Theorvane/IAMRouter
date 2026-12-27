@@ -93,6 +93,7 @@ export const ko: LocaleDictionary = {
     '최초 방문 시 브라우저 언어를 자동 감지합니다(ko* → 한국어, 그 외 English).',
 
   'theme.label': '화면 및 테마',
+  'theme.palette': '색상 팔레트',
   'theme.switchAria': '색상 테마 선택',
   'theme.cardTitle': '테마',
   'theme.cardTag': '화면 스타일',

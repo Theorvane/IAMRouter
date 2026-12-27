@@ -25,6 +25,7 @@ import {
   type ResolvedTheme,
   type ThemeController,
   type ThemeDocumentElement,
+  type ThemeId,
   type ThemeMediaQueryList,
   type ThemePreference,
   type ThemeStorage,
@@ -164,21 +165,32 @@ export function useI18n(): {
 }
 
 export function useTheme(): {
+  readonly palette: ThemeId;
+  readonly setPalette: (next: ThemeId) => void;
   readonly preference: ThemePreference;
   readonly resolved: ResolvedTheme;
   readonly setTheme: (next: ThemePreference) => void;
 } {
   const { theme } = useContext(PreferencesContext);
   const subscribe = useCallback((cb: () => void) => theme.subscribe(cb), [theme]);
-  const getSnapshot = useCallback(() => `${theme.getPreference()}:${theme.getResolved()}`, [theme]);
+  const getSnapshot = useCallback(
+    () => `${theme.getPreference()}:${theme.getResolved()}:${theme.getPalette()}`,
+    [theme],
+  );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [preference, resolved] = snapshot.split(':') as [ThemePreference, ResolvedTheme];
+  const [preference, resolved, palette] = snapshot.split(':') as [
+    ThemePreference,
+    ResolvedTheme,
+    ThemeId,
+  ];
   return useMemo(
     () => ({
+      palette,
+      setPalette: (next: ThemeId) => theme.setPalette(next),
       preference,
       resolved,
       setTheme: (next: ThemePreference) => theme.setPreference(next),
     }),
-    [theme, preference, resolved],
+    [theme, preference, resolved, palette],
   );
 }

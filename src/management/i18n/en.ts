@@ -93,6 +93,7 @@ export const en = {
     'On first visit, your browser language is detected automatically (ko* → 한국어, otherwise English).',
 
   'theme.label': 'Appearance & Theme',
+  'theme.palette': 'Color palette',
   'theme.switchAria': 'Select color theme',
   'theme.cardTitle': 'Theme',
   'theme.cardTag': 'APPEARANCE',
