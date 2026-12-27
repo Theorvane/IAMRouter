@@ -27,6 +27,7 @@ import {
 } from './plan-route.ts';
 import type {
   JevDecisionSummary,
+  JevShortlistSummary,
   RoutingAttemptTrace,
   RoutingTraceStore,
   StageFallbackStrategy,
@@ -78,6 +79,7 @@ export type OwnedAuditEvent =
       readonly candidateId?: string;
       readonly selection?: 'strategy' | 'deterministic-fallback';
       readonly strategy?: 'administrator-priority' | 'jev-research' | 'custom';
+      readonly shortlist?: JevShortlistSummary;
       readonly reason?: 'no-candidates' | 'configuration' | 'reservation';
     });
 
@@ -399,6 +401,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           ? 'strategy'
           : 'deterministic-fallback',
       strategy: strategyKind,
+      ...(jevDecision?.shortlist ? { shortlist: jevDecision.shortlist } : {}),
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));

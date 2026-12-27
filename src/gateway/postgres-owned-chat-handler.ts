@@ -464,6 +464,10 @@ export function createPostgresOwnedChatHandler(
                       kind: destination.provider.kind,
                       credentialRef: destination.provider.credentialRef,
                       maxOutputTokens: destination.entry.maxOutputTokens,
+                      ...(destination.provider.kind === 'openai' &&
+                      destination.provider.origin === 'https://api.openai.com'
+                        ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                        : {}),
                     },
                   ],
                 })(
@@ -515,6 +519,10 @@ export function createPostgresOwnedChatHandler(
                     kind: destination.provider.kind,
                     credentialRef: destination.provider.credentialRef,
                     maxOutputTokens: destination.entry.maxOutputTokens,
+                    ...(destination.provider.kind === 'openai' &&
+                    destination.provider.origin === 'https://api.openai.com'
+                      ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                      : {}),
                   },
                 ],
               })(
@@ -536,14 +544,25 @@ export function createPostgresOwnedChatHandler(
             : undefined;
         const rawHttpStatus = typed?.httpStatus ?? typed?.upstreamStatus;
         const contentDelivered = contacted ? (typed?.contentDelivered ?? !typed) : false;
+        const nonRetryableClientStatus =
+          rawHttpStatus !== undefined &&
+          rawHttpStatus >= 400 &&
+          rawHttpStatus < 500 &&
+          rawHttpStatus !== 408 &&
+          rawHttpStatus !== 429;
         const inferredCategory: 'rate-limit' | 'server-error' | 'timeout' | 'other' =
           typed?.category === 'rate-limit' ||
           typed?.category === 'server-error' ||
           typed?.category === 'timeout'
             ? typed.category
-            : timeout.aborted && !signal.aborted
+            : timeout.aborted && !signal.aborted && !nonRetryableClientStatus
               ? 'timeout'
               : 'other';
+        const verifiedNonbillableModelMissing =
+          typed instanceof DirectProviderFailure &&
+          typed.verifiedNonbillableModelMissing === true &&
+          typed.possiblyBilled === false &&
+          !contentDelivered;
         const classification = classifyRoutingFailure({
           category: inferredCategory,
           httpStatus: rawHttpStatus,
@@ -551,6 +570,8 @@ export function createPostgresOwnedChatHandler(
           retryAfterSeconds: typed?.retryAfterSeconds,
           clientAborted: signal.aborted,
           networkError: typed?.networkError === true,
+          possiblyBilled: typed?.possiblyBilled,
+          verifiedNonbillableModelMissing,
         });
         const clearHttpError =
           rawHttpStatus !== undefined && !contentDelivered && !signal.aborted && !authorityFailure;
@@ -560,14 +581,18 @@ export function createPostgresOwnedChatHandler(
           !signal.aborted && !authorityFailure && classification.disposition === 'failover';
         state.allowUncertainFailover = state.uncertain && state.retryable;
         const possiblyBilled =
-          rawHttpStatus === 429 && !contentDelivered
+          (rawHttpStatus === 429 || verifiedNonbillableModelMissing) && !contentDelivered
             ? false
             : state.uncertain || (typed?.possiblyBilled ?? contacted);
         const category = state.retryable
           ? inferredCategory === 'other'
-            ? classification.cause === 'network'
-              ? 'other'
-              : 'timeout'
+            ? classification.cause === 'timeout'
+              ? 'timeout'
+              : classification.cause === 'rate-limit'
+                ? 'rate-limit'
+                : classification.cause === 'server-error'
+                  ? 'server-error'
+                  : 'other'
             : inferredCategory
           : typed?.responseStarted &&
               (typed.category === 'rate-limit' ||
@@ -583,6 +608,7 @@ export function createPostgresOwnedChatHandler(
           rawHttpStatus,
           contentDelivered,
           state.retryable && classification.cause === 'network',
+          verifiedNonbillableModelMissing && !possiblyBilled,
         );
       }
     }

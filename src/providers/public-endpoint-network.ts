@@ -211,10 +211,12 @@ export interface PinnedJsonResponse {
   readonly status: number;
   readonly body: Uint8Array;
   readonly retryAfter?: string;
+  readonly contentType?: string;
 }
 
 /** Public catalogues exceed the chat bound: Requesty returned 1.3 MB on 2026-12-23. */
 export const MAX_CATALOG_BYTES = 8 * 1024 * 1024;
+const MAX_PINNED_ERROR_BODY_BYTES = 16384;
 
 /** Exactly one HTTPS request, using only the validated address and original TLS hostname. */
 export async function sendPinnedJson(
@@ -224,7 +226,9 @@ export async function sendPinnedJson(
   signal: AbortSignal,
   ports: {
     readonly maxResponseBytes: number;
+    readonly maxErrorBodyBytes?: number;
     readonly onResponseStarted: () => void;
+    readonly onHttpStatus?: (status: number) => void;
     readonly request?: HttpsRequestPort;
   },
 ): Promise<PinnedJsonResponse> {
@@ -236,20 +240,31 @@ export async function sendPinnedJson(
     /[\s\p{Cc}]/u.test(key) ||
     !Number.isSafeInteger(ports.maxResponseBytes) ||
     ports.maxResponseBytes <= 0 ||
-    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576)
+    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576) ||
+    (ports.maxErrorBodyBytes !== undefined &&
+      (!Number.isSafeInteger(ports.maxErrorBodyBytes) ||
+        ports.maxErrorBodyBytes < 0 ||
+        ports.maxErrorBodyBytes > MAX_PINNED_ERROR_BODY_BYTES))
   )
     return fail();
   // Own request bytes, callbacks and pin: mutation during async I/O cannot redirect credentials.
   const payload = Buffer.from(body);
   const limit = ports.maxResponseBytes;
+  const errorLimit = ports.maxErrorBodyBytes ?? 0;
   const onStarted = ports.onResponseStarted;
+  const onHttpStatus = ports.onHttpStatus;
   const request = ports.request ?? nativeRequest;
   return new Promise((resolve, reject) => {
     let settled = false;
     let outgoing: ClientRequest | undefined;
     let incoming: IncomingMessage | undefined;
-    const abort = () => failure('aborted');
+    let fallback404: (() => void) | undefined;
+    const abort = () => {
+      if (fallback404) return fallback404();
+      failure('aborted');
+    };
     const failure = (reason: EndpointFailureReason = 'connection') => {
+      if (fallback404) return fallback404();
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', abort);
@@ -307,12 +322,50 @@ export async function sendPinnedJson(
           const status = response.statusCode;
           if (!status || !Number.isSafeInteger(status) || status < 100 || status > 599)
             return failure();
+          try {
+            onHttpStatus?.(status);
+          } catch {
+            return failure();
+          }
           const retryAfter = response.headers['retry-after'];
-          const metadata = typeof retryAfter === 'string' ? { retryAfter } : {};
+          const contentType = response.headers['content-type'];
+          const metadata = {
+            ...(typeof retryAfter === 'string' ? { retryAfter } : {}),
+            ...(typeof contentType === 'string' ? { contentType } : {}),
+          };
           if (status < 200 || status >= 300) {
-            complete({ status, body: new Uint8Array(), ...metadata });
-            response.destroy();
-            outgoing?.destroy();
+            if (status !== 404 || errorLimit <= 0) {
+              complete({ status, body: new Uint8Array(), ...metadata });
+              response.destroy();
+              outgoing?.destroy();
+              return;
+            }
+            // Once HTTP 404 headers are observed, any body read error, abort, close,
+            // timeout, or overflow must preserve status 404 with an empty body so callers
+            // fail closed instead of converting 404 into a retryable network/timeout error.
+            const finish404 = (errBody: Uint8Array) => {
+              if (settled) return;
+              settled = true;
+              signal.removeEventListener('abort', abort);
+              response.destroy();
+              outgoing?.destroy();
+              resolve({ status: 404, body: errBody, ...metadata });
+            };
+            fallback404 = () => finish404(new Uint8Array());
+            const errChunks: Buffer[] = [];
+            let errSize = 0;
+            response.on('data', (chunk: unknown) => {
+              if (settled) return;
+              if (!Buffer.isBuffer(chunk) || errSize + chunk.length > errorLimit) {
+                finish404(new Uint8Array());
+                return;
+              }
+              errSize += chunk.length;
+              errChunks.push(Buffer.from(chunk));
+            });
+            response.on('aborted', () => finish404(new Uint8Array()));
+            response.on('close', () => finish404(new Uint8Array()));
+            response.on('end', () => finish404(Buffer.concat(errChunks, errSize)));
             return;
           }
           const chunks: Buffer[] = [];

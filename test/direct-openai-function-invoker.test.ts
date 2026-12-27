@@ -233,3 +233,90 @@ test('native function invoker times out a hanging opened stream without content 
     clearTimeout(keepalive);
   }
 });
+
+test('THE-263: pre-SSE direct OpenAI function stream 404 verifies model_not_found and preserves 404 on duplicate keys or body stall', async () => {
+  const verifiedReg = {
+    ...registration,
+    authoritativeModelNotFoundContract: 'openai-direct' as const,
+  };
+  let delivered = 0;
+  const invokeVerified = createDirectOpenAIFunctionStreamInvoker({
+    registrations: [verifiedReg],
+    resolveSecret: async () => 'fixture-key',
+    fetcher: async () =>
+      new Response(
+        JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }),
+        { status: 404, headers: { 'content-type': 'application/json' } },
+      ),
+  });
+  await assert.rejects(
+    invokeVerified(candidate, chat, () => {
+      delivered++;
+    }),
+    (error: unknown) =>
+      error instanceof DirectProviderFailure &&
+      error.httpStatus === 404 &&
+      error.possiblyBilled === false &&
+      error.verifiedNonbillableModelMissing === true &&
+      error.contentDelivered === false,
+  );
+  assert.equal(delivered, 0);
+
+  const invokeDuplicate = createDirectOpenAIFunctionStreamInvoker({
+    registrations: [verifiedReg],
+    resolveSecret: async () => 'fixture-key',
+    fetcher: async () =>
+      new Response(
+        '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
+        { status: 404, headers: { 'content-type': 'application/json' } },
+      ),
+  });
+  await assert.rejects(
+    invokeDuplicate(candidate, chat, () => {
+      delivered++;
+    }),
+    (error: unknown) =>
+      error instanceof DirectProviderFailure &&
+      error.category === 'other' &&
+      error.httpStatus === 404 &&
+      error.possiblyBilled === true &&
+      error.verifiedNonbillableModelMissing === false,
+  );
+
+  const keepalive = setTimeout(() => {}, 3000);
+  try {
+    let cancelled = false;
+    const invokeStalled = createDirectOpenAIFunctionStreamInvoker({
+      registrations: [verifiedReg],
+      timeoutMs: 30,
+      resolveSecret: async () => 'fixture-key',
+      fetcher: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"error":'));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    await assert.rejects(
+      invokeStalled(candidate, chat, () => {
+        delivered++;
+      }),
+      (error: unknown) =>
+        error instanceof DirectProviderFailure &&
+        error.category === 'other' &&
+        error.httpStatus === 404 &&
+        error.possiblyBilled === true &&
+        error.verifiedNonbillableModelMissing === false,
+    );
+    assert.equal(cancelled, true);
+    assert.equal(delivered, 0);
+  } finally {
+    clearTimeout(keepalive);
+  }
+});

@@ -55,6 +55,12 @@ export interface PlaygroundTrace {
     readonly outcome?: string;
     readonly choice?: string;
     readonly fallbackReason?: string;
+    readonly shortlist?: {
+      readonly eligibleCount?: number;
+      readonly shortlistedCount?: number;
+      readonly omittedCount?: number;
+      readonly reason?: string;
+    };
   };
 }
 export interface PlaygroundFile {
@@ -1655,13 +1661,18 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const positiveBudget = (value: number | undefined): value is number =>
       typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
     const status = lastAttempt?.httpStatus ?? 0;
-    const terminalHttp = status >= 400 && status < 500 && status !== 408 && status !== 429;
+    const verifiedModelNotFound =
+      status === 404 &&
+      lastAttempt?.errorClass === 'model-not-found' &&
+      lastAttempt?.possiblyBilled === false;
+    const terminalHttp =
+      status >= 400 && status < 500 && status !== 408 && status !== 429 && !verifiedModelNotFound;
     const retryableFailure =
       !terminalHttp &&
       lastAttempt?.contentDelivered !== true &&
       (lastAttempt?.disposition === 'failover' ||
         (lastAttempt?.contentDelivered === false &&
-          ['server-error', 'rate-limit', 'timeout', 'network'].includes(
+          ['server-error', 'rate-limit', 'timeout', 'network', 'model-not-found'].includes(
             lastAttempt.errorClass ?? '',
           )));
     const deadlineStop =
@@ -1705,6 +1716,23 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       'rate-limited',
     ];
     const jevReason = trace?.jev?.fallbackReason;
+    const shortlistReasons = ['candidate-limit', 'state-limit', 'candidate-and-state-limit'];
+    const shortlist = trace?.jev?.shortlist;
+    const shortlistText =
+      shortlist &&
+      positiveBudget(shortlist.eligibleCount) &&
+      typeof shortlist.shortlistedCount === 'number' &&
+      Number.isSafeInteger(shortlist.shortlistedCount) &&
+      shortlist.shortlistedCount >= 0 &&
+      shortlist.shortlistedCount <= shortlist.eligibleCount &&
+      typeof shortlist.reason === 'string' &&
+      shortlistReasons.includes(shortlist.reason)
+        ? t('playground.jevShortlist', {
+            shortlisted: shortlist.shortlistedCount,
+            eligible: shortlist.eligibleCount,
+            reason: t(`playground.jevShortlistReason.${shortlist.reason}`),
+          })
+        : undefined;
     const place = (row: { candidateId?: string; providerId?: string; upstreamModelId?: string }) =>
       [row.upstreamModelId ?? row.candidateId, row.providerId].filter(Boolean).join(' · ');
     const row = (status: string, title: string, reason: string, aside: string) =>
@@ -1741,6 +1769,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         trace?.jev?.outcome !== 'selected' && jevReason && jevReasons.includes(jevReason)
           ? say('span', '', t(`playground.jevReason.${jevReason}`))
           : undefined,
+        shortlistText ? say('span', '', shortlistText) : undefined,
       ),
       stopMessage ? say('p', 'pg-muted', t(stopMessage)) : undefined,
       trace?.attempts.length

@@ -282,3 +282,112 @@ test('native scope mismatch rejects after response start without widened model a
   );
   assert.equal(delivered, 0);
 });
+
+test('THE-263: pre-SSE direct OpenAI text stream 404 verifies structured model_not_found and fails closed on duplicates or stalled body', async () => {
+  const verifiedReg = {
+    ...registration,
+    authoritativeModelNotFoundContract: 'openai-direct' as const,
+  };
+  let delivered = 0;
+  const invokeVerified = createDirectOpenAITextStreamInvoker(
+    ports({
+      registrations: [verifiedReg],
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'The model `gpt-exact` does not exist.',
+              type: 'invalid_request_error',
+              code: 'model_not_found',
+            },
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  );
+  await assert.rejects(
+    invokeVerified(candidate(), request(), () => {
+      delivered++;
+    }),
+    (error: unknown) =>
+      safe(error) &&
+      error instanceof DirectProviderFailure &&
+      error.httpStatus === 404 &&
+      error.possiblyBilled === false &&
+      error.verifiedNonbillableModelMissing === true &&
+      error.contentDelivered === false,
+  );
+  assert.equal(delivered, 0);
+
+  // Duplicate JSON keys and non-opt-in registrations fail closed with possiblyBilled=true
+  for (const [regs, body] of [
+    [
+      [verifiedReg],
+      '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
+    ],
+    [
+      [registration],
+      JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }),
+    ],
+  ] as const) {
+    const invokeClosed = createDirectOpenAITextStreamInvoker(
+      ports({
+        registrations: [...regs],
+        fetcher: async () =>
+          new Response(body, { status: 404, headers: { 'content-type': 'application/json' } }),
+      }),
+    );
+    await assert.rejects(
+      invokeClosed(candidate(), request(), () => {
+        delivered++;
+      }),
+      (error: unknown) =>
+        safe(error) &&
+        error instanceof DirectProviderFailure &&
+        error.category === 'other' &&
+        error.httpStatus === 404 &&
+        error.possiblyBilled === true &&
+        error.verifiedNonbillableModelMissing === false,
+    );
+  }
+
+  // Stalled 404 body read timeout MUST preserve HTTP 404 (never turn into retryable timeout)
+  const keepalive = setTimeout(() => {}, 3000);
+  try {
+    let cancelled = false;
+    const invokeStalled = createDirectOpenAITextStreamInvoker(
+      ports({
+        registrations: [verifiedReg],
+        timeoutMs: 30,
+        fetcher: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"error":'));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } },
+          ),
+      }),
+    );
+    await assert.rejects(
+      invokeStalled(candidate(), request(), () => {
+        delivered++;
+      }),
+      (error: unknown) =>
+        safe(error) &&
+        error instanceof DirectProviderFailure &&
+        error.category === 'other' &&
+        error.httpStatus === 404 &&
+        error.possiblyBilled === true &&
+        error.verifiedNonbillableModelMissing === false,
+    );
+    assert.equal(cancelled, true);
+    assert.equal(delivered, 0);
+  } finally {
+    clearTimeout(keepalive);
+  }
+});

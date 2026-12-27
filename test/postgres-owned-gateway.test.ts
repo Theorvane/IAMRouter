@@ -2947,3 +2947,64 @@ for (const base of ['/v1', '/api/v1'])
           await rm(root, { recursive: true, force: true });
         }
       });
+
+test('THE-263: owned streaming handler fails over on verified direct OpenAI 404 and stops on duplicate-key 404', async () => {
+  // 1. Verified direct OpenAI 404 before SSE fails over cleanly to backup without possibleDuplicate
+  const okFixture = await fixture({ stream: true });
+  try {
+    okFixture.setFetcher(async (url, init) => {
+      okFixture.contacts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      if (okFixture.contacts.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              code: 'model_not_found',
+              message: 'missing',
+            },
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return textResponse('openai/gpt-fixture', 'OpenAI');
+    });
+    const res = await okFixture.call('/api/v1/chat/completions', {
+      model: 'chat',
+      stream: true,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    assert.equal(res.status, 200);
+    const sse = await res.text();
+    assert.match(sse, /data: \[DONE\]/u);
+    assert.equal(okFixture.contacts.length, 2);
+    const usageRows = (await okFixture.db.query('SELECT record FROM usage_records')).rows as {
+      record: { possiblyBilled: boolean; possibleDuplicate: boolean };
+    }[];
+    assert.equal(usageRows.length, 2);
+    assert.equal(usageRows[0]?.record.possiblyBilled, false);
+    assert.equal(usageRows[1]?.record.possibleDuplicate, false);
+  } finally {
+    await okFixture.close();
+  }
+
+  // 2. Duplicate-key 404 on direct OpenAI stream stops immediately without contacting backup
+  const stopFixture = await fixture({ stream: true });
+  try {
+    stopFixture.setFetcher(async (url, init) => {
+      stopFixture.contacts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(
+        '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
+        { status: 404, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const res = await stopFixture.call('/api/v1/chat/completions', {
+      model: 'chat',
+      stream: true,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    assert.equal(res.status, 502);
+    assert.equal(stopFixture.contacts.length, 1);
+  } finally {
+    await stopFixture.close();
+  }
+});
