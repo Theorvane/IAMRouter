@@ -6,9 +6,9 @@ import { openCodeGatewayFixture } from '../scripts/opencode-gateway-fixture.ts';
 import { aiSdkPrivacy, withAiSdkServer } from './ai-sdk-client-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const) {
-    const route = kind === 'openrouter' ? 'delegated' : 'managed';
-    const provider = kind === 'openrouter' ? 'openai' : kind;
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const) {
+    const route = 'managed' as const;
+    const provider = kind === 'openai-replay' ? 'openai' : kind;
     test(`AI SDK ${base} ${kind}: denial, limits and persistence gates remain effective`, {
       timeout: 15000,
     }, async () => {

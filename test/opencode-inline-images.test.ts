@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { openCodeGatewayFixture } from '../scripts/opencode-gateway-fixture.ts';
+import {
+  fixtureExecutionKind,
+  openCodeGatewayFixture,
+} from '../scripts/opencode-gateway-fixture.ts';
 import {
   OPENCODE_IMAGE_BASE64,
   OPENCODE_IMAGE_URL,
@@ -53,7 +56,7 @@ function returnedCall(wire: string) {
   return { id, type: 'function', function: { name, arguments: args } };
 }
 const registrations = [
-  { routeKind: 'delegated', provider: 'openai' },
+  { routeKind: 'managed-replay', provider: 'openai' },
   { routeKind: 'managed', provider: 'openai' },
   { routeKind: 'managed', provider: 'anthropic' },
   { routeKind: 'managed', provider: 'google' },
@@ -107,7 +110,7 @@ for (const { routeKind, provider } of registrations)
               f.audit.some(
                 (event) =>
                   (event as { kind: string }).kind ===
-                  (routeKind === 'delegated' ? 'delegated-denied' : 'denied'),
+                  (fixtureExecutionKind(routeKind) === 'delegated' ? 'delegated-denied' : 'denied'),
               ),
             );
           } else {
@@ -146,7 +149,9 @@ for (const { routeKind, provider } of registrations)
                     f.audit.some(
                       (event) =>
                         (event as { kind: string }).kind ===
-                        (routeKind === 'delegated' ? 'delegated-denied' : 'denied'),
+                        (fixtureExecutionKind(routeKind) === 'delegated'
+                          ? 'delegated-denied'
+                          : 'denied'),
                     ),
                   );
                 }
@@ -164,9 +169,12 @@ for (const { routeKind, provider } of registrations)
             for (const body of f.sent) {
               assert.equal(
                 body.session_id,
-                routeKind === 'delegated' ? 'private client session' : undefined,
+                fixtureExecutionKind(routeKind) === 'delegated'
+                  ? 'private client session'
+                  : undefined,
               );
-              if (routeKind === 'managed') assert.equal(Object.hasOwn(body, 'session_id'), false);
+              if (fixtureExecutionKind(routeKind) === 'managed')
+                assert.equal(Object.hasOwn(body, 'session_id'), false);
             }
             assert.equal(f.counts().secrets, f.sent.length);
             assert.equal(f.counts().limits, f.sent.length);
@@ -176,8 +184,10 @@ for (const { routeKind, provider } of registrations)
             f.counts().authenticated,
             mode === 'tools' || mode === 'followup-deny' ? 2 : 1,
           );
-          assert.ok(f.usage.every((record) => record.routeKind === routeKind));
-          if (routeKind === 'managed')
+          assert.ok(
+            f.usage.every((record) => record.routeKind === fixtureExecutionKind(routeKind)),
+          );
+          if (fixtureExecutionKind(routeKind) === 'managed')
             assert.ok(f.usage.every((record) => record.actualInferenceProviderId === provider));
           const metadata = JSON.stringify({ audit: f.audit, usage: f.usage });
           for (const value of [

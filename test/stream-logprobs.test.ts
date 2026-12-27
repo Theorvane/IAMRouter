@@ -35,7 +35,7 @@ import {
 } from './stream-logprobs-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'compatible-replay'] as const) {
   for (const mode of ['text', 'refusal', 'function'] as const) {
     test(`${kind} ${mode}: streaming controls and probabilities survive both bases`, async () => {
       for (const base of bases) {
@@ -47,17 +47,14 @@ for (const kind of ['openai', 'openrouter'] as const) {
         assert.equal(frames[1]?.choices[0]?.logprobs, null);
         assert.deepEqual(
           frames.at(-1)?.choices[0]?.logprobs,
-          kind === 'openrouter' ? finalProbabilities : undefined,
+          kind === 'compatible-replay' ? finalProbabilities : undefined,
         );
         assert.equal(frames.at(-1)?.usage?.total_tokens, 3);
         assert.equal(f.sent[0]?.logprobs, true);
         assert.equal(f.sent[0]?.top_logprobs, 20);
         assert.equal(f.records.length, 1);
         assert.equal(f.records[0]?.usage.totalTokens, 3);
-        assert.equal(
-          f.records[0]?.actualInferenceProviderId,
-          kind === 'openrouter' ? null : 'provider',
-        );
+        assert.equal(f.records[0]?.actualInferenceProviderId, 'provider');
         probabilityPrivacy(f);
       }
     });
@@ -68,7 +65,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
         assert.equal(response.status, 200);
         const frames = probabilityFrames(await response.text());
         assert.equal(frames.length, missingUsage && kind === 'openai' ? 2 : 3);
-        if (kind === 'openrouter')
+        if (kind === 'compatible-replay')
           assert.deepEqual(frames.at(-1)?.choices[0]?.logprobs, finalProbabilities);
         assert.equal(frames.at(-1)?.usage?.total_tokens, missingUsage ? undefined : 3);
         assert.equal(f.records[0]?.usage.status, missingUsage ? 'missing' : 'reported');
@@ -104,7 +101,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
       'first',
       'later',
       'location',
-      ...(kind === 'openrouter' ? (['final'] as const) : (['native-usage'] as const)),
+      ...(kind === 'compatible-replay' ? (['final'] as const) : (['native-usage'] as const)),
     ] as const)
       test(`${kind} ${mode}: invalid ${invalid} probability frame fails safely without retry`, async () => {
         const f = streamProbabilityFixture(kind, { mode, invalid });
@@ -159,7 +156,8 @@ for (const kind of ['openai', 'openrouter'] as const) {
       assert.equal(response.status, 200);
       const frames = probabilityFrames(await response.text());
       assert.deepEqual(frames[0]?.choices[0]?.logprobs, groups);
-      if (kind === 'openrouter') assert.deepEqual(frames.at(-1)?.choices[0]?.logprobs, groups);
+      if (kind === 'compatible-replay')
+        assert.deepEqual(frames.at(-1)?.choices[0]?.logprobs, groups);
       probabilityPrivacy(f);
     });
   test(`${kind}: stream request controls are captured before credentials`, async () => {
@@ -250,7 +248,7 @@ for (const functions of [false, true]) {
       test(`${functions ? 'function' : 'text'} final probability release awaits ${gate} with missing usage ${missingUsage}`, {
         timeout: 5000,
       }, async () => {
-        const f = streamProbabilityFixture('openrouter', {
+        const f = streamProbabilityFixture('compatible-replay', {
           mode: functions ? 'function' : 'text',
           missingUsage,
         });
@@ -266,7 +264,7 @@ for (const functions of [false, true]) {
             await f.ports.writeUsage(record);
           },
           writeAudit: async (event: Parameters<typeof f.ports.writeAudit>[0]) => {
-            if (gate === 'audit' && event.kind === 'delegated-attempt') {
+            if (gate === 'audit' && event.kind === 'attempt') {
               started.resolve();
               await release.promise;
             }
@@ -294,7 +292,7 @@ for (const functions of [false, true]) {
         probabilityPrivacy(f);
       });
   test(`${functions ? 'function' : 'text'} trusted terminal probabilities snapshot before persistence and never enter records`, async () => {
-    for (const kind of ['openai', 'openrouter'] as const) {
+    for (const kind of ['openai', 'compatible-replay'] as const) {
       const f = streamProbabilityFixture(kind),
         groups = structuredClone(finalProbabilities);
       const invoke = async (
@@ -414,7 +412,7 @@ for (const functions of [false, true]) {
       }),
     );
   });
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'compatible-replay'] as const) {
     test(`${kind} ${functions ? 'function' : 'text'} probability callbacks honor backpressure and abort upstream`, {
       timeout: 5000,
     }, async () => {
@@ -452,28 +450,19 @@ for (const functions of [false, true]) {
         await blocked.promise;
       };
       const request = probabilityInput(streamProbabilityFields(functions ? 'function' : 'text'));
-      const invocation =
-        kind === 'openrouter'
-          ? (functions
-              ? f.ports.invokeOpenRouterFunctionStream!
-              : f.ports.invokeOpenRouterTextStream!)(
-              'secret/reference',
-              { upstreamModelId: 'upstream-model', authorizedProviderSlugs: ['provider'] },
-              request,
-              onDelta,
-              controller.signal,
-            )
-          : (functions ? f.ports.invokeDirectFunctionStream! : f.ports.invokeDirectTextStream!)(
-              {
-                id: 'candidate',
-                kind: 'managed',
-                providerId: 'provider',
-                upstreamModelId: 'upstream-model',
-              },
-              request,
-              onDelta,
-              controller.signal,
-            );
+      const invocation = (
+        functions ? f.ports.invokeDirectFunctionStream! : f.ports.invokeDirectTextStream!
+      )(
+        {
+          id: 'candidate',
+          kind: 'managed',
+          providerId: 'provider',
+          upstreamModelId: 'upstream-model',
+        },
+        request,
+        onDelta,
+        controller.signal,
+      );
       const rejection = assert.rejects(invocation);
       await reached.promise;
       await new Promise((resolve) => setImmediate(resolve));
@@ -576,7 +565,7 @@ for (const functions of [false, true]) {
       assert.doesNotMatch(JSON.stringify(sequence), /private-terminal-probability/u);
     }
   });
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'compatible-replay'] as const)
     test(`${kind} ${functions ? 'function' : 'text'} probability event still obeys framed SSE byte limit`, async () => {
       const f = streamProbabilityFixture(kind, {
         mode: functions ? 'function' : 'text',

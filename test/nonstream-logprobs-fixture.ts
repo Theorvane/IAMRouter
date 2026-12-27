@@ -11,9 +11,20 @@ import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts
 import { createOpenRouterFunctionStreamInvoker } from '../src/providers/openrouter-function-stream.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import {
+  COMPATIBLE_REPLAY_URL,
+  createCompatibleFunctionReplay,
+  createCompatibleTextReplay,
+} from './helpers/compatible-stream-replay.ts';
 
 /** The replay lane ports former hosted transport assertions to the native OpenAI mock. */
-export type ProbabilityKind = 'openai' | 'openai-replay' | 'openrouter' | 'anthropic' | 'google';
+export type ProbabilityKind =
+  | 'openai'
+  | 'openai-replay'
+  | 'compatible-replay'
+  | 'openrouter'
+  | 'anthropic'
+  | 'google';
 export const probabilityToken = {
   token: 'private token 思考\n\ndata: forged',
   logprob: -9999,
@@ -68,13 +79,15 @@ export function probabilityFixture(
     fetcher: (async (url, init) => {
       assert.equal(
         String(url),
-        kind === 'openrouter'
-          ? 'https://openrouter.ai/api/v1/chat/completions'
-          : kind === 'openai' || kind === 'openai-replay'
-            ? 'https://api.openai.com/v1/chat/completions'
-            : kind === 'anthropic'
-              ? 'https://api.anthropic.com/v1/messages'
-              : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
+        kind === 'compatible-replay'
+          ? COMPATIBLE_REPLAY_URL
+          : kind === 'openrouter'
+            ? 'https://openrouter.ai/api/v1/chat/completions'
+            : kind === 'openai' || kind === 'openai-replay'
+              ? 'https://api.openai.com/v1/chat/completions'
+              : kind === 'anthropic'
+                ? 'https://api.anthropic.com/v1/messages'
+                : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
       );
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       if (options.transportFails) return new Response('private upstream error', { status: 500 });
@@ -133,7 +146,10 @@ export function probabilityFixture(
     registrations: [
       {
         providerId: 'provider',
-        kind: kind === 'openrouter' || kind === 'openai-replay' ? ('openai' as const) : kind,
+        kind:
+          kind === 'openrouter' || kind === 'openai-replay' || kind === 'compatible-replay'
+            ? ('openai' as const)
+            : kind,
         credentialRef: 'secret/reference',
         ...(kind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
       },
@@ -142,8 +158,14 @@ export function probabilityFixture(
   const delegatedPorts = { ...transport, credentialRef: 'secret/reference' };
   const direct = createDirectChatInvoker(directPorts),
     delegated = createOpenRouterChatInvoker(delegatedPorts);
-  const directText = createRegisteredDirectTextStreamInvoker(directPorts),
-    directFunction = createRegisteredDirectFunctionStreamInvoker(directPorts),
+  const directText =
+      kind === 'compatible-replay'
+        ? createCompatibleTextReplay(transport)
+        : createRegisteredDirectTextStreamInvoker(directPorts),
+    directFunction =
+      kind === 'compatible-replay'
+        ? createCompatibleFunctionReplay(transport)
+        : createRegisteredDirectFunctionStreamInvoker(directPorts),
     delegatedText = createOpenRouterTextStreamInvoker(delegatedPorts),
     delegatedFunction = createOpenRouterFunctionStreamInvoker(delegatedPorts);
   const attempt = { upstreamModelId: 'upstream-model', authorizedProviderSlugs: ['provider'] };

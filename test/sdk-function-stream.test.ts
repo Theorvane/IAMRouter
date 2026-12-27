@@ -5,7 +5,7 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import type { ChatHandlerPorts } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { createOpenRouterFunctionStreamInvoker } from '../src/providers/openrouter-function-stream.ts';
+import { createDirectOpenAIFunctionStreamInvoker } from '../src/providers/direct-openai-function-stream.ts';
 import type { FunctionCallFragment } from '../src/streaming/openrouter-stream-chunks.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
@@ -79,23 +79,24 @@ function fixture() {
   const interruption = new Promise<void>((resolve) => {
     interrupted = resolve;
   });
-  const invoker = createOpenRouterFunctionStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const invoker = createDirectOpenAIFunctionStreamInvoker({
+    registrations: [{ providerId: 'openai', kind: 'openai', credentialRef: 'secret/openai' }],
     timeoutMs: 5000,
     resolveSecret: async () => {
       secrets++;
       return 'fixture-upstream-key';
     },
     fetcher: async (url, init) => {
-      assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
+      assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
       assert.equal(init?.redirect, 'error');
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       sent.push(body);
-      assert.deepEqual(body.provider, { only: ['OpenAI'] });
-      assert.equal(body.model, 'openai/example');
+      assert.equal(body.provider, undefined);
+      assert.deepEqual(body.stream_options, { include_usage: true });
+      assert.equal(body.model, 'gpt-exact');
       assert.equal(body.stream, true);
       if (failure === 'pre') return new Response('private error body', { status: 429 });
-      const model = failure === 'invalid' ? 'other/unapproved' : 'openai/example';
+      const model = failure === 'invalid' ? 'other/unapproved' : 'gpt-exact';
       const frame = (delta: object, finish: string | null, extra = {}) =>
         'data: ' +
         JSON.stringify({
@@ -104,6 +105,7 @@ function fixture() {
           created: 42,
           model,
           choices: [{ index: 0, delta, finish_reason: finish }],
+          usage: null,
           ...extra,
         }) +
         '\n\n';
@@ -180,6 +182,7 @@ function fixture() {
           : partial +
             frame({}, finish) +
             frame({}, finish, {
+              choices: [],
               usage:
                 failure === 'missing'
                   ? null
@@ -214,14 +217,13 @@ function fixture() {
       };
     },
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate',
-          kind: 'delegated',
-          upstreamModelId: 'openai/example',
+          kind: 'managed',
+          upstreamModelId: 'gpt-exact',
           providerId: 'openai',
         },
       ],
@@ -230,18 +232,15 @@ function fixture() {
     checkLimit: async () => failure !== 'limit',
     resolveSecret: async () => assert.fail('unexpected direct secret'),
     invokeDirect: async () => assert.fail('unexpected direct'),
-    invokeOpenRouterFunctionStream: async (ref, attempt, chat, onDelta, signal) => {
-      assert.equal(ref, 'secret/openrouter');
-      return invoker(attempt, chat, onDelta, signal);
-    },
+    invokeDirectFunctionStream: invoker,
     writeUsage: async (record) => {
       if (failure === 'usage') throw Error('private ledger');
       usage.push(record);
     },
     writeAudit: async (event) => {
       if (
-        (failure === 'selection' && event.kind === 'delegated-selection') ||
-        (failure === 'audit' && event.kind === 'delegated-attempt')
+        (failure === 'selection' && event.kind === 'selection-started') ||
+        (failure === 'audit' && event.kind === 'attempt')
       )
         throw Error('private audit');
       audit.push(event);

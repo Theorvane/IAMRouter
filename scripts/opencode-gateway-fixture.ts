@@ -20,11 +20,16 @@ export type OpenCodeFixtureMode =
   | 'cancel'
   | 'followup-deny'
   | 'signed-tools';
+export type OpenCodeFixtureLane = RouteKind | 'managed-replay';
+export function fixtureExecutionKind(lane: OpenCodeFixtureLane = 'managed'): RouteKind {
+  return lane === 'managed-replay' ? 'managed' : lane;
+}
 export function openCodeGatewayFixture(
   mode: OpenCodeFixtureMode = 'text',
-  routeKind: RouteKind = 'delegated',
+  lane: OpenCodeFixtureLane = 'managed',
   nativeProvider: OpenCodeNativeProvider = 'openai',
 ) {
+  const routeKind = fixtureExecutionKind(lane);
   if (
     (routeKind !== 'managed' && nativeProvider !== 'openai') ||
     (mode === 'signed-tools' && (routeKind !== 'managed' || nativeProvider !== 'google'))

@@ -8,9 +8,10 @@ import {
 } from '../routing/invoke-jev-managed-route.ts';
 import type { DirectOpenAIFunctionStreamCompletion } from './direct-openai-function-response.ts';
 import { createFunctionStreamDelivery } from './function-stream-delivery.ts';
-import type { StreamChunkIdentity } from './stream-chunks.ts';
+import type { FunctionStreamPayload, StreamChunkIdentity } from './stream-chunks.ts';
 
-type Complete = Omit<DirectOpenAIFunctionStreamCompletion, 'toolCalls' | 'usageLogprobs'>;
+type Complete = Omit<DirectOpenAIFunctionStreamCompletion, 'toolCalls' | 'usageLogprobs'> &
+  Pick<Extract<FunctionStreamPayload, { kind: 'usage' }>, 'nativeFinishReason'>;
 export interface ManagedFunctionStreamInput extends Omit<JevManagedRouteInput<Complete>, 'ports'> {
   readonly request: ChatRequest;
   readonly signal?: AbortSignal;

@@ -33,7 +33,7 @@ export type ProbabilityStreamOptions = {
   gate?: NonNullable<Parameters<typeof probabilityFixture>[2]>['gate'];
 };
 export function probabilityStreamPayloads(
-  kind: 'openai' | 'openai-replay' | 'openrouter',
+  kind: 'openai' | 'openai-replay' | 'compatible-replay' | 'openrouter',
   options: ProbabilityStreamOptions = {},
 ) {
   const mode = options.mode ?? 'text';
@@ -69,7 +69,7 @@ export function probabilityStreamPayloads(
         ...(options.absent ? {} : { logprobs: options.invalid === 'first' ? invalid : groups }),
       },
     ],
-    kind !== 'openrouter' ? { usage: null } : {},
+    kind === 'openai' || kind === 'openai-replay' ? { usage: null } : {},
   );
   const terminal = probabilityChunk([
     {
@@ -80,7 +80,7 @@ export function probabilityStreamPayloads(
     },
   ]);
   const usage = probabilityChunk(
-    kind !== 'openrouter' || options.emptyUsage
+    kind === 'openai' || kind === 'openai-replay' || options.emptyUsage
       ? []
       : [
           {
@@ -118,7 +118,7 @@ export function probabilityStreamResponse(payloads: string[]) {
   });
 }
 export function streamProbabilityFixture(
-  kind: 'openai' | 'openrouter',
+  kind: 'openai' | 'compatible-replay' | 'openrouter',
   options: ProbabilityStreamOptions = {},
 ) {
   return probabilityFixture(kind, probabilityGroups, {

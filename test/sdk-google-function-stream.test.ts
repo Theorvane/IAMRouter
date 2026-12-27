@@ -678,7 +678,7 @@ test('native function capability cannot activate an unwired delegated function r
       body: JSON.stringify({ model: 'chat', messages: first.messages, tools, stream: true }),
     }),
   );
-  assert.equal(response.status, 400);
+  assert.equal(response.status, 503);
   assert.equal(upstream, 0);
   assert.equal(f.counts().secrets, 0);
 });

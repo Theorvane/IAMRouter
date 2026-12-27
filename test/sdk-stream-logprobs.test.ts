@@ -20,7 +20,7 @@ function camelGroups(groups: typeof probabilityGroups) {
     refusal: null,
   };
 }
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'compatible-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const missingUsage of [false, true])
@@ -52,7 +52,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.equal(chunks[1]?.choices[0]?.logprobs, null);
             assert.deepEqual(
               chunks[2]?.choices[0]?.logprobs,
-              kind === 'openrouter' ? finalProbabilities : undefined,
+              kind === 'compatible-replay' ? finalProbabilities : undefined,
             );
             const client = new OpenRouter({
               apiKey: 'fixture-proxy-key',
@@ -79,7 +79,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.equal(frames[1]?.choices[0]?.logprobs, null);
             assert.deepEqual(
               frames[2]?.choices[0]?.logprobs,
-              kind === 'openrouter' ? camelGroups(finalProbabilities) : undefined,
+              kind === 'compatible-replay' ? camelGroups(finalProbabilities) : undefined,
             );
             assert.equal(f.sent.length, 2);
             assert.ok(f.sent.every((body) => body.logprobs === true && body.top_logprobs === 20));

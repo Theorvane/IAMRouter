@@ -15,7 +15,68 @@ import {
 } from './nonstream-logprobs-fixture.ts';
 import { finalProbabilities, streamProbabilityFields } from './stream-logprobs-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const functions of [false, true])
+  test(`retired ${functions ? 'function' : 'text'} coordinator cannot obtain sidecars or emit frames`, async () => {
+    const effects = { mapping: 0, limit: 0, invoke: 0, frames: 0, usage: 0 };
+    const audits: unknown[] = [];
+    const input = {
+      principalId: 'user',
+      credentialId: 'credential',
+      policyVersions: [],
+      principalActive: true,
+      requestId: 'retired',
+      routeVersion: 'v1',
+      modelAlias: 'chat',
+      credentialRef: 'saved-reference',
+      candidates: [
+        {
+          id: 'saved',
+          kind: 'delegated' as const,
+          providerId: 'provider',
+          upstreamModelId: 'saved/model',
+        },
+      ],
+      statements: [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }],
+      request: probabilityInput(streamProbabilityFields(functions ? 'function' : 'text')),
+      onFrame: () => {
+        effects.frames++;
+      },
+      ports: {
+        resolveVerifiedProviderSlug: async () => {
+          effects.mapping++;
+          return 'saved';
+        },
+        checkLimit: async () => {
+          effects.limit++;
+          return true;
+        },
+        writeUsage: async () => {
+          effects.usage++;
+        },
+        writeAudit: async (event: unknown) => {
+          audits.push(event);
+        },
+        invokeOpenRouterTextStream: async () => {
+          effects.invoke++;
+          assert.fail('retired transport');
+        },
+        invokeOpenRouterFunctionStream: async () => {
+          effects.invoke++;
+          assert.fail('retired transport');
+        },
+      },
+    };
+    const before = structuredClone(input.candidates);
+    const result = await (functions ? invokeDelegatedFunctionStream : invokeDelegatedTextStream)(
+      input,
+    );
+    assert.deepEqual(result, { status: 'denied', reason: 'configuration' });
+    assert.deepEqual(effects, { mapping: 0, limit: 0, invoke: 0, frames: 0, usage: 0 });
+    assert.deepEqual(input.candidates, before);
+    assert.equal(audits.length, 1);
+  });
+
+for (const kind of ['managed', 'managed-replay'] as const)
   for (const functions of [false, true])
     for (const invalid of [false, true])
       test(`${kind} ${functions ? 'function' : 'text'} summaries exclude private terminal probabilities, invalid=${invalid}`, async () => {
@@ -65,7 +126,12 @@ for (const kind of ['managed', 'delegated'] as const)
           routeVersion: 'v1',
           modelAlias: 'chat',
           candidates: [
-            { id: 'candidate', kind, providerId: 'provider', upstreamModelId: 'upstream-model' },
+            {
+              id: 'candidate',
+              kind: 'managed' as const,
+              providerId: 'provider',
+              upstreamModelId: 'upstream-model',
+            },
           ],
           statements: [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }],
           request: probabilityInput(streamProbabilityFields(functions ? 'function' : 'text')),
@@ -83,38 +149,15 @@ for (const kind of ['managed', 'delegated'] as const)
             audit.push(event);
           },
         };
-        const result =
-          kind === 'delegated'
-            ? await (functions ? invokeDelegatedFunctionStream : invokeDelegatedTextStream)({
-                ...input,
-                credentialRef: 'secret/reference',
-                ports: {
-                  ...ports,
-                  resolveVerifiedProviderSlug: async () => 'provider',
-                  ...(functions
-                    ? {
-                        invokeOpenRouterFunctionStream: (
-                          _ref: string,
-                          ...args: Parameters<typeof invoke>
-                        ) => invoke(...args),
-                      }
-                    : {
-                        invokeOpenRouterTextStream: (
-                          _ref: string,
-                          ...args: Parameters<typeof invoke>
-                        ) => invoke(...args),
-                      }),
-                },
-              })
-            : await (functions ? invokeManagedFunctionStream : invokeManagedTextStream)({
-                ...input,
-                ports: {
-                  ...ports,
-                  resolveSecret: async () => assert.fail('unexpected routing secret'),
-                  invokeDirectTextStream: invoke,
-                  invokeDirectFunctionStream: invoke,
-                },
-              });
+        const result = await (functions ? invokeManagedFunctionStream : invokeManagedTextStream)({
+          ...input,
+          ports: {
+            ...ports,
+            resolveSecret: async () => assert.fail('unexpected routing secret'),
+            invokeDirectTextStream: invoke,
+            invokeDirectFunctionStream: invoke,
+          },
+        });
         assert.equal(reads, 1);
         assert.equal(records.length, 1);
         assert.equal(frames.length, 1);

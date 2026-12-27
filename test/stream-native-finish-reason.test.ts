@@ -5,11 +5,11 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import { encodeOpenRouterTextSse } from '../src/streaming/openrouter-client-sse.ts';
 import type { OpenRouterTextStreamPayload } from '../src/streaming/openrouter-stream-chunks.ts';
 import { decodeOpenRouterStreamPayload } from '../src/streaming/openrouter-stream-chunks.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import { createCompatibleTextReplay } from './helpers/compatible-stream-replay.ts';
 
 type Delta = Extract<OpenRouterTextStreamPayload, { kind: 'delta' }>;
 const chat = {
@@ -42,13 +42,12 @@ function fixture() {
       ],
     }),
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate-1',
-          kind: 'delegated',
+          kind: 'managed',
           upstreamModelId: 'openai/example',
           providerId: 'openai',
         },
@@ -68,10 +67,10 @@ function fixture() {
     writeUsage: async (record) => {
       records.push(record);
     },
-    invokeOpenRouterTextStream: async (ref, attempt, request, onDelta, signal) => {
+    invokeDirectTextStream: async (candidate, request, onDelta, signal) => {
       calls++;
-      assert.equal(ref, 'secret/openrouter');
-      assert.deepEqual(attempt.authorizedProviderSlugs, ['OpenAI']);
+      assert.equal(candidate.providerId, 'openai');
+      assert.equal(candidate.upstreamModelId, 'openai/example');
       assert.equal(request.model, 'chat');
       assert.ok(signal);
       callbacks++;
@@ -130,8 +129,9 @@ function nativePorts(
 ) {
   const bad = { secret: marker };
   const finish = options.finish ?? 'stop';
-  const invoker = createOpenRouterTextStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const invoker = createCompatibleTextReplay({
+    credentialRef: 'secret/compatible-replay',
+    providerId: 'openai',
     resolveSecret: async () => 'fixture-key',
     fetcher: async () =>
       new Response(
@@ -162,7 +162,7 @@ function nativePorts(
   let calls = 0;
   return {
     ...f.ports,
-    invokeOpenRouterTextStream: (_ref: string, ...args: Parameters<typeof invoker>) => {
+    invokeDirectTextStream: (...args: Parameters<typeof invoker>) => {
       calls++;
       return invoker(...args);
     },
@@ -372,7 +372,7 @@ test('required ledger and outcome audit failures suppress final usage metadata a
           }
         : {
             writeAudit: async (event: Parameters<ChatHandlerPorts<unknown>['writeAudit']>[0]) => {
-              if (event.kind === 'delegated-attempt') throw new Error(marker);
+              if (event.kind === 'attempt') throw new Error(marker);
               f.audit.push(event);
             },
           }),
@@ -436,8 +436,9 @@ test('actual socket OpenAI SDK retains native reasons while pinned OpenRouter SD
 test('integrated streaming reasoning tier fingerprint and native choice metadata coexist on both bases', async () => {
   for (const base of ['/v1', '/api/v1']) {
     const f = fixture();
-    const invoker = createOpenRouterTextStreamInvoker({
-      credentialRef: 'secret/openrouter',
+    const invoker = createCompatibleTextReplay({
+      credentialRef: 'secret/compatible-replay',
+      providerId: 'openai',
       resolveSecret: async () => 'fixture-key',
       fetcher: async () =>
         new Response(
@@ -459,7 +460,7 @@ test('integrated streaming reasoning tier fingerprint and native choice metadata
           { headers: { 'content-type': 'text/event-stream' } },
         ),
     });
-    f.ports = { ...f.ports, invokeOpenRouterTextStream: (_ref, ...args) => invoker(...args) };
+    f.ports = { ...f.ports, invokeDirectTextStream: (...args) => invoker(...args) };
     const response = await createChatHandler(f.ports)(f.request(base));
     assert.equal(response.status, 200);
     const body = await response.text();

@@ -6,10 +6,9 @@ import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { normalizeChatUsage } from '../src/providers/chat-usage.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
-type Kind = 'openai' | 'openrouter' | 'anthropic' | 'google';
+type Kind = 'openai' | 'openai-replay' | 'anthropic' | 'google';
 const input = { model: 'chat', messages: [{ role: 'user' as const, content: 'private prompt' }] };
 function fixture(
   kind: Kind,
@@ -69,14 +68,17 @@ function fixture(
     );
   };
   const direct = createDirectChatInvoker({
-    registrations:
-      kind === 'openrouter'
-        ? []
-        : [{ providerId: 'provider', kind, credentialRef: 'ref', maxOutputTokens: 128 }],
+    registrations: [
+      {
+        providerId: 'provider',
+        kind: kind === 'openai-replay' ? 'openai' : kind,
+        credentialRef: 'ref',
+        maxOutputTokens: 128,
+      },
+    ],
     resolveSecret,
     fetcher,
   });
-  const delegated = createOpenRouterChatInvoker({ credentialRef: 'ref', resolveSecret, fetcher });
   const handler = createChatHandler({
     newRequestId: () => 'request',
     authenticate: async () =>
@@ -103,21 +105,12 @@ function fixture(
                       : []),
                   ],
           },
-    resolveRoute: async () =>
-      kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'ref',
-            candidates: [{ ...candidate, kind: 'delegated' }],
-          }
-        : { version: 'v1', candidates: [candidate] },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     resolveVerifiedProviderSlug: async () => 'provider',
     checkLimit: async () => gate !== 'limit',
     resolveSecret,
     invokeDirect: async (_, request) => (opaque ? opaque.response : direct(candidate, request)),
-    invokeOpenRouter: async (_, attempt, request) =>
-      opaque ? opaque.response : delegated(attempt, request),
+    invokeOpenRouter: async () => assert.fail('retired transport invoked'),
     writeUsage: async (record) => {
       if (gate === 'ledger') throw Error('private ledger');
       usage.push(record);
@@ -162,7 +155,7 @@ async function sdk(f: ReturnType<typeof fixture>, base = '/api/v1') {
 }
 
 test('official SDK accepts compatible partial usage without invented counters', async () => {
-  const f = fixture('openrouter', { prompt_tokens: 2 });
+  const f = fixture('openai-replay', { prompt_tokens: 2 });
   const result = await sdk(f);
   assert.ok('choices' in result);
   assert.equal(result.choices[0]?.message.content, 'private answer');
@@ -188,7 +181,7 @@ const sparse = [
   { value: { prompt_tokens: Number.MAX_SAFE_INTEGER, completion_tokens: 1 }, status: 'invalid' },
   { value: 'private container', status: 'invalid' },
 ] as const;
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: sparse compatible SDK usage preserves ledger classification on both bases`, async () => {
     for (const scenario of sparse) {
       const f = fixture(kind, scenario.value);
@@ -313,7 +306,7 @@ const tokenDetails = {
   },
 };
 const aggregates = { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 };
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: public nonstream usage preserves token categories without double accounting`, async () => {
     for (const base of ['/v1', '/api/v1']) {
       const f = fixture(kind, {
@@ -571,7 +564,7 @@ for (const kind of ['anthropic', 'google'] as const)
     assert.equal(f.usage[0]?.usage.totalTokens, 3);
   });
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: both actual SDKs accept sparse usage on both bases with a supplied fingerprint`, async () => {
     for (const base of ['/v1', '/api/v1'])
       for (const scenario of sparse) {

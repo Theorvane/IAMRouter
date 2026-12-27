@@ -6,10 +6,9 @@ import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-ha
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
 import { normalizeAssistantResponse } from '../src/providers/assistant-response.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
-type Kind = 'managed' | 'delegated';
+type Kind = 'managed' | 'managed-replay';
 type Gate = 'auth' | 'model' | 'provider' | 'limit' | 'selection' | 'outcome' | 'usage';
 const text = 'private reasoning 思考\n\ndata: forged';
 function fixture(
@@ -29,12 +28,7 @@ function fixture(
       return 'fixture-upstream-key';
     },
     fetcher: async (url: string | URL | Request) => {
-      assert.equal(
-        String(url),
-        kind === 'managed'
-          ? 'https://api.openai.com/v1/chat/completions'
-          : 'https://openrouter.ai/api/v1/chat/completions',
-      );
+      assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
       calls++;
       return Response.json({
         id: 'completion',
@@ -48,17 +42,13 @@ function fixture(
   };
   const candidate = {
     id: 'candidate',
-    kind,
+    kind: 'managed' as const,
     providerId: 'openai',
     upstreamModelId: 'upstream-model',
   };
   const direct = createDirectChatInvoker({
     ...transport,
     registrations: [{ providerId: 'openai', kind: 'openai', credentialRef: 'secret/direct' }],
-  });
-  const delegated = createOpenRouterChatInvoker({
-    ...transport,
-    credentialRef: 'secret/openrouter',
   });
   const ports: ChatHandlerPorts<unknown> = {
     newRequestId: () => 'req-reasoning',
@@ -83,15 +73,12 @@ function fixture(
                 : []),
             ],
           },
-    resolveRoute: async () =>
-      kind === 'delegated'
-        ? { kind, version: 'v1', credentialRef: 'secret/openrouter', candidates: [candidate] }
-        : { kind, version: 'v1', candidates: [candidate] },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     resolveVerifiedProviderSlug: async () => 'OpenAI',
     checkLimit: async () => gate !== 'limit',
     resolveSecret: async () => assert.fail('unexpected Jev secret'),
     invokeDirect: (selected, request) => direct(selected, request),
-    invokeOpenRouter: (_ref, attempt, request) => delegated(attempt, request),
+    invokeOpenRouter: async () => assert.fail('retired transport invoked'),
     writeAudit: async (event) => {
       if (
         (gate === 'selection' &&
@@ -123,7 +110,7 @@ function safe(f: ReturnType<typeof fixture>) {
     assert.equal(value.includes(forbidden), false);
 }
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'managed-replay'] as const) {
   test(`${kind}: scalar reasoning-only stop/length responses preserve content and accounting`, async () => {
     for (const base of ['/v1', '/api/v1']) {
       for (const finish of ['stop', 'length']) {

@@ -4,7 +4,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { type OpenCodeFixtureMode, openCodeGatewayFixture } from './opencode-gateway-fixture.ts';
+import {
+  fixtureExecutionKind,
+  type OpenCodeFixtureMode,
+  openCodeGatewayFixture,
+} from './opencode-gateway-fixture.ts';
 import { OPENCODE_IMAGE_BASE64, openCodeImageCount } from './opencode-image-fixture.ts';
 import {
   type OpenCodeNativeProvider,
@@ -35,14 +39,14 @@ if (!executable) throw new Error('Pass the installed OpenCode executable path');
 const imagesOnly = process.argv[3] === '--images-only';
 if (process.argv.length > (imagesOnly ? 4 : 3)) throw new Error('Unsupported conformance option');
 const probes: {
-  routeKind: 'delegated' | 'managed';
+  routeKind: Parameters<typeof openCodeGatewayFixture>[1];
   provider: OpenCodeNativeProvider;
   mode: OpenCodeFixtureMode;
   googleSignatures: boolean;
   images: boolean;
 }[] = [];
-for (const routeKind of ['delegated', 'managed'] as const)
-  for (const provider of routeKind === 'managed'
+for (const routeKind of ['managed-replay', 'managed'] as const)
+  for (const provider of fixtureExecutionKind(routeKind) === 'managed'
     ? (['openai', 'anthropic', 'google'] as const)
     : (['openai'] as const))
     for (const mode of [
@@ -51,7 +55,7 @@ for (const routeKind of ['delegated', 'managed'] as const)
       'model-deny',
       'provider-deny',
       'cancel',
-      ...(routeKind === 'managed' ? (['followup-deny'] as const) : []),
+      ...(fixtureExecutionKind(routeKind) === 'managed' ? (['followup-deny'] as const) : []),
     ] as const)
       probes.push({ routeKind, provider, mode, googleSignatures: false, images: false });
 for (const googleSignatures of [false, true])
@@ -62,8 +66,8 @@ for (const googleSignatures of [false, true])
     googleSignatures,
     images: false,
   });
-for (const routeKind of ['delegated', 'managed'] as const)
-  for (const provider of routeKind === 'managed'
+for (const routeKind of ['managed-replay', 'managed'] as const)
+  for (const provider of fixtureExecutionKind(routeKind) === 'managed'
     ? (['openai', 'anthropic', 'google'] as const)
     : (['openai'] as const))
     for (const mode of [
@@ -246,8 +250,10 @@ for (const { routeKind, provider, mode, googleSignatures, images } of probes.fil
           if (openCodeNativeHasResult(body, provider))
             assert.equal(openCodeImageCount(body, provider), 1);
       }
-      assert.ok(fixture.usage.every((record) => record.routeKind === routeKind));
-      if (routeKind === 'managed')
+      assert.ok(
+        fixture.usage.every((record) => record.routeKind === fixtureExecutionKind(routeKind)),
+      );
+      if (fixtureExecutionKind(routeKind) === 'managed')
         assert.ok(fixture.usage.every((record) => record.actualInferenceProviderId === provider));
       const metadata = JSON.stringify({ audit: fixture.audit, usage: fixture.usage });
       for (const value of [

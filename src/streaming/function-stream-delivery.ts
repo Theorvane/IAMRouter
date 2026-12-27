@@ -4,9 +4,11 @@ import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { encodeFunctionSse } from './client-sse.ts';
 import type { DirectOpenAIFunctionStreamCompletion } from './direct-openai-function-response.ts';
 import type { ManagedFunctionStreamInput } from './invoke-managed-function-stream.ts';
-import type { StreamChunkIdentity } from './stream-chunks.ts';
+import type { FunctionStreamPayload, StreamChunkIdentity } from './stream-chunks.ts';
 
-type Complete = Omit<DirectOpenAIFunctionStreamCompletion, 'usageLogprobs' | 'toolCalls'>;
+type ProviderComplete = DirectOpenAIFunctionStreamCompletion &
+  Pick<Extract<FunctionStreamPayload, { kind: 'usage' }>, 'nativeFinishReason'>;
+type Complete = Omit<ProviderComplete, 'usageLogprobs' | 'toolCalls'>;
 /** Shared framing/identity checks; the caller supplies the authorized execution lifecycle. */
 export function createFunctionStreamDelivery(input: {
   readonly modelAlias: string;
@@ -22,7 +24,7 @@ export function createFunctionStreamDelivery(input: {
     invoke: async (
       operation: (
         onDelta: Parameters<ManagedFunctionStreamInput['ports']['invokeDirectFunctionStream']>[2],
-      ) => Promise<DirectOpenAIFunctionStreamCompletion>,
+      ) => Promise<ProviderComplete>,
     ): Promise<Complete> => {
       let emitted = false;
       let identity: StreamChunkIdentity | undefined;
@@ -63,12 +65,20 @@ export function createFunctionStreamDelivery(input: {
         )
           throw new DirectProviderFailure('other', true, true);
         usageLogprobs = snapshotChatLogprobs(complete.usageLogprobs);
+        const nativeFinishReason: unknown = complete.nativeFinishReason;
+        if (
+          nativeFinishReason !== undefined &&
+          nativeFinishReason !== null &&
+          typeof nativeFinishReason !== 'string'
+        )
+          throw new DirectProviderFailure('other', true, true);
         return {
           status: 'complete' as const,
           id: complete.id,
           model: complete.model,
           finishReason: complete.finishReason,
           usage: snapshotChatUsage(complete.usage),
+          ...(nativeFinishReason === undefined ? {} : { nativeFinishReason }),
           ...(complete.serviceTier === undefined ? {} : { serviceTier: complete.serviceTier }),
           ...(complete.systemFingerprint === undefined
             ? {}
@@ -91,6 +101,9 @@ export function createFunctionStreamDelivery(input: {
         ...state.terminal,
         usage: response.usage,
         ...(usageLogprobs === undefined ? {} : { logprobs: usageLogprobs }),
+        ...(response.nativeFinishReason === undefined
+          ? {}
+          : { nativeFinishReason: response.nativeFinishReason }),
         ...(response.serviceTier === undefined ? {} : { serviceTier: response.serviceTier }),
         ...(response.systemFingerprint === undefined
           ? {}

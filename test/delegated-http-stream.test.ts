@@ -5,7 +5,7 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import type { OpenRouterTextStreamPayload } from '../src/streaming/openrouter-stream-chunks.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
@@ -47,13 +47,12 @@ function fixture() {
       ],
     }),
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate-1',
-          kind: 'delegated',
+          kind: 'managed',
           upstreamModelId: 'openai/example',
           providerId: 'openai',
         },
@@ -73,10 +72,10 @@ function fixture() {
     writeUsage: async (record) => {
       records.push(record);
     },
-    invokeOpenRouterTextStream: async (ref, attempt, request, onDelta, signal) => {
+    invokeDirectTextStream: async (candidate, request, onDelta, signal) => {
       calls++;
-      assert.equal(ref, 'secret/openrouter');
-      assert.deepEqual(attempt.authorizedProviderSlugs, ['OpenAI']);
+      assert.equal(candidate.providerId, 'openai');
+      assert.equal(candidate.upstreamModelId, 'openai/example');
       assert.equal(request.model, 'chat');
       assert.ok(signal);
       callbacks++;
@@ -156,8 +155,8 @@ test('pre-frame authentication, IAM, limit and upstream failures remain safe JSO
     if (variant === 'upstream')
       f.ports = {
         ...f.ports,
-        invokeOpenRouterTextStream: async () => {
-          throw new OpenRouterChatFailure('upstream', true, true);
+        invokeDirectTextStream: async () => {
+          throw new DirectProviderFailure('other', true, true);
         },
       };
     const response = await createChatHandler(f.ports)(
@@ -199,8 +198,9 @@ test('streaming tools and managed routes reject before inference', async () => {
     );
     assert.equal(response.status, 400);
   }
+  const { invokeDirectTextStream: _unwired, ...unwired } = f.ports;
   const managed = {
-    ...f.ports,
+    ...unwired,
     resolveRoute: async () => ({
       kind: 'managed' as const,
       version: 'v1',
@@ -220,7 +220,7 @@ test('midstream upstream, usage and audit failures send one safe error without D
       if (variant === 'upstream')
         f.ports = {
           ...f.ports,
-          invokeOpenRouterTextStream: async (_ref, _attempt, _chat, onDelta) => {
+          invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
             await onDelta(delta());
             throw new Error('private upstream details');
           },
@@ -236,7 +236,7 @@ test('midstream upstream, usage and audit failures send one safe error without D
         f.ports = {
           ...f.ports,
           writeAudit: async (event) => {
-            if (event.kind === 'delegated-attempt') throw new Error('private audit');
+            if (event.kind === 'attempt') throw new Error('private audit');
             f.audit.push(event);
           },
         };
@@ -287,7 +287,7 @@ test('body cancellation aborts upstream and records a failed attempt without rep
       f.audit.push(event);
       if (event.kind === 'stream-interrupted') interrupted.resolve();
     },
-    invokeOpenRouterTextStream: async (_ref, _attempt, _chat, onDelta, signal) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta, signal) => {
       await onDelta(delta());
       assert.ok(signal);
       if (signal.aborted) throw new Error('private cancel');
@@ -319,7 +319,7 @@ test('post-accounting body cancellation preserves exactly one successful attempt
     ...f.ports,
     writeAudit: async (event) => {
       f.audit.push(event);
-      if (event.kind === 'delegated-attempt') accounted.resolve();
+      if (event.kind === 'attempt') accounted.resolve();
       if (event.kind === 'stream-interrupted') interrupted.resolve();
     },
   };
@@ -376,13 +376,13 @@ test('request abort before first frame returns safe failure and one interruption
   const entered = deferred<void>();
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, _delta, signal) => {
+    invokeDirectTextStream: async (_candidate, _chat, _delta, signal) => {
       assert.ok(signal);
       entered.resolve();
       await new Promise<void>((_resolve, reject) => {
         signal.addEventListener(
           'abort',
-          () => reject(new OpenRouterChatFailure('upstream', false, true)),
+          () => reject(new DirectProviderFailure('other', false, true)),
           { once: true },
         );
       });
@@ -406,7 +406,7 @@ test('interruption audit failure replaces started error with audit_unavailable',
   const f = fixture();
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
       await onDelta(delta());
       throw new Error('private failure');
     },
@@ -429,7 +429,7 @@ test('cancelling an error frame produces only one interruption audit', {
   const interrupted = deferred<void>();
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
       await onDelta(delta());
       throw new Error('private failure');
     },
@@ -463,14 +463,14 @@ test('SDK abort reaches the upstream invocation through the socket bridge', {
       f.audit.push(event);
       if (event.kind === 'stream-interrupted') interrupted.resolve();
     },
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta, signal) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta, signal) => {
       await onDelta(delta());
       assert.ok(signal);
-      if (signal.aborted) throw new OpenRouterChatFailure('upstream', true, true);
+      if (signal.aborted) throw new DirectProviderFailure('other', true, true);
       await new Promise<void>((_resolve, reject) =>
         signal.addEventListener(
           'abort',
-          () => reject(new OpenRouterChatFailure('upstream', true, true)),
+          () => reject(new DirectProviderFailure('other', true, true)),
           { once: true },
         ),
       );
@@ -506,11 +506,11 @@ test('SDK abort reaches the upstream invocation through the socket bridge', {
 
 test('missing final usage stays unknown and emits no fabricated usage frame', async () => {
   const f = fixture();
-  const original = f.ports.invokeOpenRouterTextStream;
+  const original = f.ports.invokeDirectTextStream;
   assert.ok(original);
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (...args) => ({
+    invokeDirectTextStream: async (...args) => ({
       ...(await original(...args)),
       usage: undefined,
     }),
@@ -572,13 +572,12 @@ test('malformed and nonstream usage options fail before route or upstream work',
 });
 
 test('native streamed fingerprints survive both client bases and remain outside accounting metadata', async () => {
-  const { createOpenRouterTextStreamInvoker } = await import(
-    '../src/providers/openrouter-stream.ts'
-  );
+  const { createCompatibleTextReplay } = await import('./helpers/compatible-stream-replay.ts');
   for (const base of ['/v1', '/api/v1']) {
     const f = fixture();
-    const invoker = createOpenRouterTextStreamInvoker({
-      credentialRef: 'secret/openrouter',
+    const invoker = createCompatibleTextReplay({
+      credentialRef: 'secret/compatible-replay',
+      providerId: 'openai',
       resolveSecret: async () => 'fixture-key',
       fetcher: async () =>
         new Response(
@@ -605,7 +604,7 @@ test('native streamed fingerprints survive both client bases and remain outside 
           { headers: { 'content-type': 'text/event-stream' } },
         ),
     });
-    f.ports = { ...f.ports, invokeOpenRouterTextStream: (_ref, ...args) => invoker(...args) };
+    f.ports = { ...f.ports, invokeDirectTextStream: (...args) => invoker(...args) };
     const response = await createChatHandler(f.ports)(f.request(base));
     assert.equal(response.status, 200);
     const frames = (await response.text()).trim().split('\n\n');
@@ -627,51 +626,49 @@ function nativeFingerprintPorts(
   final: unknown,
   invalidAt?: 'first' | 'later',
 ) {
-  return import('../src/providers/openrouter-stream.ts').then(
-    ({ createOpenRouterTextStreamInvoker }) => {
-      const invoker = createOpenRouterTextStreamInvoker({
-        credentialRef: 'secret/openrouter',
-        resolveSecret: async () => 'fixture-key',
-        fetcher: async () =>
-          new Response(
-            [
-              {
-                choices: [{ index: 0, delta: { content: 'text' }, finish_reason: null }],
-                ...(first === undefined
-                  ? {}
-                  : {
-                      system_fingerprint: invalidAt === 'first' ? { secret: 'fp_private' } : first,
-                    }),
-              },
-              {
-                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-                system_fingerprint: 'fp_terminal',
-              },
-              {
-                choices: [],
-                usage: { prompt_tokens: 1, completion_tokens: 2 },
-                ...(final === undefined
-                  ? {}
-                  : {
-                      system_fingerprint: invalidAt === 'later' ? { secret: 'fp_private' } : final,
-                    }),
-              },
-            ]
-              .map(
-                (value) =>
-                  `data: ${JSON.stringify({ id: 'gen-1', object: 'chat.completion.chunk', created: 42, model: 'openai/example', ...value })}\n\n`,
-              )
-              .join('') + 'data: [DONE]\n\n',
-            { headers: { 'content-type': 'text/event-stream' } },
-          ),
-      });
-      return {
-        ...f.ports,
-        invokeOpenRouterTextStream: (_ref: string, ...args: Parameters<typeof invoker>) =>
-          invoker(...args),
-      };
-    },
-  );
+  return import('./helpers/compatible-stream-replay.ts').then(({ createCompatibleTextReplay }) => {
+    const invoker = createCompatibleTextReplay({
+      credentialRef: 'secret/compatible-replay',
+      providerId: 'openai',
+      resolveSecret: async () => 'fixture-key',
+      fetcher: async () =>
+        new Response(
+          [
+            {
+              choices: [{ index: 0, delta: { content: 'text' }, finish_reason: null }],
+              ...(first === undefined
+                ? {}
+                : {
+                    system_fingerprint: invalidAt === 'first' ? { secret: 'fp_private' } : first,
+                  }),
+            },
+            {
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              system_fingerprint: 'fp_terminal',
+            },
+            {
+              choices: [],
+              usage: { prompt_tokens: 1, completion_tokens: 2 },
+              ...(final === undefined
+                ? {}
+                : {
+                    system_fingerprint: invalidAt === 'later' ? { secret: 'fp_private' } : final,
+                  }),
+            },
+          ]
+            .map(
+              (value) =>
+                `data: ${JSON.stringify({ id: 'gen-1', object: 'chat.completion.chunk', created: 42, model: 'openai/example', ...value })}\n\n`,
+            )
+            .join('') + 'data: [DONE]\n\n',
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+    });
+    return {
+      ...f.ports,
+      invokeDirectTextStream: (...args: Parameters<typeof invoker>) => invoker(...args),
+    };
+  });
 }
 
 test('malformed native fingerprints produce safe first/later failures with possible-billing accounting', async () => {
@@ -737,7 +734,7 @@ test('compatible started error chunks retain delivered identity while legacy sta
       if (variant === 'upstream')
         f.ports = {
           ...f.ports,
-          invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+          invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
             await onDelta(delta());
             throw new Error('private upstream');
           },
@@ -753,7 +750,7 @@ test('compatible started error chunks retain delivered identity while legacy sta
         f.ports = {
           ...f.ports,
           writeAudit: async (event) => {
-            if (event.kind === 'delegated-attempt') throw new Error('private audit');
+            if (event.kind === 'attempt') throw new Error('private audit');
             f.audit.push(event);
           },
         };
@@ -790,7 +787,7 @@ test('invalid first/later frames cannot invent or replace compatible failure ide
     const f = fixture();
     f.ports = {
       ...f.ports,
-      invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+      invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
         if (!first) await onDelta(delta());
         await onDelta({ ...delta(), id: 'private-invalid', created: -1, model: 'private-model' });
         assert.fail('invalid frame continued');
@@ -821,7 +818,7 @@ test('required interruption audit failure retains compatible chunk identity and 
   const f = fixture();
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
       await onDelta(delta());
       throw new Error('private upstream');
     },
@@ -847,7 +844,7 @@ test('SDK socket fails safely on compatible error chunk and persists failed atte
   const f = fixture();
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _scope, _chat, onDelta) => {
+    invokeDirectTextStream: async (_candidate, _chat, onDelta) => {
       await onDelta(delta());
       throw new Error('private provider');
     },
@@ -893,11 +890,10 @@ async function refusalPorts(
   f: ReturnType<typeof fixture>,
   options: { invalidAt?: 'first' | 'later'; missingUsage?: boolean } = {},
 ) {
-  const { createOpenRouterTextStreamInvoker } = await import(
-    '../src/providers/openrouter-stream.ts'
-  );
-  const invoker = createOpenRouterTextStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const { createCompatibleTextReplay } = await import('./helpers/compatible-stream-replay.ts');
+  const invoker = createCompatibleTextReplay({
+    credentialRef: 'secret/compatible-replay',
+    providerId: 'openai',
     resolveSecret: async () => 'fixture-key',
     fetcher: async () =>
       new Response(
@@ -942,8 +938,7 @@ async function refusalPorts(
   });
   return {
     ...f.ports,
-    invokeOpenRouterTextStream: (_ref: string, ...args: Parameters<typeof invoker>) =>
-      invoker(...args),
+    invokeDirectTextStream: (...args: Parameters<typeof invoker>) => invoker(...args),
   };
 }
 
@@ -1009,7 +1004,7 @@ test('refusal streams retain authentication, IAM and limit denial before invocat
     f.ports = await refusalPorts(f);
     f.ports = {
       ...f.ports,
-      invokeOpenRouterTextStream: async () => assert.fail('denial reached upstream'),
+      invokeDirectTextStream: async () => assert.fail('denial reached upstream'),
     };
     if (variant === 'auth') f.ports = { ...f.ports, authenticate: async () => undefined };
     if (variant === 'iam')
@@ -1046,7 +1041,7 @@ test('refusal streams suppress terminal success on required ledger/audit failure
       f.ports = {
         ...f.ports,
         writeAudit: async (event) => {
-          if (event.kind === 'delegated-attempt') throw new Error('private-refusal audit');
+          if (event.kind === 'attempt') throw new Error('private-refusal audit');
           f.audit.push(event);
         },
       };
@@ -1111,11 +1106,10 @@ async function reasoningPorts(
   f: ReturnType<typeof fixture>,
   options: { invalidAt?: 'first' | 'later'; missingUsage?: boolean; usageReasoning?: string } = {},
 ) {
-  const { createOpenRouterTextStreamInvoker } = await import(
-    '../src/providers/openrouter-stream.ts'
-  );
-  const invoker = createOpenRouterTextStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const { createCompatibleTextReplay } = await import('./helpers/compatible-stream-replay.ts');
+  const invoker = createCompatibleTextReplay({
+    credentialRef: 'secret/compatible-replay',
+    providerId: 'openai',
     resolveSecret: async () => 'fixture-key',
     fetcher: async () =>
       new Response(
@@ -1166,8 +1160,7 @@ async function reasoningPorts(
   });
   return {
     ...f.ports,
-    invokeOpenRouterTextStream: (_ref: string, ...args: Parameters<typeof invoker>) =>
-      invoker(...args),
+    invokeDirectTextStream: (...args: Parameters<typeof invoker>) => invoker(...args),
   };
 }
 
@@ -1281,7 +1274,7 @@ test('reasoning streams retain authentication, IAM and limit denial before invoc
     f.ports = await reasoningPorts(f);
     f.ports = {
       ...f.ports,
-      invokeOpenRouterTextStream: async () => assert.fail('denial reached upstream'),
+      invokeDirectTextStream: async () => assert.fail('denial reached upstream'),
     };
     if (variant === 'auth') f.ports = { ...f.ports, authenticate: async () => undefined };
     if (variant === 'iam')
@@ -1318,7 +1311,7 @@ test('reasoning streams suppress terminal success on required ledger/audit failu
       f.ports = {
         ...f.ports,
         writeAudit: async (event) => {
-          if (event.kind === 'delegated-attempt') throw new Error('private-reasoning audit');
+          if (event.kind === 'attempt') throw new Error('private-reasoning audit');
           f.audit.push(event);
         },
       };

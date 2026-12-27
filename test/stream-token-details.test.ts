@@ -4,11 +4,11 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import { encodeOpenRouterTextSse } from '../src/streaming/openrouter-client-sse.ts';
 import { decodeOpenRouterStreamPayload } from '../src/streaming/openrouter-stream-chunks.ts';
 import { OpenRouterTextStreamSequence } from '../src/streaming/openrouter-stream-sequence.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import { createCompatibleTextReplay } from './helpers/compatible-stream-replay.ts';
 
 const details = {
   prompt_tokens_details: {
@@ -50,8 +50,9 @@ function fixture(usage: unknown = { ...counts, ...details }, empty = false, gate
     audit: unknown[] = [];
   let calls = 0,
     secrets = 0;
-  const invoker = createOpenRouterTextStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const invoker = createCompatibleTextReplay({
+    credentialRef: 'secret/compatible-replay',
+    providerId: 'openai',
     resolveSecret: async () => {
       secrets++;
       return 'fixture-upstream-key';
@@ -101,13 +102,12 @@ function fixture(usage: unknown = { ...counts, ...details }, empty = false, gate
             ],
           },
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate',
-          kind: 'delegated',
+          kind: 'managed',
           providerId: 'openai',
           upstreamModelId: scope.upstreamModelId,
         },
@@ -117,11 +117,11 @@ function fixture(usage: unknown = { ...counts, ...details }, empty = false, gate
     checkLimit: async () => gate !== 'limit',
     resolveSecret: async () => assert.fail('Unexpected routing secret'),
     invokeDirect: async () => assert.fail('Unexpected direct call'),
-    invokeOpenRouterTextStream: (_ref, ...args) => invoker(...args),
+    invokeDirectTextStream: (...args) => invoker(...args),
     writeAudit: async (event) => {
       if (
-        (gate === 'selection' && event.kind === 'delegated-selection') ||
-        (gate === 'audit' && event.kind === 'delegated-attempt')
+        (gate === 'selection' && event.kind === 'selection-started') ||
+        (gate === 'audit' && event.kind === 'attempt')
       )
         throw Error('private audit cause');
       audit.push(event);
@@ -418,7 +418,7 @@ test('trusted outcome usage is snapshotted before asynchronous persistence can m
       supplied = { ...counts, prompt_tokens_details: { cached_tokens: 2 } };
     f.ports = {
       ...f.ports,
-      invokeOpenRouterTextStream: async (_ref, _attempt, _request, onDelta) => {
+      invokeDirectTextStream: async (_candidate, _request, onDelta) => {
         const end = decodeOpenRouterStreamPayload(terminal(), scope);
         assert.equal(end.kind, 'delta');
         if (end.kind !== 'delta') assert.fail('Expected delta');
@@ -484,7 +484,7 @@ test('trusted outcome captures the usage accessor once before accounting and fra
   let reads = 0;
   f.ports = {
     ...f.ports,
-    invokeOpenRouterTextStream: async (_ref, _attempt, _request, onDelta) => {
+    invokeDirectTextStream: async (_candidate, _request, onDelta) => {
       const end = decodeOpenRouterStreamPayload(terminal(), scope);
       assert.equal(end.kind, 'delta');
       if (end.kind !== 'delta') assert.fail('Expected delta');
@@ -552,7 +552,7 @@ test('cancellation before and after detail accounting retains exactly one attemp
         ...f.ports,
         writeAudit: async (event) => {
           await writeAudit(event);
-          if (event.kind === 'delegated-attempt') accounted.resolve();
+          if (event.kind === 'attempt') accounted.resolve();
           if (event.kind === 'stream-interrupted') interrupted.resolve();
         },
       };
