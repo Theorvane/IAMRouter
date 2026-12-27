@@ -6,6 +6,10 @@ Owner decision 57d2eeaa (item 1806) replaces the orange theme with Signal Magent
 
 Canonical v2 source: Theorvane/design-system PR 1 at 4b1ed24a2f53465ecaacc4967ded8371e5b76ff6. Light focus retains EA1C6F and adds a strong accent outer indicator; interactive borders and selected boundaries use canonical muted ink/accent to address the inherited low-contrast boundary patterns.
 
+### V2 independent-review follow-up
+
+Review 6519053275 found a P3 token-fidelity issue: the late dark neutral badge rule also matched the sign-in OIDC / Keycloak brand badge. Add a dedicated dark brand rule using canonical soft foreground/background/border tokens, leave the neutral badge rule unchanged, and verify actual Chromium computed styles at 1440/390 in both themes. Record red/green regression evidence and before/after captures; preserve all 16 brand manifest hashes and THE-263 isolation. Keep draft for new exact-head CI and independent re-review.
+
 ## Original v1 implementation history
 
 ### Issue and problem

@@ -4288,7 +4288,12 @@ input.input, select.input, textarea.input, .console .input { border-color: var(-
   color: #fecaca;
 }
 
-:root[data-theme="dark"] .badge-secure,
+:root[data-theme="dark"] .badge-secure {
+  background-color: var(--tv-accent-soft);
+  border-color: var(--tv-accent-soft-border);
+  color: var(--tv-accent-soft-fg);
+}
+
 :root[data-theme="dark"] .badge-muted {
   background-color: var(--tv-surface-elevated);
   border-color: #3a3a3d;

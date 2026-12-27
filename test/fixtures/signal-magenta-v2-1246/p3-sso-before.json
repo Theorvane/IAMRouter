@@ -1,0 +1,173 @@
+{
+  "rows": [
+    {
+      "theme": "light",
+      "width": 1440,
+      "actual": {
+        "fg": "rgb(176, 15, 80)",
+        "bg": "rgb(255, 240, 246)",
+        "border": "rgb(255, 184, 213)",
+        "text": "OIDC / Keycloak"
+      },
+      "controls": {
+        "badge-muted": {
+          "fg": "rgb(90, 92, 102)",
+          "bg": "rgb(255, 255, 255)",
+          "border": "rgb(90, 92, 102)",
+          "text": "badge-muted"
+        },
+        "badge-pass": {
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "border": "rgb(21, 112, 56)",
+          "text": "badge-pass"
+        },
+        "badge-error": {
+          "fg": "rgb(185, 28, 28)",
+          "bg": "rgb(254, 242, 242)",
+          "border": "rgb(185, 28, 28)",
+          "text": "badge-error"
+        },
+        "badge-warn": {
+          "fg": "rgb(20, 20, 22)",
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "rgb(20, 20, 22)",
+          "text": "badge-warn"
+        },
+        "badge-vio": {
+          "fg": "rgb(20, 20, 22)",
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "rgb(20, 20, 22)",
+          "text": "badge-vio"
+        }
+      }
+    },
+    {
+      "theme": "light",
+      "width": 390,
+      "actual": {
+        "fg": "rgb(176, 15, 80)",
+        "bg": "rgb(255, 240, 246)",
+        "border": "rgb(255, 184, 213)",
+        "text": "OIDC / Keycloak"
+      },
+      "controls": {
+        "badge-muted": {
+          "fg": "rgb(90, 92, 102)",
+          "bg": "rgb(255, 255, 255)",
+          "border": "rgb(90, 92, 102)",
+          "text": "badge-muted"
+        },
+        "badge-pass": {
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "border": "rgb(21, 112, 56)",
+          "text": "badge-pass"
+        },
+        "badge-error": {
+          "fg": "rgb(185, 28, 28)",
+          "bg": "rgb(254, 242, 242)",
+          "border": "rgb(185, 28, 28)",
+          "text": "badge-error"
+        },
+        "badge-warn": {
+          "fg": "rgb(20, 20, 22)",
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "rgb(20, 20, 22)",
+          "text": "badge-warn"
+        },
+        "badge-vio": {
+          "fg": "rgb(20, 20, 22)",
+          "bg": "rgba(0, 0, 0, 0)",
+          "border": "rgb(20, 20, 22)",
+          "text": "badge-vio"
+        }
+      }
+    },
+    {
+      "theme": "dark",
+      "width": 1440,
+      "actual": {
+        "fg": "rgb(154, 156, 166)",
+        "bg": "rgb(30, 31, 37)",
+        "border": "rgb(58, 58, 61)",
+        "text": "OIDC / Keycloak"
+      },
+      "controls": {
+        "badge-muted": {
+          "fg": "rgb(154, 156, 166)",
+          "bg": "rgb(30, 31, 37)",
+          "border": "rgb(58, 58, 61)",
+          "text": "badge-muted"
+        },
+        "badge-pass": {
+          "fg": "rgb(134, 239, 172)",
+          "bg": "rgb(16, 42, 29)",
+          "border": "rgb(31, 111, 67)",
+          "text": "badge-pass"
+        },
+        "badge-error": {
+          "fg": "rgb(252, 165, 165)",
+          "bg": "rgb(46, 21, 24)",
+          "border": "rgb(153, 27, 27)",
+          "text": "badge-error"
+        },
+        "badge-warn": {
+          "fg": "rgb(253, 230, 138)",
+          "bg": "rgb(46, 33, 8)",
+          "border": "rgb(146, 64, 14)",
+          "text": "badge-warn"
+        },
+        "badge-vio": {
+          "fg": "rgb(255, 138, 184)",
+          "bg": "rgb(42, 18, 29)",
+          "border": "rgb(122, 10, 55)",
+          "text": "badge-vio"
+        }
+      }
+    },
+    {
+      "theme": "dark",
+      "width": 390,
+      "actual": {
+        "fg": "rgb(154, 156, 166)",
+        "bg": "rgb(30, 31, 37)",
+        "border": "rgb(58, 58, 61)",
+        "text": "OIDC / Keycloak"
+      },
+      "controls": {
+        "badge-muted": {
+          "fg": "rgb(154, 156, 166)",
+          "bg": "rgb(30, 31, 37)",
+          "border": "rgb(58, 58, 61)",
+          "text": "badge-muted"
+        },
+        "badge-pass": {
+          "fg": "rgb(134, 239, 172)",
+          "bg": "rgb(16, 42, 29)",
+          "border": "rgb(31, 111, 67)",
+          "text": "badge-pass"
+        },
+        "badge-error": {
+          "fg": "rgb(252, 165, 165)",
+          "bg": "rgb(46, 21, 24)",
+          "border": "rgb(153, 27, 27)",
+          "text": "badge-error"
+        },
+        "badge-warn": {
+          "fg": "rgb(253, 230, 138)",
+          "bg": "rgb(46, 33, 8)",
+          "border": "rgb(146, 64, 14)",
+          "text": "badge-warn"
+        },
+        "badge-vio": {
+          "fg": "rgb(255, 138, 184)",
+          "bg": "rgb(42, 18, 29)",
+          "border": "rgb(122, 10, 55)",
+          "text": "badge-vio"
+        }
+      }
+    }
+  ],
+  "errors": []
+}

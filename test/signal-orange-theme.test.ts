@@ -3,6 +3,19 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { managementStylesheet } from '../src/management/builtin-management-css.ts';
 
+test('dark SSO brand badge is separated from the late neutral badge override', () => {
+  const rule = /:root\[data-theme="dark"\] \.badge-secure\s*\{([^}]+)\}/u.exec(
+    managementStylesheet,
+  )?.[1];
+  assert.ok(rule, 'dedicated dark brand badge rule');
+  assert.match(rule, /color: var\(--tv-accent-soft-fg\)/u);
+  assert.match(rule, /background-color: var\(--tv-accent-soft\)/u);
+  assert.match(
+    managementStylesheet,
+    /:root\[data-theme="dark"\] \.badge-muted\s*\{[^}]*color: var\(--tv-fg-muted\)/u,
+  );
+});
+
 function contrast(a: string, b: string): number {
   const luminance = (hex: string) => {
     const channels = [1, 3, 5].map((i) => {

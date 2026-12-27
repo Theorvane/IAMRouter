@@ -1,5 +1,11 @@
 # Signal Magenta/Pink v2 verification
 
+## P3 dark SSO badge follow-up
+
+Independent COMMENT review [6519053275](https://github.com/Theorvane/IAMRouter/pull/1248#pullrequestreview-6519053275), inline [5064358357](https://github.com/Theorvane/IAMRouter/pull/1248#discussion_r5064358357), found a late neutral dark override on the actual OIDC / Keycloak badge. The pair was accessible but not canonical. The dedicated dark `.badge-secure` rule now uses canonical soft foreground, surface and border tokens; the neutral `.badge-muted` override remains separate.
+
+`p3-sso-before.json` and `p3-sso-after.json`, plus eight before/after PNGs, record native Chromium computed styles on the actual SSO sign-in at light/dark 1440/390. The after capture asserts exact dark FF8AB8 on 2A121D, unchanged light B00F50 on FFF0F6, and byte-equal computed foreground/background/border values for muted/pass/error/warning/info class probes under both themes. Both pairs exceed 4.5:1; exact ratios are recorded in the after JSON. No browser exceptions or console errors were observed. The focused stylesheet regression was run red before the fix and green afterward. All Handoff assets and the pinned brand manifest are unchanged by this follow-up; no runtime or THE-263 file is edited.
+
 This revision supersedes the historical Signal Orange evidence in `../signal-orange-1246`. Owner decision `57d2eeaa` (item 1806) replaces the palette and permits recoloring the existing Handoff r11cld-2 accent layers. It does not reuse the orange review or approval.
 
 ## Canonical source and scope
