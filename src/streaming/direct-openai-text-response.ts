@@ -4,32 +4,26 @@ import {
   type DirectProviderFailureCategory,
 } from '../routing/invoke-jev-managed-route.ts';
 import { normalizeDirectOpenAIStreamEnvelope } from './direct-openai-stream-envelope.ts';
-import {
-  decodeOpenRouterStreamPayload,
-  type OpenRouterTextStreamPayload,
-  type StreamModelScope,
-} from './openrouter-stream-chunks.ts';
-import {
-  type OpenRouterTextStreamOutcome,
-  OpenRouterTextStreamSequence,
-} from './openrouter-stream-sequence.ts';
 import { parseSseDataEvents } from './parse-sse-data-events.ts';
+import {
+  decodeTextStreamPayload,
+  type StreamModelScope,
+  type TextStreamPayload,
+} from './stream-chunks.ts';
+import { type TextStreamOutcome, TextStreamSequence } from './text-stream-sequence.ts';
 import { waitForStreamOperation } from './wait-for-stream-operation.ts';
 
 type NativeDelta = Omit<
-  Extract<OpenRouterTextStreamPayload, { kind: 'delta' }>,
+  Extract<TextStreamPayload, { kind: 'delta' }>,
   'reasoning' | 'reasoningDetails' | 'nativeFinishReason'
 >;
-type NativeUsage = Omit<
-  Extract<OpenRouterTextStreamPayload, { kind: 'usage' }>,
-  'nativeFinishReason'
->;
+type NativeUsage = Omit<Extract<TextStreamPayload, { kind: 'usage' }>, 'nativeFinishReason'>;
 export type DirectOpenAITextStreamPayload =
   | NativeDelta
   | NativeUsage
-  | Extract<OpenRouterTextStreamPayload, { kind: 'done' | 'error' }>;
+  | Extract<TextStreamPayload, { kind: 'done' | 'error' }>;
 export type DirectOpenAITextStreamCompletion = Omit<
-  Extract<OpenRouterTextStreamOutcome, { status: 'complete' }>,
+  Extract<TextStreamOutcome, { status: 'complete' }>,
   'nativeFinishReason'
 >;
 /** Native text subset: ordinary null usage is not a final usage event. */
@@ -38,7 +32,7 @@ export function decodeDirectOpenAITextPayload(
   scope: StreamModelScope,
 ): DirectOpenAITextStreamPayload {
   try {
-    return decodeOpenRouterStreamPayload(normalizeDirectOpenAIStreamEnvelope(payload), scope);
+    return decodeTextStreamPayload(normalizeDirectOpenAIStreamEnvelope(payload), scope);
   } catch {
     throw new Error('Invalid direct OpenAI stream chunk');
   }
@@ -82,7 +76,7 @@ export async function consumeDirectOpenAITextResponse(
     !response.body
   )
     return fail(response, 'other');
-  const sequence = new OpenRouterTextStreamSequence();
+  const sequence = new TextStreamSequence();
   let delivered = false;
   try {
     const fixedScope = Object.freeze({

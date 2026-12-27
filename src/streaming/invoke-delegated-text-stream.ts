@@ -11,11 +11,14 @@ import {
 import { encodeOpenRouterTextSse } from './openrouter-client-sse.ts';
 import type { OpenRouterTextStreamPayload } from './openrouter-stream-chunks.ts';
 import type { OpenRouterTextStreamOutcome } from './openrouter-stream-sequence.ts';
+import type { StreamChunkIdentity } from './stream-chunks.ts';
 
 type Delta = Extract<OpenRouterTextStreamPayload, { kind: 'delta' }>;
 type Complete = Extract<OpenRouterTextStreamOutcome, { status: 'complete' }>;
 type Summary = Omit<Complete, 'usageLogprobs'>;
-export type StreamChunkIdentity = Readonly<Pick<Delta, 'id' | 'created' | 'model'>>;
+
+export type { StreamChunkIdentity } from './stream-chunks.ts';
+
 type Terminal = Pick<Delta, 'id' | 'model' | 'created'> & {
   readonly finishReason: NonNullable<Delta['finishReason']>;
 };

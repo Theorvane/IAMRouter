@@ -1631,3 +1631,7 @@ Registered-model management reads distinguish classification provenance, live ca
 ## Optional self-service metadata reliability (#1233)
 
 Optional classification schema/grant/query failures retain the existing cache/ID fallback without aborting authoritative management saves. This changes neither compatible request/response shapes nor executable endpoints, IAM, limits, audit or usage controls. The shared-metadata notice reflects the console role only; fallback can still differ from a separately configured gateway. Existing external-client and modality conformance remains required and no complete compatibility claim is added. See [contract](../contracts/self-service-models.md) and [plan](plans/1233-metadata-isolation.md).
+
+## Shared local streaming extraction (#1251)
+
+THE-267's first code slice moves shared local payload/decoder, sequence and SSE primitives into provider-neutral modules. The existing OpenRouter module names are aliases to the same implementation, preserving exact `/v1` and `/api/v1` wire behavior and existing delegated support. Native consumers no longer import those legacy modules; their isolated regression execution denies OpenRouter/delegated module loading and provider fetch. This does not remove active OpenRouter support or certify total zero requests. See [plan](plans/1251-neutral-stream-primitives.md) and [contract](../contracts/provider-neutral-streams.md).
