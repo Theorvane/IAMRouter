@@ -3,8 +3,35 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
 import { paletteStylesheet, themePrepaintScript } from '../src/management/theme/assets.ts';
 import { createThemeController } from '../src/management/theme/index.ts';
+
+test('signed-out appearance is read-only and keeps changes in authenticated Settings', async () => {
+  const origin = 'https://synthetic.test';
+  const response = managementBrowserResponse(
+    new Request(`${origin}/management`, {
+      headers: {
+        host: 'synthetic.test',
+        'sec-fetch-site': 'none',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+    }),
+    origin,
+  );
+  assert.equal(response?.status, 200);
+  const html = (await response?.text()) ?? '';
+  assert.doesNotMatch(
+    html,
+    /appearance-(?:palette|mode)|data-(?:palette-option|settings-theme|theme-option)/u,
+  );
+  assert.match(html, /id="account-input"/u);
+  assert.match(html, /id="password-input"/u);
+  assert.match(html, /id="login-lang-en"/u);
+  assert.ok(html.indexOf('/management-theme.js') < html.indexOf('/management.css'));
+  assert.doesNotMatch(themePrepaintScript, /setItem|removeItem/u);
+});
 
 test('palette and mode persist independently and preserve legacy mode attributes', () => {
   const values = new Map<string, string>();

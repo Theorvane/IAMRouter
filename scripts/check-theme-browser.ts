@@ -1,4 +1,4 @@
-/** THE-270: disposable local documents, synthetic sessions, no DB/SSO/upstream. */
+/** THE-275: Settings changes appearance; signed-out documents only read it. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -155,6 +155,9 @@ try {
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Log.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__themeWrites=[];const originalSetItem=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(['iamrouter.palette','iamrouter.theme'].includes(key))window.__themeWrites.push(key);return originalSetItem.call(this,key,value);};`,
+  });
   for (const surface of ['signin', 'builtin', 'workspace']) {
     signedIn = surface !== 'signin';
     const origin = surface === 'workspace' ? workspaceOrigin : builtinOrigin;
@@ -164,7 +167,7 @@ try {
     await until(async () =>
       evaluate(
         surface === 'signin'
-          ? `!!document.querySelector('#appearance-palette option')`
+          ? `!!document.querySelector('#signin-btn')`
           : surface === 'builtin'
             ? `!!document.querySelector('[data-palette-option]')`
             : `!!document.querySelector('select[aria-label="Color palette"]')`,
@@ -179,19 +182,31 @@ try {
       });
       for (const theme of THEMES)
         for (const mode of ['light', 'dark']) {
-          await evaluate(
-            surface === 'signin'
-              ? `document.querySelector('#appearance-palette').value=${JSON.stringify(theme.id)};document.querySelector('#appearance-palette').dispatchEvent(new Event('change'));document.querySelector('#appearance-mode').value='${mode}';document.querySelector('#appearance-mode').dispatchEvent(new Event('change'));`
-              : surface === 'builtin'
+          if (surface === 'signin') {
+            await evaluate(
+              `localStorage.setItem('iamrouter.palette',${JSON.stringify(theme.id)});localStorage.setItem('iamrouter.theme','${mode}');`,
+            );
+            await send('Page.reload');
+            await until(async () => evaluate(`document.readyState === 'complete'`));
+            assert.equal(
+              await evaluate(
+                `document.querySelectorAll('#appearance-palette,#appearance-mode,[data-palette-option],[data-theme-option],[data-settings-theme]').length`,
+              ),
+              0,
+            );
+            assert.deepEqual(await evaluate(`window.__themeWrites`), []);
+          } else
+            await evaluate(
+              surface === 'builtin'
                 ? `document.querySelector('[data-palette-option="${theme.id}"]').click(); document.querySelector('[data-theme-option="${mode}"]').click();`
                 : `(()=>{const s=document.querySelector('select[aria-label="Color palette"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(theme.id)});s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-settings-theme="${mode}"]').click();})()`,
-          );
+            );
           await until(async () =>
             evaluate(
               `document.documentElement.dataset.palette === '${theme.id}' && document.documentElement.dataset.theme === '${mode}'`,
             ),
           );
-          await delay(80);
+          await delay(surface === 'signin' ? 700 : 80);
           const audit = (await evaluate(`(() => {
           const root=document.documentElement, style=getComputedStyle(root);
           const rgb=value=>{const p=document.createElement('span');p.style.color=value;document.body.append(p);const c=getComputedStyle(p).color;p.remove();return c.match(/[\\d.]+/g).slice(0,3).map(Number);};
@@ -217,6 +232,12 @@ try {
           for (const pair of audit.pairs)
             assert.ok(pair.ratio >= 4.5, JSON.stringify({ surface, theme: theme.id, mode, pair }));
           assert.ok(audit.focus >= 3);
+          assert.equal(
+            await evaluate(
+              `localStorage.getItem('iamrouter.palette') === '${theme.id}' && localStorage.getItem('iamrouter.theme') === '${mode}'`,
+            ),
+            true,
+          );
           for (const sample of audit.samples)
             assert.ok(
               sample.ratio >= 4.5,
@@ -248,6 +269,24 @@ try {
         'mode activation retains focus after settings update',
       );
     }
+    const saved = (await evaluate(
+      `({palette:localStorage.getItem('iamrouter.palette'),mode:localStorage.getItem('iamrouter.theme')})`,
+    )) as { palette: string; mode: string };
+    await send('Page.reload');
+    await until(async () =>
+      evaluate(
+        `document.readyState === 'complete' && document.documentElement.dataset.palette === ${JSON.stringify(saved.palette)} && document.documentElement.dataset.theme === ${JSON.stringify(saved.mode)}`,
+      ),
+    );
+    await until(async () =>
+      evaluate(
+        surface === 'signin'
+          ? `!!document.querySelector('#signin-btn')`
+          : surface === 'builtin'
+            ? `!!document.querySelector('[data-palette-option]')`
+            : `!!document.querySelector('select[aria-label="Color palette"]')`,
+      ),
+    );
     await send('Input.dispatchKeyEvent', {
       type: 'keyDown',
       key: 'Tab',
@@ -265,7 +304,23 @@ try {
   // Prove persisted attributes are applied even without the main application.
   signedIn = false;
   await send('Page.navigate', { url: `${builtinOrigin}/management` });
-  await until(async () => evaluate(`!!document.querySelector('#appearance-palette option')`));
+  await until(async () =>
+    evaluate(`document.readyState === 'complete' && !!document.querySelector('#signin-btn')`),
+  );
+  await send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: 'light' }],
+  });
+  await evaluate(
+    `localStorage.setItem('iamrouter.palette','unknown');localStorage.setItem('iamrouter.theme','unknown');`,
+  );
+  await send('Page.reload');
+  await until(async () =>
+    evaluate(
+      `document.readyState === 'complete' && document.documentElement.dataset.palette === 'theorvane'`,
+    ),
+  );
+  assert.equal(await evaluate(`document.documentElement.dataset.theme`), 'light');
+  assert.deepEqual(await evaluate(`window.__themeWrites`), []);
   await evaluate(
     `localStorage.setItem('iamrouter.palette','catppuccin');localStorage.setItem('iamrouter.theme','dark');`,
   );
@@ -278,7 +333,7 @@ try {
   );
   assert.equal(
     await evaluate(
-      `document.documentElement.dataset.theme === 'dark' && !document.querySelector('#appearance-palette option')`,
+      `document.documentElement.dataset.theme === 'dark' && !document.querySelector('#appearance-palette,#appearance-mode')`,
     ),
     true,
   );
