@@ -1,8 +1,8 @@
 # Management design system
 
-The IAMRouter management design system (#1182) gives both management consoles one colour palette, taken from the owner's presentation deck: one purple accent, ink text, lavender tints, hairline lines and a dark stage colour.
+The IAMRouter management design system uses Theorvane Signal Magenta/Pink v2.0.0 (#1246 / THE-257) across both consoles and sign-in: magenta/pink accents, neutral obsidian surfaces and distinct semantic health colours.
 
-Only colours are themed, at the owner's direction. Component geometry stays the standard shadcn/ui and Radix default: radius, border widths, shadows, spacing and the type scale. The built-in console keeps its own standard geometry too.
+The owner-approved v2 revision themes colours and strengthens focus/interactive boundaries without changing layout dimensions. Base component layout stays the standard shadcn/ui and Radix default: radius, border widths, spacing and type scale; focus-state indicators are strengthened separately. The built-in console keeps its own standard geometry too.
 
 - React workspace: `src/management/shadcn/ds/`, imported through `ds/index.ts`.
 - Built-in console: `src/management/builtin-management-css.ts`, which declares the same `--ds-*` colour tokens.
@@ -10,23 +10,29 @@ Only colours are themed, at the owner's direction. Component geometry stays the 
 
 ## Tokens
 
-The tokens are defined in `ds/tokens.css` and mapped to Tailwind utilities with `@theme inline`. For example, `--ds-brand` becomes `bg-brand` and `--ds-ink-muted` becomes `text-ink-muted`.
+Canonical inputs (`tokens.json`, `tokens.css`, `tailwind.css`) are retained in `ds/theorvane/`. Only their colour semantics are adopted; typography and geometry remain unchanged. The `--tv-*` colour declarations bridge to the existing `--ds-*` contract in both consoles. The tokens are defined in `ds/tokens.css` and mapped to Tailwind utilities with `@theme inline`. For example, `--ds-brand` becomes `bg-brand` and `--ds-ink-muted` becomes `text-ink-muted`.
 
 | Group | Tokens |
 | --- | --- |
-| Brand | `--ds-brand` #773ed5, `--ds-brand-strong` #5f2fb0, `--ds-brand-soft` #f2ecfc, `--ds-brand-line`, `--ds-brand-bright` |
-| Ink | `--ds-ink` #282331, `--ds-ink-muted` #6e667b, `--ds-ink-subtle`, `--ds-ink-inverse` |
-| Surfaces | `--ds-surface-stage` #17141d, `--ds-surface-overlay`, `--ds-surface`, `--ds-surface-rail`, `--ds-surface-sunken` #f6f3fa, `--ds-surface-track` |
-| Lines | `--ds-line` #ddd5ea, `--ds-line-soft`, `--ds-line-strong` |
+| Brand | `--ds-brand` #c8135b, `--ds-brand-strong` #b00f50, `--ds-brand-soft` #fff0f6, `--ds-brand-line`, `--ds-brand-bright` |
+| Ink | `--ds-ink` #141416, `--ds-ink-muted` #5a5c66, `--ds-ink-subtle`, `--ds-ink-inverse` |
+| Surfaces | `--ds-surface-stage` #141416, `--ds-surface-overlay`, `--ds-surface`, `--ds-surface-rail`, `--ds-surface-sunken` #fafafa, `--ds-surface-track` |
+| Lines | `--ds-line` #e4e5e9, `--ds-line-soft`, `--ds-line-strong` |
 | Status | `--ds-success`, `--ds-warning`, `--ds-danger`, `--ds-info`, each with a `-soft` surface |
 
-`styles/globals.css` maps the shadcn/ui variables onto these colours. For example, `--primary` is `--ds-brand`, `--accent` is `--ds-brand-soft`, and `--border` is `--ds-line`. It keeps the stock `--radius: 0.625rem`.
+`styles/globals.css` maps the shadcn/ui variables onto these colours. For example, `--primary` is `--ds-brand`, `--accent` is the neutral `--ds-surface-track`; selected navigation and brand badges use scoped soft-accent colours, and `--border` is `--ds-line`. It keeps the stock `--radius: 0.625rem`.
 
-Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them. Do not add geometry tokens or override radius, border widths or shadows; the test also rejects that.
+Do not write raw hex colour classes such as `text-[#...]` in views; the design-system test rejects them. Do not add layout geometry tokens or override radius and border widths; preserve normal component shadows, with the documented focus-state indicator as the contrast exception.
+
+Light primary actions use #C8135B with white text and #B00F50 on hover. Dark actions use #FF4D94 with #141416 ink and #FF6EA8 on hover. Selected badges use dedicated soft foreground/background pairs. Focus uses the canonical ring token; green, amber and red retain status meaning.
+
+The canonical source is [Theorvane/design-system PR 1](https://github.com/Theorvane/design-system/pull/1), pinned at `4b1ed24a2f53465ecaacc4967ded8371e5b76ff6`. JSON uses DTCG 2025.10 colour values. Only colour semantics are mapped; shared typography and radius exports remain unused so component layout stays unchanged. Light status pairs are #157038/#EEFBF3, #9A4A06/#FEF6E7, #B91C1C/#FEF2F2 and #1D4ED8/#EFF6FF.
+
+Interactive input borders use canonical muted ink, and selected controls use the strong accent boundary rather than the decorative soft-border token. Focus keeps the approved #EA1C6F light / #FF4D94 dark ring, with a strong accent outer indicator: the light ring itself has non-text contrast above 3:1, while the stronger outer boundary exceeds 4.5:1. This distinguishes the two measures rather than claiming that #EA1C6F alone reaches 4.5:1 on every neutral.
 
 ## Brand mark
 
-The IAMRouter mark is "Handoff" (`r11cld-2`): two upright rails on a diagonal grid pass a request through one coral dot, the policy decision. It belongs to the Theorvane product family and shares the Graphstead diagonal grid, obsidian tile and coral accent. The approved files are in [`assets/brand/`](../assets/brand/); do not redraw or recolour them.
+The IAMRouter mark is "Handoff" (`r11cld-2`): two upright rails on a diagonal grid pass a request through one magenta dot, the policy decision. It belongs to the Theorvane product family and shares the Graphstead diagonal grid, obsidian tile and magenta accent. The approved files are in [`assets/brand/`](../assets/brand/); preserve their exact geometry and mono variants; only the owner-approved v2 accent layers are recoloured.
 
 | Use | File |
 | --- | --- |
@@ -40,7 +46,7 @@ The IAMRouter mark is "Handoff" (`r11cld-2`): two upright rails on a diagonal gr
 
 - The `-light` and `-dark` suffixes name the surface, except in the mono files, where they name the ink.
 - Keep clear space of at least one rail thickness (11.6% of the mark width) around the mark.
-- Inline marks take their colours from `--ds-mark-ink` (#141416 light, #ffffff dark) and `--ds-mark-dot` (#f24e32 light, #ff6a4d dark). Use these tokens only for the mark.
+- Inline marks take their colours from `--ds-mark-ink` (#141416 light, #ffffff dark) and `--ds-mark-dot` (#ea1c6f light, #ff4d94 dark). Use these tokens only for the mark.
 - In the consoles, place the mark next to the product name as text and hide the mark from assistive technology.
 - Inline marks have no DOM IDs. The tile files have document-wide gradient IDs, so show them with `<img>`.
 - `src/management/brand-icons.ts` embeds the icons that the management listeners serve. Update it together with `assets/brand/`; `test/brand-icons.test.ts` fails if they differ.
@@ -54,7 +60,7 @@ The IAMRouter mark is "Handoff" (`r11cld-2`): two upright rails on a diagonal gr
 | Key figure (`StatCard`) | Uppercase muted caption; bold tabular figure up to `28px` |
 | Table | Uppercase `text-xs` muted headings on a muted header row; tabular figures |
 | Body and captions | `text-sm` body, muted `text-xs` captions, monospace for IDs; `word-break: keep-all` |
-| Surfaces | Lavender canvas (`bg-sunken`), white cards, muted insets; wider gaps between sections than inside them |
+| Surfaces | Neutral canvas (`bg-sunken`), white cards, muted insets; wider gaps between sections than inside them |
 | Actions | One primary button per section; refresh, navigation and repeated row actions are outline or ghost; destructive actions are separate and confirmed |
 
 ## Components

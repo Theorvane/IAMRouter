@@ -295,9 +295,9 @@ test('browser document uses same-origin script and stylesheet with strict CSP, z
   assert.equal(css?.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.equal(css?.headers.get('content-security-policy'), expectedCsp);
   const cssSource = (await css?.text()) ?? '';
-  // Neutral white/zinc light canvas with deck purple highlight accent (#1182, #1186).
-  assert.match(cssSource, /--bg-canvas:\s*#fafafa;/u);
-  assert.match(cssSource, /--ds-brand:\s*#773ed5;/u);
+  // Canonical neutral light canvas with Signal Orange highlights (#1246).
+  assert.match(cssSource, /--bg-canvas:\s*var\(--tv-bg\);/u);
+  assert.match(cssSource, /--ds-brand:\s*var\(--tv-accent\);/u);
   assert.match(cssSource, /--radius-card:\s*12px;/u);
   assert.match(cssSource, /\.canvas-glows/u);
   assert.match(cssSource, /\.form-panel/u);

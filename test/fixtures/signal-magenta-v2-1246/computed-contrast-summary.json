@@ -1,0 +1,129 @@
+{
+  "rows": [
+    {
+      "kind": "signin",
+      "theme": "light",
+      "width": 1440,
+      "textRatio": 5.675541943905976,
+      "focusRingRatio": 3.9062453318237984,
+      "focusStrongBoundaryRatio": 5.166812566806182,
+      "ssoTextRatio": 5.675541943905976
+    },
+    {
+      "kind": "signin",
+      "theme": "light",
+      "width": 390,
+      "textRatio": 5.675541943905976,
+      "focusRingRatio": 3.9062453318237984,
+      "focusStrongBoundaryRatio": 5.166812566806182,
+      "ssoTextRatio": 5.675541943905976
+    },
+    {
+      "kind": "signin",
+      "theme": "dark",
+      "width": 1440,
+      "textRatio": 5.906097679635184,
+      "focusRingRatio": 5.275144530736372,
+      "focusStrongBoundaryRatio": 5.275144530736372,
+      "ssoTextRatio": 5.906097679635184
+    },
+    {
+      "kind": "signin",
+      "theme": "dark",
+      "width": 390,
+      "textRatio": 5.906097679635184,
+      "focusRingRatio": 5.275144530736372,
+      "focusStrongBoundaryRatio": 5.275144530736372,
+      "ssoTextRatio": 5.906097679635184
+    },
+    {
+      "kind": "builtin",
+      "theme": "light",
+      "width": 1440,
+      "textRatio": 6.285681965815426,
+      "focusRingRatio": 4.110941759065467,
+      "focusStrongBoundaryRatio": 5.437565676969588,
+      "sendTextRatio": 5.675541943905976,
+      "selectedTextRatio": 6.285681965815426,
+      "selectedBoundaryRatio": 5.147662348044037
+    },
+    {
+      "kind": "builtin",
+      "theme": "light",
+      "width": 390,
+      "textRatio": 6.285681965815426,
+      "focusRingRatio": 4.110941759065467,
+      "focusStrongBoundaryRatio": 5.437565676969588,
+      "sendTextRatio": 5.675541943905976,
+      "selectedTextRatio": 6.285681965815426,
+      "selectedBoundaryRatio": 5.147662348044037
+    },
+    {
+      "kind": "builtin",
+      "theme": "dark",
+      "width": 1440,
+      "textRatio": 7.964938767286083,
+      "focusRingRatio": 6.050698921053748,
+      "focusStrongBoundaryRatio": 6.050698921053748,
+      "sendTextRatio": 5.906097679635184,
+      "selectedTextRatio": 7.964938767286083,
+      "selectedBoundaryRatio": 5.275144530736372
+    },
+    {
+      "kind": "builtin",
+      "theme": "dark",
+      "width": 390,
+      "textRatio": 7.964938767286083,
+      "focusRingRatio": 6.050698921053748,
+      "focusStrongBoundaryRatio": 6.050698921053748,
+      "sendTextRatio": 5.906097679635184,
+      "selectedTextRatio": 7.964938767286083,
+      "selectedBoundaryRatio": 5.275144530736372
+    },
+    {
+      "kind": "workspace",
+      "theme": "light",
+      "width": 1440,
+      "textRatio": 6.285681965815426,
+      "focusRingRatio": 4.290858036225825,
+      "focusStrongBoundaryRatio": 5.675541943905976,
+      "sendTextRatio": 5.675541943905976,
+      "selectedTextRatio": 6.285681965815426,
+      "selectedBoundaryRatio": 5.147662348044037
+    },
+    {
+      "kind": "workspace",
+      "theme": "light",
+      "width": 390,
+      "textRatio": 6.285681965815426,
+      "focusRingRatio": 4.290858036225825,
+      "focusStrongBoundaryRatio": 5.675541943905976,
+      "sendTextRatio": 5.675541943905976,
+      "selectedTextRatio": 6.285681965815426,
+      "selectedBoundaryRatio": 5.147662348044037
+    },
+    {
+      "kind": "workspace",
+      "theme": "dark",
+      "width": 1440,
+      "textRatio": 7.964938767286083,
+      "focusRingRatio": 5.68271406792578,
+      "focusStrongBoundaryRatio": 5.68271406792578,
+      "sendTextRatio": 5.906097679635184,
+      "selectedTextRatio": 7.964938767286083,
+      "selectedBoundaryRatio": 5.275144530736372
+    },
+    {
+      "kind": "workspace",
+      "theme": "dark",
+      "width": 390,
+      "textRatio": 7.964938767286083,
+      "focusRingRatio": 5.68271406792578,
+      "focusStrongBoundaryRatio": 5.68271406792578,
+      "sendTextRatio": 5.906097679635184,
+      "selectedTextRatio": 7.964938767286083,
+      "selectedBoundaryRatio": 5.275144530736372
+    }
+  ],
+  "scope": "Actual rendered UI text/selected/Send/SSO states and two-tone focus; canonical inner ring >=3 and stronger outer boundary >=4.5; composer visibility allows one CSS pixel of fractional scroll alignment"
+}

@@ -1,0 +1,66 @@
+[
+  {
+    "path": "assets/brand/apple-touch-icon-180.png",
+    "sha256": "63697e5870ef9aacdd459861f43ce93428436de72dfe244572d06f4620bab865"
+  },
+  {
+    "path": "assets/brand/favicon-16.png",
+    "sha256": "e70dfb7202dcfcac69b25fca45d1ae05ce1ca55c1a32391a957223a7740c12ac"
+  },
+  {
+    "path": "assets/brand/favicon-32.png",
+    "sha256": "842525d1683fa35c46789fb2b6da945bde45703623611a44b4c910d73df10235"
+  },
+  {
+    "path": "assets/brand/iamrouter-favicon.svg",
+    "sha256": "cf9fd97af3abccd715f3b825af8d6e9577ac822144eb47165ea85f9b229e0b6e"
+  },
+  {
+    "path": "assets/brand/iamrouter-icon-light.svg",
+    "sha256": "341823a49fdafeed5af2a91ae6f0ca954350c18950eaa623126726d898a3e9c7"
+  },
+  {
+    "path": "assets/brand/iamrouter-icon.svg",
+    "sha256": "1764e3a726479eca69a86b2b2318598972c3d70e22b9cba934b730c3421405d8"
+  },
+  {
+    "path": "assets/brand/iamrouter-lockup-dark.svg",
+    "sha256": "ff8645332d6b046ee757c873bdb2d29de64bd310a7a8ebf48e2a2c9285260da5"
+  },
+  {
+    "path": "assets/brand/iamrouter-lockup-light.svg",
+    "sha256": "ace93bb103e2421bf9a1d1fbf68766e1b2c59aeaa6ab686a50a0d9895f62170a"
+  },
+  {
+    "path": "assets/brand/iamrouter-lockup-stacked.svg",
+    "sha256": "82a8f66575a300e2b8f1466240f13c53c8f4ed954f3cd77bb162b9a792ed1667"
+  },
+  {
+    "path": "assets/brand/iamrouter-mark-dark.svg",
+    "sha256": "45b54ea22243bfd8e449c9e1f14c932857d89efd13cab966c5c48b84488b1322"
+  },
+  {
+    "path": "assets/brand/iamrouter-mark-light.svg",
+    "sha256": "5cc4a721c97ffd435292e7bab867a97acb0905e51fb97cfa7a09fb0597332b43"
+  },
+  {
+    "path": "assets/brand/iamrouter-mark-mono-dark.svg",
+    "sha256": "1e10b638950441aa8956081296c23953f62a8865afd558139e7447938bbb79b6"
+  },
+  {
+    "path": "assets/brand/iamrouter-mark-mono-light.svg",
+    "sha256": "3a09de4d0cc965d34b54b9bf3ec2fa3cd535b6a023151251b848dce71ca7ff47"
+  },
+  {
+    "path": "assets/brand/icon-192.png",
+    "sha256": "2d04ec80d92842f212f243d4285d9657dc82c3549843717f5e50158db85ea132"
+  },
+  {
+    "path": "assets/brand/icon-512.png",
+    "sha256": "f8e3ba613ae6393b9cf441af1f4ce6157149518fffb554e08965d6711a6625ec"
+  },
+  {
+    "path": "src/management/brand-icons.ts",
+    "sha256": "e16bef61a4a68555309b845d200218cac2595e242fc0473a6249a3555eb0b04d"
+  }
+]

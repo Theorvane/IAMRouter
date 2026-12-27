@@ -96,12 +96,12 @@ export const playgroundStylesheet = `
 .pg-btn:hover { background-color: var(--ds-surface-track); }
 .pg-btn:focus-visible, .pg-field:focus-visible, .pg-range:focus-visible, .pg summary:focus-visible,
 .pg a:focus-visible, .pg-thread:focus-visible, .pg pre:focus-visible, .pg-table:focus-visible {
-  outline: 2px solid var(--ds-brand);
+  outline: 2px solid var(--tv-ring);
   outline-offset: 1px;
 }
 .pg-thread:focus-visible { outline-offset: -2px; }
 .pg-btn-icon { width: 32px; padding: 0; color: var(--ds-ink-muted); }
-.pg-btn-outline, .pg-btn-select { border-color: var(--ds-line); background-color: var(--ds-surface); }
+.pg-btn-outline, .pg-btn-select { border-color: var(--tv-fg-muted); background-color: var(--ds-surface); }
 .pg-btn-primary, .pg-btn-primary:hover { color: var(--ds-ink-inverse); background-color: var(--ds-brand); }
 .pg-btn-primary:hover { background-color: var(--ds-brand-strong); }
 .pg-btn-danger, .pg-btn-danger:hover { color: var(--ds-danger); background-color: var(--ds-danger-soft); }
@@ -118,7 +118,7 @@ export const playgroundStylesheet = `
   min-height: 18px;
   height: 18px;
   border-radius: 9px;
-  background-color: var(--ds-line-strong);
+  background-color: var(--tv-fg-muted);
 }
 .pg-btn-switch::before {
   content: "";
@@ -137,7 +137,7 @@ export const playgroundStylesheet = `
   width: 100%;
   min-height: 34px;
   padding: 7px 10px;
-  border: 1px solid var(--ds-line);
+  border: 1px solid var(--tv-fg-muted);
   border-radius: 6px;
   color: var(--ds-ink);
   background-color: var(--ds-surface);
@@ -280,7 +280,7 @@ textarea.pg-field { resize: vertical; }
 .pg-notices:not(:empty) { margin-bottom: 8px; padding: 8px 12px; border-radius: 6px; background-color: var(--ds-danger-soft); }
 .pg-notices .pg-note { color: var(--ds-danger); }
 .pg-notices .pg-btn { margin-top: 6px; }
-.pg-box { padding: 8px; border: 1px solid var(--ds-line-strong); border-radius: 12px; background-color: var(--ds-surface); }
+.pg-box { padding: 8px; border: 1px solid var(--tv-fg-muted); border-radius: 12px; background-color: var(--ds-surface); }
 .pg-box:focus-within { border-color: var(--ds-brand); }
 .pg-box[data-drag] { border-style: dashed; border-color: var(--ds-brand); background-color: var(--ds-brand-soft); }
 .pg-input {
@@ -327,7 +327,7 @@ textarea.pg-field { resize: vertical; }
   right: 0;
   left: 0;
   padding: 6px;
-  border: 1px solid var(--ds-line-strong);
+  border: 1px solid var(--tv-fg-muted);
   border-radius: 8px;
   background-color: var(--ds-surface);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);

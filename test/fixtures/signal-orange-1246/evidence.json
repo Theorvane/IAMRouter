@@ -1,0 +1,335 @@
+{
+  "records": [
+    {
+      "kind": "signin",
+      "theme": "light",
+      "width": 1440,
+      "bg": "rgb(198, 56, 31)",
+      "fg": "rgb(255, 255, 255)",
+      "accent": "#c6381f",
+      "surface": "#ffffff",
+      "overflow": false,
+      "brandCount": 6,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "signin",
+      "theme": "light",
+      "width": 390,
+      "bg": "rgb(198, 56, 31)",
+      "fg": "rgb(255, 255, 255)",
+      "accent": "#c6381f",
+      "surface": "#ffffff",
+      "overflow": false,
+      "brandCount": 6,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "signin",
+      "theme": "dark",
+      "width": 1440,
+      "bg": "rgb(255, 106, 77)",
+      "fg": "rgb(20, 20, 22)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 6,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "signin",
+      "theme": "dark",
+      "width": 390,
+      "bg": "rgb(255, 106, 77)",
+      "fg": "rgb(20, 20, 22)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 6,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "builtin",
+      "theme": "light",
+      "width": 1440,
+      "bg": "rgb(255, 241, 237)",
+      "fg": "rgb(178, 48, 26)",
+      "accent": "#c6381f",
+      "surface": "#ffffff",
+      "overflow": false,
+      "brandCount": 17,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(255, 255, 255)",
+        "bg": "rgb(198, 56, 31)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(178, 48, 26)",
+        "bg": "rgb(255, 241, 237)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "builtin",
+      "theme": "light",
+      "width": 390,
+      "bg": "rgb(255, 241, 237)",
+      "fg": "rgb(178, 48, 26)",
+      "accent": "#c6381f",
+      "surface": "#ffffff",
+      "overflow": false,
+      "brandCount": 17,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(255, 255, 255)",
+        "bg": "rgb(198, 56, 31)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(178, 48, 26)",
+        "bg": "rgb(255, 241, 237)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "builtin",
+      "theme": "dark",
+      "width": 1440,
+      "bg": "rgb(42, 25, 22)",
+      "fg": "rgb(255, 148, 126)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 17,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(20, 20, 22)",
+        "bg": "rgb(255, 106, 77)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(255, 148, 126)",
+        "bg": "rgb(42, 25, 22)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "builtin",
+      "theme": "dark",
+      "width": 390,
+      "bg": "rgb(42, 25, 22)",
+      "fg": "rgb(255, 148, 126)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 17,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(20, 20, 22)",
+        "bg": "rgb(255, 106, 77)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(255, 148, 126)",
+        "bg": "rgb(42, 25, 22)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "workspace",
+      "theme": "light",
+      "width": 1440,
+      "bg": "rgb(255, 241, 237)",
+      "fg": "rgb(178, 48, 26)",
+      "accent": "#c6381f",
+      "surface": "#fff",
+      "overflow": false,
+      "brandCount": 30,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(255, 255, 255)",
+        "bg": "rgb(198, 56, 31)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(178, 48, 26)",
+        "bg": "rgb(255, 241, 237)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "workspace",
+      "theme": "light",
+      "width": 390,
+      "bg": "rgb(255, 241, 237)",
+      "fg": "rgb(178, 48, 26)",
+      "accent": "#c6381f",
+      "surface": "#fff",
+      "overflow": false,
+      "brandCount": 30,
+      "focus": {
+        "outline": "rgb(242, 78, 50)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(255, 255, 255)",
+        "bg": "rgb(198, 56, 31)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(178, 48, 26)",
+        "bg": "rgb(255, 241, 237)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "workspace",
+      "theme": "dark",
+      "width": 1440,
+      "bg": "rgb(42, 25, 22)",
+      "fg": "rgb(255, 148, 126)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 30,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(20, 20, 22)",
+        "bg": "rgb(255, 106, 77)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(255, 148, 126)",
+        "bg": "rgb(42, 25, 22)"
+      },
+      "errors": [],
+      "failedRequests": []
+    },
+    {
+      "kind": "workspace",
+      "theme": "dark",
+      "width": 390,
+      "bg": "rgb(42, 25, 22)",
+      "fg": "rgb(255, 148, 126)",
+      "accent": "#ff6a4d",
+      "surface": "#18181c",
+      "overflow": false,
+      "brandCount": 30,
+      "focus": {
+        "outline": "rgb(255, 106, 77)",
+        "width": "2px",
+        "style": "solid",
+        "visible": true
+      },
+      "playground": {
+        "fg": "rgb(20, 20, 22)",
+        "bg": "rgb(255, 106, 77)",
+        "disabled": false
+      },
+      "strategy": {
+        "text": "Priority",
+        "fg": "rgb(255, 148, 126)",
+        "bg": "rgb(42, 25, 22)"
+      },
+      "errors": [],
+      "failedRequests": []
+    }
+  ],
+  "errors": [],
+  "failures": [
+    {
+      "url": "http://127.0.0.1:19454/management/auth/session",
+      "status": 401
+    },
+    {
+      "url": "http://127.0.0.1:19454/management/auth/session",
+      "status": 401
+    },
+    {
+      "url": "http://127.0.0.1:19454/management/auth/session",
+      "status": 401
+    },
+    {
+      "url": "http://127.0.0.1:19454/management/auth/session",
+      "status": 401
+    },
+    {
+      "url": "http://127.0.0.1:19454/management/auth/session",
+      "status": 401
+    }
+  ]
+}

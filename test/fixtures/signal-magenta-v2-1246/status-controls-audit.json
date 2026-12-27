@@ -1,0 +1,458 @@
+{
+  "audits": [
+    {
+      "kind": "builtin",
+      "theme": "light",
+      "rows": [
+        {
+          "status": "notice-success",
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "fontSize": "14px",
+          "ratio": 5.791162117813984
+        },
+        {
+          "status": "chip-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "12px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "callout-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "14px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "classic-success",
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "fontSize": "11.5px",
+          "ratio": 5.791162117813984
+        },
+        {
+          "status": "classic-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "11.5px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "classic-danger",
+          "fg": "rgb(185, 28, 28)",
+          "bg": "rgb(254, 242, 242)",
+          "fontSize": "11.5px",
+          "ratio": 5.914600426850339
+        },
+        {
+          "status": "classic-info",
+          "fg": "rgb(29, 78, 216)",
+          "bg": "rgb(239, 246, 255)",
+          "fontSize": "11.5px",
+          "ratio": 6.157973971775643
+        }
+      ],
+      "controls": {
+        "input": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 255, 255)",
+            "border": "rgb(90, 92, 102)",
+            "adjacent": "rgb(250, 250, 250)",
+            "surface": "rgb(255, 255, 255)",
+            "boundaryRatio": 6.372057589185394
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.110941759065467,
+            "outerBoundaryRatio": 5.437565676969588
+          }
+        },
+        "primary": {
+          "normal": {
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(200, 19, 91)",
+            "border": "rgb(200, 19, 91)",
+            "adjacent": "rgb(250, 250, 250)",
+            "surface": "rgb(200, 19, 91)",
+            "textRatio": 5.675541943905976
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.110941759065467,
+            "outerBoundaryRatio": 5.437565676969588
+          },
+          "hover": {
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(176, 15, 80)",
+            "ratio": 6.930262560168533
+          }
+        },
+        "outline": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 255, 255)",
+            "border": "rgb(90, 92, 102)",
+            "adjacent": "rgb(250, 250, 250)",
+            "surface": "rgb(255, 255, 255)",
+            "boundaryRatio": 6.372057589185394
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.110941759065467,
+            "outerBoundaryRatio": 5.437565676969588
+          }
+        }
+      }
+    },
+    {
+      "kind": "builtin",
+      "theme": "dark",
+      "rows": [
+        {
+          "status": "notice-success",
+          "fg": "rgb(74, 222, 128)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "14px",
+          "ratio": 10.15914341298425
+        },
+        {
+          "status": "chip-warning",
+          "fg": "rgb(251, 191, 36)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 10.604458576130721
+        },
+        {
+          "status": "callout-warning",
+          "fg": "rgb(251, 191, 36)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "14px",
+          "ratio": 10.604458576130721
+        },
+        {
+          "status": "classic-success",
+          "fg": "rgb(134, 239, 172)",
+          "bg": "rgb(16, 42, 29)",
+          "fontSize": "11.5px",
+          "ratio": 10.909134476897279
+        },
+        {
+          "status": "classic-warning",
+          "fg": "rgb(253, 230, 138)",
+          "bg": "rgb(46, 33, 8)",
+          "fontSize": "11.5px",
+          "ratio": 12.609954926333502
+        },
+        {
+          "status": "classic-danger",
+          "fg": "rgb(252, 165, 165)",
+          "bg": "rgb(46, 21, 24)",
+          "fontSize": "11.5px",
+          "ratio": 8.947314461909807
+        },
+        {
+          "status": "classic-info",
+          "fg": "rgb(255, 138, 184)",
+          "bg": "rgb(42, 18, 29)",
+          "fontSize": "11.5px",
+          "ratio": 7.964938767286083
+        }
+      ],
+      "controls": {
+        "input": {
+          "normal": {
+            "fg": "rgb(244, 244, 246)",
+            "bg": "rgb(17, 17, 20)",
+            "border": "rgb(154, 156, 166)",
+            "adjacent": "rgb(17, 17, 20)",
+            "surface": "rgb(17, 17, 20)",
+            "boundaryRatio": 6.8933874228290914
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 6.050698921053748,
+            "outerBoundaryRatio": 6.050698921053748
+          }
+        },
+        "primary": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 77, 148)",
+            "border": "rgb(255, 77, 148)",
+            "adjacent": "rgb(17, 17, 20)",
+            "surface": "rgb(255, 77, 148)",
+            "textRatio": 5.906097679635184
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 6.050698921053748,
+            "outerBoundaryRatio": 6.050698921053748
+          },
+          "hover": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 110, 168)",
+            "ratio": 7.050864666672809
+          }
+        },
+        "outline": {
+          "normal": {
+            "fg": "rgb(244, 244, 246)",
+            "bg": "rgb(32, 32, 35)",
+            "border": "rgb(154, 156, 166)",
+            "adjacent": "rgb(17, 17, 20)",
+            "surface": "rgb(32, 32, 35)",
+            "boundaryRatio": 5.942959843929602
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 6.050698921053748,
+            "outerBoundaryRatio": 6.050698921053748
+          }
+        }
+      }
+    },
+    {
+      "kind": "workspace",
+      "theme": "light",
+      "rows": [
+        {
+          "status": "notice-success",
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "fontSize": "14px",
+          "ratio": 5.791162117813984
+        },
+        {
+          "status": "chip-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "12px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "callout-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "14px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "badge-success",
+          "fg": "rgb(21, 112, 56)",
+          "bg": "rgb(238, 251, 243)",
+          "fontSize": "12px",
+          "ratio": 5.791162117813984
+        },
+        {
+          "status": "badge-warning",
+          "fg": "rgb(154, 74, 6)",
+          "bg": "rgb(254, 246, 231)",
+          "fontSize": "12px",
+          "ratio": 5.825245645048424
+        },
+        {
+          "status": "badge-danger",
+          "fg": "rgb(185, 28, 28)",
+          "bg": "rgb(254, 242, 242)",
+          "fontSize": "12px",
+          "ratio": 5.914600426850339
+        },
+        {
+          "status": "badge-info",
+          "fg": "rgb(29, 78, 216)",
+          "bg": "rgb(239, 246, 255)",
+          "fontSize": "12px",
+          "ratio": 6.157973971775643
+        }
+      ],
+      "controls": {
+        "input": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "border": "rgb(90, 92, 102)",
+            "adjacent": "rgb(255, 255, 255)",
+            "surface": "rgb(255, 255, 255)",
+            "boundaryRatio": 6.650932101763811
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.290858036225825,
+            "outerBoundaryRatio": 5.675541943905976
+          }
+        },
+        "primary": {
+          "normal": {
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(200, 19, 91)",
+            "border": "rgb(228, 229, 233)",
+            "adjacent": "rgb(255, 255, 255)",
+            "surface": "rgb(200, 19, 91)",
+            "textRatio": 5.675541943905976
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.290858036225825,
+            "outerBoundaryRatio": 5.675541943905976
+          },
+          "hover": {
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(176, 15, 80)",
+            "ratio": 6.930262560168533
+          }
+        },
+        "outline": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 255, 255)",
+            "border": "rgb(90, 92, 102)",
+            "adjacent": "rgb(255, 255, 255)",
+            "surface": "rgb(255, 255, 255)",
+            "boundaryRatio": 6.650932101763811
+          },
+          "focus": {
+            "outline": "rgb(234, 28, 111)",
+            "shadow": "rgb(200, 19, 91) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 4.290858036225825,
+            "outerBoundaryRatio": 5.675541943905976
+          }
+        }
+      }
+    },
+    {
+      "kind": "workspace",
+      "theme": "dark",
+      "rows": [
+        {
+          "status": "notice-success",
+          "fg": "rgb(74, 222, 128)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "14px",
+          "ratio": 10.15914341298425
+        },
+        {
+          "status": "chip-warning",
+          "fg": "rgb(251, 191, 36)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 10.604458576130721
+        },
+        {
+          "status": "callout-warning",
+          "fg": "rgb(251, 191, 36)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "14px",
+          "ratio": 10.604458576130721
+        },
+        {
+          "status": "badge-success",
+          "fg": "rgb(74, 222, 128)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 10.15914341298425
+        },
+        {
+          "status": "badge-warning",
+          "fg": "rgb(251, 191, 36)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 10.604458576130721
+        },
+        {
+          "status": "badge-danger",
+          "fg": "rgb(248, 113, 113)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 6.399773737887815
+        },
+        {
+          "status": "badge-info",
+          "fg": "rgb(96, 165, 250)",
+          "bg": "rgb(24, 24, 28)",
+          "fontSize": "12px",
+          "ratio": 6.962925892637426
+        }
+      ],
+      "controls": {
+        "input": {
+          "normal": {
+            "fg": "rgb(244, 244, 246)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "border": "rgb(154, 156, 166)",
+            "adjacent": "rgb(24, 24, 28)",
+            "surface": "rgb(24, 24, 28)",
+            "boundaryRatio": 6.474152853163514
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 5.68271406792578,
+            "outerBoundaryRatio": 5.68271406792578
+          }
+        },
+        "primary": {
+          "normal": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 77, 148)",
+            "border": "rgb(43, 45, 53)",
+            "adjacent": "rgb(24, 24, 28)",
+            "surface": "rgb(255, 77, 148)",
+            "textRatio": 5.906097679635184
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 5.68271406792578,
+            "outerBoundaryRatio": 5.68271406792578
+          },
+          "hover": {
+            "fg": "rgb(20, 20, 22)",
+            "bg": "rgb(255, 110, 168)",
+            "ratio": 7.050864666672809
+          }
+        },
+        "outline": {
+          "normal": {
+            "fg": "rgb(244, 244, 246)",
+            "bg": "rgb(24, 24, 28)",
+            "border": "rgb(154, 156, 166)",
+            "adjacent": "rgb(24, 24, 28)",
+            "surface": "rgb(24, 24, 28)",
+            "boundaryRatio": 6.474152853163514
+          },
+          "focus": {
+            "outline": "rgb(255, 77, 148)",
+            "shadow": "rgb(255, 77, 148) 0px 0px 0px 5px",
+            "visible": true,
+            "innerRingRatio": 5.68271406792578,
+            "outerBoundaryRatio": 5.68271406792578
+          }
+        }
+      }
+    }
+  ],
+  "errors": [],
+  "failures": []
+}
