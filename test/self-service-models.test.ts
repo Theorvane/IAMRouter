@@ -3348,7 +3348,7 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
     assert.equal(okBody.trace.attempts[0]?.disposition, 'failover');
     assert.equal(okBody.trace.attempts[1]?.status, 'succeeded');
 
-    // 2. Ambiguous OpenAI 404s (phrase-only message without code, plain text, usage present, oversized) MUST STOP
+    // 2. Ambiguous OpenAI 404s (phrase-only message without code, plain text, usage present/null, duplicate keys, oversized) MUST STOP
     for (const ambiguousBody of [
       '404 page not found',
       JSON.stringify({
@@ -3365,6 +3365,16 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
         error: { type: 'invalid_request_error', code: 'model_not_found', message: 'billed' },
         usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
       }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        usage: null,
+      }),
+      '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
+      '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found"},"error":{"type":"invalid_request_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","\\u0063ode":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","meta":{"a":1,"a":2}}}',
       JSON.stringify({
         error: {
           type: 'invalid_request_error',
@@ -3384,6 +3394,69 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
       const stopRes = await f.invoke(stopRuntime, 'router/openai-404');
       assert.equal(stopRes.status, 502);
       assert.deepEqual(calls, ['gpt-retired']);
+      const stopTrace = (
+        stopRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(stopTrace.attempts.length, 1);
+      assert.equal(stopTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(stopTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(stopTrace.attempts[0]?.disposition, 'stop');
+    }
+
+    // 2b. OpenAI 404 body read error and body read stall/timeout MUST preserve HTTP 404, possiblyBilled=true, and NEVER contact backup
+    for (const faultMode of ['read-error', 'body-stall'] as const) {
+      const faultCalls: string[] = [];
+      const faultHttps: HttpsRequestPort = (_options, receive) => {
+        const req = new EventEmitter() as ClientRequest;
+        req.destroy = () => req;
+        req.end = ((chunk: Uint8Array) => {
+          const model = (JSON.parse(Buffer.from(chunk).toString('utf8')) as { model: string })
+            .model;
+          faultCalls.push(model);
+          const res = new EventEmitter() as IncomingMessage;
+          res.statusCode = 404;
+          res.headers = { 'content-type': 'application/json' };
+          res.destroy = () => res;
+          queueMicrotask(() => {
+            receive(res);
+            res.emit('data', Buffer.from('{"error":{"type":"invalid_request_error",'));
+            if (faultMode === 'read-error') {
+              queueMicrotask(() => {
+                res.emit('error', new Error('ECONNRESET'));
+              });
+            }
+          });
+          return req;
+        }) as ClientRequest['end'];
+        return req;
+      };
+      const faultRuntime = f.runtime({ httpsRequest: faultHttps });
+      const faultRes = await f.invoke(faultRuntime, 'router/openai-404');
+      assert.equal(faultRes.status, 502);
+      assert.deepEqual(faultCalls, ['gpt-retired']);
+      const faultTrace = (
+        faultRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(faultTrace.attempts.length, 1);
+      assert.equal(faultTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(faultTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(faultTrace.attempts[0]?.disposition, 'stop');
     }
 
     // 3. NVIDIA NIM 404 MUST STOP even if body mimics OpenAI's structured model_not_found JSON

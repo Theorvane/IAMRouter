@@ -6,7 +6,11 @@ import {
   type DirectOpenAITextStreamCompletion,
   type DirectOpenAITextStreamPayload,
 } from '../streaming/direct-openai-text-response.ts';
-import { createDirectChatTransport, type DirectChatPorts } from './direct-chat.ts';
+import {
+  createDirectChatTransport,
+  type DirectChatPorts,
+  failVerifiedDirectOpenAi404,
+} from './direct-chat.ts';
 
 type Delta = Extract<DirectOpenAITextStreamPayload, { kind: 'delta' }>;
 
@@ -24,10 +28,14 @@ export function createDirectOpenAITextStreamInvoker(
     const {
       response,
       candidate: fixed,
+      authoritativeModelNotFoundContract,
       clientModelAlias,
       timeout,
       signal,
     } = await invoke(candidate, request, true, cancellation);
+    if (response.status === 404 && authoritativeModelNotFoundContract === 'openai-direct') {
+      await failVerifiedDirectOpenAi404(response, signal);
+    }
     try {
       return await consumeDirectOpenAITextResponse(
         response,

@@ -464,6 +464,10 @@ export function createPostgresOwnedChatHandler(
                       kind: destination.provider.kind,
                       credentialRef: destination.provider.credentialRef,
                       maxOutputTokens: destination.entry.maxOutputTokens,
+                      ...(destination.provider.kind === 'openai' &&
+                      destination.provider.origin === 'https://api.openai.com'
+                        ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+                        : {}),
                     },
                   ],
                 })(
@@ -540,12 +544,18 @@ export function createPostgresOwnedChatHandler(
             : undefined;
         const rawHttpStatus = typed?.httpStatus ?? typed?.upstreamStatus;
         const contentDelivered = contacted ? (typed?.contentDelivered ?? !typed) : false;
+        const nonRetryableClientStatus =
+          rawHttpStatus !== undefined &&
+          rawHttpStatus >= 400 &&
+          rawHttpStatus < 500 &&
+          rawHttpStatus !== 408 &&
+          rawHttpStatus !== 429;
         const inferredCategory: 'rate-limit' | 'server-error' | 'timeout' | 'other' =
           typed?.category === 'rate-limit' ||
           typed?.category === 'server-error' ||
           typed?.category === 'timeout'
             ? typed.category
-            : timeout.aborted && !signal.aborted
+            : timeout.aborted && !signal.aborted && !nonRetryableClientStatus
               ? 'timeout'
               : 'other';
         const verifiedNonbillableModelMissing =

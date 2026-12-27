@@ -187,12 +187,137 @@ function fail(
 }
 
 const MAX_DIRECT_ERROR_BODY_BYTES = 16384;
+const MAX_DIRECT_ERROR_JSON_DEPTH = 32;
+
+/**
+ * Verifies that every JSON object in an already-parsed RFC 8259 JSON string has
+ * strictly unique decoded keys (including Unicode-escaped duplicates such as "\u0063ode").
+ * Fails closed on any duplicate key, nesting > 32, or unexpected token.
+ */
+function hasUniqueJsonObjectKeys(text: string): boolean {
+  let pos = 0;
+  const len = text.length;
+
+  const skipWs = (): void => {
+    while (pos < len) {
+      const code = text.charCodeAt(pos);
+      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) pos++;
+      else break;
+    }
+  };
+
+  const scanString = (): string | undefined => {
+    if (text.charCodeAt(pos) !== 0x22) return undefined;
+    const start = pos++;
+    while (pos < len) {
+      const code = text.charCodeAt(pos);
+      if (code === 0x5c) {
+        pos += 2;
+        continue;
+      }
+      if (code === 0x22) {
+        pos++;
+        try {
+          const decoded: unknown = JSON.parse(text.slice(start, pos));
+          return typeof decoded === 'string' ? decoded : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      pos++;
+    }
+    return undefined;
+  };
+
+  const scanValue = (depth: number): boolean => {
+    if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return false;
+    skipWs();
+    if (pos >= len) return false;
+    const ch = text.charCodeAt(pos);
+    if (ch === 0x7b) {
+      pos++;
+      skipWs();
+      if (pos < len && text.charCodeAt(pos) === 0x7d) {
+        pos++;
+        return true;
+      }
+      const keys = new Set<string>();
+      for (;;) {
+        skipWs();
+        const key = scanString();
+        if (key === undefined || keys.has(key)) return false;
+        keys.add(key);
+        skipWs();
+        if (pos >= len || text.charCodeAt(pos) !== 0x3a) return false;
+        pos++;
+        if (!scanValue(depth + 1)) return false;
+        skipWs();
+        if (pos >= len) return false;
+        const next = text.charCodeAt(pos);
+        if (next === 0x2c) {
+          pos++;
+          continue;
+        }
+        if (next === 0x7d) {
+          pos++;
+          return true;
+        }
+        return false;
+      }
+    }
+    if (ch === 0x5b) {
+      pos++;
+      skipWs();
+      if (pos < len && text.charCodeAt(pos) === 0x5d) {
+        pos++;
+        return true;
+      }
+      for (;;) {
+        if (!scanValue(depth + 1)) return false;
+        skipWs();
+        if (pos >= len) return false;
+        const next = text.charCodeAt(pos);
+        if (next === 0x2c) {
+          pos++;
+          continue;
+        }
+        if (next === 0x5d) {
+          pos++;
+          return true;
+        }
+        return false;
+      }
+    }
+    if (ch === 0x22) return scanString() !== undefined;
+    const start = pos;
+    while (pos < len) {
+      const code = text.charCodeAt(pos);
+      if (
+        code === 0x20 ||
+        code === 0x09 ||
+        code === 0x0a ||
+        code === 0x0d ||
+        code === 0x2c ||
+        code === 0x7d ||
+        code === 0x5d
+      )
+        break;
+      pos++;
+    }
+    return pos > start;
+  };
+
+  if (!scanValue(0)) return false;
+  skipWs();
+  return pos === len;
+}
 
 /**
  * Verifies the authoritative OpenAI direct `model_not_found` HTTP 404 contract:
  * bounded UTF-8 JSON (<= 16 KiB), abort-safe, never logs/retains error text,
- * zero phrase matching, and requires `error.type === 'invalid_request_error'`,
- * `error.code === 'model_not_found'`, and absent `usage`.
+ * zero phrase matching, rejects any duplicate JSON keys at any depth, and requires
+ * `error.type === 'invalid_request_error'`, `error.code === 'model_not_found'`,
+ * and absent `usage` property.
  */
 async function isVerifiedOpenAiModelNotFound(
   response: Response,
@@ -238,8 +363,9 @@ async function isVerifiedOpenAiModelNotFound(
     }
     text += decoder.decode();
     const parsed: unknown = JSON.parse(text);
+    if (!hasUniqueJsonObjectKeys(text)) return false;
     const root = record(parsed);
-    if (!root || root.usage !== undefined) return false;
+    if (!root || Object.hasOwn(root, 'usage')) return false;
     const err = record(root.error);
     if (!err) return false;
     return err.type === 'invalid_request_error' && err.code === 'model_not_found';
@@ -250,6 +376,20 @@ async function isVerifiedOpenAiModelNotFound(
     signal.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
+}
+
+/**
+ * Classifies an HTTP 404 response from an opted-in direct OpenAI endpoint across
+ * non-streaming and pre-SSE streaming paths, always preserving HTTP 404 and failing
+ * closed (`possiblyBilled: true`) on any ambiguity, duplicate JSON key, or body read fault.
+ */
+export async function failVerifiedDirectOpenAi404(
+  response: Response,
+  signal: AbortSignal,
+): Promise<never> {
+  const verified = await isVerifiedOpenAiModelNotFound(response, signal);
+  if (verified) fail('other', false, true, undefined, 404, false, false, true);
+  fail('other', true, true, undefined, 404, false);
 }
 function completion(
   id: unknown,
@@ -1068,9 +1208,7 @@ export function createDirectChatInvoker(
         false,
       );
     if (response.status === 404 && authoritativeModelNotFoundContract === 'openai-direct') {
-      const verified = await isVerifiedOpenAiModelNotFound(response, signal);
-      if (verified) fail('other', false, true, undefined, 404, false, false, true);
-      fail('other', true, true, undefined, 404, false);
+      await failVerifiedDirectOpenAi404(response, signal);
     }
     if (!response.ok) fail('other', true, true, undefined, response.status, false);
     let body: unknown;

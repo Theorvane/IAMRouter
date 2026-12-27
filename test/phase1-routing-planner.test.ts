@@ -9,7 +9,7 @@ import {
 } from '../src/routing/owned-route.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
-import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
+import { createRoutingTraceStore, sanitizeRoutingTrace } from '../src/routing/routing-trace.ts';
 import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import { consumeDirectOpenAITextResponse } from '../src/streaming/direct-openai-text-response.ts';
@@ -912,4 +912,62 @@ test('THE-263: 2,218-candidate Jev shortlist exposes bounded audit/trace metadat
   });
   assert.equal(stopRes.status, 'failed');
   assert.deepEqual(stoppedCalls, [firstCandidate.id]);
+
+  // 3. sanitizeRoutingTrace drops contradictory shortlist metadata instead of normalizing bogus telemetry
+  for (const contradictory of [
+    { eligibleCount: 100, shortlistedCount: 100, omittedCount: 0, reason: 'state-limit' as const },
+    {
+      eligibleCount: 100,
+      shortlistedCount: 50,
+      omittedCount: 50,
+      reason: 'candidate-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 200,
+      omittedCount: 100,
+      reason: 'candidate-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 200,
+      omittedCount: 100,
+      reason: 'state-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 255,
+      omittedCount: 45,
+      reason: 'candidate-and-state-limit' as const,
+    },
+    {
+      eligibleCount: 2124,
+      shortlistedCount: 218,
+      omittedCount: 10,
+      reason: 'candidate-and-state-limit' as const,
+    },
+  ]) {
+    const sanitized = sanitizeRoutingTrace({
+      requestId: 'req-bad-shortlist',
+      occurredAtMs: 1000,
+      principalId: 'user-1',
+      modelAlias: 'router/custom-1',
+      routeVersion: 'v1',
+      mode: 'live',
+      strategy: 'jev',
+      outcome: 'succeeded',
+      totalDurationMs: 10,
+      maxAttempts: 32,
+      plannedCandidates: [],
+      excluded: [],
+      attempts: [],
+      jev: {
+        outcome: 'selected',
+        choice: 'c1',
+        fallbackStrategy: 'priority',
+        shortlist: contradictory,
+      },
+    });
+    assert.equal(sanitized.jev?.shortlist, undefined);
+  }
 });

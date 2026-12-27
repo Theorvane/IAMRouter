@@ -486,6 +486,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       let pin: Awaited<ReturnType<typeof resolvePublicEndpoint>> | undefined;
       let stored: string | undefined;
       let key: string | undefined;
+      let observed404OnErrorRead = false;
       const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
       try {
         const completion = await send(model, account, {
@@ -509,6 +510,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           fetch: async (_url, init) => {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
+            const verifyOpenAi404 =
+              account.providerKind === 'openai' &&
+              account.origin === 'https://api.openai.com' &&
+              account.dialect === 'openai';
             const response = await sendPinnedJson(
               pin,
               Buffer.from(init.body),
@@ -516,10 +521,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               AbortSignal.any([attemptSignal, ...(init.signal ? [init.signal] : [])]),
               {
                 maxResponseBytes: 1048576,
-                ...(account.providerKind === 'openai' &&
-                account.origin === 'https://api.openai.com' &&
-                account.dialect === 'openai'
-                  ? { maxErrorBodyBytes: 16384 }
+                ...(verifyOpenAi404
+                  ? {
+                      maxErrorBodyBytes: 16384,
+                      onHttpStatus: (status) => {
+                        if (status === 404) observed404OnErrorRead = true;
+                      },
+                    }
                   : {}),
                 onResponseStarted: () => {},
                 ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
@@ -551,31 +559,40 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         completions.set(model.id, completion);
         return completion;
       } catch (error) {
-        if (error instanceof DirectProviderFailure || error instanceof OpenRouterChatFailure) {
+        const effectiveError =
+          observed404OnErrorRead &&
+          error instanceof DirectProviderFailure &&
+          (error.httpStatus ?? error.upstreamStatus) !== 404
+            ? new DirectProviderFailure('other', true, true, undefined, 404, false)
+            : error;
+        if (
+          effectiveError instanceof DirectProviderFailure ||
+          effectiveError instanceof OpenRouterChatFailure
+        ) {
           const category =
-            error.category === 'rate-limit' ||
-            error.category === 'server-error' ||
-            error.category === 'timeout'
-              ? error.category
+            effectiveError.category === 'rate-limit' ||
+            effectiveError.category === 'server-error' ||
+            effectiveError.category === 'timeout'
+              ? effectiveError.category
               : 'other';
           const verifiedNonbillableModelMissing =
-            error instanceof DirectProviderFailure &&
-            error.verifiedNonbillableModelMissing === true &&
-            error.possiblyBilled === false;
+            effectiveError instanceof DirectProviderFailure &&
+            effectiveError.verifiedNonbillableModelMissing === true &&
+            effectiveError.possiblyBilled === false;
           state.retryable =
             classifyRoutingFailure({
               category,
-              httpStatus: error.httpStatus ?? error.upstreamStatus,
-              networkError: error.networkError,
-              contentDelivered: error.contentDelivered,
-              retryAfterSeconds: error.retryAfterSeconds,
+              httpStatus: effectiveError.httpStatus ?? effectiveError.upstreamStatus,
+              networkError: effectiveError.networkError,
+              contentDelivered: effectiveError.contentDelivered,
+              retryAfterSeconds: effectiveError.retryAfterSeconds,
               clientAborted: signal.aborted,
-              possiblyBilled: error.possiblyBilled,
+              possiblyBilled: effectiveError.possiblyBilled,
               verifiedNonbillableModelMissing,
             }).disposition === 'failover';
-          state.uncertain = error.possiblyBilled;
+          state.uncertain = effectiveError.possiblyBilled;
         }
-        throw error;
+        throw effectiveError;
       } finally {
         stored = undefined;
         key = undefined;

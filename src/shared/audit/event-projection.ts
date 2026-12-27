@@ -165,20 +165,26 @@ function ownedShortlist(value: unknown): RecordValue {
   const eligibleCount = count(input.eligibleCount);
   const shortlistedCount = count(input.shortlistedCount);
   const omittedCount = count(input.omittedCount);
-  if (
-    eligibleCount < 2 ||
-    eligibleCount > 8192 ||
-    shortlistedCount > 255 ||
-    shortlistedCount > eligibleCount ||
-    omittedCount !== eligibleCount - shortlistedCount
-  ) {
-    throw new InvalidGatewayAuditEvent();
-  }
   const reason = oneOf(input.reason, [
     'candidate-limit',
     'state-limit',
     'candidate-and-state-limit',
   ] as const);
+  const reasonMatchesCounts =
+    (reason === 'candidate-limit' && eligibleCount > 255 && shortlistedCount === 255) ||
+    (reason === 'state-limit' && eligibleCount <= 255 && shortlistedCount < eligibleCount) ||
+    (reason === 'candidate-and-state-limit' && eligibleCount > 255 && shortlistedCount < 255);
+  if (
+    eligibleCount < 2 ||
+    eligibleCount > 8192 ||
+    shortlistedCount > 255 ||
+    shortlistedCount > eligibleCount ||
+    omittedCount < 1 ||
+    shortlistedCount + omittedCount !== eligibleCount ||
+    !reasonMatchesCounts
+  ) {
+    throw new InvalidGatewayAuditEvent();
+  }
   return { eligibleCount, shortlistedCount, omittedCount, reason };
 }
 

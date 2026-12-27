@@ -228,6 +228,7 @@ export async function sendPinnedJson(
     readonly maxResponseBytes: number;
     readonly maxErrorBodyBytes?: number;
     readonly onResponseStarted: () => void;
+    readonly onHttpStatus?: (status: number) => void;
     readonly request?: HttpsRequestPort;
   },
 ): Promise<PinnedJsonResponse> {
@@ -251,13 +252,19 @@ export async function sendPinnedJson(
   const limit = ports.maxResponseBytes;
   const errorLimit = ports.maxErrorBodyBytes ?? 0;
   const onStarted = ports.onResponseStarted;
+  const onHttpStatus = ports.onHttpStatus;
   const request = ports.request ?? nativeRequest;
   return new Promise((resolve, reject) => {
     let settled = false;
     let outgoing: ClientRequest | undefined;
     let incoming: IncomingMessage | undefined;
-    const abort = () => failure('aborted');
+    let fallback404: (() => void) | undefined;
+    const abort = () => {
+      if (fallback404) return fallback404();
+      failure('aborted');
+    };
     const failure = (reason: EndpointFailureReason = 'connection') => {
+      if (fallback404) return fallback404();
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', abort);
@@ -315,6 +322,11 @@ export async function sendPinnedJson(
           const status = response.statusCode;
           if (!status || !Number.isSafeInteger(status) || status < 100 || status > 599)
             return failure();
+          try {
+            onHttpStatus?.(status);
+          } catch {
+            return failure();
+          }
           const retryAfter = response.headers['retry-after'];
           const contentType = response.headers['content-type'];
           const metadata = {
@@ -328,35 +340,32 @@ export async function sendPinnedJson(
               outgoing?.destroy();
               return;
             }
+            // Once HTTP 404 headers are observed, any body read error, abort, close,
+            // timeout, or overflow must preserve status 404 with an empty body so callers
+            // fail closed instead of converting 404 into a retryable network/timeout error.
+            const finish404 = (errBody: Uint8Array) => {
+              if (settled) return;
+              settled = true;
+              signal.removeEventListener('abort', abort);
+              response.destroy();
+              outgoing?.destroy();
+              resolve({ status: 404, body: errBody, ...metadata });
+            };
+            fallback404 = () => finish404(new Uint8Array());
             const errChunks: Buffer[] = [];
             let errSize = 0;
-            let overflowed = false;
             response.on('data', (chunk: unknown) => {
-              if (settled || overflowed) return;
-              if (!Buffer.isBuffer(chunk)) {
-                overflowed = true;
-                complete({ status, body: new Uint8Array(), ...metadata });
-                response.destroy();
-                outgoing?.destroy();
-                return;
-              }
-              if (errSize + chunk.length > errorLimit) {
-                overflowed = true;
-                complete({ status, body: new Uint8Array(), ...metadata });
-                response.destroy();
-                outgoing?.destroy();
+              if (settled) return;
+              if (!Buffer.isBuffer(chunk) || errSize + chunk.length > errorLimit) {
+                finish404(new Uint8Array());
                 return;
               }
               errSize += chunk.length;
               errChunks.push(Buffer.from(chunk));
             });
-            response.on('aborted', () => {
-              if (!overflowed) complete({ status, body: new Uint8Array(), ...metadata });
-            });
-            response.on('end', () => {
-              if (!overflowed)
-                complete({ status, body: Buffer.concat(errChunks, errSize), ...metadata });
-            });
+            response.on('aborted', () => finish404(new Uint8Array()));
+            response.on('close', () => finish404(new Uint8Array()));
+            response.on('end', () => finish404(Buffer.concat(errChunks, errSize)));
             return;
           }
           const chunks: Buffer[] = [];

@@ -364,6 +364,23 @@ test('THE-263: owned-selection accepts bounded shortlist metadata and rejects ma
       { eligibleCount: 2124, shortlistedCount: 218, omittedCount: 10, reason: 'candidate-limit' },
       { eligibleCount: 2124, shortlistedCount: 256, omittedCount: 1868, reason: 'candidate-limit' },
       { eligibleCount: 2124, shortlistedCount: 218, omittedCount: 1906, reason: 'arbitrary-text' },
+      // Contradictory counts/reasons: omittedCount <= 0 or reason incompatible with counts
+      { eligibleCount: 100, shortlistedCount: 100, omittedCount: 0, reason: 'state-limit' },
+      { eligibleCount: 100, shortlistedCount: 50, omittedCount: 50, reason: 'candidate-limit' },
+      { eligibleCount: 300, shortlistedCount: 200, omittedCount: 100, reason: 'candidate-limit' },
+      { eligibleCount: 300, shortlistedCount: 200, omittedCount: 100, reason: 'state-limit' },
+      {
+        eligibleCount: 200,
+        shortlistedCount: 100,
+        omittedCount: 100,
+        reason: 'candidate-and-state-limit',
+      },
+      {
+        eligibleCount: 300,
+        shortlistedCount: 255,
+        omittedCount: 45,
+        reason: 'candidate-and-state-limit',
+      },
       {
         eligibleCount: 2124,
         shortlistedCount: 218,

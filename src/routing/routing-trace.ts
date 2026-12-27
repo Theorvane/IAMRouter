@@ -172,19 +172,37 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           trace.jev.shortlist.reason === 'state-limit' ||
           trace.jev.shortlist.reason === 'candidate-and-state-limit')
           ? (() => {
-              const eligibleCount = safeInt(trace.jev.shortlist.eligibleCount);
-              const shortlistedCount = Math.min(
-                eligibleCount,
-                safeInt(trace.jev.shortlist.shortlistedCount),
-              );
-              return {
-                shortlist: Object.freeze({
-                  eligibleCount,
-                  shortlistedCount,
-                  omittedCount: Math.max(0, eligibleCount - shortlistedCount),
-                  reason: trace.jev.shortlist.reason,
-                }),
-              };
+              const { eligibleCount, shortlistedCount, omittedCount, reason } = trace.jev.shortlist;
+              const valid =
+                Number.isSafeInteger(eligibleCount) &&
+                Number.isSafeInteger(shortlistedCount) &&
+                Number.isSafeInteger(omittedCount) &&
+                eligibleCount >= 2 &&
+                eligibleCount <= 8192 &&
+                shortlistedCount >= 0 &&
+                shortlistedCount <= 255 &&
+                shortlistedCount <= eligibleCount &&
+                omittedCount >= 1 &&
+                shortlistedCount + omittedCount === eligibleCount &&
+                ((reason === 'candidate-limit' &&
+                  eligibleCount > 255 &&
+                  shortlistedCount === 255) ||
+                  (reason === 'state-limit' &&
+                    eligibleCount <= 255 &&
+                    shortlistedCount < eligibleCount) ||
+                  (reason === 'candidate-and-state-limit' &&
+                    eligibleCount > 255 &&
+                    shortlistedCount < 255));
+              return valid
+                ? {
+                    shortlist: Object.freeze({
+                      eligibleCount,
+                      shortlistedCount,
+                      omittedCount,
+                      reason,
+                    }),
+                  }
+                : {};
             })()
           : {}),
       })
