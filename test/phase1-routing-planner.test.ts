@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { classifyRoutingFailure } from '../src/routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
-import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-route.ts';
+import {
+  invokeOwnedRoute,
+  type OwnedAuditEvent,
+  type OwnedCandidate,
+} from '../src/routing/owned-route.ts';
+import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
-import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
+import { createRoutingTraceStore, sanitizeRoutingTrace } from '../src/routing/routing-trace.ts';
 import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import { consumeDirectOpenAITextResponse } from '../src/streaming/direct-openai-text-response.ts';
@@ -102,9 +107,43 @@ test('classifyRoutingFailure fails over on 429/5xx/timeout before content delive
       httpStatus: status,
       contentDelivered: false,
     });
-    assert.equal(client.disposition, 'stop', `HTTP ${status} must stop immediately`);
+    assert.equal(client.disposition, 'stop', `Bare HTTP ${status} must stop immediately`);
     assert.equal(client.cause, 'client-error');
     assert.equal(client.healthSignal, 'none');
+  }
+
+  // Verified nonbillable model-missing 404 fails over ONLY when explicitly verified AND possiblyBilled === false
+  const verified404 = classifyRoutingFailure({
+    category: 'other',
+    httpStatus: 404,
+    contentDelivered: false,
+    possiblyBilled: false,
+    verifiedNonbillableModelMissing: true,
+  });
+  assert.equal(verified404.disposition, 'failover');
+  assert.equal(verified404.cause, 'model-not-found');
+  assert.equal(verified404.healthSignal, 'circuit-failure');
+  assert.equal(verified404.httpStatus, 404);
+
+  // Ambiguous / possibly billed / post-content / aborted 404 MUST still stop
+  for (const unsafeCase of [
+    { possiblyBilled: true, verifiedNonbillableModelMissing: true, contentDelivered: false },
+    { possiblyBilled: undefined, verifiedNonbillableModelMissing: true, contentDelivered: false },
+    { possiblyBilled: false, verifiedNonbillableModelMissing: false, contentDelivered: false },
+    { possiblyBilled: false, verifiedNonbillableModelMissing: true, contentDelivered: true },
+    {
+      possiblyBilled: false,
+      verifiedNonbillableModelMissing: true,
+      contentDelivered: false,
+      clientAborted: true,
+    },
+  ]) {
+    const stopped = classifyRoutingFailure({
+      category: 'other',
+      httpStatus: 404,
+      ...unsafeCase,
+    });
+    assert.equal(stopped.disposition, 'stop');
   }
 
   const midStream = classifyRoutingFailure({
@@ -730,4 +769,205 @@ test('review regressions (P1 #2a, P3 #9): concurrent half-open probe contention 
   assert.ok(orErr && typeof orErr === 'object' && 'contentDelivered' in orErr);
   assert.equal((orErr as { contentDelivered: boolean; httpStatus?: number }).httpStatus, 200);
   assert.equal((orErr as { contentDelivered: boolean }).contentDelivered, true);
+});
+
+test('THE-263: 2,218-candidate Jev shortlist exposes bounded audit/trace metadata, fails over on verified nonbillable 404, and stops on ambiguous/possibly-billed 404', async () => {
+  const traceStore = createRoutingTraceStore();
+  const stateStore = createRoutingTargetStateStore({ failureThreshold: 3 });
+  let clock = 50_000;
+  const accounts = Array.from({ length: 20 }, (_, idx) =>
+    idx === 0
+      ? 'freellmapi-10-nvidia'
+      : idx === 1
+        ? 'freellmapi-14-routeway'
+        : `freellmapi-${String(idx + 20).padStart(2, '0')}-acct`,
+  );
+  const candidates: OwnedCandidate[] = Array.from({ length: 2218 }, (_, i) => {
+    const accountId =
+      i < 27
+        ? (accounts[0] ?? 'freellmapi-10-nvidia')
+        : i < 193
+          ? (accounts[1] ?? 'freellmapi-14-routeway')
+          : (accounts[2 + ((i - 193) % (accounts.length - 2))] ?? 'freellmapi-22-acct');
+    const upstreamModelId =
+      i === 0 ? 'bigcode/starcoder2-15b' : `org/model-${String(i).padStart(4, '0')}`;
+    return {
+      id: `model/${accountId}/${upstreamModelId}`,
+      registrationId: accountId,
+      providerId: accountId,
+      upstreamModelId,
+      priority: i,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    };
+  });
+  const firstCandidate = candidates[0];
+  const secondCandidate = candidates[1];
+  assert.ok(firstCandidate && secondCandidate);
+  const registrations = accounts.map((id) => ({ id, providerId: id, kind: 'direct' as const }));
+
+  // 1. Valid Jev choice from 2,218-candidate shortlist + verified nonbillable 404 fails over to fallback priority 0
+  let pickedByJev = '';
+  const audits: OwnedAuditEvent[] = [];
+  const calls: string[] = [];
+  const usageRecords: { possibleDuplicate: boolean; possiblyBilled: boolean }[] = [];
+  const jevStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    decode: (_body, options) => {
+      pickedByJev = options.at(-1) ?? '';
+      return pickedByJev;
+    },
+    fetchDecision: async () => ({}),
+  });
+  const okRes = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-the-263-verified-404',
+    routeVersion: 'self-service/v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    strategy: jevStrategy,
+    routeStrategy: 'jev',
+    maxAttempts: 32,
+    totalTimeoutMs: 60_000,
+    targetStateStore: stateStore,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async (event) => {
+        audits.push(event);
+      },
+      writeUsage: async (record) => {
+        usageRecords.push({
+          possibleDuplicate: record.possibleDuplicate,
+          possiblyBilled: record.possiblyBilled,
+        });
+      },
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        calls.push(candidate.id);
+        if (candidate.id === pickedByJev) {
+          throw new DirectProviderFailure('other', true, false, undefined, 404, false, false, true);
+        }
+        return 'ok-from-priority-0';
+      },
+    },
+  });
+  assert.equal(okRes.status, 'invoked');
+  assert.deepEqual(calls, [pickedByJev, firstCandidate.id]);
+  // Verified nonbillable 404 does not mark the subsequent attempt as possibleDuplicate
+  assert.equal(usageRecords[0]?.possiblyBilled, false);
+  assert.equal(usageRecords[1]?.possibleDuplicate, false);
+  const trace = traceStore.get('req-the-263-verified-404');
+  assert.ok(trace?.jev?.shortlist);
+  assert.equal(trace.jev.shortlist.eligibleCount, 2218);
+  assert.ok(
+    trace.jev.shortlist.shortlistedCount >= 2 && trace.jev.shortlist.shortlistedCount <= 255,
+  );
+  assert.equal(trace.jev.shortlist.omittedCount, 2218 - trace.jev.shortlist.shortlistedCount);
+  assert.equal(trace.jev.shortlist.reason, 'candidate-and-state-limit');
+  const selectionAudit = audits.find((e) => e.kind === 'owned-selection');
+  assert.ok(selectionAudit && selectionAudit.kind === 'owned-selection');
+  assert.deepEqual(selectionAudit.shortlist, trace.jev.shortlist);
+
+  // 2. Ambiguous/possibly-billed 404 stops immediately without trying fallback candidate #1
+  const stoppedCalls: string[] = [];
+  const stopRes = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-the-263-ambiguous-404',
+    routeVersion: 'self-service/v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations,
+    candidates,
+    routeStrategy: 'jev',
+    maxAttempts: 32,
+    totalTimeoutMs: 60_000,
+    traceStore,
+    ports: {
+      now: () => (clock += 50),
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      invokeOpenRouter: async () => {
+        throw new Error('unused');
+      },
+      invokeDirect: async (candidate) => {
+        stoppedCalls.push(candidate.id);
+        throw new DirectProviderFailure('other', true, true, undefined, 404, false);
+      },
+    },
+  });
+  assert.equal(stopRes.status, 'failed');
+  assert.deepEqual(stoppedCalls, [firstCandidate.id]);
+
+  // 3. sanitizeRoutingTrace drops contradictory shortlist metadata instead of normalizing bogus telemetry
+  for (const contradictory of [
+    { eligibleCount: 100, shortlistedCount: 100, omittedCount: 0, reason: 'state-limit' as const },
+    {
+      eligibleCount: 100,
+      shortlistedCount: 50,
+      omittedCount: 50,
+      reason: 'candidate-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 200,
+      omittedCount: 100,
+      reason: 'candidate-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 200,
+      omittedCount: 100,
+      reason: 'state-limit' as const,
+    },
+    {
+      eligibleCount: 300,
+      shortlistedCount: 255,
+      omittedCount: 45,
+      reason: 'candidate-and-state-limit' as const,
+    },
+    {
+      eligibleCount: 2124,
+      shortlistedCount: 218,
+      omittedCount: 10,
+      reason: 'candidate-and-state-limit' as const,
+    },
+  ]) {
+    const sanitized = sanitizeRoutingTrace({
+      requestId: 'req-bad-shortlist',
+      occurredAtMs: 1000,
+      principalId: 'user-1',
+      modelAlias: 'router/custom-1',
+      routeVersion: 'v1',
+      mode: 'live',
+      strategy: 'jev',
+      outcome: 'succeeded',
+      totalDurationMs: 10,
+      maxAttempts: 32,
+      plannedCandidates: [],
+      excluded: [],
+      attempts: [],
+      jev: {
+        outcome: 'selected',
+        choice: 'c1',
+        fallbackStrategy: 'priority',
+        shortlist: contradictory,
+      },
+    });
+    assert.equal(sanitized.jev?.shortlist, undefined);
+  }
 });

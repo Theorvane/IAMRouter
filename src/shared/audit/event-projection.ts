@@ -160,13 +160,49 @@ function ownedArray(value: unknown, minimum: number, maximum = 1024): unknown[] 
   });
 }
 
+function ownedShortlist(value: unknown): RecordValue {
+  const input = ownedFields(value, ['eligibleCount', 'shortlistedCount', 'omittedCount', 'reason']);
+  const eligibleCount = count(input.eligibleCount);
+  const shortlistedCount = count(input.shortlistedCount);
+  const omittedCount = count(input.omittedCount);
+  const reason = oneOf(input.reason, [
+    'candidate-limit',
+    'state-limit',
+    'candidate-and-state-limit',
+  ] as const);
+  const reasonMatchesCounts =
+    (reason === 'candidate-limit' && eligibleCount > 255 && shortlistedCount === 255) ||
+    (reason === 'state-limit' && eligibleCount <= 255 && shortlistedCount < eligibleCount) ||
+    (reason === 'candidate-and-state-limit' && eligibleCount > 255 && shortlistedCount < 255);
+  if (
+    eligibleCount < 2 ||
+    eligibleCount > 8192 ||
+    shortlistedCount > 255 ||
+    shortlistedCount > eligibleCount ||
+    omittedCount < 1 ||
+    shortlistedCount + omittedCount !== eligibleCount ||
+    !reasonMatchesCounts
+  ) {
+    throw new InvalidGatewayAuditEvent();
+  }
+  return { eligibleCount, shortlistedCount, omittedCount, reason };
+}
+
 /** Validate stored owned details before flattening can overwrite reserved attribution keys. */
 export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
   if (kind === 'owned-selection-started')
     ownedFields(value, ['routeVersion', 'modelAlias', 'candidateIds']);
-  else if (kind === 'owned-selection')
-    ownedFields(value, ['routeVersion', 'modelAlias', 'candidateId', 'selection', 'strategy']);
-  else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
+  else if (kind === 'owned-selection') {
+    const input = record(value);
+    const hasShortlist = Object.hasOwn(input, 'shortlist');
+    ownedFields(
+      value,
+      hasShortlist
+        ? ['routeVersion', 'modelAlias', 'candidateId', 'selection', 'strategy', 'shortlist']
+        : ['routeVersion', 'modelAlias', 'candidateId', 'selection', 'strategy'],
+    );
+    if (hasShortlist) ownedShortlist(input.shortlist);
+  } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
 function ownedDetails(event: RecordValue): RecordValue {
@@ -179,11 +215,14 @@ function ownedDetails(event: RecordValue): RecordValue {
     'routeVersion',
     'modelAlias',
   ];
+  const hasShortlist = event.kind === 'owned-selection' && Object.hasOwn(event, 'shortlist');
   const fields =
     event.kind === 'owned-selection-started'
       ? ['candidateIds']
       : event.kind === 'owned-selection'
-        ? ['candidateId', 'selection', 'strategy']
+        ? hasShortlist
+          ? ['candidateId', 'selection', 'strategy', 'shortlist']
+          : ['candidateId', 'selection', 'strategy']
         : ['reason'];
   ownedFields(event, [...common, ...fields]);
   for (const entry of ownedArray(event.policyVersions, 0)) ownedFields(entry, ['id', 'version']);
@@ -206,6 +245,7 @@ function ownedDetails(event: RecordValue): RecordValue {
         'jev-research',
         'custom',
       ] as const),
+      ...(hasShortlist ? { shortlist: ownedShortlist(event.shortlist) } : {}),
     };
   return {
     ...base,

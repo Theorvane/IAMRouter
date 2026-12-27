@@ -1351,3 +1351,83 @@ test('Playground excludes provider-declared non-chat models and keeps explicitly
   assert.equal(f.find('target:vid-1'), undefined);
   assert.equal(f.find('target:router/only-image'), undefined);
 });
+
+test('THE-263: Playground renders bounded EN/KO Jev shortlist counts and reason safely without leaking untrusted values', async () => {
+  const serializedMount = new Function(
+    `'use strict'; return (${mountPlaygroundPanel});`,
+  )() as typeof mountPlaygroundPanel;
+  const f = fixture({
+    routers: [router('router/custom-1', ['one', 'two'], { strategy: 'jev', maxAttempts: 32 })],
+    locale: 'en',
+    mount: serializedMount,
+  });
+  await flush();
+  f.choose('router/custom-1');
+  f.next(
+    200,
+    answer('Shortlisted reply', {
+      selectedModel: 'two',
+      trace: {
+        requestId: 'req-shortlist-1',
+        strategy: 'jev',
+        maxAttempts: 32,
+        jev: {
+          outcome: 'selected',
+          choice: 'two',
+          shortlist: {
+            eligibleCount: 2124,
+            shortlistedCount: 218,
+            omittedCount: 1906,
+            reason: 'candidate-and-state-limit',
+          },
+        },
+        attempts: [
+          attempt('one', {
+            status: 'failed',
+            httpStatus: 404,
+            errorClass: 'model-not-found',
+            disposition: 'failover',
+            possiblyBilled: false,
+          }),
+          attempt('two', { attemptNumber: 2, latencyMs: 35 }),
+        ],
+        excluded: [],
+      },
+    }),
+  );
+  await f.say('Hello');
+  assert.match(
+    f.text(),
+    /Jev shortlisted 218 of 2124 eligible candidates \(255-candidate and 32,768-character state caps\)/u,
+  );
+
+  f.setLocale('ko');
+  assert.match(f.text(), /Jev 후보 2124개 중 218개 선별 \(후보 255개·상태 32,768자 한도\)/u);
+  assert.deepEqual(f.missing, []);
+
+  // Unknown shortlist reason never leaks raw text into DOM
+  f.setLocale('en');
+  f.next(200, {
+    ...answer('Fallback'),
+    trace: {
+      requestId: 'req-shortlist-bad',
+      strategy: 'jev',
+      maxAttempts: 32,
+      jev: {
+        outcome: 'selected',
+        choice: 'one',
+        shortlist: {
+          eligibleCount: 300,
+          shortlistedCount: 255,
+          omittedCount: 45,
+          reason: 'raw-secret-reason-xyz',
+        },
+      },
+      attempts: [attempt('one')],
+      excluded: [],
+    },
+  });
+  await f.say('Check');
+  f.click('details:3');
+  assert.doesNotMatch(f.text(), /raw-secret-reason-xyz/u);
+});

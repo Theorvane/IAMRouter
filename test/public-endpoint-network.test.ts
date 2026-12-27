@@ -210,3 +210,55 @@ test('redirect body is discarded without followup; cancellation/size limits dest
   assert.equal(stalled.destroyed(), true);
   assert.equal(stalled.response.destroyed, true);
 });
+
+test('THE-263: sendPinnedJson preserves HTTP 404 with empty body on error, abort, close, or overflow', async () => {
+  const pin = await resolvePublicEndpoint(endpoint, signal(), async () => [
+    { address: '1.1.1.1', family: 4 },
+  ]);
+  for (const mode of ['error', 'abort', 'close', 'overflow'] as const) {
+    let observedStatus: number | undefined;
+    const cancellation = new AbortController();
+    const res = new EventEmitter() as IncomingMessage;
+    res.statusCode = 404;
+    res.headers = { 'content-type': 'application/json' };
+    let resDestroyed = false;
+    let reqDestroyed = false;
+    res.destroy = () => {
+      resDestroyed = true;
+      return res;
+    };
+    const port: HttpsRequestPort = (_options, receive) => {
+      const req = new EventEmitter() as ClientRequest;
+      req.destroy = () => {
+        reqDestroyed = true;
+        return req;
+      };
+      req.end = (() => {
+        queueMicrotask(() => {
+          receive(res);
+          res.emit('data', Buffer.from('{"error":'));
+          if (mode === 'error') res.emit('error', new Error('ECONNRESET'));
+          else if (mode === 'abort') cancellation.abort();
+          else if (mode === 'close') res.emit('close');
+          else res.emit('data', Buffer.from('x'.repeat(200)));
+        });
+        return req;
+      }) as ClientRequest['end'];
+      return req;
+    };
+    const result = await sendPinnedJson(pin, new Uint8Array(), 'synthetic', cancellation.signal, {
+      maxResponseBytes: 128,
+      maxErrorBodyBytes: 64,
+      onResponseStarted: () => {},
+      onHttpStatus: (status) => {
+        observedStatus = status;
+      },
+      request: port,
+    });
+    assert.equal(observedStatus, 404);
+    assert.equal(result.status, 404);
+    assert.equal(result.body.length, 0);
+    assert.equal(resDestroyed, true);
+    assert.equal(reqDestroyed, true);
+  }
+});

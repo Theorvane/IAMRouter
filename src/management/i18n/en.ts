@@ -49,7 +49,7 @@ export const en = {
     'Use this exact ID in clients. Callers need access to this ID and its approved source.',
   'routing.settings.mode': 'Routing mode',
   'routing.settings.jevHint':
-    'Jev Choice supports at most 255 eligible targets and 32,768 characters of complete decision state. Above either local limit, the configured fallback uses the complete eligible set.',
+    'Jev Choice evaluates up to 255 eligible targets and 32,768 characters of complete decision state. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set in fallback order.',
   'routing.settings.customHint':
     'Choose a strategy and set the order of approved targets yourself.',
   'routing.settings.strategy': 'Selection strategy',
@@ -1797,6 +1797,12 @@ export const en = {
   'playground.jevReason.concurrency-limited':
     'The Jev decision concurrency limit prevented selection.',
   'playground.jevReason.rate-limited': 'The Jev decision rate limit prevented selection.',
+  'playground.jevShortlist':
+    'Jev shortlisted {{shortlisted}} of {{eligible}} eligible candidates ({{reason}})',
+  'playground.jevShortlistReason.candidate-limit': '255-candidate cap',
+  'playground.jevShortlistReason.state-limit': '32,768-character state cap',
+  'playground.jevShortlistReason.candidate-and-state-limit':
+    '255-candidate and 32,768-character state caps',
   'playground.skip.other': 'Not available',
   'playground.error.network': 'The console could not be reached',
   'playground.error.network.next': 'Check your connection, then retry.',

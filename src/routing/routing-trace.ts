@@ -16,6 +16,15 @@ export interface JevDecisionOption {
   readonly probability: number;
 }
 
+export type JevShortlistReason = 'candidate-limit' | 'state-limit' | 'candidate-and-state-limit';
+
+export interface JevShortlistSummary {
+  readonly eligibleCount: number;
+  readonly shortlistedCount: number;
+  readonly omittedCount: number;
+  readonly reason: JevShortlistReason;
+}
+
 export interface JevDecisionSummary {
   readonly outcome:
     | 'selected'
@@ -35,6 +44,8 @@ export interface JevDecisionSummary {
   readonly fallbackReason?: string;
   readonly probabilities_calibrated?: boolean;
   readonly mode?: 'live' | 'simulated';
+  /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
+  readonly shortlist?: JevShortlistSummary;
 }
 
 export interface PlannedExclusion {
@@ -155,6 +166,44 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           : {}),
         ...(trace.jev.mode === 'live' || trace.jev.mode === 'simulated'
           ? { mode: trace.jev.mode }
+          : {}),
+        ...(trace.jev.shortlist &&
+        (trace.jev.shortlist.reason === 'candidate-limit' ||
+          trace.jev.shortlist.reason === 'state-limit' ||
+          trace.jev.shortlist.reason === 'candidate-and-state-limit')
+          ? (() => {
+              const { eligibleCount, shortlistedCount, omittedCount, reason } = trace.jev.shortlist;
+              const valid =
+                Number.isSafeInteger(eligibleCount) &&
+                Number.isSafeInteger(shortlistedCount) &&
+                Number.isSafeInteger(omittedCount) &&
+                eligibleCount >= 2 &&
+                eligibleCount <= 8192 &&
+                shortlistedCount >= 0 &&
+                shortlistedCount <= 255 &&
+                shortlistedCount <= eligibleCount &&
+                omittedCount >= 1 &&
+                shortlistedCount + omittedCount === eligibleCount &&
+                ((reason === 'candidate-limit' &&
+                  eligibleCount > 255 &&
+                  shortlistedCount === 255) ||
+                  (reason === 'state-limit' &&
+                    eligibleCount <= 255 &&
+                    shortlistedCount < eligibleCount) ||
+                  (reason === 'candidate-and-state-limit' &&
+                    eligibleCount > 255 &&
+                    shortlistedCount < 255));
+              return valid
+                ? {
+                    shortlist: Object.freeze({
+                      eligibleCount,
+                      shortlistedCount,
+                      omittedCount,
+                      reason,
+                    }),
+                  }
+                : {};
+            })()
           : {}),
       })
     : undefined;

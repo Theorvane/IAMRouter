@@ -3252,6 +3252,230 @@ test('429, 5xx, timeout and Jev errors fall back through the shared real executi
   }
 });
 
+test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails over; ambiguous OpenAI and NVIDIA 404 remain terminal', async () => {
+  const f = await executionFixture();
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'openai-direct',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'OpenAI Direct',
+      enabled: true,
+      credential: 'synthetic-openai-secret',
+    });
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'nvidia-nim',
+      providerKind: 'nvidia',
+      origin: 'https://integrate.api.nvidia.com',
+      label: 'NVIDIA NIM',
+      enabled: true,
+      credential: 'synthetic-nvidia-secret',
+    });
+    for (const entry of [
+      { id: 'oa-missing', accountId: 'openai-direct', upstreamModelId: 'gpt-retired' },
+      { id: 'oa-backup', accountId: 'openai-direct', upstreamModelId: 'gpt-4o-mini' },
+      { id: 'nv-missing', accountId: 'nvidia-nim', upstreamModelId: 'bigcode/starcoder2-15b' },
+    ]) {
+      await f.service.writeModel(actor, {
+        action: 'create',
+        allowUnclassified: true,
+        model: { ...entry, enabled: true, timeoutMs: 500 },
+      });
+    }
+    const existing = await f.service.listRouters();
+    await f.service.saveRouters(actor, {
+      expectedGeneration: existing.generation,
+      routers: [
+        ...existing.routers,
+        {
+          id: 'router/openai-404',
+          strategy: 'priority',
+          enabled: true,
+          candidates: [
+            { modelId: 'oa-missing', priority: 0, weight: 1 },
+            { modelId: 'oa-backup', priority: 1, weight: 1 },
+          ],
+        },
+        {
+          id: 'router/nvidia-404',
+          strategy: 'priority',
+          enabled: true,
+          candidates: [
+            { modelId: 'nv-missing', priority: 0, weight: 1 },
+            { modelId: 'oa-backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+
+    // 1. OpenAI direct structured invalid_request_error + model_not_found -> fails over with possiblyBilled=false
+    const openaiModelNotFound = JSON.stringify({
+      error: {
+        message: 'The model `gpt-retired` does not exist or you do not have access to it.',
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    });
+    const okRuntime = f.runtime({
+      httpsRequest: syntheticHttps((wire) => {
+        const model = (JSON.parse(wire) as { model: string }).model;
+        if (model === 'gpt-retired') return { status: 404, body: openaiModelNotFound };
+        return { status: 200, body: f.completion(model) };
+      }),
+    });
+    const okRes = await f.invoke(okRuntime, 'router/openai-404');
+    assert.equal(okRes.status, 200, JSON.stringify(okRes.body));
+    const okBody = okRes.body as {
+      selectedModel: string;
+      trace: {
+        attempts: readonly {
+          status: string;
+          httpStatus?: number;
+          errorClass?: string;
+          possiblyBilled?: boolean;
+          disposition?: string;
+        }[];
+      };
+    };
+    assert.equal(okBody.selectedModel, 'oa-backup');
+    assert.equal(okBody.trace.attempts.length, 2);
+    assert.equal(okBody.trace.attempts[0]?.httpStatus, 404);
+    assert.equal(okBody.trace.attempts[0]?.errorClass, 'model-not-found');
+    assert.equal(okBody.trace.attempts[0]?.possiblyBilled, false);
+    assert.equal(okBody.trace.attempts[0]?.disposition, 'failover');
+    assert.equal(okBody.trace.attempts[1]?.status, 'succeeded');
+
+    // 2. Ambiguous OpenAI 404s (phrase-only message without code, plain text, usage present/null, duplicate keys, oversized) MUST STOP
+    for (const ambiguousBody of [
+      '404 page not found',
+      JSON.stringify({
+        error: {
+          message: 'The model `gpt-retired` does not exist',
+          type: 'invalid_request_error',
+          code: null,
+        },
+      }),
+      JSON.stringify({
+        error: { type: 'server_error', code: 'model_not_found', message: 'unexpected type' },
+      }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found', message: 'billed' },
+        usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+      }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        usage: null,
+      }),
+      '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
+      '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found"},"error":{"type":"invalid_request_error","code":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","\\u0063ode":"model_not_found"}}',
+      '{"error":{"type":"invalid_request_error","code":"model_not_found","meta":{"a":1,"a":2}}}',
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          message: 'x'.repeat(20000),
+        },
+      }),
+    ]) {
+      const calls: string[] = [];
+      const stopRuntime = f.runtime({
+        httpsRequest: syntheticHttps((wire) => {
+          const model = (JSON.parse(wire) as { model: string }).model;
+          calls.push(model);
+          return { status: 404, body: ambiguousBody };
+        }),
+      });
+      const stopRes = await f.invoke(stopRuntime, 'router/openai-404');
+      assert.equal(stopRes.status, 502);
+      assert.deepEqual(calls, ['gpt-retired']);
+      const stopTrace = (
+        stopRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(stopTrace.attempts.length, 1);
+      assert.equal(stopTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(stopTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(stopTrace.attempts[0]?.disposition, 'stop');
+    }
+
+    // 2b. OpenAI 404 body read error and body read stall/timeout MUST preserve HTTP 404, possiblyBilled=true, and NEVER contact backup
+    for (const faultMode of ['read-error', 'body-stall'] as const) {
+      const faultCalls: string[] = [];
+      const faultHttps: HttpsRequestPort = (_options, receive) => {
+        const req = new EventEmitter() as ClientRequest;
+        req.destroy = () => req;
+        req.end = ((chunk: Uint8Array) => {
+          const model = (JSON.parse(Buffer.from(chunk).toString('utf8')) as { model: string })
+            .model;
+          faultCalls.push(model);
+          const res = new EventEmitter() as IncomingMessage;
+          res.statusCode = 404;
+          res.headers = { 'content-type': 'application/json' };
+          res.destroy = () => res;
+          queueMicrotask(() => {
+            receive(res);
+            res.emit('data', Buffer.from('{"error":{"type":"invalid_request_error",'));
+            if (faultMode === 'read-error') {
+              queueMicrotask(() => {
+                res.emit('error', new Error('ECONNRESET'));
+              });
+            }
+          });
+          return req;
+        }) as ClientRequest['end'];
+        return req;
+      };
+      const faultRuntime = f.runtime({ httpsRequest: faultHttps });
+      const faultRes = await f.invoke(faultRuntime, 'router/openai-404');
+      assert.equal(faultRes.status, 502);
+      assert.deepEqual(faultCalls, ['gpt-retired']);
+      const faultTrace = (
+        faultRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(faultTrace.attempts.length, 1);
+      assert.equal(faultTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(faultTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(faultTrace.attempts[0]?.disposition, 'stop');
+    }
+
+    // 3. NVIDIA NIM 404 MUST STOP even if body mimics OpenAI's structured model_not_found JSON
+    const nvidiaCalls: string[] = [];
+    const nvidiaRuntime = f.runtime({
+      httpsRequest: syntheticHttps((wire) => {
+        const model = (JSON.parse(wire) as { model: string }).model;
+        nvidiaCalls.push(model);
+        return { status: 404, body: openaiModelNotFound };
+      }),
+    });
+    const nvidiaRes = await f.invoke(nvidiaRuntime, 'router/nvidia-404');
+    assert.equal(nvidiaRes.status, 502);
+    assert.deepEqual(nvidiaCalls, ['bigcode/starcoder2-15b']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('upstream discovery rejects private/mixed DNS, redirects, oversized bodies, leaked credentials and timeouts', async (t) => {
   const f = await executionFixture();
   try {

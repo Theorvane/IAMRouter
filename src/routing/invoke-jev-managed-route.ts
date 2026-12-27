@@ -32,6 +32,7 @@ export class DirectProviderFailure extends Error {
   readonly contentDelivered: boolean;
   readonly networkError: boolean;
   readonly possiblyBilled: boolean;
+  readonly verifiedNonbillableModelMissing: boolean;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
   readonly httpStatus?: number;
@@ -44,6 +45,7 @@ export class DirectProviderFailure extends Error {
     upstreamStatus?: number,
     contentDelivered?: boolean,
     networkError = false,
+    verifiedNonbillableModelMissing = false,
   ) {
     super('Direct provider attempt failed');
     this.name = 'DirectProviderFailure';
@@ -64,6 +66,11 @@ export class DirectProviderFailure extends Error {
         ? Boolean(contentDelivered)
         : responseStarted &&
           (rawHttpStatus === undefined || (rawHttpStatus >= 200 && rawHttpStatus < 300));
+    this.verifiedNonbillableModelMissing =
+      verifiedNonbillableModelMissing === true &&
+      rawHttpStatus === 404 &&
+      possiblyBilled === false &&
+      !this.contentDelivered;
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -357,6 +364,8 @@ export async function invokeManagedRoute<T>(
             contentDelivered: failure.contentDelivered,
             retryAfterSeconds: failure.retryAfterSeconds,
             networkError: failure.networkError,
+            possiblyBilled: failure.possiblyBilled,
+            verifiedNonbillableModelMissing: failure.verifiedNonbillableModelMissing,
           })
         : { disposition: 'stop', cause: 'other', healthSignal: 'none' };
       const budgetExceeded = input.deadlineAtMs !== undefined && finishedAt >= input.deadlineAtMs;
