@@ -1756,7 +1756,7 @@ export const en = {
   'playground.attempt.succeeded': 'Answered',
   'playground.attempt.withStatus': '{{reason}} (HTTP {{status}})',
   'playground.attempt.key': 'The provider rejected the API key',
-  'playground.attempt.missing': 'The provider does not have this model',
+  'playground.attempt.missing': 'The provider returned Not Found',
   'playground.attempt.rate': 'The provider’s rate limit was reached',
   'playground.attempt.timeout': 'The provider did not answer in time',
   'playground.attempt.network': 'The provider could not be reached',
@@ -1771,7 +1771,32 @@ export const en = {
   'playground.skip.quota': 'Its usage limit is reached',
   'playground.skip.unhealthy': 'Marked unhealthy',
   'playground.skip.cooldown': 'Cooling down after recent failures',
-  'playground.skip.attemptLimit': 'The router’s attempt limit was reached',
+  'playground.skip.attemptLimit': 'Not tried: outside the configured attempt plan',
+  'playground.plannedExclusions':
+    '{{count}} listed candidates were outside the configured attempt plan and were not tried.',
+  'playground.showExcluded': 'Show excluded candidates',
+  'playground.hideExcluded': 'Hide excluded candidates',
+  'playground.stoppedBeforeBackup':
+    'Routing stopped on this provider error; no further candidates were called.',
+  'playground.stoppedOnDeadline':
+    'The routing time budget was exhausted; no further candidates were called.',
+  'playground.stoppedOnAttemptBudget':
+    'The configured attempt budget was exhausted; no further candidates were called.',
+  'playground.jevReason.candidate-limit':
+    'Jev was not contacted: more than 255 eligible candidates.',
+  'playground.jevReason.state-limit':
+    'Jev was not contacted: decision state exceeded 32,768 characters.',
+  'playground.jevReason.invalid-options': 'Jev was not contacted: candidate options were invalid.',
+  'playground.jevReason.invalid-response': 'Jev returned an invalid decision.',
+  'playground.jevReason.below-threshold':
+    'The Jev decision did not meet the configured thresholds.',
+  'playground.jevReason.timeout': 'The Jev decision timed out.',
+  'playground.jevReason.jev-error': 'The Jev decision service was unavailable.',
+  'playground.jevReason.invalid-thresholds': 'The configured Jev thresholds were invalid.',
+  'playground.jevReason.jev-config-unavailable': 'Jev configuration was unavailable.',
+  'playground.jevReason.concurrency-limited':
+    'The Jev decision concurrency limit prevented selection.',
+  'playground.jevReason.rate-limited': 'The Jev decision rate limit prevented selection.',
   'playground.skip.other': 'Not available',
   'playground.error.network': 'The console could not be reached',
   'playground.error.network.next': 'Check your connection, then retry.',

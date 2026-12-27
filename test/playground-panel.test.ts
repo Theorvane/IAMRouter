@@ -8,6 +8,9 @@ import {
   type PlaygroundBlock,
   parsePlaygroundMarkdown,
 } from '../src/management/playground-panel.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
+import { invokeOwnedRoute } from '../src/routing/owned-route.ts';
+import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
 const flush = async () => {
@@ -307,6 +310,234 @@ test('a router answer lists every attempt with the reason for the failure', asyn
   assert.equal(f.get('details:1').attributes['aria-expanded'], 'true');
   f.click('details:1');
   assert.equal(f.get('details:1').attributes['aria-expanded'], 'false');
+});
+
+test('large failed router distinguishes Jev bounds, terminal stop and planned exclusions', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const f = fixture({ locale, routers: [router('router/jev', ['one', 'two'])] });
+    await flush();
+    f.choose('router/jev');
+    f.next(502, {
+      error: { code: 'upstream_failed' },
+      trace: {
+        strategy: 'jev',
+        jev: { outcome: 'error', choice: null, fallbackReason: 'candidate-limit' },
+        attempts: [
+          attempt('one', {
+            status: 'failed',
+            httpStatus: 404,
+            errorClass: 'client-error',
+            disposition: 'stop',
+          }),
+        ],
+        excluded: Array.from({ length: 2186 }, (_, i) => ({
+          candidateId: `not-tried-${i}`,
+          providerId: 'routeway',
+          reason: 'attempt-limit',
+        })),
+      },
+    });
+    await f.say('Hi');
+    const dictionary = locale === 'en' ? en : ko;
+    assert.ok(f.text().includes(dictionary['playground.jevReason.candidate-limit']));
+    assert.ok(f.text().includes(dictionary['playground.stoppedBeforeBackup']));
+    assert.match(f.text(), /2186/u);
+    assert.doesNotMatch(f.text(), /not-tried-2185/u);
+    assert.ok(
+      all(f.root).filter((node) => node.attributes['data-status'] === 'excluded').length < 10,
+    );
+    f.click('excluded:1');
+    assert.match(f.text(), /not-tried-2185/u);
+    assert.ok(f.text().includes(dictionary['playground.skip.attemptLimit']));
+    assert.doesNotMatch(f.text(), /attempt limit was reached|최대 시도 횟수에 도달/u);
+    if (locale === 'en') {
+      assert.doesNotMatch(f.text(), /1 fallback/u);
+      assert.match(f.text(), /The provider returned Not Found \(HTTP 404\)/u);
+    }
+    assert.equal(f.get('excluded:1').attributes['aria-expanded'], 'true');
+    f.click('excluded:1');
+    assert.doesNotMatch(f.text(), /not-tried-2185/u);
+    assert.deepEqual(f.missing, []);
+  }
+});
+
+test('real routing traces distinguish deadline, attempt budget and terminal provider stops in EN/KO', async () => {
+  async function run(
+    status: number,
+    elapsed: number,
+    maxAttempts: number,
+    totalTimeoutMs: number,
+    skipFirst = false,
+  ) {
+    let clock = 0;
+    const contacted: string[] = [];
+    const store = createRoutingTraceStore();
+    const result = await invokeOwnedRoute({
+      principalId: 'fixture-user',
+      credentialId: 'fixture-token',
+      policyVersions: [],
+      requestId: 'deadline-fixture',
+      routeVersion: 'fixture-v1',
+      modelAlias: 'router/priority',
+      principalActive: true,
+      statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+      routeStrategy: 'priority',
+      maxAttempts,
+      totalTimeoutMs,
+      traceStore: store,
+      registrations: [{ id: 'nvidia', providerId: 'freellmapi-10-nvidia', kind: 'direct' }],
+      candidates: Array.from({ length: maxAttempts + 1 }, (_, i) => ({
+        id: `candidate-${i}`,
+        registrationId: 'nvidia',
+        providerId: 'freellmapi-10-nvidia',
+        upstreamModelId: i === 0 ? 'bigcode/starcoder2-15b' : `mock-backup-${i}`,
+        priority: i,
+        capabilityEligible: true,
+        healthy: true,
+        quotaEligible: true,
+      })),
+      ports: {
+        now: () => clock,
+        reserve: async () => ({ complete: async () => {} }),
+        writeAudit: async () => {},
+        writeUsage: async () => {},
+        beforeAttempt: async (candidate) =>
+          skipFirst && candidate.id === 'candidate-0'
+            ? { allowed: false, reason: 'cooldown' }
+            : { allowed: true },
+        invokeDirect: async (candidate) => {
+          contacted.push(candidate.id);
+          clock += elapsed;
+          throw new DirectProviderFailure(
+            status === 503 ? 'server-error' : 'other',
+            true,
+            true,
+            undefined,
+            status,
+          );
+        },
+        invokeOpenRouter: async () => {
+          throw new Error('Unexpected mock transport');
+        },
+      },
+    });
+    assert.equal(result.status, 'failed');
+    const trace = store.get('deadline-fixture');
+    assert.ok(trace);
+    return { trace, contacted };
+  }
+  const exact = await run(503, 1001, 2, 1000);
+  assert.equal(exact.contacted.length, 1);
+  assert.equal(exact.trace.attempts[0]?.fallbackReason, 'deadline-exceeded');
+  assert.equal(exact.trace.attempts[0]?.disposition, 'stop');
+  const budget = await run(503, 100, 2, 1000);
+  assert.equal(budget.contacted.length, 2);
+  const oneAttempt = await run(503, 100, 1, 1000);
+  const nvidia = await run(404, 565, 32, 60000);
+  assert.equal(nvidia.contacted.length, 1);
+  assert.equal(nvidia.trace.attempts[0]?.possiblyBilled, true);
+  const slowTerminal = await run(404, 1001, 2, 1000);
+  const terminalAtLimit = await run(404, 1001, 1, 1000);
+  const boundary = await run(503, 1000, 2, 1000);
+  const skipped = await run(503, 100, 2, 1000, true);
+  assert.deepEqual(
+    skipped.trace.attempts.map((a) => a.attemptNumber),
+    [0, 1],
+  );
+  const cases = [
+    { trace: exact.trace, expected: 'playground.stoppedOnDeadline' },
+    {
+      trace: { ...exact.trace, totalTimeoutMs: undefined, totalDurationMs: undefined },
+      expected: 'playground.stoppedOnDeadline',
+    },
+    { trace: boundary.trace, expected: 'playground.stoppedOnDeadline' },
+    {
+      trace: {
+        ...exact.trace,
+        attempts: exact.trace.attempts.map(({ fallbackReason: _reason, ...a }) => a),
+      },
+      expected: 'playground.stoppedOnDeadline',
+    },
+    { trace: budget.trace, expected: 'playground.stoppedOnAttemptBudget' },
+    {
+      trace: { ...budget.trace, totalDurationMs: 1001 },
+      expected: 'playground.stoppedOnAttemptBudget',
+    },
+    { trace: oneAttempt.trace, expected: 'playground.stoppedOnAttemptBudget' },
+    { trace: nvidia.trace, expected: 'playground.stoppedBeforeBackup' },
+    { trace: slowTerminal.trace, expected: 'playground.stoppedBeforeBackup' },
+    { trace: terminalAtLimit.trace, expected: 'playground.stoppedBeforeBackup' },
+    { trace: skipped.trace, expected: undefined },
+    { trace: { ...budget.trace, maxAttempts: undefined }, expected: undefined },
+    {
+      trace: {
+        ...budget.trace,
+        attempts: budget.trace.attempts.map((a) => ({ ...a, contentDelivered: true })),
+      },
+      expected: undefined,
+    },
+    {
+      trace: {
+        ...budget.trace,
+        attempts: budget.trace.attempts.map((a) => ({ ...a, httpStatus: 404 })),
+      },
+      expected: undefined,
+    },
+    {
+      trace: {
+        ...exact.trace,
+        attempts: exact.trace.attempts.map(
+          ({ fallbackReason: _reason, contentDelivered: _content, ...a }) => a,
+        ),
+      },
+      expected: undefined,
+    },
+  ];
+  for (const locale of ['en', 'ko'] as const) {
+    const dictionary = locale === 'en' ? en : ko;
+    for (const { trace, expected } of cases) {
+      const f = fixture({ locale, routers: [router('router/priority', ['one', 'two'])] });
+      await flush();
+      f.choose('router/priority');
+      f.next(502, { error: { code: 'upstream_failed' }, trace });
+      await f.say('Hi');
+      for (const key of [
+        'playground.stoppedOnDeadline',
+        'playground.stoppedOnAttemptBudget',
+        'playground.stoppedBeforeBackup',
+      ]) {
+        const message = dictionary[key as keyof typeof dictionary];
+        assert.equal(
+          f.text().includes(message),
+          expected === key,
+          `${locale}: ${expected}, ${key}`,
+        );
+      }
+      assert.deepEqual(f.missing, []);
+    }
+  }
+});
+
+test('unknown Jev diagnostics remain generic and small exclusion lists stay visible', async () => {
+  const f = fixture();
+  await flush();
+  f.next(
+    200,
+    answer('ok', {
+      trace: {
+        jev: { outcome: 'error', fallbackReason: 'private upstream error with secret' },
+        attempts: [attempt('one')],
+        excluded: [{ candidateId: 'outside-plan', reason: 'attempt-limit' }],
+      },
+    }),
+  );
+  await f.say('Hi');
+  f.click('details:1');
+  assert.match(f.text(), /Jev made no choice/u);
+  assert.match(f.text(), /outside-plan/u);
+  assert.doesNotMatch(f.text(), /private upstream|secret/u);
+  assert.equal(f.find('excluded:1'), undefined);
+  assert.deepEqual(f.missing, []);
 });
 
 test('follow-up messages replay the conversation without failed turns', async () => {
