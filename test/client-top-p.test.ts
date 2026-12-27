@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -46,13 +46,13 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -70,8 +70,8 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -123,14 +123,7 @@ function httpFixture(
     }),
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
@@ -221,7 +214,7 @@ for (const kind of kinds) {
       assert.doesNotMatch(JSON.stringify(f.audits), /marker|fixture-key/u);
     }
   });
-  if (kind !== 'openrouter') {
+  if (kind !== 'openai-replay') {
     test(`${kind} retains administrator output cap alongside top_p and stop`, async () => {
       const f = adapter(kind, 32);
       await f.call({ ...samplingRequest(0.37), max_tokens: 64, stop: ['marker'] } as ChatRequest);
@@ -233,7 +226,7 @@ for (const kind of kinds) {
 test('invalid public top_p is audited before routes without leaking input', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     for (const value of [-0.01, 1.01, 'private fixture invalid top_p', true, {}, []]) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       const response = await f.handler(httpRequest(path, value));
       assert.equal(response.status, 400);
       assert.equal(f.routes(), 0);
@@ -246,7 +239,7 @@ test('invalid public top_p is audited before routes without leaking input', asyn
   }
 });
 test('top_p retains implicit/explicit denial, limits and required audit enforcement', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     for (const [options, status] of [
       [{ deny: true }, 403],
       [{ explicitDeny: true }, 403],

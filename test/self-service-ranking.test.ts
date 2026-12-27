@@ -244,7 +244,7 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
   }
 });
 
-test('one router can rank Google, Cloudflare and OpenRouter models with their own adapters', async () => {
+test('one router can rank Google, Cloudflare and a generic compatible account with their own adapters', async () => {
   const f = await selfServiceFixture();
   const cloudflareAccount = 'cf-account-0001';
   try {
@@ -262,8 +262,8 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
     });
     await f.addAccount({
       accountId: 'openrouter',
-      providerKind: 'openrouter',
-      origin: 'https://openrouter.ai',
+      providerKind: 'custom',
+      origin: 'https://compatible.fixture.example',
       credential: 'synthetic-openrouter-key-0000',
     });
     const delegated = {
@@ -271,10 +271,14 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
       accountId: 'openrouter',
       upstreamModelId: 'meta-llama/llama-3.3-70b',
     };
-    await assert.rejects(
-      f.service.writeModel(actor, { action: 'activate', models: [delegated] }),
-      (error: unknown) =>
-        error instanceof Error && 'code' in error && error.code === 'final_provider_required',
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [delegated],
+    });
+    assert.equal(
+      (await f.service.listModels()).find((row) => row.id === delegated.id)?.providerSlug,
+      undefined,
     );
     await f.service.writeModel(actor, {
       action: 'activate',
@@ -285,7 +289,7 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
           accountId: 'workers',
           upstreamModelId: '@cf/meta/llama-3.1-8b-instruct',
         },
-        { ...delegated, providerSlug: 'groq' },
+        delegated,
       ],
     });
     await f.service.saveRouters(actor, {
@@ -344,7 +348,7 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
     assert.deepEqual(
       last.wire.map((call) => call.path),
       [
-        '/api/v1/chat/completions',
+        '/v1/chat/completions',
         `/client/v4/accounts/${cloudflareAccount}/ai/v1/chat/completions`,
         '/v1beta/models/gemini-3-flash:generateContent',
       ],
@@ -358,7 +362,7 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
       ],
     );
     const pinned = (JSON.parse(last.wire[0]?.body ?? '{}') as { provider: unknown }).provider;
-    assert.deepEqual((pinned as { only: string[] }).only, ['groq']);
+    assert.equal(pinned, undefined);
 
     const first = await externalGateway(
       f,
@@ -373,7 +377,7 @@ test('one router can rank Google, Cloudflare and OpenRouter models with their ow
       reader: 'user:denied',
       statements: [
         ...ALLOW_ALL,
-        { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:groq'] },
+        { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:openrouter'] },
       ],
     });
     assert.deepEqual((await denied.chat('router/mixed')).calls, ['@cf/meta/llama-3.1-8b-instruct']);

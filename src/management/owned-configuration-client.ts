@@ -444,7 +444,6 @@ export function readRoutingSettingsChoices(request: CatalogRequest, signal: Abor
         openai: 'https://api.openai.com',
         anthropic: 'https://api.anthropic.com',
         google: 'https://generativelanguage.googleapis.com',
-        openrouter: 'https://openrouter.ai',
       };
       const eligible = providers.filter((provider) => provider.origin === origins[provider.kind]);
       return {

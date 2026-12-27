@@ -6,7 +6,7 @@ import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { countCatalog } from './model-count-fixture.ts';
 import { discoveryFixture, discoveryPrivacy } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const relativeLinks of [false, true])
     test(`installed OpenRouter SDK counts ${kind} authorized models and applies fresh IAM, relativeLinks=${relativeLinks}`, async () => {
       const models = countCatalog(kind);
@@ -34,7 +34,11 @@ for (const kind of ['managed', 'delegated'] as const)
         assert.deepEqual(await router.models.count({ outputModalities: 'text,image' }), {
           data: { count: 5 },
         });
-        f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+        f.statements.push({
+          effect: 'Deny',
+          actions: ['*'],
+          resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+        });
         assert.deepEqual(await router.models.count({ outputModalities: 'all' }), {
           data: { count: 0 },
         });

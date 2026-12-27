@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { probabilityFixture, probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const) {
   for (const delegated of [false, true])
     for (const responseStarted of [true, false])
-      test(`upstream status ${base} delegated=${delegated} responseStarted=${responseStarted}: custom metadata remains bounded`, async () => {
+      test(`upstream status ${base} nativeReplay=${delegated} responseStarted=${responseStarted}: custom metadata remains bounded`, async () => {
         for (const category of ['rate-limit', 'server-error', 'timeout', 'other'] as const)
           for (const status of [
             undefined,
@@ -27,14 +26,10 @@ for (const base of ['/v1', '/api/v1'] as const) {
             Infinity,
             {},
           ]) {
-            const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+            const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
             const failure = Object.assign(
               delegated
-                ? new OpenRouterChatFailure(
-                    category === 'other' ? 'upstream' : category,
-                    responseStarted,
-                    true,
-                  )
+                ? new DirectProviderFailure(category, responseStarted, true)
                 : new DirectProviderFailure(category, responseStarted, true),
               { upstreamStatus: status },
             );
@@ -43,7 +38,7 @@ for (const base of ['/v1', '/api/v1'] as const) {
             };
             const handler = createChatHandler({
               ...f.ports,
-              ...(delegated ? { invokeOpenRouter: invoke } : { invokeDirect: invoke }),
+              invokeDirect: invoke,
             });
             const response = await handler(f.request(base));
             const matching =
@@ -60,8 +55,8 @@ for (const base of ['/v1', '/api/v1'] as const) {
       });
 
   for (const delegated of [false, true])
-    test(`upstream status ${base} delegated=${delegated}: unclassified exceptions cannot supply status`, async () => {
-      const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+    test(`upstream status ${base} nativeReplay=${delegated}: unclassified exceptions cannot supply status`, async () => {
+      const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
       const invoke = async () => {
         throw Object.assign(new Error('private fixture-provider-key'), {
           category: 'rate-limit',
@@ -72,7 +67,7 @@ for (const base of ['/v1', '/api/v1'] as const) {
       };
       const handler = createChatHandler({
         ...f.ports,
-        ...(delegated ? { invokeOpenRouter: invoke } : { invokeDirect: invoke }),
+        invokeDirect: invoke,
       });
       const response = await handler(f.request(base));
       assert.equal(response.status, 502);

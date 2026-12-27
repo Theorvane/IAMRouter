@@ -9,7 +9,7 @@ import {
   discoveryPrivacy,
 } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'generic'] as const) {
   test(`catalog client reads real ${kind} HTTP list/detail and fresh IAM without provider calls`, async () => {
     const f = discoveryFixture([discoveryModel('team/模型', { kind, basic: true })]);
     const server = createNodeRequestServer(f.handler);
@@ -28,7 +28,11 @@ for (const kind of ['managed', 'delegated'] as const) {
       if (listed.state !== 'ready') assert.fail('list unavailable');
       assert.equal(listed.data.length, 1);
       assert.deepEqual(await client.detail('team/模型'), { state: 'ready', data: listed.data[0] });
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       assert.deepEqual(await client.detail('team/模型'), { state: 'missing' });
       assert.deepEqual(await client.list(), { state: 'ready', data: [] });
       assert.equal(f.reads(), 4);

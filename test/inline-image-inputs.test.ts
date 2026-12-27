@@ -17,11 +17,11 @@ import {
   imagePrivacy,
   inlineUrl,
 } from './inline-image-inputs-fixture.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
 const history = (content: unknown, role = 'user') => [{ role, content }];
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const fields = {
@@ -39,7 +39,7 @@ for (const kind of ['openai', 'openrouter'] as const)
           if (stream) assert.ok(text.endsWith('data: [DONE]\n\n'));
           assert.deepEqual(f.sent[0]?.messages, imageHistory);
           assert.equal(f.records[0]?.usage.totalTokens, 3);
-          if (kind === 'openrouter')
+          if (nativeFixtureKind(kind) === 'openrouter')
             assert.deepEqual(f.sent[0]?.provider, {
               only: ['provider'],
             });
@@ -102,7 +102,7 @@ for (const kind of ['anthropic', 'google'] as const)
           imagePrivacy(f);
         }
       });
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: all portable MIME/detail literals and image-only arrays preserve omission`, async () => {
     for (const mime of ['png', 'jpeg', 'webp', 'gif'])
       for (const detail of [undefined, 'auto', 'low', 'high']) {
@@ -202,7 +202,7 @@ test('per-image and aggregate history budgets admit the boundary and reject over
       role: 'user',
       content: [{ type: 'image_url', image_url: { url } }],
     }));
-    const f = imageFixture('openrouter');
+    const f = imageFixture('openai-replay');
     const r = await f.handler(f.request('/api/v1', { messages }));
     assert.equal(r.status, allowed ? 200 : 400);
     await r.text();

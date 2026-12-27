@@ -22,7 +22,7 @@ async function listed(f: ReturnType<typeof discoveryFixture>, query: string) {
 }
 for (const sort of priceSorts) {
   test(`${sort} compares exact base means with stable ties and missing last on both route kinds`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const models = priceOrderCatalog(kind);
       const original = structuredClone(models);
       const f = discoveryFixture(models);

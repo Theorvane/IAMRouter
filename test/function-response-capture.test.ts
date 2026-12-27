@@ -89,10 +89,9 @@ test('response projection preserves inherited fields and ignores unknown keys', 
 });
 
 test('delegated public invoker sanitizes throwing response normalization', async () => {
-  const { createOpenRouterChatInvoker, OpenRouterChatFailure } = await import(
-    '../src/providers/openrouter-chat.ts'
-  );
-  const invoke = createOpenRouterChatInvoker({
+  const { createNativeChatReplay } = await import('./helpers/native-replay-invokers.ts');
+  const { DirectProviderFailure } = await import('../src/routing/invoke-jev-managed-route.ts');
+  const invoke = createNativeChatReplay({
     credentialRef: 'secret/reference',
     resolveSecret: async () => 'fixture-key',
     fetcher: async () => {
@@ -137,8 +136,8 @@ test('delegated public invoker sanitizes throwing response normalization', async
       },
     ),
     (error: unknown) => {
-      assert.ok(error instanceof OpenRouterChatFailure);
-      assert.equal(error.category, 'upstream');
+      assert.ok(error instanceof DirectProviderFailure);
+      assert.equal(error.category, 'other');
       assert.equal(error.responseStarted, true);
       assert.equal(error.possiblyBilled, true);
       assert.doesNotMatch(error.message, /private getter|fixture-key/u);

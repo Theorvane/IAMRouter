@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
-import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { assertRetiredClientSdkRequest } from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -164,12 +162,14 @@ function request(path: string, fields: Record<string, unknown> = {}) {
   });
 }
 
-test('delegated min_p passes both public bases with exact forwarding', async () => {
+test('retired min_p denies both public bases before credentials', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     const f = httpFixture('openrouter');
     const response = await f.handler(request(path, { min_p: 0.25 }));
-    assert.equal(response.status, 200);
-    assert.equal(f.sent[0]?.min_p, 0.25);
+    assert.equal(response.status, 503);
+    assert.equal(f.secrets(), 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.usage, []);
   }
 });
 
@@ -182,11 +182,12 @@ for (const kind of kinds)
         const response = await f.handler(
           request(path, value === undefined ? {} : { min_p: value }),
         );
-        assert.equal(response.status, unsupported ? 502 : 200);
-        assert.equal(f.secrets(), unsupported ? 0 : 1);
-        assert.equal(f.sent.length, unsupported ? 0 : 1);
-        assert.equal(f.usage.length, unsupported ? 0 : 1);
-        if (!unsupported) assert.equal(f.sent[0]?.min_p, value ?? undefined);
+        assert.equal(response.status, kind === 'openrouter' ? 503 : unsupported ? 502 : 200);
+        assert.equal(f.secrets(), kind === 'openrouter' || unsupported ? 0 : 1);
+        assert.equal(f.sent.length, kind === 'openrouter' || unsupported ? 0 : 1);
+        assert.equal(f.usage.length, kind === 'openrouter' || unsupported ? 0 : 1);
+        if (kind !== 'openrouter' && !unsupported)
+          assert.equal(f.sent[0]?.min_p, value ?? undefined);
       }
   });
 const invalids = [-0.1, 1.1, 'private invalid', true, [], {}];
@@ -225,8 +226,10 @@ test('delegated min_p is captured once before asynchronous credential resolution
   const f = adapter('openrouter', undefined, () => {
     mutable.min_p = 0.9;
   });
-  await f.call(mutable as unknown as ChatRequest);
-  assert.equal(f.sent[0]?.min_p, 0.25);
+  await assert.rejects(f.call(mutable as unknown as ChatRequest));
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
+  assert.equal(mutable.min_p, 0.25);
   let reads = 0;
   const getter = Object.defineProperty(input(), 'min_p', {
     get: () => {
@@ -235,8 +238,9 @@ test('delegated min_p is captured once before asynchronous credential resolution
     },
   });
   const observed = adapter('openrouter');
-  await observed.call(getter as unknown as ChatRequest);
-  assert.equal(observed.sent[0]?.min_p, 0.3);
+  await assert.rejects(observed.call(getter as unknown as ChatRequest));
+  assert.deepEqual(observed.sent, []);
+  assert.equal(observed.secrets(), 0);
   assert.equal(reads, 1);
 });
 test('min_p retains denial, limit, safe transport failure and accounting boundaries', async () => {
@@ -248,51 +252,22 @@ test('min_p retains denial, limit, safe transport failure and accounting boundar
   ]) {
     const f = httpFixture('openrouter', options),
       response = await f.handler(request('/api/v1/chat/completions', { min_p: 0.2 }));
-    assert.equal(response.status, options.limit ? 429 : options.audit ? 503 : 403);
+    assert.equal(response.status, options.deny || options.explicitDeny ? 403 : 503);
     assert.equal(f.secrets(), 0);
     assert.equal(f.sent.length, 0);
     assert.equal(f.usage.length, 0);
   }
   const f = httpFixture('openrouter', { fail: true });
   const response = await f.handler(request('/api/v1/chat/completions', { min_p: 0.2 }));
-  assert.equal(response.status, 502);
-  assert.equal(f.usage.length, 1);
+  assert.equal(response.status, 503);
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.usage.length, 0);
   assert.doesNotMatch(await response.text(), /private|fixture-key/u);
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private prompt|fixture-key/u);
 });
-test('actual OpenRouter and OpenAI SDK sockets forward delegated min_p on both bases', async () => {
-  const f = httpFixture('openrouter'),
-    server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    for (const base of ['/v1', '/api/v1']) {
-      const url = `http://127.0.0.1:${address.port}${base}`;
-      const openai = new OpenAI({ apiKey: 'fixture', baseURL: url, maxRetries: 0 });
-      const result = await openai.chat.completions.create(
-        input({ min_p: 0 }) as OpenAI.ChatCompletionCreateParamsNonStreaming,
-      );
-      assert.equal(result.choices[0]?.message.content, 'reply');
-      assert.equal(f.sent.at(-1)?.min_p, 0);
-      const router = new OpenRouter({
-        apiKey: 'fixture',
-        serverURL: url,
-        retryConfig: { strategy: 'none' },
-      });
-      const completion = await router.chat.send({
-        chatRequest: { model: 'chat', messages: [{ role: 'user', content: 'text' }], minP: 0.25 },
-      });
-      assert.ok('choices' in completion);
-      assert.equal(completion.choices[0]?.message.content, 'reply');
-      assert.equal(f.sent.at(-1)?.min_p, 0.25);
-    }
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('actual SDK sockets deny retired min_p on both bases', async () => {
+  await assertRetiredClientSdkRequest({ min_p: 0.25 });
 });
 
 test('delegated min_p cannot return success before required ledger and outcome audit', async () => {
@@ -300,8 +275,9 @@ test('delegated min_p cannot return success before required ledger and outcome a
     const f = httpFixture('openrouter', options),
       response = await f.handler(request('/api/v1/chat/completions', { min_p: 0.2 }));
     assert.equal(response.status, 503);
-    assert.equal(f.sent.length, 1);
-    assert.equal(f.usage.length, options.ledger ? 0 : 1);
+    assert.equal(f.secrets(), 0);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.usage.length, 0);
     assert.doesNotMatch(await response.text(), /private|fixture-key/u);
   }
 });

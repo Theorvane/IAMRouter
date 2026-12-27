@@ -7,6 +7,7 @@ import {
 } from '../configuration/owned-configuration.ts';
 import { validateNamedRoutingModelIds } from '../configuration/routing-model-id-collisions.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import type { HealthDestination, HealthEvidence } from '../routing/automatic-health.ts';
 import type { PublishedModel } from './chat-handler.ts';
 import {
@@ -126,8 +127,28 @@ export function createPostgresOwnedModelCatalog(ports: OwnedModelCatalogPorts) {
         )
           throw new OwnedRuntimeUnavailable();
       }
-      const approval = parseRuntimeApproval(await loadRuntimeApproval(principal.id), clock(now));
-      const registryVersion = attestOwnedConfiguration(configuration, approval.registry);
+      const executionProviders = configuration.providers.filter((provider) =>
+        isExecutableProviderDestination(provider.kind, provider.origin),
+      );
+      const executionIds = new Set(executionProviders.map((provider) => provider.id));
+      const executionConfiguration = {
+        ...configuration,
+        providers: executionProviders,
+        routes: configuration.routes
+          .map((route) => ({
+            ...route,
+            candidates: route.candidates.filter((candidate) =>
+              executionIds.has(candidate.transportProviderId),
+            ),
+          }))
+          .filter((route) => route.candidates.length > 0),
+      };
+      const approval = parseRuntimeApproval(
+        await loadRuntimeApproval(principal.id),
+        clock(now),
+        executionIds,
+      );
+      const registryVersion = attestOwnedConfiguration(executionConfiguration, approval.registry);
       const revision = number(row.revision_id),
         generation = number(row.generation),
         created = number(row.created_at_ms);
@@ -138,9 +159,10 @@ export function createPostgresOwnedModelCatalog(ports: OwnedModelCatalogPorts) {
           const provider = configuration.providers.find(
             (p) => p.id === candidate.transportProviderId,
           );
+          if (!provider) throw new OwnedRuntimeUnavailable();
+          if (!isExecutableProviderDestination(provider.kind, provider.origin)) continue;
           const entry = sourceEntry(approval, route, candidate);
           if (
-            !provider ||
             !entry ||
             provider.origin !== OWNED_PROVIDER_ORIGINS[provider.kind] ||
             entry.origin !== provider.origin ||
@@ -194,8 +216,10 @@ export function createPostgresOwnedModelCatalog(ports: OwnedModelCatalogPorts) {
       const provider = snapshot.configuration.providers.find(
         (p) => p.id === candidate.transportProviderId,
       );
+      if (!provider) throw new OwnedRuntimeUnavailable();
+      if (!isExecutableProviderDestination(provider.kind, provider.origin)) continue;
       const entry = sourceEntry(snapshot.approval, route, candidate);
-      if (!provider || !entry) throw new OwnedRuntimeUnavailable();
+      if (!entry) throw new OwnedRuntimeUnavailable();
       const health = ownedHealthDestination(
         route.sourceAlias ?? route.alias,
         { ...candidate, id: entry.candidateId },

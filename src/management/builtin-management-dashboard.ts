@@ -3924,7 +3924,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       openai: 'https://api.openai.com',
       anthropic: 'https://api.anthropic.com',
       google: 'https://generativelanguage.googleapis.com',
-      openrouter: 'https://openrouter.ai',
     };
     const regProviders =
       registry.state === 'ready'
@@ -3942,7 +3941,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       regProviders.length > 0
         ? regProviders
         : publishedConfig.state === 'ready' && publishedConfig.data
-          ? list(publishedConfig.data.providers)
+          ? list(publishedConfig.data.providers).filter(
+              (provider) => str(provider.origin) === origins[str(provider.kind) ?? ''],
+            )
           : [];
 
     function sortDraftCandidates(candidates: DraftCandidate[]): DraftCandidate[] {
@@ -4909,17 +4910,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         authMechanism: 'api_key',
         keylessAllowed: false,
         defaultQuota: { unit: 'RPD', limit: 1500, resetPolicy: 'midnight_pt' },
-      },
-      {
-        kind: 'openrouter',
-        name: 'OpenRouter',
-        category: 'free_tier',
-        billingTier: 'free',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'api_key',
-        keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 50, resetPolicy: 'midnight_utc' },
       },
       {
         kind: 'groq',

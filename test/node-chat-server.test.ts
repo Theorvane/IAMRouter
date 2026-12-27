@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 test('Node server accepts a socket request and returns the Jev-managed completion', async () => {
   const server = createNodeChatServer({
@@ -87,7 +87,7 @@ test('Node server accepts a socket request and returns the Jev-managed completio
 test('Node server bounds a delegated chat request through the OpenRouter adapter', async () => {
   const outbound: { url: string; body: unknown; authorization: string | null }[] = [];
   const audit: unknown[] = [];
-  const invokeOpenRouter = createOpenRouterChatInvoker({
+  const invokeOpenRouter = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async (ref) => {
       assert.equal(ref, 'secret/openrouter');
@@ -122,13 +122,13 @@ test('Node server bounds a delegated chat request through the OpenRouter adapter
       ],
     }),
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v2',
       credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'provider-one',
-          kind: 'delegated',
+          kind: 'managed',
           upstreamModelId: 'openai/gpt-4o',
           providerId: 'openai',
         },
@@ -143,13 +143,7 @@ test('Node server bounds a delegated chat request through the OpenRouter adapter
     writeAudit: async (event) => {
       audit.push(event);
     },
-    invokeDirect: async () => {
-      throw new Error('unexpected direct call');
-    },
-    invokeOpenRouter: (credentialRef, attempt, request) => {
-      assert.equal(credentialRef, 'secret/openrouter');
-      return invokeOpenRouter(attempt, request);
-    },
+    invokeDirect: (attempt, request) => invokeOpenRouter(attempt, request),
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -164,12 +158,11 @@ test('Node server bounds a delegated chat request through the OpenRouter adapter
     assert.equal(((await response.json()) as { id: string }).id, 'generation-2');
     assert.deepEqual(outbound, [
       {
-        url: 'https://openrouter.ai/api/v1/chat/completions',
+        url: 'https://api.openai.com/v1/chat/completions',
         body: {
           model: 'openai/gpt-4o',
           messages: [{ role: 'user', content: 'Hello' }],
           stream: false,
-          provider: { only: ['azure'] },
         },
         authorization: 'Bearer upstream-key',
       },

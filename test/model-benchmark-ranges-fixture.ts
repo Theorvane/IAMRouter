@@ -2,7 +2,7 @@ import { scoredModel } from './model-benchmark-order-fixture.ts';
 import { discoveryModel } from './model-discovery-filters-fixture.ts';
 
 export const indices = ['intelligence_index', 'coding_index', 'agentic_index'] as const;
-export function rangeCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function rangeCatalog(kind: 'managed' | 'generic' = 'managed') {
   const deniedProvider = scoredModel('private-provider', [5, 5, 5], [], kind);
   Object.assign(deniedProvider.routes[0]?.candidates[0] ?? {}, { providerId: 'private-provider' });
   const disabled = scoredModel('disabled', [5, 5, 5], [], kind);

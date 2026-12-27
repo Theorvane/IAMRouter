@@ -4,7 +4,7 @@ import test from 'node:test';
 import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 import {
   blockFixture,
   blockHistory,
@@ -15,7 +15,7 @@ import {
   sdkBlockHistory,
 } from './text-block-cache-control-fixture.ts';
 
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const stream of [false, true])
@@ -33,7 +33,8 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             });
             const result = await raw.chat.completions.create({
               model: 'chat',
-              messages: kind === 'anthropic' ? blockHistory : delegatedBlockHistory,
+              messages:
+                nativeFixtureKind(kind) === 'anthropic' ? blockHistory : delegatedBlockHistory,
               stream,
               ...(mode === 'function' ? { tools: probabilityTools } : {}),
             });
@@ -85,9 +86,12 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             for (const body of f.sent) {
               assert.deepEqual(
                 body.messages,
-                kind === 'anthropic' ? expectedNativeHistory : delegatedBlockHistory,
+                nativeFixtureKind(kind) === 'anthropic'
+                  ? expectedNativeHistory
+                  : delegatedBlockHistory,
               );
-              if (kind === 'anthropic') assert.deepEqual(body.system, expectedSystem);
+              if (nativeFixtureKind(kind) === 'anthropic')
+                assert.deepEqual(body.system, expectedSystem);
             }
             assert.equal(f.records.length, 2);
             blockPrivacy(f);

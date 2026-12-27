@@ -5,10 +5,12 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind, output = '{"ok":true}') {
   if (kind === 'anthropic')
@@ -65,7 +67,7 @@ function adapter(
       return new Response(
         chunk({ content: '{"ok":true}' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -76,13 +78,13 @@ function adapter(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -96,7 +98,7 @@ function adapter(
           fetcher,
         });
   return {
-    stream: createOpenRouterTextStreamInvoker({
+    stream: createNativeTextReplay({
       credentialRef: 'secret/reference',
       resolveSecret,
       fetcher,
@@ -105,8 +107,8 @@ function adapter(
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -159,20 +161,12 @@ function httpFixture(
           },
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.outcomeFail && (event.kind === 'attempt' || event.kind === 'delegated-attempt'))
-        throw new Error('private schema audit');
+      if (options.outcomeFail && event.kind === 'attempt') throw new Error('private schema audit');
       if (options.audit) throw new Error('private fixture');
       audits.push(event);
     },
@@ -180,7 +174,7 @@ function httpFixture(
       if (options.usageFail) throw new Error('private schema usage');
       usage.push(record);
     },
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
     resolveVerifiedProviderSlug: async () => 'provider',
@@ -269,7 +263,7 @@ for (const kind of kinds) {
   });
 }
 test('format snapshots at HTTP and native boundaries resist secret-await mutation', async () => {
-  for (const kind of ['openai', 'google', 'openrouter'] as const) {
+  for (const kind of ['openai', 'google', 'openai-replay'] as const) {
     const format = { type: 'json_object' };
     const native = adapter(kind, undefined, () => {
       format.type = 'text';
@@ -303,7 +297,7 @@ const invalids = [
 test('malformed formats reject at HTTP before routing and keep metadata safe', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const format of invalids) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       const response = await f.handler(request(path, format));
       assert.equal(response.status, 400);
       assert.equal(f.routes(), 0);
@@ -376,7 +370,7 @@ function schemaFormat(strict?: boolean | null) {
     },
   };
 }
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: JSON-schema formats forward exact bounded JSON on both HTTP bases`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const strict of [undefined, null, false, true]) {
@@ -495,7 +489,7 @@ test('malformed JSON-schema configs reject before routing on both bases', async 
       { ...config, strict: 'true' },
       { ...config, provider: 'private destination' },
     ]) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       const response = await f.handler(request(path, { type: 'json_schema', json_schema }));
       assert.equal(response.status, 400);
       assert.equal(f.routes(), 0);
@@ -534,7 +528,7 @@ test('native schema capture rejects non-JSON trees and bounded-resource violatio
     accessor,
     { array },
   ])
-    for (const kind of ['openai', 'openrouter'] as const) {
+    for (const kind of ['openai', 'openai-replay'] as const) {
       const f = adapter(kind);
       await assert.rejects(() =>
         f.call(
@@ -551,7 +545,7 @@ test('native schema capture rejects non-JSON trees and bounded-resource violatio
 });
 
 test('official OpenRouter SDK preserves JSON-schema formats on both nonstream and delegated stream bases', async () => {
-  const f = httpFixture('openrouter');
+  const f = httpFixture('openai-replay');
   const server = createNodeRequestServer(f.handler);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -617,7 +611,7 @@ test('official OpenRouter SDK preserves JSON-schema formats on both nonstream an
   }
 });
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: optional schema forwards absence or supplied empty object exactly`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const config of [
@@ -700,7 +694,7 @@ test('omitted schemas retain native provider rejection and supplied malformed sc
       assert.equal(f.sent.length, 0);
       assert.equal(f.usage.length, 0);
     }
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const schema of [undefined, null, true, [], new Date()]) {
       const f = adapter(kind);
       await assert.rejects(() =>

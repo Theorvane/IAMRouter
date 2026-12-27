@@ -11,7 +11,7 @@ import {
   suppliedPrediction,
 } from './predicted-output-fixture.ts';
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal'] as const)
       for (const stream of [false, true])

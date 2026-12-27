@@ -12,6 +12,28 @@ type List = {
   total_count: number;
   links: { next: string | null };
 };
+test('retired delegated discovery is unavailable without mutating its readable metadata or candidate order', async () => {
+  const retired = discoveryModel('saved-retired');
+  for (const route of retired.routes) {
+    Object.assign(route, { kind: 'delegated' });
+    for (const candidate of route.candidates) Object.assign(candidate, { kind: 'delegated' });
+  }
+  const generic = discoveryModel('active-generic', { kind: 'generic' });
+  const before = structuredClone([retired, generic]);
+  const f = discoveryFixture([retired, generic]);
+  for (const base of ['/v1', '/api/v1']) {
+    const response = await f.handler(f.request('', base));
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { data: { id: string }[] };
+    assert.deepEqual(
+      body.data.map((model) => model.id),
+      ['active-generic'],
+    );
+    assert.deepEqual(f.models, before);
+  }
+  // The fixture fails immediately if discovery calls secrets, limits, usage or inference.
+  assert.equal(f.reads(), 2);
+});
 for (const [query, expected] of [
   ['', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
   ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
@@ -55,7 +77,7 @@ for (const output of [
   'transcription',
 ])
   test(`discovery accepts singleton ${output} by exact published output membership`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const f = discoveryFixture([discoveryModel('one', { outputs: [output], kind })]);
       const r = await f.handler(f.request(`?output_modalities=${output}`));
       assert.equal(r.status, 200);

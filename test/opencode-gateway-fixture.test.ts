@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { openCodeGatewayFixture } from '../scripts/opencode-gateway-fixture.ts';
+import {
+  fixtureExecutionKind,
+  openCodeGatewayFixture,
+} from '../scripts/opencode-gateway-fixture.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
 
 const tools = [
@@ -29,7 +32,7 @@ const input = {
 async function socket(
   mode: Parameters<typeof openCodeGatewayFixture>[0],
   base: string,
-  routeKind: 'delegated' | 'managed',
+  routeKind: Parameters<typeof openCodeGatewayFixture>[1],
   run: (
     fixture: ReturnType<typeof openCodeGatewayFixture>,
     send: (body: object) => Promise<Response>,
@@ -52,7 +55,7 @@ async function socket(
         body: JSON.stringify(body),
       }),
     );
-    if (routeKind === 'managed') {
+    if (fixtureExecutionKind(routeKind) === 'managed') {
       assert.ok(fixture.usage.every((record) => record.routeKind === 'managed'));
       assert.ok(
         fixture.sent.every(
@@ -71,7 +74,7 @@ async function socket(
     );
   }
 }
-for (const routeKind of ['delegated', 'managed'] as const)
+for (const routeKind of ['managed-replay', 'managed'] as const)
   for (const base of ['/v1', '/api/v1']) {
     test(`${routeKind} ${base}: fixture emits incremental read calls then accepts correlated result history`, () =>
       socket('tools', base, routeKind, async (f, send) => {

@@ -1182,7 +1182,12 @@ test('verified OpenRouter mappings and exact approved hosts persist without open
       ],
     };
     f.setRegistry({ version: 'router-approval', providers: [openrouter], mappings: [destination] });
-    assert.equal((await f.call('create', { configuration: input })).status, 201);
+    assert.equal((await f.call('create', { configuration: input })).status, 400);
+    // Synthetic historical revision: reads must survive even though new writes are retired.
+    await f.db.query(
+      `INSERT INTO owned_configuration_revisions(schema_version,configuration,registry_version,created_at_ms,principal_id,policy_versions) VALUES(1,$1::jsonb,'legacy-registry',1000,'administrator','[]')`,
+      [JSON.stringify(input)],
+    );
     assert.equal(
       (await f.call('read', { revision: 1 })).body.configuration?.routes[0]?.research.sharePrompt,
       true,
@@ -1355,7 +1360,9 @@ test('delegated draft import requires exact registered OpenRouter credential and
       configuration: replacement,
       source: { routeId: 'legacy', version: 'legacy-v1' },
     };
-    assert.equal((await f.call('import', payload)).status, 201);
+    const before = await f.db.query('SELECT * FROM catalog_routes');
+    assert.equal((await f.call('import', payload)).status, 400);
+    assert.deepEqual((await f.db.query('SELECT * FROM catalog_routes')).rows, before.rows);
     await f.db.exec("UPDATE catalog_routes SET credential_ref='secret:other'");
     assert.equal((await f.call('import', payload)).status, 400);
     assert.deepEqual((await f.call('read', { revision: null })).body.publication, {

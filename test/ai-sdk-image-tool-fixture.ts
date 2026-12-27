@@ -36,7 +36,11 @@ export function imageToolFixture(kind: ProbabilityKind, stream: boolean) {
   const f = openCodeGatewayFixture(
     'tools',
     kind === 'openrouter' ? 'delegated' : 'managed',
-    kind === 'openrouter' ? 'openai' : kind,
+    kind === 'openrouter' || kind === 'openai-replay' || kind === 'compatible-replay'
+      ? 'openai'
+      : kind === 'anthropic-replay'
+        ? 'anthropic'
+        : kind,
   );
   let requests = 0;
   return {

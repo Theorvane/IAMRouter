@@ -5,10 +5,13 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
+import { assertRetiredClientRequest } from './helpers/retired-client-request.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -61,7 +64,7 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
       return new Response(
         chunk({ content: 'reply' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -72,13 +75,13 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -91,7 +94,7 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
           resolveSecret,
           fetcher,
         });
-  const stream = createOpenRouterTextStreamInvoker({
+  const stream = createNativeTextReplay({
     credentialRef: 'secret/reference',
     resolveSecret,
     fetcher,
@@ -102,8 +105,8 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -145,19 +148,12 @@ function httpFixture(
     }),
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.audit || (options.outcomeAudit && event.kind === 'delegated-attempt'))
+      if (options.audit || (options.outcomeAudit && event.kind === 'attempt'))
         throw new Error('private fixture');
       audits.push(event);
     },
@@ -167,7 +163,7 @@ function httpFixture(
     },
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     resolveVerifiedProviderSlug: async () => 'provider',
   });
   return { ...f, handler, audits, usage, routes: () => routes };
@@ -195,7 +191,7 @@ function request(path: string, fields: Record<string, unknown> = {}) {
 
 test('delegated verbosity passes both public bases with exact forwarding', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     const response = await f.handler(request(path, { verbosity: 'high' }));
     assert.equal(response.status, 200);
     assert.equal(f.sent[0]?.verbosity, 'high');
@@ -210,9 +206,10 @@ for (const kind of kinds)
           unsupported =
             value !== undefined &&
             value !== null &&
-            kind !== 'openrouter' &&
             kind !== 'anthropic' &&
-            (kind !== 'openai' || value === 'xhigh' || value === 'max');
+            ((kind !== 'openai' && kind !== 'openai-replay') ||
+              value === 'xhigh' ||
+              value === 'max');
         const response = await f.handler(
           request(path, value === undefined ? {} : { verbosity: value }),
         );
@@ -239,7 +236,7 @@ const invalids = ['', 'LOW', 'private invalid', 0, 1, true, [], {}];
 test('malformed verbosity rejects before routing and native credential access', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const value of invalids) {
-      const f = httpFixture('openrouter'),
+      const f = httpFixture('openai-replay'),
         response = await f.handler(request(path, { verbosity: value }));
       assert.equal(response.status, 400);
       assert.equal(f.routes(), 0);
@@ -254,7 +251,7 @@ test('malformed verbosity rejects before routing and native credential access', 
       NaN,
       Infinity,
       -Infinity,
-      ...(kind === 'openrouter' || kind === 'anthropic'
+      ...(kind === 'openai-replay' || kind === 'anthropic'
         ? []
         : kind === 'openai'
           ? ['xhigh', 'max']
@@ -272,7 +269,7 @@ test('malformed verbosity rejects before routing and native credential access', 
 });
 test('delegated verbosity is captured once before asynchronous credential resolution', async () => {
   const mutable = { ...input(), verbosity: 'high' };
-  const f = adapter('openrouter', undefined, () => {
+  const f = adapter('openai-replay', undefined, () => {
     mutable.verbosity = 'max';
   });
   await f.call(mutable as unknown as ChatRequest);
@@ -284,7 +281,7 @@ test('delegated verbosity is captured once before asynchronous credential resolu
       return reads === 1 ? 'low' : 'private invalid';
     },
   });
-  const observed = adapter('openrouter');
+  const observed = adapter('openai-replay');
   await observed.call(getter as unknown as ChatRequest);
   assert.equal(observed.sent[0]?.verbosity, 'low');
   assert.equal(reads, 1);
@@ -296,14 +293,14 @@ test('verbosity retains denial, limit, safe transport failure and accounting bou
     { limit: true },
     { audit: true },
   ]) {
-    const f = httpFixture('openrouter', options),
+    const f = httpFixture('openai-replay', options),
       response = await f.handler(request('/api/v1/chat/completions', { verbosity: 'low' }));
     assert.equal(response.status, options.limit ? 429 : options.audit ? 503 : 403);
     assert.equal(f.secrets(), 0);
     assert.equal(f.sent.length, 0);
     assert.equal(f.usage.length, 0);
   }
-  const f = httpFixture('openrouter', { fail: true });
+  const f = httpFixture('openai-replay', { fail: true });
   const response = await f.handler(request('/api/v1/chat/completions', { verbosity: 'low' }));
   assert.equal(response.status, 502);
   assert.equal(f.usage.length, 1);
@@ -311,7 +308,7 @@ test('verbosity retains denial, limit, safe transport failure and accounting bou
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private prompt|fixture-key/u);
 });
 test('actual OpenAI SDK forwards verbosity while pinned OpenRouter SDK strips it on both bases', async () => {
-  const f = httpFixture('openrouter'),
+  const f = httpFixture('openai-replay'),
     server = createNodeRequestServer(f.handler);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -351,7 +348,7 @@ test('actual OpenAI SDK forwards verbosity while pinned OpenRouter SDK strips it
 
 test('delegated verbosity cannot return success before required ledger and outcome audit', async () => {
   for (const options of [{ ledger: true }, { outcomeAudit: true }]) {
-    const f = httpFixture('openrouter', options),
+    const f = httpFixture('openai-replay', options),
       response = await f.handler(request('/api/v1/chat/completions', { verbosity: 'low' }));
     assert.equal(response.status, 503);
     assert.equal(f.sent.length, 1);
@@ -363,7 +360,11 @@ test('delegated verbosity cannot return success before required ledger and outco
 test('delegated verbosity forwards all values through controlled HTTP text streaming on both bases', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     for (const verbosity of [undefined, null, 'low', 'medium', 'high', 'xhigh', 'max']) {
-      const f = httpFixture('openrouter');
+      if (verbosity === 'xhigh' || verbosity === 'max') {
+        await assertRetiredClientRequest({ stream: true, verbosity });
+        continue;
+      }
+      const f = httpFixture('openai-replay');
       const response = await f.handler(request(path, { stream: true, verbosity }));
       assert.equal(response.status, 200);
       const body = await response.text();
@@ -373,7 +374,7 @@ test('delegated verbosity forwards all values through controlled HTTP text strea
         Object.hasOwn(f.sent[0] ?? {}, 'verbosity'),
         verbosity !== undefined && verbosity !== null,
       );
-      assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+      assert.equal(f.sent[0]?.provider, undefined);
       assert.equal(f.usage.length, 1);
       assert.doesNotMatch(
         JSON.stringify([f.audits, f.usage]),
@@ -384,16 +385,16 @@ test('delegated verbosity forwards all values through controlled HTTP text strea
 });
 
 test('native streaming verbosity captures once before credentials and fails invalid values before dispatch', async () => {
-  const mutable = input({ verbosity: 'max' }) as unknown as ChatRequest;
-  const f = adapter('openrouter', undefined, () => Object.assign(mutable, { verbosity: 'low' }));
+  const mutable = input({ verbosity: 'high' }) as unknown as ChatRequest;
+  const f = adapter('openai-replay', undefined, () => Object.assign(mutable, { verbosity: 'low' }));
   await f.stream(
     { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
     mutable,
     () => {},
   );
-  assert.equal(f.sent[0]?.verbosity, 'max');
+  assert.equal(f.sent[0]?.verbosity, 'high');
   for (const verbosity of invalids) {
-    const invalid = adapter('openrouter');
+    const invalid = adapter('openai-replay');
     await assert.rejects(() =>
       invalid.stream(
         { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
@@ -408,7 +409,7 @@ test('native streaming verbosity captures once before credentials and fails inva
 
 test('verbosity preserves function-tool continuation history on both delegated bases', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     const messages = [
       { role: 'user', content: 'private prompt' },
       {
@@ -440,8 +441,8 @@ test('verbosity text streams retain denial and required usage/audit terminal gat
       { ledger: true },
       { outcomeAudit: true },
     ]) {
-      const f = httpFixture('openrouter', options);
-      const response = await f.handler(request(path, { verbosity: 'max', stream: true }));
+      const f = httpFixture('openai-replay', options);
+      const response = await f.handler(request(path, { verbosity: 'high', stream: true }));
       const started = 'ledger' in options || 'outcomeAudit' in options;
       assert.equal(
         response.status,
@@ -454,4 +455,8 @@ test('verbosity text streams retain denial and required usage/audit terminal gat
       assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /verbosity|private/u);
     }
   }
+});
+
+test('retired extended verbosity values deny without provider work', async () => {
+  for (const verbosity of ['xhigh', 'max']) await assertRetiredClientRequest({ verbosity });
 });

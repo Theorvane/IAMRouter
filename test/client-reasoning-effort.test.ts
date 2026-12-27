@@ -5,10 +5,13 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import {
+  createNativeChatReplay,
+  createNativeTextReplay,
+} from './helpers/native-replay-invokers.ts';
+import { assertRetiredClientRequest } from './helpers/retired-client-request.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -61,7 +64,7 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
       return new Response(
         chunk({ content: 'reply' }, null) +
           chunk({}, 'stop') +
-          chunk({}, 'stop', { usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
+          chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } }) +
           'data: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
@@ -72,13 +75,13 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
+    kind === 'openai-replay'
+      ? createNativeChatReplay({ credentialRef: 'secret/reference', resolveSecret, fetcher })
       : createDirectChatInvoker({
           registrations: [
             {
@@ -91,7 +94,7 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
           resolveSecret,
           fetcher,
         });
-  const stream = createOpenRouterTextStreamInvoker({
+  const stream = createNativeTextReplay({
     credentialRef: 'secret/reference',
     resolveSecret,
     fetcher,
@@ -102,8 +105,8 @@ function adapter(kind: Kind, cap?: number, mutate?: () => void, transportFails =
     sent,
     secrets: () => secrets,
     call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+      kind === 'openai-replay'
+        ? (invoke as ReturnType<typeof createNativeChatReplay>)(
             { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
             request,
           )
@@ -145,19 +148,12 @@ function httpFixture(
     }),
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
     writeAudit: async (event) => {
-      if (options.audit || (options.outcomeAudit && event.kind === 'delegated-attempt'))
+      if (options.audit || (options.outcomeAudit && event.kind === 'attempt'))
         throw new Error('private fixture');
       audits.push(event);
     },
@@ -167,7 +163,7 @@ function httpFixture(
     },
     invokeDirect: async (_, chat) => f.call(chat),
     invokeOpenRouter: async (_, __, chat) => f.call(chat),
-    invokeOpenRouterTextStream: (_ref, ...args) => f.stream(...args),
+    invokeDirectTextStream: (...args) => f.stream(...args),
     resolveVerifiedProviderSlug: async () => 'provider',
   });
   return { ...f, handler, audits, usage, routes: () => routes };
@@ -195,7 +191,7 @@ function request(path: string, fields: Record<string, unknown> = {}) {
 
 test('delegated reasoning_effort passes both public bases with exact forwarding', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     const response = await f.handler(request(path, { reasoning_effort: 'high' }));
     assert.equal(response.status, 200);
     assert.equal(f.sent[0]?.reasoning_effort, 'high');
@@ -243,7 +239,7 @@ const invalids = ['', 'LOW', 'private invalid', 0, 1, true, [], {}];
 test('malformed reasoning_effort rejects before routing and native credential access', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const value of invalids) {
-      const f = httpFixture('openrouter'),
+      const f = httpFixture('openai-replay'),
         response = await f.handler(request(path, { reasoning_effort: value }));
       assert.equal(response.status, 400);
       assert.equal(f.routes(), 0);
@@ -258,7 +254,7 @@ test('malformed reasoning_effort rejects before routing and native credential ac
       NaN,
       Infinity,
       -Infinity,
-      ...(kind === 'openrouter' || kind === 'openai'
+      ...(kind === 'openai-replay' || kind === 'openai'
         ? []
         : kind === 'google'
           ? ['none', 'xhigh', 'max']
@@ -276,7 +272,7 @@ test('malformed reasoning_effort rejects before routing and native credential ac
 });
 test('delegated reasoning_effort is captured once before asynchronous credential resolution', async () => {
   const mutable = { ...input(), reasoning_effort: 'high' };
-  const f = adapter('openrouter', undefined, () => {
+  const f = adapter('openai-replay', undefined, () => {
     mutable.reasoning_effort = 'max';
   });
   await f.call(mutable as unknown as ChatRequest);
@@ -288,7 +284,7 @@ test('delegated reasoning_effort is captured once before asynchronous credential
       return reads === 1 ? 'low' : 'private invalid';
     },
   });
-  const observed = adapter('openrouter');
+  const observed = adapter('openai-replay');
   await observed.call(getter as unknown as ChatRequest);
   assert.equal(observed.sent[0]?.reasoning_effort, 'low');
   assert.equal(reads, 1);
@@ -300,14 +296,14 @@ test('reasoning_effort retains denial, limit, safe transport failure and account
     { limit: true },
     { audit: true },
   ]) {
-    const f = httpFixture('openrouter', options),
+    const f = httpFixture('openai-replay', options),
       response = await f.handler(request('/api/v1/chat/completions', { reasoning_effort: 'low' }));
     assert.equal(response.status, options.limit ? 429 : options.audit ? 503 : 403);
     assert.equal(f.secrets(), 0);
     assert.equal(f.sent.length, 0);
     assert.equal(f.usage.length, 0);
   }
-  const f = httpFixture('openrouter', { fail: true });
+  const f = httpFixture('openai-replay', { fail: true });
   const response = await f.handler(
     request('/api/v1/chat/completions', { reasoning_effort: 'low' }),
   );
@@ -317,7 +313,7 @@ test('reasoning_effort retains denial, limit, safe transport failure and account
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private prompt|fixture-key/u);
 });
 test('actual OpenAI and OpenRouter SDKs forward reasoning effort on both bases', async () => {
-  const f = httpFixture('openrouter'),
+  const f = httpFixture('openai-replay'),
     server = createNodeRequestServer(f.handler);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -357,7 +353,7 @@ test('actual OpenAI and OpenRouter SDKs forward reasoning effort on both bases',
 
 test('delegated reasoning_effort cannot return success before required ledger and outcome audit', async () => {
   for (const options of [{ ledger: true }, { outcomeAudit: true }]) {
-    const f = httpFixture('openrouter', options),
+    const f = httpFixture('openai-replay', options),
       response = await f.handler(request('/api/v1/chat/completions', { reasoning_effort: 'low' }));
     assert.equal(response.status, 503);
     assert.equal(f.sent.length, 1);
@@ -379,7 +375,7 @@ test('delegated reasoning_effort forwards all values through controlled HTTP tex
       'xhigh',
       'max',
     ]) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       const response = await f.handler(request(path, { stream: true, reasoning_effort }));
       assert.equal(response.status, 200);
       const body = await response.text();
@@ -389,7 +385,7 @@ test('delegated reasoning_effort forwards all values through controlled HTTP tex
         Object.hasOwn(f.sent[0] ?? {}, 'reasoning_effort'),
         reasoning_effort !== undefined && reasoning_effort !== null,
       );
-      assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+      assert.equal(f.sent[0]?.provider, undefined);
       assert.equal(f.usage.length, 1);
       assert.doesNotMatch(
         JSON.stringify([f.audits, f.usage]),
@@ -401,7 +397,7 @@ test('delegated reasoning_effort forwards all values through controlled HTTP tex
 
 test('native streaming reasoning_effort captures once before credentials and fails invalid values before dispatch', async () => {
   const mutable = input({ reasoning_effort: 'max' }) as unknown as ChatRequest;
-  const f = adapter('openrouter', undefined, () =>
+  const f = adapter('openai-replay', undefined, () =>
     Object.assign(mutable, { reasoning_effort: 'low' }),
   );
   await f.stream(
@@ -411,7 +407,7 @@ test('native streaming reasoning_effort captures once before credentials and fai
   );
   assert.equal(f.sent[0]?.reasoning_effort, 'max');
   for (const reasoning_effort of invalids) {
-    const invalid = adapter('openrouter');
+    const invalid = adapter('openai-replay');
     await assert.rejects(() =>
       invalid.stream(
         { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
@@ -426,7 +422,7 @@ test('native streaming reasoning_effort captures once before credentials and fai
 
 test('reasoning_effort preserves function-tool continuation history on both delegated bases', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    const f = httpFixture('openrouter');
+    const f = httpFixture('openai-replay');
     const messages = [
       { role: 'user', content: 'private prompt' },
       {
@@ -458,7 +454,7 @@ test('reasoning_effort text streams retain denial and required usage/audit termi
       { ledger: true },
       { outcomeAudit: true },
     ]) {
-      const f = httpFixture('openrouter', options);
+      const f = httpFixture('openai-replay', options);
       const response = await f.handler(request(path, { reasoning_effort: 'max', stream: true }));
       const started = 'ledger' in options || 'outcomeAudit' in options;
       assert.equal(
@@ -481,7 +477,7 @@ test('conflicting effort aliases and unsupported null controls reject before rou
       { reasoning: null },
       { include_reasoning: null },
     ]) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       assert.equal(
         (await f.handler(request(path, { reasoning_effort: 'high', ...extra }))).status,
         400,
@@ -493,7 +489,7 @@ test('conflicting effort aliases and unsupported null controls reject before rou
 });
 
 test('actual SDK sockets preserve delegated reasoning effort for text streaming and reject unknown SDK strings', async () => {
-  const f = httpFixture('openrouter');
+  const f = httpFixture('openai-replay');
   const server = createNodeRequestServer(f.handler);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -507,7 +503,7 @@ test('actual SDK sockets preserve delegated reasoning effort for text streaming 
         serverURL: url,
         retryConfig: { strategy: 'none' },
       });
-      for (const sdk of ['openai', 'openrouter'] as const) {
+      for (const sdk of ['openai', 'openai-replay'] as const) {
         for (const effort of [
           'none',
           'minimal',
@@ -536,7 +532,7 @@ test('actual SDK sockets preserve delegated reasoning effort for text streaming 
           for await (const value of stream) values.push(value);
           assert.equal(values.length, 3);
           assert.equal(f.sent.at(-1)?.reasoning_effort, effort);
-          assert.deepEqual(f.sent.at(-1)?.provider, { only: ['provider'] });
+          assert.equal(f.sent.at(-1)?.provider, undefined);
         }
       }
       const before = f.sent.length;
@@ -562,10 +558,10 @@ test('actual SDK sockets preserve delegated reasoning effort for text streaming 
 test('combined verbosity and reasoning effort retain independent delegated HTTP controls', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
     for (const stream of [false, true]) {
-      const f = httpFixture('openrouter');
+      const f = httpFixture('openai-replay');
       const response = await f.handler(
         request(path, {
-          verbosity: 'max',
+          verbosity: 'high',
           reasoning_effort: 'none',
           ...(stream ? { stream: true } : {}),
         }),
@@ -573,7 +569,7 @@ test('combined verbosity and reasoning effort retain independent delegated HTTP 
       assert.equal(response.status, 200);
       await response.text();
       assert.equal(f.sent.length, 1);
-      assert.equal(f.sent[0]?.verbosity, 'max');
+      assert.equal(f.sent[0]?.verbosity, 'high');
       assert.equal(f.sent[0]?.reasoning_effort, 'none');
       assert.equal(f.usage.length, 1);
       assert.equal(
@@ -589,115 +585,31 @@ test('combined verbosity and reasoning effort retain independent delegated HTTP 
 });
 
 test('issue 252 combined sampling verbosity and effort preserve HTTP and credential snapshots', async () => {
-  const controls = { verbosity: 'max', reasoning_effort: 'none', min_p: 0.2 };
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    for (const stream of [false, true]) {
-      const f = httpFixture('openrouter');
-      const response = await f.handler(
-        request(path, { ...controls, ...(stream ? { stream: true } : {}) }),
-      );
-      assert.equal(response.status, 200);
-      await response.text();
-      assert.equal(f.sent.length, 1);
-      for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-      assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-      assert.equal(f.usage.length, 1);
-      for (const key of Object.keys(controls))
-        assert.equal(JSON.stringify([f.audits, f.usage]).includes(key), false);
-    }
-  }
-  for (const stream of [false, true]) {
-    const mutable = input(controls) as unknown as ChatRequest;
-    const f = adapter('openrouter', undefined, () =>
-      Object.assign(mutable, { verbosity: 'low', reasoning_effort: 'high', min_p: 0 }),
-    );
-    if (stream)
-      await f.stream(
-        { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
-        mutable,
-        () => {},
-      );
-    else await f.call(mutable);
-    for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-  }
+  for (const stream of [false, true])
+    await assertRetiredClientRequest({
+      ...{ verbosity: 'max', reasoning_effort: 'none', min_p: 0.2 },
+      ...(stream ? { stream: true } : {}),
+    });
 });
 
 test('issue 256 combined sampling verbosity and effort preserve HTTP and credential snapshots', async () => {
-  const controls = { verbosity: 'max', reasoning_effort: 'none', min_p: 0.2, top_a: 0.7 };
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    for (const stream of [false, true]) {
-      const f = httpFixture('openrouter');
-      const response = await f.handler(
-        request(path, { ...controls, ...(stream ? { stream: true } : {}) }),
-      );
-      assert.equal(response.status, 200);
-      await response.text();
-      assert.equal(f.sent.length, 1);
-      for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-      assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-      assert.equal(f.usage.length, 1);
-      for (const key of Object.keys(controls))
-        assert.equal(JSON.stringify([f.audits, f.usage]).includes(key), false);
-    }
-  }
-  for (const stream of [false, true]) {
-    const mutable = input(controls) as unknown as ChatRequest;
-    const f = adapter('openrouter', undefined, () =>
-      Object.assign(mutable, { verbosity: 'low', reasoning_effort: 'high', min_p: 0, top_a: 0 }),
-    );
-    if (stream)
-      await f.stream(
-        { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
-        mutable,
-        () => {},
-      );
-    else await f.call(mutable);
-    for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-  }
+  for (const stream of [false, true])
+    await assertRetiredClientRequest({
+      ...{ verbosity: 'max', reasoning_effort: 'none', min_p: 0.2, top_a: 0.7 },
+      ...(stream ? { stream: true } : {}),
+    });
 });
 
 test('issue 260 combined sampling verbosity and effort preserve HTTP and credential snapshots', async () => {
-  const controls = {
-    verbosity: 'max',
-    reasoning_effort: 'none',
-    min_p: 0.2,
-    top_a: 0.7,
-    repetition_penalty: 1.25,
-  };
-  for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
-    for (const stream of [false, true]) {
-      const f = httpFixture('openrouter');
-      const response = await f.handler(
-        request(path, { ...controls, ...(stream ? { stream: true } : {}) }),
-      );
-      assert.equal(response.status, 200);
-      await response.text();
-      assert.equal(f.sent.length, 1);
-      for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-      assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-      assert.equal(f.usage.length, 1);
-      for (const key of Object.keys(controls))
-        assert.equal(JSON.stringify([f.audits, f.usage]).includes(key), false);
-    }
-  }
-  for (const stream of [false, true]) {
-    const mutable = input(controls) as unknown as ChatRequest;
-    const f = adapter('openrouter', undefined, () =>
-      Object.assign(mutable, {
-        verbosity: 'low',
-        reasoning_effort: 'high',
-        min_p: 0,
-        top_a: 0,
-        repetition_penalty: 0,
-      }),
-    );
-    if (stream)
-      await f.stream(
-        { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
-        mutable,
-        () => {},
-      );
-    else await f.call(mutable);
-    for (const [key, value] of Object.entries(controls)) assert.equal(f.sent[0]?.[key], value);
-  }
+  for (const stream of [false, true])
+    await assertRetiredClientRequest({
+      ...{
+        verbosity: 'max',
+        reasoning_effort: 'none',
+        min_p: 0.2,
+        top_a: 0.7,
+        repetition_penalty: 1.25,
+      },
+      ...(stream ? { stream: true } : {}),
+    });
 });

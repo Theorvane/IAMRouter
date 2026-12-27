@@ -230,19 +230,30 @@ test('delegated IAM filtering precedes persisted lookup and missing mappings sto
         },
       },
     };
-    assert.equal((await invokeDelegatedRoute(input)).status, 'invoked');
-    assert.deepEqual(lookups, ['company-openai']);
-    assert.equal(calls, 1);
-    assert.equal(limits, 1);
+    const before = await db.query(
+      'SELECT * FROM openrouter_provider_mappings ORDER BY provider_id',
+    );
+    assert.deepEqual(await invokeDelegatedRoute(input), {
+      status: 'denied',
+      reason: 'configuration',
+    });
+    assert.deepEqual(lookups, []);
+    assert.equal(calls, 0);
+    assert.equal(limits, 0);
+    assert.deepEqual(
+      (await db.query('SELECT * FROM openrouter_provider_mappings ORDER BY provider_id')).rows,
+      before.rows,
+    );
+    assert.equal(await resolve('company-openai', model), 'openai');
     await db.exec(
       "UPDATE openrouter_provider_mappings SET verified = false WHERE provider_id = 'company-openai'",
     );
     assert.deepEqual(await invokeDelegatedRoute(input), {
       status: 'denied',
-      reason: 'mapping-unavailable',
+      reason: 'configuration',
     });
-    assert.equal(calls, 1);
-    assert.equal(limits, 1);
+    assert.equal(calls, 0);
+    assert.equal(limits, 0);
     assert.deepEqual(events.at(-1), {
       principalId: 'user-1',
       credentialId: 'credential-1',
@@ -251,7 +262,7 @@ test('delegated IAM filtering precedes persisted lookup and missing mappings sto
       routeVersion: 'v1',
       modelAlias: 'chat',
       kind: 'delegated-denied',
-      reason: 'mapping-unavailable',
+      reason: 'configuration',
     });
   } finally {
     await db.close();

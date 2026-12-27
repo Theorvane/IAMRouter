@@ -73,7 +73,7 @@ function assertPrivate(f: ReturnType<typeof probabilityFixture>) {
 }
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const) {
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const) {
     for (const status of [429, 503]) {
       for (const [header, expected] of valid)
         test(`retry hint ${base} ${kind} upstream${status}: ${header}`, async () => {

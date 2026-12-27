@@ -12,7 +12,7 @@ import {
 } from './ai-sdk-image-tool-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     for (const stream of [false, true]) {
       const label = `AI SDK image+tools ${base} ${kind} ${stream ? 'streamText' : 'generateText'}`;
       test(`${label}: preserves image and correlated continuation`, {
@@ -140,10 +140,7 @@ for (const base of ['/v1', '/api/v1'] as const)
           assert.equal(f.records.length, 1);
           assert.equal(f.records[0]?.outcome, 'succeeded');
           if (gate !== 'auth' && gate !== 'limit')
-            assert.match(
-              JSON.stringify(f.audits),
-              kind === 'openrouter' ? /"kind":"delegated-denied"/u : /"kind":"denied"/u,
-            );
+            assert.match(JSON.stringify(f.audits), /"kind":"denied"/u);
           imageToolPrivacy(f.audits, f.records);
         });
 

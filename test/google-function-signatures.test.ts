@@ -515,6 +515,8 @@ test('Gemini bounds aggregate native signature units safely possibly billed', as
 });
 for (const kind of ['openai', 'delegated'] as const)
   test(`${kind} unsupported signature response fails safely without silently stripping it`, async () => {
+    let secretReads = 0,
+      fetches = 0;
     const native = {
       id: 'completion',
       created: 1,
@@ -529,8 +531,14 @@ for (const kind of ['openai', 'delegated'] as const)
       usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
     };
     const ports = {
-      resolveSecret: async () => 'fixture-key',
-      fetcher: async () => Response.json(native),
+      resolveSecret: async () => {
+        secretReads++;
+        return 'fixture-key';
+      },
+      fetcher: async () => {
+        fetches++;
+        return Response.json(native);
+      },
     };
     let operation: Promise<unknown>;
     if (kind === 'openai')
@@ -550,9 +558,11 @@ for (const kind of ['openai', 'delegated'] as const)
       (e) =>
         e instanceof Error &&
         'possiblyBilled' in e &&
-        e.possiblyBilled === true &&
+        e.possiblyBilled === (kind === 'openai') &&
         'responseStarted' in e &&
-        e.responseStarted === true &&
+        e.responseStarted === (kind === 'openai') &&
         !e.message.includes(signature),
     );
+    assert.equal(secretReads, kind === 'openai' ? 1 : 0);
+    assert.equal(fetches, kind === 'openai' ? 1 : 0);
   });

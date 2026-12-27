@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
+import { createNativeTextReplay } from './helpers/native-replay-invokers.ts';
 
 const encoder = new TextEncoder();
 const request = {
@@ -42,7 +44,7 @@ function success(): Response {
       [
         sse(chunk({ content: 'private answer' })),
         sse(chunk({}, 'stop')),
-        sse(chunk({}, 'stop', { usage: { prompt_tokens: 3, completion_tokens: 2 } })),
+        sse(chunk({}, 'stop', { choices: [], usage: { prompt_tokens: 3, completion_tokens: 2 } })),
         sse('[DONE]'),
       ].join(''),
     ),
@@ -50,13 +52,13 @@ function success(): Response {
   );
 }
 
-function safeFailure(category: OpenRouterChatFailure['category'], started: boolean) {
+function safeFailure(category: DirectProviderFailure['category'], started: boolean) {
   return (error: unknown): boolean => {
-    assert.ok(error instanceof OpenRouterChatFailure);
+    assert.ok(error instanceof DirectProviderFailure);
     assert.equal(error.category, category);
     assert.equal(error.responseStarted, started);
     assert.equal(error.possiblyBilled, true);
-    assert.equal(error.message, 'OpenRouter chat attempt failed');
+    assert.equal(error.message, 'Direct provider attempt failed');
     assert.equal(JSON.stringify(error).includes('private'), false);
     return true;
   };
@@ -65,7 +67,7 @@ function safeFailure(category: OpenRouterChatFailure['category'], started: boole
 test('sends one fixed scoped streaming request and returns validated usage', async () => {
   const calls: { url: string; init: RequestInit }[] = [];
   const refs: string[] = [];
-  const invoker = createOpenRouterTextStreamInvoker({
+  const invoker = createNativeTextReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async (ref) => {
       refs.push(ref);
@@ -82,7 +84,7 @@ test('sends one fixed scoped streaming request and returns validated usage', asy
   });
   assert.deepEqual(refs, ['secret/openrouter']);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(calls[0]?.url, 'https://api.openai.com/v1/chat/completions');
   assert.equal(calls[0]?.init.method, 'POST');
   assert.equal(calls[0]?.init.redirect, 'error');
   assert.ok(calls[0]?.init.signal instanceof AbortSignal);
@@ -91,11 +93,11 @@ test('sends one fixed scoped streaming request and returns validated usage', asy
     model: 'openai/example',
     messages: request.messages,
     stream: true,
+    stream_options: { include_usage: true },
     max_tokens: 32,
     temperature: 0.5,
     top_p: 0.8,
     stop: ['END'],
-    provider: { only: ['OpenAI', 'Azure'] },
   });
   assert.deepEqual(contents, ['private answer']);
   assert.deepEqual(outcome, {
@@ -150,7 +152,7 @@ test('credential await cannot change the streamed model or provider set', async 
     authorizedProviderSlugs: [...attempt.authorizedProviderSlugs],
   };
   let sent: unknown;
-  const invoker = createOpenRouterTextStreamInvoker({
+  const invoker = createNativeTextReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => {
       await Promise.resolve();
@@ -165,7 +167,7 @@ test('credential await cannot change the streamed model or provider set', async 
   });
   const outcome = await invoker(mutable, request, () => {});
   assert.equal(outcome.model, 'approved-chat');
-  assert.deepEqual((sent as { provider: unknown }).provider, { only: ['OpenAI', 'Azure'] });
+  assert.equal((sent as { provider: unknown }).provider, undefined);
   assert.equal((sent as { model: string }).model, 'openai/example');
 });
 
@@ -175,7 +177,7 @@ test('missing credential and invalid timeout fail before HTTP', async () => {
     { timeoutMs: undefined, resolveSecret: async () => undefined },
     { timeoutMs: -1, resolveSecret: async () => 'private-key' },
   ]) {
-    const invoker = createOpenRouterTextStreamInvoker({
+    const invoker = createNativeTextReplay({
       credentialRef: 'secret/openrouter',
       resolveSecret: ports.resolveSecret,
       ...(ports.timeoutMs === undefined ? {} : { timeoutMs: ports.timeoutMs }),
@@ -187,7 +189,7 @@ test('missing credential and invalid timeout fail before HTTP', async () => {
     await assert.rejects(
       invoker(attempt, request, () => {}),
       (error: unknown) => {
-        assert.ok(error instanceof OpenRouterChatFailure);
+        assert.ok(error instanceof DirectProviderFailure);
         assert.equal(error.possiblyBilled, false);
         assert.equal(error.responseStarted, false);
         return true;
@@ -205,14 +207,14 @@ test('HTTP, stream and transport failures remain safe and are never retried', as
         new Response(sse(chunk({ content: 'private partial' })), {
           headers: { 'content-type': 'text/event-stream' },
         }),
-      'upstream',
+      'other',
       true,
     ],
     [
       async () => {
         throw new Error('private network failure');
       },
-      'upstream',
+      'other',
       false,
     ],
     [
@@ -224,7 +226,7 @@ test('HTTP, stream and transport failures remain safe and are never retried', as
     ],
   ] as const) {
     let calls = 0;
-    const invoker = createOpenRouterTextStreamInvoker({
+    const invoker = createNativeTextReplay({
       credentialRef: 'secret/openrouter',
       resolveSecret: async () => 'private-key',
       fetcher: async () => {
@@ -241,7 +243,7 @@ test('HTTP, stream and transport failures remain safe and are never retried', as
 });
 
 test('timeout during a started SSE response is marked possibly billed', async () => {
-  const invoker = createOpenRouterTextStreamInvoker({
+  const invoker = createNativeTextReplay({
     credentialRef: 'secret/openrouter',
     timeoutMs: 10,
     resolveSecret: async () => 'private-key',
@@ -277,14 +279,22 @@ test('timeout during a started SSE response is marked possibly billed', async ()
 test('stream options are captured before credentials and preserve complete usage', async () => {
   for (const option of [undefined, {}, { include_usage: true }, { include_usage: false }]) {
     const original = option === undefined ? undefined : structuredClone(option);
-    const invoker = createOpenRouterTextStreamInvoker({
+    const invoker = createNativeTextReplay({
       credentialRef: 'secret/openrouter',
       resolveSecret: async () => {
         if (option && 'include_usage' in option) option.include_usage = !option.include_usage;
         return 'private-key';
       },
       fetcher: async (_url, init) => {
-        assert.deepEqual(JSON.parse(String(init?.body)).stream_options, original);
+        assert.deepEqual(JSON.parse(String(init?.body)).stream_options, { include_usage: true });
+        assert.deepEqual(
+          original,
+          option === undefined
+            ? undefined
+            : 'include_usage' in option
+              ? { include_usage: !option.include_usage }
+              : {},
+        );
         return success();
       },
     });
@@ -299,7 +309,7 @@ test('stream options are captured before credentials and preserve complete usage
 
 test('malformed native stream options fail safely before credential access', async () => {
   for (const option of [true, [], { include_usage: null }, { extra: 'private' }]) {
-    const invoker = createOpenRouterTextStreamInvoker({
+    const invoker = createNativeTextReplay({
       credentialRef: 'secret/openrouter',
       resolveSecret: async () => assert.fail('unexpected secret access'),
       fetcher: async () => assert.fail('unexpected upstream call'),
@@ -307,8 +317,8 @@ test('malformed native stream options fail safely before credential access', asy
     await assert.rejects(
       invoker(attempt, { ...request, stream_options: option as never }, async () => {}),
       (error: unknown) => {
-        assert.ok(error instanceof OpenRouterChatFailure);
-        assert.equal(error.category, 'configuration');
+        assert.ok(error instanceof DirectProviderFailure);
+        assert.equal(error.category, 'other');
         assert.equal(error.possiblyBilled, false);
         assert.equal(error.message.includes('private'), false);
         return true;
@@ -318,15 +328,15 @@ test('malformed native stream options fail safely before credential access', asy
 });
 
 test('nonstream delegated calls reject usage options before credentials', async () => {
-  const { createOpenRouterChatInvoker } = await import('../src/providers/openrouter-chat.ts');
-  const invoker = createOpenRouterChatInvoker({
+  const { createNativeChatReplay } = await import('./helpers/native-replay-invokers.ts');
+  const invoker = createNativeChatReplay({
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => assert.fail('unexpected secret access'),
     fetcher: async () => assert.fail('unexpected upstream call'),
   });
   await assert.rejects(invoker(attempt, { ...request, stream_options: {} }), (error: unknown) => {
-    assert.ok(error instanceof OpenRouterChatFailure);
-    assert.equal(error.category, 'configuration');
+    assert.ok(error instanceof DirectProviderFailure);
+    assert.equal(error.category, 'other');
     assert.equal(error.possiblyBilled, false);
     return true;
   });

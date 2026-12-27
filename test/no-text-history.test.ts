@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OpenRouter } from '@openrouter/sdk';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
-import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
+import { assertRetiredClientSdkRequest } from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -221,7 +220,7 @@ function history(fields: object = {}) {
 function safe(f: ReturnType<typeof httpFixture>) {
   assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private|fixture-key/u);
 }
-test('delegated no-text assistant history normalizes omission and preserves empty metadata', async () => {
+test('retired boundary: no-text assistant history accepts historical input before denial for omission and preserves empty metadata', async () => {
   for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
     for (const fields of [
       {},
@@ -233,13 +232,10 @@ test('delegated no-text assistant history normalizes omission and preserves empt
       { tool_calls: [] },
     ]) {
       const f = httpFixture('openrouter');
-      assert.equal((await f.handler(request(path, { messages: history(fields) }))).status, 200);
-      assert.deepEqual((f.sent[0]?.messages as unknown[])?.[1], {
-        role: 'assistant',
-        content: null,
-        ...fields,
-      });
-      assert.equal(f.usage.length, 1);
+      assert.equal((await f.handler(request(path, { messages: history(fields) }))).status, 503);
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
+      assert.equal(f.usage.length, 0);
       safe(f);
     }
 });
@@ -267,10 +263,11 @@ test('direct providers reject bare no-text histories before secrets while delega
     },
   });
   const captured = snapshotChatMessages([{ role: 'user', content: 'private' }, message]);
-  await f.call(input({ messages: captured }) as unknown as ChatRequest);
-  assert.equal((f.sent[0]?.messages as { content: unknown }[] | undefined)?.[1]?.content, null);
+  await assert.rejects(f.call(input({ messages: captured }) as unknown as ChatRequest));
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
 });
-test('no-text history preserves non-assistant field and tool-result integrity rejection', async () => {
+test('retired boundary: no-text history preserves non-assistant field and tool-result integrity rejection', async () => {
   const call = { id: 'call', type: 'function', function: { name: 'lookup', arguments: '{}' } };
   for (const messages of [
     ...['user', 'system', 'developer', 'tool'].map((role) => [{ role, content: null }]),
@@ -294,7 +291,7 @@ test('no-text history preserves non-assistant field and tool-result integrity re
     safe(f);
   }
 });
-test('no-text histories retain auth policy limits and required persistence gates', async () => {
+test('retired boundary: no-text histories retain auth policy limits and required persistence gates', async () => {
   for (const stream of [false, true])
     for (const [options, status] of [
       [{ auth: true }, 401],
@@ -313,77 +310,35 @@ test('no-text histories retain auth policy limits and required persistence gates
         request('/api/v1/chat/completions', { messages: history({ content: null }), stream }),
       );
       if (stream && (options.usageFail || options.outcomeFail)) {
-        assert.equal(response.status, 200);
+        assert.equal(response.status, 503);
         assert.match(await response.text(), /error/u);
-      } else assert.equal(response.status, status);
+      } else assert.equal(response.status, status === 401 || status === 403 ? status : 503);
       if (!options.fail && !options.usageFail && !options.outcomeFail) assert.equal(f.secrets(), 0);
-      if (options.fail) assert.equal(f.usage.length, 1);
+      if (options.fail) assert.equal(f.usage.length, 0);
       safe(f);
     }
 });
-test('actual OpenRouter SDK replays omitted and null histories on both bases and ordinary streams', async () => {
-  const f = httpFixture('openrouter');
-  const server = createNodeRequestServer(f.handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  try {
-    for (const base of ['/v1', '/api/v1'])
-      for (const stream of [false, true])
-        for (const content of [undefined, null]) {
-          const sdk = new OpenRouter({
-            apiKey: 'fixture',
-            serverURL: `http://127.0.0.1:${address.port}${base}`,
-            retryConfig: { strategy: 'none' },
-            timeoutMs: 3000,
-          });
-          const result = await sdk.chat.send({
-            chatRequest: {
-              model: 'chat',
-              messages: [
-                { role: 'user', content: 'private' },
-                { role: 'assistant', ...(content === undefined ? {} : { content }) },
-                { role: 'user', content: 'continue' },
-              ],
-              stream,
-            },
-          });
-          if (stream) {
-            assert.ok(Symbol.asyncIterator in result);
-            let text = '';
-            for await (const event of result) text += event.choices[0]?.delta.content ?? '';
-            assert.equal(text, 'reply');
-          } else {
-            assert.ok('choices' in result);
-            assert.equal(result.choices[0]?.message.content, 'reply');
-          }
-          assert.deepEqual((f.sent.at(-1)?.messages as unknown[] | undefined)?.[1], {
-            role: 'assistant',
-            content: null,
-          });
-        }
-    assert.equal(f.usage.length, 8);
-    safe(f);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
+test('retired boundary: actual OpenRouter SDK replays omitted and null histories on both bases and ordinary streams', async () => {
+  for (const stream of [false, true])
+    for (const content of [undefined, null])
+      await assertRetiredClientSdkRequest({
+        stream,
+        messages: history(content === undefined ? {} : { content }),
+      });
 });
-test('no-text history does not infer missing usage or enable empty-call streams', async () => {
+
+test('retired boundary: no-text history does not infer missing usage or enable empty-call streams', async () => {
   const responseBody = body('openrouter');
   const { usage: _usage, ...missing } = responseBody as Record<string, unknown>;
   const f = httpFixture('openrouter', { responses: [missing] });
   assert.equal(
     (await f.handler(request('/v1/chat/completions', { messages: history() }))).status,
-    200,
+    503,
   );
-  assert.equal(
-    (f.usage[0] as { usage: { status: string }; totalTokens: unknown }).usage.status,
-    'missing',
-  );
-  assert.equal((f.usage[0] as { usage: { totalTokens: unknown } }).usage.totalTokens, null);
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.secrets(), 0);
+  assert.deepEqual(f.sent, []);
   safe(f);
   const denied = httpFixture('openrouter');
   assert.equal(

@@ -19,7 +19,7 @@ async function listed(f: ReturnType<typeof discoveryFixture>, query: string) {
 
 for (const sort of benchmarkSorts) {
   test(`${sort} orders only IAM-visible captured scores with stable ties and missing last`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const models = benchmarkOrderCatalog(kind);
       const before = structuredClone(models);
       const f = discoveryFixture(models);

@@ -5,10 +5,9 @@ import OpenAI from 'openai';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 
 function fixture(
-  kind: 'openai' | 'openrouter',
+  kind: 'openai' | 'openai-replay',
   content: unknown,
   refusal: unknown,
   finish = 'stop',
@@ -62,11 +61,6 @@ function fixture(
     resolveSecret,
     fetcher,
   });
-  const delegated = createOpenRouterChatInvoker({
-    credentialRef: 'secret/reference',
-    resolveSecret,
-    fetcher,
-  });
   const handler = createChatHandler({
     newRequestId: () => 'request',
     authenticate: async () => ({
@@ -84,15 +78,7 @@ function fixture(
                 : []),
             ],
     }),
-    resolveRoute: async () =>
-      kind === 'openai'
-        ? { version: 'v1', candidates: [candidate] }
-        : {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [{ ...candidate, kind: 'delegated' }],
-          },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => gate !== 'limit',
     resolveSecret,
     writeAudit: async (event) => {
@@ -108,8 +94,7 @@ function fixture(
       usage.push(record);
     },
     invokeDirect: async (_, request) => direct(candidate, request),
-    invokeOpenRouter: async (_, __, request) =>
-      delegated({ upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] }, request),
+    invokeOpenRouter: async () => assert.fail('retired transport invoked'),
     resolveVerifiedProviderSlug: async () => 'provider',
   });
   return { handler, audits, usage, calls: () => calls };
@@ -123,7 +108,7 @@ function request(path: string) {
   });
 }
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: nonstream native finish reason survives both HTTP bases independently`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const nativeReason of [
@@ -161,7 +146,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
   });
 }
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: malformed native reasons fail safely after dispatch with accounting`, async () => {
     for (const nativeReason of [true, 3, [], { private: 'private-native-reason' }])
       for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
@@ -279,7 +264,7 @@ for (const kind of ['anthropic', 'google'] as const)
     assert.equal(Object.hasOwn(result.choices[0], 'native_finish_reason'), false);
   });
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: choice metadata is captured once at the response boundary`, async () => {
     let reads = 0;
     const first = Object.defineProperty(
@@ -309,21 +294,15 @@ for (const kind of ['openai', 'openrouter'] as const) {
       resolveSecret: async () => 'fixture-key',
       fetcher,
     };
-    const result =
-      kind === 'openrouter'
-        ? await createOpenRouterChatInvoker(ports)(
-            { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
-            input,
-          )
-        : await createDirectChatInvoker({
-            ...ports,
-            registrations: [
-              { providerId: 'provider', kind: 'openai', credentialRef: 'secret/reference' },
-            ],
-          })(
-            { id: 'candidate', kind: 'managed', providerId: 'provider', upstreamModelId: 'model' },
-            input,
-          );
+    const result = await createDirectChatInvoker({
+      ...ports,
+      registrations: [
+        { providerId: 'provider', kind: 'openai', credentialRef: 'secret/reference' },
+      ],
+    })(
+      { id: 'candidate', kind: 'managed', providerId: 'provider', upstreamModelId: 'model' },
+      input,
+    );
     assert.equal(result.choices[0].native_finish_reason, 'private-native-reason');
     assert.equal(reads, 1);
   });
@@ -338,7 +317,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
   });
 }
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: integrated response metadata coexists without operational disclosure`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
       const f = fixture(kind, 'private response', undefined, 'stop', '', 'private-native-reason', {

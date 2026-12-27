@@ -7,7 +7,7 @@ import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { detailsModel, detailsPrivacy, relativeDetails } from './model-details-links-fixture.ts';
 import { discoveryFixture } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const filtered of [false, true])
     test(`installed SDKs preserve relative details and fresh page IAM on ${kind} discovery, ranges=${filtered}`, async () => {
       const secondDetails = `${relativeDetails}?version=2#details`;
@@ -73,7 +73,11 @@ for (const kind of ['managed', 'delegated'] as const)
           raw.map((row) => row.links.details),
           [relativeDetails, secondDetails],
         );
-        f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+        f.statements.push({
+          effect: 'Deny',
+          actions: ['*'],
+          resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+        });
         const denied = await first.next();
         assert.ok(denied);
         assert.deepEqual(denied.result.data, []);

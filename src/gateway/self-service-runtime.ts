@@ -3,19 +3,19 @@ import { createPostgresGatewayAuditStore } from '../audit/postgres-gateway-audit
 import { createPostgresIdentitySnapshotStore } from '../identity/postgres-snapshots.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import { resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import {
+  assertExecutableProviderDestination,
+  isExecutableProviderDestination,
+} from '../providers/destination-policy.ts';
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
 import { parseDiscoveryJson } from '../providers/discovery-policy.ts';
 import {
   type CatalogEntry,
   parseModelCatalog,
-  parseOpenRouterProviders,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
 import { modelExecutionEligibility } from '../providers/model-modality.ts';
-import {
-  createOpenRouterChatInvoker,
-  OpenRouterChatFailure,
-} from '../providers/openrouter-chat.ts';
+import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
   bindAdapterRequest,
   type HttpsRequestPort,
@@ -309,7 +309,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         )
           continue;
         const account = await loadAccount(model.accountId);
-        if (account && (account.dialect === 'openrouter') === (model.providerSlug !== undefined)) {
+        if (
+          account &&
+          isExecutableProviderDestination(account.providerKind, account.origin) &&
+          model.providerSlug === undefined
+        ) {
           if (
             modelExecutionEligibility(
               models.classifyModel(model.accountId, model.upstreamModelId),
@@ -728,17 +732,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           quotaEligible: true,
           stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
         })),
-        // A provider slug exists exactly for OpenRouter accounts; the model store enforces this.
-        registrations: [...new Map(capable.map((m) => [m.accountId, m])).values()].map((m) =>
-          m.providerSlug === undefined
-            ? { id: m.accountId, providerId: m.accountId, kind: 'direct' as const }
-            : {
-                id: m.accountId,
-                providerId: m.accountId,
-                kind: 'openrouter' as const,
-                credentialRef: `self-service/${m.accountId}`,
-              },
-        ),
+        registrations: [...new Map(capable.map((m) => [m.accountId, m])).values()].map((m) => ({
+          id: m.accountId,
+          providerId: m.accountId,
+          kind: 'direct' as const,
+        })),
         ports: {
           now,
           writeAudit: audit.append,
@@ -781,21 +779,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             };
           },
-          invokeOpenRouter: async (_reference, attempt, candidateId) =>
-            invokeModel(candidateId ?? '', async (model, account, transport) => {
-              if (
-                attempt.upstreamModelId !== model.upstreamModelId ||
-                attempt.authorizedProviderSlugs.length !== 1 ||
-                attempt.authorizedProviderSlugs[0] !== model.providerSlug
-              )
-                throw new SelfServiceError(503);
-              return createOpenRouterChatInvoker({
-                credentialRef: account.credentialRef,
-                timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
-                resolveSecret: transport.resolveSecret,
-                fetcher: transport.fetch,
-              })(attempt, { ...bounded, model: router.id });
-            }),
           beforeAttempt: async (candidate) => {
             await fresh();
             const model = resolvedById.get(candidate.id);
@@ -976,6 +959,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   /** Reads the account and its credential in one snapshot; any concurrent change is refused. */
   async function readDiscoveryAccount(accountId: string, signal: AbortSignal, expected?: string) {
     const account = await models.requireAccount(accountId);
+    assertExecutableProviderDestination(account.providerKind, account.origin);
     const secret = await waitForStreamOperation(
       connection.transaction(async (tx) => {
         await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -1041,9 +1025,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     } catch {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }
-    const catalog = modelId
-      ? { models: parseOpenRouterProviders(parsed)?.map((id) => ({ id })), skipped: 0 }
-      : parseModelCatalog(account.dialect, parsed);
+    const catalog = parseModelCatalog(account.dialect, parsed);
     if (
       !catalog?.models ||
       catalog.models.some(
@@ -1065,7 +1047,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     accountId: string,
     options: {
       readonly basePath?: string | undefined;
-      /** OpenRouter only: list the final providers that can serve this model. */
+      /** Legacy final-provider lookup input: supplied values are rejected before credentials. */
       readonly modelId?: string | undefined;
       readonly refresh?: boolean | undefined;
       readonly signal?: AbortSignal | undefined;
@@ -1080,7 +1062,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(400);
     const known = await models.requireAccount(accountId);
-    if (modelId !== undefined && known.dialect !== 'openrouter') throw new SelfServiceError(400);
+    if (modelId !== undefined) throw new SelfServiceError(400);
     const basePath = options.basePath ?? known.defaultBasePath;
     const { version } = await readDiscoveryAccount(
       accountId,

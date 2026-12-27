@@ -5,7 +5,6 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import type {
   OpenRouterFunctionStreamPayload,
   OpenRouterTextStreamPayload,
@@ -65,13 +64,12 @@ function fixture() {
       ],
     }),
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate-1',
-          kind: 'delegated',
+          kind: 'managed',
           upstreamModelId: 'openai/example',
           providerId: 'openai',
         },
@@ -91,10 +89,10 @@ function fixture() {
     writeUsage: async (record) => {
       records.push(record);
     },
-    invokeOpenRouterFunctionStream: async (ref, attempt, request, onDelta, signal) => {
+    invokeDirectFunctionStream: async (candidate, request, onDelta, signal) => {
       calls++;
-      assert.equal(ref, 'secret/openrouter');
-      assert.deepEqual(attempt.authorizedProviderSlugs, ['OpenAI']);
+      assert.equal(candidate.providerId, 'openai');
+      assert.equal(candidate.upstreamModelId, 'openai/example');
       assert.equal(request.model, 'chat');
       assert.ok(signal);
       callbacks++;
@@ -134,15 +132,15 @@ test('both public chat bases accept function controls and complete tool historie
       { role: 'tool', tool_call_id: 'previous', content: 'private result' },
       ...chat.messages,
     ];
-    const original = f.ports.invokeOpenRouterFunctionStream;
+    const original = f.ports.invokeDirectFunctionStream;
     assert.ok(original);
     const ports = {
       ...f.ports,
-      invokeOpenRouterFunctionStream: async (...args: Parameters<typeof original>) => {
-        assert.deepEqual(args[2].tools, chat.tools);
-        assert.equal(args[2].tool_choice, 'auto');
-        assert.equal(args[2].parallel_tool_calls, false);
-        assert.deepEqual(args[2].messages, messages);
+      invokeDirectFunctionStream: async (...args: Parameters<typeof original>) => {
+        assert.deepEqual(args[1].tools, chat.tools);
+        assert.equal(args[1].tool_choice, 'auto');
+        assert.equal(args[1].parallel_tool_calls, false);
+        assert.deepEqual(args[1].messages, messages);
         return original(...args);
       },
     };
@@ -159,10 +157,10 @@ test('both public chat bases accept function controls and complete tool historie
 
 test('text-only installations retain pre-routing tool guards and managed streams remain unsupported', async () => {
   const f = fixture();
-  const { invokeOpenRouterFunctionStream: _unused, ...ports } = f.ports;
+  const { invokeDirectFunctionStream: _unused, ...ports } = f.ports;
   const textOnly = {
     ...ports,
-    invokeOpenRouterTextStream: async () => assert.fail('unexpected text invoke'),
+    invokeDirectTextStream: async () => assert.fail('unexpected text invoke'),
   };
   for (const extra of [
     { tools: [] },
@@ -186,8 +184,9 @@ test('text-only installations retain pre-routing tool guards and managed streams
     );
     assert.equal(response.status, 400);
   }
+  const { invokeDirectFunctionStream: _unwired, ...unwired } = f.ports;
   const response = await createChatHandler({
-    ...f.ports,
+    ...unwired,
     resolveRoute: async () => ({
       kind: 'managed',
       version: 'v1',
@@ -260,7 +259,7 @@ test('function stream required persistence failure sends no final usage or DONE'
           }
         : {
             writeAudit: async (event: Parameters<typeof f.ports.writeAudit>[0]) => {
-              if (event.kind === 'delegated-attempt') throw Error('private audit');
+              if (event.kind === 'attempt') throw Error('private audit');
               f.audit.push(event);
             },
           }),
@@ -311,13 +310,13 @@ test('ordinary streams use installed text adapter and function-only installation
     };
     const ports: ChatHandlerPorts<unknown> = {
       ...f.ports,
-      invokeOpenRouterFunctionStream: async (_ref, _attempt, _request, onDelta) => {
+      invokeDirectFunctionStream: async (_candidate, _request, onDelta) => {
         functions++;
         return plain(onDelta);
       },
       ...(textInstalled
         ? {
-            invokeOpenRouterTextStream: async (_ref, _attempt, _request, onDelta) => {
+            invokeDirectTextStream: async (_candidate, _request, onDelta) => {
               texts++;
               return plain(onDelta);
             },

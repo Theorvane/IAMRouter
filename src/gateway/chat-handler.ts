@@ -23,8 +23,6 @@ import {
 } from '../routing/invoke-jev-managed-route.ts';
 import type { JevFetcher } from '../routing/jev-managed-routing.ts';
 import {
-  createDelegatedFunctionHttpStreamResponse,
-  createDelegatedHttpStreamResponse,
   createManagedFunctionHttpStreamResponse,
   createManagedHttpStreamResponse,
 } from '../streaming/delegated-http-stream.ts';
@@ -1175,6 +1173,7 @@ export function createChatHandler<T>(
           model.enabled &&
           model.routes.some(
             (route) =>
+              route.kind === 'managed' &&
               authorizeCandidates({
                 principalActive: principal.active,
                 modelAlias: model.alias,
@@ -1396,6 +1395,41 @@ export function createChatHandler<T>(
       return errorResponse(404, 'unknown_model', requestId);
     }
 
+    if (route.kind === 'delegated') {
+      try {
+        const unavailable = await invokeDelegatedRoute({
+          ...attribution,
+          requestId,
+          routeVersion: route.version,
+          modelAlias: chat.model,
+          principalActive: principal.active,
+          candidates: route.candidates,
+          statements: principal.statements,
+          credentialRef: route.credentialRef,
+          request: chat,
+          ports: { writeAudit: ports.writeAudit, checkLimit: async () => false },
+        });
+        if (unavailable.status === 'failed')
+          return errorResponse(503, 'audit_unavailable', requestId);
+        if (unavailable.status === 'denied' && unavailable.reason === 'no-candidates')
+          return errorResponse(403, 'forbidden', requestId);
+      } catch {
+        try {
+          await ports.writeAudit({
+            ...attribution,
+            kind: 'request-denied',
+            requestId,
+            reason: 'configuration',
+            modelAlias: chat.model,
+          });
+        } catch {
+          return errorResponse(503, 'audit_unavailable', requestId);
+        }
+        return errorResponse(503, 'route_unavailable', requestId);
+      }
+      return errorResponse(503, 'route_unavailable', requestId);
+    }
+
     // The OpenRouter header fallback has no native session equivalent. Explicit body fields
     // retain native rejection; an advisory client header must not invent that body field.
     if (
@@ -1477,14 +1511,9 @@ export function createChatHandler<T>(
       chat.tool_choice !== undefined ||
       chat.parallel_tool_calls !== undefined ||
       chat.messages.some((message) => message.role === 'tool' || 'tool_calls' in message);
-    const streamAvailable =
-      route.kind === 'delegated'
-        ? functionRequest
-          ? !!ports.invokeOpenRouterFunctionStream
-          : !!ports.invokeOpenRouterTextStream || !!ports.invokeOpenRouterFunctionStream
-        : functionRequest
-          ? !!ports.invokeDirectFunctionStream
-          : !!ports.invokeDirectTextStream || !!ports.invokeDirectFunctionStream;
+    const streamAvailable = functionRequest
+      ? !!ports.invokeDirectFunctionStream
+      : !!ports.invokeDirectTextStream || !!ports.invokeDirectFunctionStream;
     if (chat.stream && !streamAvailable) {
       try {
         await ports.writeAudit({
@@ -1498,107 +1527,6 @@ export function createChatHandler<T>(
         return errorResponse(503, 'audit_unavailable', requestId);
       }
       return errorResponse(400, 'invalid_request', requestId);
-    }
-
-    if (route.kind === 'delegated') {
-      if (chat.stream) {
-        const createResponse =
-          ports.invokeOpenRouterFunctionStream &&
-          (functionRequest || !ports.invokeOpenRouterTextStream)
-            ? createDelegatedFunctionHttpStreamResponse
-            : createDelegatedHttpStreamResponse;
-        return createResponse({
-          ...attribution,
-          requestId,
-          routeVersion: route.version,
-          credentialRef: route.credentialRef,
-          principalActive: principal.active,
-          modelAlias: chat.model,
-          candidates: route.candidates,
-          statements: principal.statements,
-          request: chat,
-          signal: request.signal,
-          format,
-          ports: {
-            checkLimit: () => ports.checkLimit(principal.id, requestId),
-            writeAudit: ports.writeAudit,
-            writeUsage: ports.writeUsage,
-            ...(ports.now ? { now: ports.now } : {}),
-            ...(ports.resolveVerifiedProviderSlug
-              ? { resolveVerifiedProviderSlug: ports.resolveVerifiedProviderSlug }
-              : {}),
-            ...(ports.invokeOpenRouterFunctionStream
-              ? { invokeOpenRouterFunctionStream: ports.invokeOpenRouterFunctionStream }
-              : {}),
-            ...(ports.invokeOpenRouterTextStream
-              ? { invokeOpenRouterTextStream: ports.invokeOpenRouterTextStream }
-              : {}),
-          },
-        });
-      }
-      try {
-        const result = await invokeDelegatedRoute({
-          ...attribution,
-          requestId,
-          routeVersion: route.version,
-          credentialRef: route.credentialRef,
-          principalActive: principal.active,
-          modelAlias: chat.model,
-          candidates: route.candidates,
-          statements: principal.statements,
-          request: chat,
-          ports: {
-            checkLimit: () => ports.checkLimit(principal.id, requestId),
-            writeAudit: ports.writeAudit,
-            writeUsage: ports.writeUsage,
-            ...(ports.now ? { now: ports.now } : {}),
-            ...(ports.resolveVerifiedProviderSlug
-              ? { resolveVerifiedProviderSlug: ports.resolveVerifiedProviderSlug }
-              : {}),
-            ...(ports.invokeOpenRouter ? { invokeOpenRouter: ports.invokeOpenRouter } : {}),
-          },
-        });
-        if (result.status === 'invoked') {
-          return Response.json(projectClientCompletion(result.response), {
-            status: 200,
-            headers: { 'x-request-id': requestId },
-          });
-        }
-        if (result.status === 'denied') {
-          if (result.reason === 'no-candidates') return errorResponse(403, 'forbidden', requestId);
-          if (result.reason === 'limit') return errorResponse(429, 'limit_exceeded', requestId);
-          return errorResponse(503, 'route_unavailable', requestId);
-        }
-        if (result.reason === 'credential-unavailable') {
-          return errorResponse(503, 'credential_unavailable', requestId);
-        }
-        if (result.reason === 'configuration-unavailable') {
-          return errorResponse(503, 'route_unavailable', requestId);
-        }
-        if (result.reason === 'upstream-failed')
-          return errorResponse(
-            format === 'openrouter' ? (result.upstreamStatus ?? 502) : 502,
-            'upstream_failed',
-            requestId,
-            result.retryAfterSeconds,
-          );
-        if (result.reason === 'usage-unavailable')
-          return errorResponse(503, 'usage_unavailable', requestId);
-        return errorResponse(503, 'audit_unavailable', requestId);
-      } catch {
-        try {
-          await ports.writeAudit({
-            ...attribution,
-            kind: 'request-denied',
-            requestId,
-            reason: 'configuration',
-            modelAlias: chat.model,
-          });
-        } catch {
-          return errorResponse(503, 'audit_unavailable', requestId);
-        }
-        return errorResponse(503, 'route_unavailable', requestId);
-      }
     }
 
     try {

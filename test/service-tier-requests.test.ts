@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { clientUserFixture, clientUserPrivacy } from './client-user-fixture.ts';
-import { probabilityFixture, probabilityTools } from './nonstream-logprobs-fixture.ts';
+import {
+  nativeFixtureKind,
+  probabilityFixture,
+  probabilityTools,
+} from './nonstream-logprobs-fixture.ts';
 import { probabilityStreamPayloads, probabilityStreamResponse } from './stream-logprobs-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
@@ -11,7 +15,7 @@ function privacy(f: ReturnType<typeof clientUserFixture>) {
   clientUserPrivacy(f);
   assert.doesNotMatch(JSON.stringify([f.records, f.audits]), /service_tier|serviceTier/u);
 }
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = { stream, ...(mode === 'function' ? { tools: probabilityTools } : {}) };
@@ -19,7 +23,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         for (const service_tier of [
           undefined,
           null,
-          ...(kind === 'openai' ? nativeTiers : ['default']),
+          ...(nativeFixtureKind(kind) === 'openai' ? nativeTiers : ['default']),
         ]) {
           for (const base of bases) {
             const f = clientUserFixture(kind, { stream, mode });
@@ -31,8 +35,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.equal(f.sent[0]?.service_tier, service_tier ?? undefined);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'service_tier'), service_tier != null);
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             privacy(f);
           }
@@ -73,7 +76,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         privacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: malformed tiers fail before routes or credentials`, async () => {
       for (const service_tier of ['', 'PRIVATE tier', ' priority', 'PRIORITY', false, 0, {}, []]) {
@@ -101,9 +104,9 @@ for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
     });
     test(`${kind} stream=${stream}: recognized unsupported tiers reject before secrets`, async () => {
       const unsupported =
-        kind === 'openai'
+        nativeFixtureKind(kind) === 'openai'
           ? ['ultrafast']
-          : kind === 'openrouter'
+          : nativeFixtureKind(kind) === 'openrouter'
             ? nativeTiers.filter((t) => t !== 'default').concat('ultrafast')
             : kind === 'anthropic'
               ? nativeTiers.filter((t) => t !== 'auto' && t !== 'default').concat('ultrafast')
@@ -131,7 +134,7 @@ for (const kind of ['anthropic', 'google'] as const)
       privacy(f);
     }
   });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: captured tier survives credential-time mutation and is read once`, async () => {
       let reads = 0,
@@ -197,7 +200,7 @@ for (const kind of ['openai', 'openrouter'] as const)
     });
   }
 test('throwing tier getters fail safely before credentials on every adapter', async () => {
-  for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+  for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
     for (const stream of [false, true]) {
       const f = clientUserFixture(kind, { stream });
       const fields = {
@@ -227,7 +230,7 @@ test('request tier preserves the complete HTTP body bound', async () => {
   assert.equal(r.status, 400);
   assert.deepEqual(f.counts(), { secrets: 0, routes: 0 });
 });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: function-stream cancellation persists interruption without tier records`, {
     timeout: 3000,
   }, async () => {

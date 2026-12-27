@@ -37,7 +37,6 @@ import {
 } from '../gateway/chat-tools.ts';
 import { validatePromptCacheHistory } from '../gateway/prompt-cache-parts.ts';
 import { snapshotReasoningConfiguration } from '../gateway/reasoning-configuration.ts';
-import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { normalizeAssistantResponse } from './assistant-response.ts';
 import { snapshotChatLogprobs } from './chat-logprobs.ts';
 import { normalizeChatUsage } from './chat-usage.ts';
@@ -45,7 +44,6 @@ import type { ChatCompletion } from './direct-chat.ts';
 import { parseRetryAfterSeconds, validRetryAfterSeconds } from './retry-after.ts';
 import { snapshotUpstreamStatus, type UpstreamStatus } from './upstream-status.ts';
 
-const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const SAFE_SLUG = /^[A-Za-z0-9][A-Za-z0-9._/+:-]*$/u;
 
 export interface OpenRouterChatAttempt {
@@ -433,55 +431,17 @@ function prepareOpenRouterChatRequest(
   });
 }
 
-/** Send a prepared request to the fixed OpenRouter endpoint. */
+/** Retired hosted transport. Compatibility types/decoding never grant execution. */
 async function fetchOpenRouterChatResponse(
-  ports: OpenRouterChatPorts,
-  prepared: PreparedOpenRouterChatRequest,
-  cancellation?: AbortSignal,
+  _ports: OpenRouterChatPorts,
+  _prepared: PreparedOpenRouterChatRequest,
+  _cancellation?: AbortSignal,
 ): Promise<{
   readonly response: Response;
   readonly timeout: AbortSignal;
   readonly signal: AbortSignal;
 }> {
-  if (cancellation?.aborted) fail('upstream');
-  let key: string | undefined;
-  try {
-    key = await waitForStreamOperation(ports.resolveSecret(prepared.credentialRef), cancellation);
-  } catch {
-    if (cancellation?.aborted) fail('upstream');
-    fail('credential');
-  }
-  if (cancellation?.aborted) fail('upstream');
-  if (!key) fail('credential');
-
-  const timeout = AbortSignal.timeout(prepared.timeoutMs);
-  const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
-  let response: Response;
-  try {
-    response = await waitForStreamOperation(
-      (ports.fetcher ?? fetch)(OPENROUTER_CHAT_URL, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify(prepared.body),
-        redirect: 'error',
-        signal,
-      }),
-      signal,
-      (lateResponse) => {
-        void lateResponse.body?.cancel().catch(() => {});
-      },
-    );
-  } catch (error) {
-    if (cancellation?.aborted && !timeout.aborted) fail('upstream', false, true);
-    if (
-      timeout.aborted ||
-      (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
-    ) {
-      fail('timeout', false, true);
-    }
-    fail('upstream', false, true, undefined, undefined, false, true);
-  }
-  return { response, timeout, signal };
+  return fail('configuration');
 }
 
 /** Keep preparation and transport inside one validated adapter boundary. */

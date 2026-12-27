@@ -12,72 +12,62 @@ for (const kind of ['openrouter'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const stream of [false, true])
-        test(`${kind} ${mode} stream=${stream}: delegated12h root options pass both actual SDK sockets on ${base}`, async () => {
-          const f = cacheOptionsFixture(kind, { mode, stream });
-          const server = createNodeChatServer(f.ports);
-          await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        test(`${kind} ${mode} stream=${stream}: retired12h options deny both actual SDK sockets without provider work on ${base}`, async () => {
+          const f = cacheOptionsFixture(kind, { mode, stream }),
+            server = createNodeChatServer(f.ports);
+          await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
           try {
             const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${base}`;
+            const controls = {
+              model: 'chat',
+              messages: [{ role: 'user' as const, content: 'private prompt' }],
+              stream,
+              ...(mode === 'function' ? { tools: probabilityTools } : {}),
+            };
             const raw = new OpenAI({
               apiKey: 'fixture-proxy-key',
               baseURL: url,
               maxRetries: 0,
               timeout: 3000,
             });
-            // An explicit transport extension; the native OpenAI chat type still narrows TTL.
             const extension: Record<string, unknown> = {
               prompt_cache_options: delegatedCacheOptions,
             };
-            const result = await raw.chat.completions.create({
-              model: 'chat',
-              messages: [{ role: 'user', content: 'private prompt' }],
-              ...extension,
-              stream,
-              ...(mode === 'function' ? { tools: probabilityTools } : {}),
-            });
-            if (Symbol.asyncIterator in result) {
-              const chunks = [];
-              for await (const chunk of result) chunks.push(chunk);
-              assert.ok(chunks.length >= 2);
-              assert.doesNotMatch(JSON.stringify(chunks), /prompt_cache_options|explicit|ttl/u);
-            } else {
-              assert.equal(result.choices[0]?.message.role, 'assistant');
-              assert.doesNotMatch(JSON.stringify(result), /prompt_cache_options|explicit|ttl/u);
-            }
+            await assert.rejects(
+              raw.chat.completions.create({ ...controls, ...extension }),
+              (error: unknown) => {
+                assert.ok(error instanceof OpenAI.APIError);
+                assert.equal(error.status, 503);
+                return true;
+              },
+            );
             const client = new OpenRouter({
               apiKey: 'fixture-proxy-key',
               serverURL: url,
               retryConfig: { strategy: 'none' },
               timeoutMs: 3000,
             });
-            const compatible = await client.chat.send({
-              chatRequest: {
-                model: 'chat',
-                messages: [{ role: 'user', content: 'private prompt' }],
-                promptCacheOptions: delegatedCacheOptions,
-                stream,
-                ...(mode === 'function' ? { tools: probabilityTools } : {}),
+            await assert.rejects(
+              client.chat.send({
+                chatRequest: { ...controls, promptCacheOptions: delegatedCacheOptions },
+              }),
+              (error: unknown) => {
+                assert.ok(
+                  error instanceof Error &&
+                    'rawResponse' in error &&
+                    error.rawResponse instanceof Response,
+                );
+                assert.equal(error.rawResponse.status, 503);
+                return true;
               },
-            });
-            if (Symbol.asyncIterator in compatible) {
-              const frames = [];
-              for await (const chunk of compatible) frames.push(chunk);
-              assert.ok(frames.length >= 2);
-              assert.doesNotMatch(JSON.stringify(frames), /prompt_cache_options|explicit|ttl/u);
-            } else {
-              assert.ok('choices' in compatible);
-              assert.doesNotMatch(JSON.stringify(compatible), /prompt_cache_options|explicit|ttl/u);
-            }
-            assert.equal(f.sent.length, 2);
-            for (const body of f.sent)
-              assert.deepEqual(body.prompt_cache_options, delegatedCacheOptions);
-            assert.equal(f.records.length, 2);
+            );
+            assert.equal(f.counts().secrets, 0);
+            assert.deepEqual(f.sent, []);
+            assert.deepEqual(f.records, []);
             cacheOptionsPrivacy(f);
             assert.doesNotMatch(JSON.stringify([f.records, f.audits]), /12h/u);
           } finally {
             server.closeAllConnections();
-            await new Promise<void>((resolve, reject) =>
-              server.close((error) => (error ? reject(error) : resolve())),
-            );
+            await new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
           }
         });

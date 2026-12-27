@@ -6,7 +6,7 @@ import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { discoveryFixture, discoveryPrivacy } from './model-discovery-filters-fixture.ts';
 import { singleModelCatalog } from './single-model-discovery-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`installed OpenRouter SDK reads ${kind} exact models, variants and Unicode with fresh IAM`, async () => {
     const f = discoveryFixture(singleModelCatalog(kind));
     const paths: string[] = [];
@@ -35,7 +35,11 @@ for (const kind of ['managed', 'delegated'] as const)
         '/api/v1/model/fixture/chat%3Afree',
         '/api/v1/model/fixture/%E6%A8%A1%E5%9E%8B',
       ]);
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       await assert.rejects(
         router.models.get({ author: 'fixture', slug: 'chat' }),
         (error: unknown) => {

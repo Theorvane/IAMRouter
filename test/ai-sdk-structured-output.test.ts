@@ -34,7 +34,7 @@ const texts = {
   mismatch: '{"answer":7}',
 } as const;
 function fixture(
-  kind: 'openai' | 'openrouter',
+  kind: 'openai' | 'openai-replay',
   stream: boolean,
   text: string,
   gate?: NonNullable<Parameters<typeof probabilityFixture>[2]>['gate'],
@@ -66,10 +66,7 @@ function fixture(
           { index: 0, delta: { content: text.slice(halfway) }, finish_reason: null },
         ]),
         probabilityChunk([{ index: 0, delta: {}, finish_reason: 'stop' }]),
-        probabilityChunk(
-          kind === 'openai' ? [] : [{ index: 0, delta: {}, finish_reason: 'stop' }],
-          { usage },
-        ),
+        probabilityChunk([], { usage }),
         '[DONE]',
       ]);
     },
@@ -91,7 +88,7 @@ function privacy(f: ReturnType<typeof probabilityFixture>) {
 }
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openai', 'openrouter'] as const)
+  for (const kind of ['openai', 'openai-replay'] as const)
     for (const stream of [false, true]) {
       for (const variant of ['valid', 'extra', 'malformed', 'mismatch'] as const)
         test(`AI SDK structured ${base} ${kind} stream=${stream}: ${variant} output and server accounting`, {
@@ -133,10 +130,7 @@ for (const base of ['/v1', '/api/v1'] as const)
           assert.equal(f.sent.length, 1);
           assert.deepEqual(f.sent[0]?.response_format, responseFormat);
           assert.equal(f.sent[0]?.model, 'upstream-model');
-          assert.deepEqual(
-            f.sent[0]?.provider,
-            kind === 'openrouter' ? { only: ['provider'] } : undefined,
-          );
+          assert.deepEqual(f.sent[0]?.provider, undefined);
           assert.equal(f.counts().secrets, 1);
           assert.equal(f.records.length, 1);
           assert.equal(f.records[0]?.outcome, 'succeeded');

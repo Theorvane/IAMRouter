@@ -10,7 +10,7 @@ import {
 import { probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const) {
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const) {
     test(`AI SDK ${base} ${kind}: generateText parallel function/result continuation`, {
       timeout: 15000,
     }, async () => {
@@ -107,10 +107,7 @@ for (const base of ['/v1', '/api/v1'] as const)
       assert.equal(f.records[0]?.outcome, 'succeeded');
       assert.deepEqual(f.counts(), { secrets: 1, routes: 2 });
       assert.deepEqual(f.observed(), { authenticated: 2, limits: 1 });
-      assert.match(
-        JSON.stringify(f.audits),
-        kind === 'openrouter' ? /"kind":"delegated-denied"/u : /"kind":"denied"/u,
-      );
+      assert.match(JSON.stringify(f.audits), /"kind":"denied"/u);
       probabilityPrivacy(f);
     });
 

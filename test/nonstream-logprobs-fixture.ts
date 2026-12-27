@@ -11,8 +11,24 @@ import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts
 import { createOpenRouterFunctionStreamInvoker } from '../src/providers/openrouter-function-stream.ts';
 import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import {
+  COMPATIBLE_REPLAY_URL,
+  createCompatibleFunctionReplay,
+  createCompatibleTextReplay,
+} from './helpers/compatible-stream-replay.ts';
 
-export type ProbabilityKind = 'openai' | 'openrouter' | 'anthropic' | 'google';
+/** Replay lanes port shared assertions to native wire mocks. */
+export type ProbabilityKind =
+  | 'openai'
+  | 'openai-replay'
+  | 'compatible-replay'
+  | 'openrouter'
+  | 'anthropic'
+  | 'anthropic-replay'
+  | 'google';
+export function nativeFixtureKind(kind: ProbabilityKind) {
+  return kind === 'openai-replay' ? 'openai' : kind === 'anthropic-replay' ? 'anthropic' : kind;
+}
 export const probabilityToken = {
   token: 'private token 思考\n\ndata: forged',
   logprob: -9999,
@@ -52,6 +68,7 @@ export function probabilityFixture(
   let secrets = 0,
     routes = 0;
   const mode = options.mode ?? 'text';
+  const wireKind = nativeFixtureKind(kind);
   const candidate = {
     id: 'candidate',
     kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
@@ -67,18 +84,20 @@ export function probabilityFixture(
     fetcher: (async (url, init) => {
       assert.equal(
         String(url),
-        kind === 'openrouter'
-          ? 'https://openrouter.ai/api/v1/chat/completions'
-          : kind === 'openai'
-            ? 'https://api.openai.com/v1/chat/completions'
-            : kind === 'anthropic'
-              ? 'https://api.anthropic.com/v1/messages'
-              : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
+        kind === 'compatible-replay'
+          ? COMPATIBLE_REPLAY_URL
+          : kind === 'openrouter'
+            ? 'https://openrouter.ai/api/v1/chat/completions'
+            : kind === 'openai' || kind === 'openai-replay'
+              ? 'https://api.openai.com/v1/chat/completions'
+              : wireKind === 'anthropic'
+                ? 'https://api.anthropic.com/v1/messages'
+                : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
       );
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       if (options.transportFails) return new Response('private upstream error', { status: 500 });
       if (options.reply) return options.reply(init?.signal);
-      if (kind === 'anthropic')
+      if (wireKind === 'anthropic')
         return Response.json({
           id: 'completion',
           stop_reason: 'end_turn',
@@ -132,17 +151,26 @@ export function probabilityFixture(
     registrations: [
       {
         providerId: 'provider',
-        kind: kind === 'openrouter' ? ('openai' as const) : kind,
+        kind:
+          wireKind === 'openrouter' || wireKind === 'compatible-replay'
+            ? ('openai' as const)
+            : wireKind,
         credentialRef: 'secret/reference',
-        ...(kind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
+        ...(wireKind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
       },
     ],
   };
   const delegatedPorts = { ...transport, credentialRef: 'secret/reference' };
   const direct = createDirectChatInvoker(directPorts),
     delegated = createOpenRouterChatInvoker(delegatedPorts);
-  const directText = createRegisteredDirectTextStreamInvoker(directPorts),
-    directFunction = createRegisteredDirectFunctionStreamInvoker(directPorts),
+  const directText =
+      kind === 'compatible-replay'
+        ? createCompatibleTextReplay(transport)
+        : createRegisteredDirectTextStreamInvoker(directPorts),
+    directFunction =
+      kind === 'compatible-replay'
+        ? createCompatibleFunctionReplay(transport)
+        : createRegisteredDirectFunctionStreamInvoker(directPorts),
     delegatedText = createOpenRouterTextStreamInvoker(delegatedPorts),
     delegatedFunction = createOpenRouterFunctionStreamInvoker(delegatedPorts);
   const attempt = { upstreamModelId: 'upstream-model', authorizedProviderSlugs: ['provider'] };

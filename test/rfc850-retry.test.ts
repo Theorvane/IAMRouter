@@ -78,7 +78,7 @@ test('RFC850 exact 50 years vs one second over uses resolved weekday', () => {
   assert.equal(parseRetryAfterSeconds(rfc850(2076, 10, 1, 6, 30, 11), clock), undefined);
 });
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     for (const mode of ['nonstream', 'text', 'function'] as const)
       for (const status of [429, 503])
         test(`RFC850 public ${base} ${kind} ${mode} ${status}`, async (t) => {

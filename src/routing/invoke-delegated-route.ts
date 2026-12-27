@@ -1,18 +1,9 @@
 import type { AuditAttribution } from '../audit/attribution.ts';
 import type { ChatRequest } from '../gateway/chat-handler.ts';
-import {
-  type OpenRouterChatAttempt,
-  OpenRouterChatFailure,
-  validOpenRouterSlug,
-} from '../providers/openrouter-chat.ts';
-import { validRetryAfterSeconds } from '../providers/retry-after.ts';
-import { snapshotUpstreamStatus, type UpstreamStatus } from '../providers/upstream-status.ts';
-import { captureAttemptUsage, type UsageHandoff } from '../usage/capture-attempt.ts';
-import {
-  authorizeCandidates,
-  type CandidateAuthorizationInput,
-  type RouteCandidate,
-} from './authorize-candidates.ts';
+import type { OpenRouterChatAttempt, OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
+import type { UpstreamStatus } from '../providers/upstream-status.ts';
+import type { UsageHandoff } from '../usage/capture-attempt.ts';
+import { authorizeCandidates, type CandidateAuthorizationInput } from './authorize-candidates.ts';
 
 interface DelegatedAuditBase extends AuditAttribution {
   readonly requestId: string;
@@ -95,194 +86,32 @@ export type DelegatedRouteResult<T> =
     }
   | { readonly status: 'invoked'; readonly response: T };
 
-/** Invoke one already approved delegated model with provider bounds established before the call. */
+/** Legacy DTOs remain readable; hosted delegated execution is retired before admission. */
 export async function invokeDelegatedRoute<T>(
   input: DelegatedRouteInput<T>,
 ): Promise<DelegatedRouteResult<T>> {
-  const base: DelegatedAuditBase = {
-    principalId: input.principalId,
-    credentialId: input.credentialId,
-    policyVersions: input.policyVersions,
-    requestId: input.requestId,
-    routeVersion: input.routeVersion,
-    modelAlias: input.modelAlias,
-  };
-  async function deny(reason: 'no-candidates' | 'mapping-unavailable' | 'limit' | 'configuration') {
-    try {
-      await input.ports.writeAudit({ ...base, kind: 'delegated-denied', reason });
-    } catch {
-      return { status: 'failed', reason: 'audit-unavailable' } as const;
-    }
-    return { status: 'denied', reason } as const;
-  }
-
-  const eligible = authorizeCandidates({
+  const reason = authorizeCandidates({
     principalActive: input.principalActive,
     modelAlias: input.modelAlias,
     routeKind: 'delegated',
     candidates: input.candidates,
     statements: input.statements,
-  }).candidates;
-  if (eligible.length === 0) return deny('no-candidates');
-  if (!input.credentialRef) return deny('configuration');
-  const invokeOpenRouter = input.ports.invokeOpenRouter;
-  if (!invokeOpenRouter) return deny('configuration');
-  const resolveVerifiedProviderSlug = input.ports.resolveVerifiedProviderSlug;
-  if (!resolveVerifiedProviderSlug) return deny('mapping-unavailable');
-
-  const upstreamModelId = eligible[0]?.upstreamModelId;
-  if (!upstreamModelId || !validOpenRouterSlug(upstreamModelId)) return deny('configuration');
-  const selected: readonly RouteCandidate[] = eligible.filter(
-    (candidate) => candidate.upstreamModelId === upstreamModelId,
-  );
-  const providerSlugs: string[] = [];
-  for (const candidate of selected) {
-    let slug: string | undefined;
-    try {
-      slug = await resolveVerifiedProviderSlug(candidate.providerId, upstreamModelId);
-    } catch {
-      return deny('mapping-unavailable');
-    }
-    if (!validOpenRouterSlug(slug) || providerSlugs.includes(slug)) {
-      return deny('mapping-unavailable');
-    }
-    providerSlugs.push(slug);
-  }
-
-  try {
-    if (!(await input.ports.checkLimit())) return deny('limit');
-  } catch {
-    return deny('limit');
-  }
-
-  const candidateIds = selected.map((candidate) => candidate.id);
-  async function usageUnavailable(outcome: 'succeeded' | 'failed', possiblyBilled: boolean) {
-    try {
-      await input.ports.writeAudit({
-        ...base,
-        kind: 'usage-handoff-failed',
-        attemptId: `${input.requestId}/delegated/1`,
-        candidateIds,
-        outcome,
-        possiblyBilled,
-      });
-    } catch {
-      // The response still fails closed; the ledger adapter owns durable recovery.
-    }
-    return { status: 'failed', reason: 'usage-unavailable', possiblyBilled: true } as const;
-  }
+  }).candidates.length
+    ? 'configuration'
+    : 'no-candidates';
   try {
     await input.ports.writeAudit({
-      ...base,
-      kind: 'delegated-selection',
-      upstreamModelId,
-      candidateIds,
-      authorizedProviderSlugs: [...providerSlugs],
+      principalId: input.principalId,
+      credentialId: input.credentialId,
+      policyVersions: input.policyVersions,
+      requestId: input.requestId,
+      routeVersion: input.routeVersion,
+      modelAlias: input.modelAlias,
+      kind: 'delegated-denied',
+      reason,
     });
   } catch {
     return { status: 'failed', reason: 'audit-unavailable' };
   }
-
-  let response: T;
-  const startedAt = input.ports.now?.() ?? Date.now();
-  try {
-    response = await invokeOpenRouter(
-      input.credentialRef,
-      { upstreamModelId, authorizedProviderSlugs: providerSlugs },
-      input.request,
-    );
-  } catch (error) {
-    const failure = error instanceof OpenRouterChatFailure ? error : undefined;
-    const possiblyBilled = failure?.possiblyBilled ?? true;
-    if (!failure || failure.responseStarted || possiblyBilled) {
-      try {
-        await captureAttemptUsage(
-          {
-            ...base,
-            attemptNumber: 1,
-            routeKind: 'delegated',
-            upstreamModelId,
-            selectedCandidateId: selected.length === 1 ? (selected[0]?.id ?? null) : null,
-            startedAt,
-            outcome: 'failed',
-            possiblyBilled,
-            possibleDuplicate: false,
-          },
-          input.ports,
-        );
-      } catch {
-        return usageUnavailable('failed', possiblyBilled);
-      }
-    }
-    try {
-      await input.ports.writeAudit({
-        ...base,
-        kind: 'delegated-attempt',
-        upstreamModelId,
-        candidateIds,
-        authorizedProviderSlugs: [...providerSlugs],
-        outcome: 'failed',
-        ...(failure ? { failureCategory: failure.category } : {}),
-        possiblyBilled,
-      });
-    } catch {
-      return { status: 'failed', reason: 'audit-unavailable', possiblyBilled: true };
-    }
-    if (failure?.category === 'credential') {
-      return { status: 'failed', reason: 'credential-unavailable' };
-    }
-    if (failure?.category === 'configuration') {
-      return { status: 'failed', reason: 'configuration-unavailable' };
-    }
-    const upstreamStatus =
-      failure?.responseStarted === true
-        ? snapshotUpstreamStatus(failure.category, failure.upstreamStatus)
-        : undefined;
-    return {
-      status: 'failed',
-      reason: 'upstream-failed',
-      possiblyBilled,
-      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
-      ...(failure &&
-      upstreamStatus !== 408 &&
-      upstreamStatus !== 504 &&
-      (failure.category === 'rate-limit' || failure.category === 'server-error') &&
-      validRetryAfterSeconds(failure.retryAfterSeconds)
-        ? { retryAfterSeconds: failure.retryAfterSeconds }
-        : {}),
-    };
-  }
-
-  try {
-    await captureAttemptUsage(
-      {
-        ...base,
-        attemptNumber: 1,
-        routeKind: 'delegated',
-        upstreamModelId,
-        selectedCandidateId: selected.length === 1 ? (selected[0]?.id ?? null) : null,
-        startedAt,
-        outcome: 'succeeded',
-        possiblyBilled: true,
-        possibleDuplicate: false,
-        response,
-      },
-      input.ports,
-    );
-  } catch {
-    return usageUnavailable('succeeded', true);
-  }
-  try {
-    await input.ports.writeAudit({
-      ...base,
-      kind: 'delegated-attempt',
-      upstreamModelId,
-      candidateIds,
-      authorizedProviderSlugs: [...providerSlugs],
-      outcome: 'succeeded',
-    });
-  } catch {
-    return { status: 'failed', reason: 'audit-unavailable', possiblyBilled: true };
-  }
-  return { status: 'invoked', response };
+  return { status: 'denied', reason };
 }

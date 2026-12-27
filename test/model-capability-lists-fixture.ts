@@ -1,6 +1,6 @@
 import { discoveryModel } from './model-discovery-filters-fixture.ts';
 
-export function capabilityCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function capabilityCatalog(kind: 'managed' | 'generic' = 'managed') {
   const required = {
     kind,
     inputs: ['text', 'image'],

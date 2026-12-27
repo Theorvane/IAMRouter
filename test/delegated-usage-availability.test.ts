@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 const scenarios = [
   {
@@ -86,12 +86,12 @@ for (const scenario of scenarios) {
     const records: UsageRecord[] = [];
     const audit: unknown[] = [];
     let upstreamCalls = 0;
-    const invokeOpenRouter = createOpenRouterChatInvoker({
+    const invokeOpenRouter = createNativeChatReplay({
       credentialRef: 'fixture-ref',
       resolveSecret: async () => 'fixture-key',
       fetcher: async (_url, init) => {
         upstreamCalls++;
-        assert.deepEqual(JSON.parse(String(init?.body)).provider, { only: ['OpenAI'] });
+        assert.equal(JSON.parse(String(init?.body)).provider, undefined);
         return Response.json({
           id: 'generation',
           created: 100,
@@ -113,11 +113,11 @@ for (const scenario of scenarios) {
         statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
       }),
       resolveRoute: async () => ({
-        kind: 'delegated',
+        kind: 'managed',
         version: 'v1',
         credentialRef: 'fixture-ref',
         candidates: [
-          { id: 'one', kind: 'delegated', upstreamModelId: 'openai/gpt', providerId: 'openai' },
+          { id: 'one', kind: 'managed', upstreamModelId: 'openai/gpt', providerId: 'openai' },
         ],
       }),
       resolveVerifiedProviderSlug: async () => 'OpenAI',
@@ -125,10 +125,7 @@ for (const scenario of scenarios) {
       resolveSecret: async () => {
         throw new Error('unexpected direct secret');
       },
-      invokeDirect: async () => {
-        throw new Error('unexpected direct inference');
-      },
-      invokeOpenRouter: async (_ref, attempt, chat) => invokeOpenRouter(attempt, chat),
+      invokeDirect: (attempt, chat) => invokeOpenRouter(attempt, chat),
       writeUsage: async (record) => {
         records.push(record);
       },
@@ -154,7 +151,7 @@ for (const scenario of scenarios) {
       completionTokens: scenario.counts[1],
       totalTokens: scenario.counts[2],
     });
-    assert.equal(records[0]?.routeKind, 'delegated');
+    assert.equal(records[0]?.routeKind, 'managed');
     assert.equal(records[0]?.outcome, 'succeeded');
     assert.equal(
       JSON.stringify({ body, records, audit }).includes('private-invalid-counter'),

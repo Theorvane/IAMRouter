@@ -1,6 +1,6 @@
 import { discoveryModel } from './model-discovery-filters-fixture.ts';
 
-export function singleModelCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function singleModelCatalog(kind: 'managed' | 'generic' = 'managed') {
   const models = [
     discoveryModel('fixture/chat', { kind }),
     discoveryModel('fixture/chat:free', { kind }),

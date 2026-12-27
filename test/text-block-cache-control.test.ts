@@ -5,7 +5,7 @@ import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
 import { prepareAnthropicMessages } from '../src/providers/anthropic-client-functions.ts';
 import { prepareGoogleMessages } from '../src/providers/google-client-functions.ts';
 import { nativeCacheUsage } from './anthropic-cache-usage-fixture.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 import {
   blockFixture,
   blockHistory,
@@ -18,10 +18,11 @@ import {
 
 const bases = ['/v1', '/api/v1'];
 const messages = (content: unknown) => [{ role: 'user', content }];
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
-      const history = kind === 'anthropic' ? blockHistory : delegatedBlockHistory;
+      const history =
+        nativeFixtureKind(kind) === 'anthropic' ? blockHistory : delegatedBlockHistory;
       const fields = {
         messages: history,
         stream,
@@ -44,9 +45,10 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             if (stream) assert.ok(body.endsWith('data: [DONE]\n\n'));
             assert.deepEqual(
               f.sent[0]?.messages,
-              kind === 'anthropic' ? expectedNativeHistory : history,
+              nativeFixtureKind(kind) === 'anthropic' ? expectedNativeHistory : history,
             );
-            if (kind === 'anthropic') assert.deepEqual(f.sent[0]?.system, expectedSystem);
+            if (nativeFixtureKind(kind) === 'anthropic')
+              assert.deepEqual(f.sent[0]?.system, expectedSystem);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'cache_control'), false);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             blockPrivacy(f);
@@ -116,7 +118,7 @@ const invalid = [
   { type: 'ephemeral', ttl: '30m' },
   { type: 'ephemeral', private: 'forged' },
 ];
-for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const)
+for (const kind of ['openai', 'anthropic', 'google', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     test(
       kind + ' stream=' + stream + ': invalid block directive rejects before routes or secrets',
@@ -146,7 +148,7 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const)
         }
       },
     );
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true]) {
     test(
       kind + ' stream=' + stream + ': exact omitted/5m/1h TTL and unchanged unmarked strings',
@@ -473,7 +475,7 @@ for (const stream of [false, true])
       blockPrivacy(f);
     },
   );
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const mode of ['text', 'function'] as const)
     test(kind + ' ' + mode + ': public cancellation retains safe accounting', {
       timeout: 3000,
@@ -550,7 +552,7 @@ for (const sendPrompt of [false, true])
     }
   });
 
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   test(
     kind + ': developer-marked instruction keeps boundaries and prior newline text view',
     async () => {
@@ -564,7 +566,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
         const r = await f.handler(f.request(base, { messages: history }));
         assert.equal(r.status, 200);
         await r.text();
-        if (kind === 'anthropic') {
+        if (nativeFixtureKind(kind) === 'anthropic') {
           assert.deepEqual(f.sent[0]?.system, [
             { type: 'text', text: 'private system' },
             { type: 'text', text: '\n' },

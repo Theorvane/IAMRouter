@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createClientErrorResponse } from '../src/gateway/client-errors.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import { probabilityFixture, probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
 
@@ -21,10 +20,10 @@ for (const base of ['/v1', '/api/v1'] as const) {
           0,
           7,
         ]) {
-          const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+          const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
           const failure = Object.assign(
             delegated
-              ? new OpenRouterChatFailure(category === 'other' ? 'upstream' : category, true, true)
+              ? new DirectProviderFailure(category, true, true)
               : new DirectProviderFailure(category, true, true),
             { retryAfterSeconds: hint },
           );
@@ -33,7 +32,7 @@ for (const base of ['/v1', '/api/v1'] as const) {
           };
           const handler = createChatHandler({
             ...f.ports,
-            ...(delegated ? { invokeOpenRouter: invoke } : { invokeDirect: invoke }),
+            invokeDirect: invoke,
           });
           const response = await handler(f.request(base));
           assert.equal(response.status, 502);
@@ -119,7 +118,7 @@ for (const format of ['iamrouter', 'openrouter'] as const)
   });
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     test(`retry hints ${base} ${kind}: response waits for both required handoffs`, {
       timeout: 15000,
     }, async () => {

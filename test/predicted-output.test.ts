@@ -70,7 +70,7 @@ const restricted = [
   { max_tokens: 1, max_completion_tokens: 1 },
   { messages: history },
 ];
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal'] as const) {
       const controls = stream ? { stream: true } : {};
@@ -91,8 +91,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.deepEqual(f.sent[0]?.prediction, prediction ?? undefined);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'prediction'), prediction != null);
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             predictionPrivacy(f);
@@ -139,7 +138,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         predictionPrivacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed prediction fails before routes or secrets`, async () => {
       for (const base of bases)
@@ -170,7 +169,7 @@ for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
         assert.equal(f.counts().secrets, 0);
       }
     });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: conservative prediction combinations reject before routes/credentials`, async () => {
       for (const fields of restricted) {
@@ -352,7 +351,7 @@ for (const kind of ['anthropic', 'google'] as const)
         predictionPrivacy(f);
       }
   });
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: predicted content keeps safe opened-failure accounting`, async () => {
     const f = predictionFixture(kind, { transportFails: true });
     const response = await f.handler(f.request('/api/v1', { prediction: suppliedPrediction }));
@@ -430,7 +429,7 @@ test('prediction preserves the existing complete HTTP body bound', async () => {
   }
 });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: nullable completion alias is captured once for prediction and output caps`, async () => {
       let reads = 0;
@@ -450,7 +449,7 @@ for (const kind of ['openai', 'openrouter'] as const)
       assert.deepEqual(f.sent[0]?.prediction, stringPrediction);
       predictionPrivacy(f);
     });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: provider prediction token categories stay informational and do not infer billed savings`, async () => {
     const details = { accepted_prediction_tokens: 1, rejected_prediction_tokens: 2 };
     const f = predictionFixture(kind, {
@@ -477,7 +476,7 @@ for (const kind of ['openai', 'openrouter'] as const)
     predictionPrivacy(f);
   });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   test(`${kind}: actual upstream text may match the prediction without synthetic request-field echo`, async () => {
     const f = predictionFixture(kind, {
       reply: () =>

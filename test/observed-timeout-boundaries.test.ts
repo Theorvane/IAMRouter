@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import {
   probabilityFixture,
@@ -16,7 +15,7 @@ for (const base of ['/v1', '/api/v1'] as const)
         mode === 'nonstream'
           ? {}
           : { stream: true, ...(mode === 'function-stream' ? { tools: probabilityTools } : {}) };
-      const label = `timeout metadata ${base} delegated=${delegated} ${mode}`;
+      const label = `timeout metadata ${base} nativeReplay=${delegated} ${mode}`;
       test(`${label}: typed custom status requires matching classification and observed response`, async () => {
         for (const category of ['rate-limit', 'server-error', 'timeout', 'other'] as const)
           for (const responseStarted of [false, true])
@@ -35,14 +34,10 @@ for (const base of ['/v1', '/api/v1'] as const)
               Infinity,
               {},
             ]) {
-              const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+              const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
               const error = Object.assign(
                 delegated
-                  ? new OpenRouterChatFailure(
-                      category === 'other' ? 'upstream' : category,
-                      responseStarted,
-                      true,
-                    )
+                  ? new DirectProviderFailure(category, responseStarted, true)
                   : new DirectProviderFailure(category, responseStarted, true),
                 { upstreamStatus: status },
               );
@@ -73,11 +68,11 @@ for (const base of ['/v1', '/api/v1'] as const)
       test(`${label}: constructors and route revalidation exclude contradictory timeout retry hints`, async () => {
         for (const status of [408, 504])
           for (const mutate of [false, true]) {
-            const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+            const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
             const directCategory = status === 408 ? 'other' : 'server-error';
             const error = delegated
-              ? new OpenRouterChatFailure(
-                  status === 408 ? 'upstream' : 'server-error',
+              ? new DirectProviderFailure(
+                  status === 408 ? 'other' : 'server-error',
                   true,
                   true,
                   7,
@@ -107,7 +102,7 @@ for (const base of ['/v1', '/api/v1'] as const)
       });
 
       test(`${label}: unclassified exceptions cannot claim observed timeout status`, async () => {
-        const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+        const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
         const invoke = async () => {
           throw Object.assign(Error('private'), {
             category: 'server-error',
@@ -134,7 +129,7 @@ for (const base of ['/v1', '/api/v1'] as const)
     }
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     for (const mode of ['nonstream', 'text-stream', 'function-stream'] as const)
       test(`transport timeout ${base} ${kind} ${mode}: no observed response means no status inference`, async () => {
         const f = probabilityFixture(kind, undefined, {

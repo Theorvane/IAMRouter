@@ -652,6 +652,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         '계정 꺼짐',
         '공급자 및 키에서 켜세요.',
       ],
+      account_provider_retired: [
+        'Retired provider destination',
+        'Saved records are preserved. This destination cannot discover or execute models.',
+        '지원이 종료된 공급자 대상',
+        '저장된 기록은 유지됩니다. 이 대상에서는 모델을 검색하거나 실행할 수 없습니다.',
+      ],
       final_provider_required: [
         'Choose a provider',
         'OpenRouter models need one provider to run on.',

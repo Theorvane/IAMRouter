@@ -9,6 +9,7 @@ import {
   expectedNativeTools,
   sdkCachedTools,
 } from './function-tool-cache-control-fixture.ts';
+import { nativeFixtureKind } from './nonstream-logprobs-fixture.ts';
 import { blockFixture, blockParts, blockPrivacy } from './text-block-cache-control-fixture.ts';
 import {
   expectedResultHistory,
@@ -16,7 +17,7 @@ import {
   sdkResultHistory,
 } from './tool-result-cache-control-fixture.ts';
 
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const stream of [false, true])
@@ -89,13 +90,14 @@ for (const kind of ['anthropic', 'openrouter'] as const)
               assert.deepEqual(body.cache_control, { type: 'ephemeral', ttl: '1h' });
               assert.deepEqual(
                 body.tools,
-                kind === 'anthropic' ? expectedNativeTools : cachedTools,
+                nativeFixtureKind(kind) === 'anthropic' ? expectedNativeTools : cachedTools,
               );
               assert.deepEqual(
                 body.messages,
-                kind === 'anthropic' ? expectedResultHistory : resultHistory,
+                nativeFixtureKind(kind) === 'anthropic' ? expectedResultHistory : resultHistory,
               );
-              if (kind === 'anthropic') assert.deepEqual(body.system, blockParts);
+              if (nativeFixtureKind(kind) === 'anthropic')
+                assert.deepEqual(body.system, blockParts);
             }
             assert.equal(f.records.length, 2);
             blockPrivacy(f);

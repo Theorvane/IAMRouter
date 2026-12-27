@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDelegatedFunctionHttpStreamResponse } from '../src/streaming/delegated-http-stream.ts';
+import { createManagedFunctionHttpStreamResponse } from '../src/streaming/delegated-http-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
 function fixture() {
@@ -8,19 +8,18 @@ function fixture() {
     usage: UsageRecord[] = [];
   let calls = 0,
     callbacks = 0;
-  const input: Parameters<typeof createDelegatedFunctionHttpStreamResponse>[0] = {
+  const input: Parameters<typeof createManagedFunctionHttpStreamResponse>[0] = {
     principalId: 'user',
     credentialId: 'proxy',
     policyVersions: [],
     principalActive: true,
     requestId: 'req',
     routeVersion: 'v1',
-    credentialRef: 'secret/openrouter',
     modelAlias: 'chat',
     candidates: [
       {
         id: 'candidate',
-        kind: 'delegated',
+        kind: 'managed',
         upstreamModelId: 'openai/example',
         providerId: 'openai',
       },
@@ -32,7 +31,7 @@ function fixture() {
     signal: new AbortController().signal,
     format: 'openrouter',
     ports: {
-      resolveVerifiedProviderSlug: async () => 'OpenAI',
+      resolveSecret: async () => assert.fail('unexpected routing secret'),
       checkLimit: async () => true,
       writeAudit: async (event) => {
         audit.push(event);
@@ -40,9 +39,9 @@ function fixture() {
       writeUsage: async (record) => {
         usage.push(record);
       },
-      invokeOpenRouterFunctionStream: async (_ref, attempt, _request, onDelta) => {
+      invokeDirectFunctionStream: async (candidate, _request, onDelta) => {
         calls++;
-        assert.deepEqual(attempt.authorizedProviderSlugs, ['OpenAI']);
+        assert.equal(candidate.providerId, 'openai');
         callbacks++;
         await onDelta({
           kind: 'delta',
@@ -89,7 +88,7 @@ function fixture() {
 test('function HTTP response preserves safe frames and accounts before final success', async () => {
   for (const format of ['iamrouter', 'openrouter'] as const) {
     const f = fixture(),
-      response = await createDelegatedFunctionHttpStreamResponse({ ...f.input, format });
+      response = await createManagedFunctionHttpStreamResponse({ ...f.input, format });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -109,7 +108,7 @@ test('function HTTP response preserves safe frames and accounts before final suc
 });
 test('bounded function HTTP delivery waits for demand before completion accounting', async () => {
   const f = fixture(),
-    response = await createDelegatedFunctionHttpStreamResponse(f.input);
+    response = await createManagedFunctionHttpStreamResponse(f.input);
   assert.equal(f.callbacks(), 1);
   assert.equal(f.usage.length, 0);
   const reader = response.body!.getReader();
@@ -125,7 +124,7 @@ test('bounded function HTTP delivery waits for demand before completion accounti
 test('Deny and limit return JSON before upstream function invocation', async () => {
   for (const deny of [true, false]) {
     const f = fixture();
-    const response = await createDelegatedFunctionHttpStreamResponse({
+    const response = await createManagedFunctionHttpStreamResponse({
       ...f.input,
       ...(deny
         ? {
@@ -147,9 +146,9 @@ test('partial output and persistence failures send safe errors without DONE', as
   for (const variant of ['upstream', 'usage', 'audit'] as const) {
     for (const format of ['iamrouter', 'openrouter'] as const) {
       const f = fixture(),
-        original = f.input.ports.invokeOpenRouterFunctionStream;
+        original = f.input.ports.invokeDirectFunctionStream;
       assert.ok(original);
-      const response = await createDelegatedFunctionHttpStreamResponse({
+      const response = await createManagedFunctionHttpStreamResponse({
         ...f.input,
         format,
         ports: {
@@ -164,17 +163,16 @@ test('partial output and persistence failures send safe errors without DONE', as
           ...(variant === 'audit'
             ? {
                 writeAudit: async (event) => {
-                  if (event.kind === 'delegated-attempt') throw Error('private audit');
+                  if (event.kind === 'attempt') throw Error('private audit');
                   f.audit.push(event);
                 },
               }
             : {}),
           ...(variant === 'upstream'
             ? {
-                invokeOpenRouterFunctionStream: async (ref, attempt, chat, onDelta, signal) =>
+                invokeDirectFunctionStream: async (candidate, chat, onDelta, signal) =>
                   original(
-                    ref,
-                    attempt,
+                    candidate,
                     chat,
                     async (delta) => {
                       await onDelta(delta);
@@ -206,9 +204,9 @@ test('body cancellation aborts a pending callback and records one interruption',
     interrupted = resolve;
   });
   let signal: AbortSignal | undefined;
-  const original = f.input.ports.invokeOpenRouterFunctionStream;
+  const original = f.input.ports.invokeDirectFunctionStream;
   assert.ok(original);
-  const response = await createDelegatedFunctionHttpStreamResponse({
+  const response = await createManagedFunctionHttpStreamResponse({
     ...f.input,
     ports: {
       ...f.input.ports,
@@ -216,9 +214,9 @@ test('body cancellation aborts a pending callback and records one interruption',
         f.audit.push(event);
         if (event.kind === 'stream-interrupted') interrupted();
       },
-      invokeOpenRouterFunctionStream: async (ref, attempt, chat, onDelta, cancellation) => {
+      invokeDirectFunctionStream: async (candidate, chat, onDelta, cancellation) => {
         signal = cancellation;
-        return original(ref, attempt, chat, onDelta, cancellation);
+        return original(candidate, chat, onDelta, cancellation);
       },
     },
   });

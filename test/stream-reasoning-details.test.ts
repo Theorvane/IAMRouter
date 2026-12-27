@@ -43,13 +43,12 @@ function fixture() {
       ],
     }),
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
-      credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate-1',
-          kind: 'delegated',
+          kind: 'managed',
           upstreamModelId: 'openai/example',
           providerId: 'openai',
         },
@@ -69,10 +68,10 @@ function fixture() {
     writeUsage: async (record) => {
       records.push(record);
     },
-    invokeOpenRouterTextStream: async (ref, attempt, request, onDelta, signal) => {
+    invokeDirectTextStream: async (candidate, request, onDelta, signal) => {
       calls++;
-      assert.equal(ref, 'secret/openrouter');
-      assert.deepEqual(attempt.authorizedProviderSlugs, ['OpenAI']);
+      assert.equal(candidate.providerId, 'openai');
+      assert.equal(candidate.upstreamModelId, 'openai/example');
       assert.equal(request.model, 'chat');
       assert.ok(signal);
       callbacks++;
@@ -107,11 +106,10 @@ async function detailPorts(
   f: ReturnType<typeof fixture>,
   options: { invalidAt?: 'first' | 'later'; missingUsage?: boolean; usageDetails?: unknown } = {},
 ) {
-  const { createOpenRouterTextStreamInvoker } = await import(
-    '../src/providers/openrouter-stream.ts'
-  );
-  const invoker = createOpenRouterTextStreamInvoker({
-    credentialRef: 'secret/openrouter',
+  const { createCompatibleTextReplay } = await import('./helpers/compatible-stream-replay.ts');
+  const invoker = createCompatibleTextReplay({
+    credentialRef: 'secret/compatible-replay',
+    providerId: 'openai',
     resolveSecret: async () => 'fixture-key',
     fetcher: async () =>
       new Response(
@@ -168,8 +166,7 @@ async function detailPorts(
   });
   return {
     ...f.ports,
-    invokeOpenRouterTextStream: (_ref: string, ...args: Parameters<typeof invoker>) =>
-      invoker(...args),
+    invokeDirectTextStream: (...args: Parameters<typeof invoker>) => invoker(...args),
   };
 }
 
@@ -319,7 +316,7 @@ test('reasoning-detail streams retain authentication, IAM and limit denial befor
     f.ports = await detailPorts(f);
     f.ports = {
       ...f.ports,
-      invokeOpenRouterTextStream: async () => assert.fail('denial reached upstream'),
+      invokeDirectTextStream: async () => assert.fail('denial reached upstream'),
     };
     if (variant === 'auth') f.ports = { ...f.ports, authenticate: async () => undefined };
     if (variant === 'iam')
@@ -377,7 +374,7 @@ test('reasoning-detail streams suppress terminal success on required ledger/audi
       f.ports = {
         ...f.ports,
         writeAudit: async (event) => {
-          if (event.kind === 'delegated-attempt') throw new Error('private-reasoning audit');
+          if (event.kind === 'attempt') throw new Error('private-reasoning audit');
           f.audit.push(event);
         },
       };

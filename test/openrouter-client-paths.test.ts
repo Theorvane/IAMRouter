@@ -132,11 +132,26 @@ for (const delegated of [false, true]) {
     const response = await createChatHandler(alias.ports)(
       clientRequest('/api/v1/chat/completions'),
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, delegated ? 503 : 200);
     assert.equal(response.headers.get('x-request-id'), 'request');
     const legacy = (await baseline.json()) as Record<string, unknown>;
-    assert.equal(legacy.system_fingerprint, null);
-    assert.deepEqual(await response.json(), legacy);
+    if (delegated) {
+      const projected = (await response.json()) as {
+        error: { code: number; metadata: { iamrouter_code: string } };
+      };
+      assert.equal(projected.error.code, 503);
+      assert.equal(
+        projected.error.metadata.iamrouter_code,
+        (legacy.error as { code: string }).code,
+      );
+      assert.equal(alias.activity.includes('mapping'), false);
+      assert.equal(alias.activity.includes('delegated'), false);
+      assert.equal(alias.activity.includes('secret'), false);
+      assert.equal(alias.activity.includes('usage'), false);
+    } else {
+      assert.equal(legacy.system_fingerprint, null);
+      assert.deepEqual(await response.json(), legacy);
+    }
     assert.deepEqual(alias.activity, expected.activity);
     assert.deepEqual(alias.events, expected.events);
   });
@@ -200,7 +215,7 @@ test('exact dispatch rejects near misses, wrong methods and unrelated OpenRouter
 });
 
 test('external-client /api/v1 base works through the real Node socket', async () => {
-  const f = fixture({ delegated: true });
+  const f = fixture();
   const server = createNodeChatServer(f.ports);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -229,7 +244,8 @@ test('external-client /api/v1 base works through the real Node socket', async ()
     });
     assert.equal(chat.status, 200);
     assert.deepEqual(await chat.json(), { ...f.completion, system_fingerprint: null });
-    assert.equal(f.activity.includes('delegated'), true);
+    assert.equal(f.activity.includes('direct'), true);
+    assert.equal(f.activity.includes('delegated'), false);
     assert.equal(f.activity.includes('usage'), true);
   } finally {
     await new Promise<void>((resolve, reject) =>

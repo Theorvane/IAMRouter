@@ -13,7 +13,7 @@ export const priceBounds = {
   max_output_price: '5',
 };
 export const priceBoundNames = Object.keys(priceBounds);
-export function priceRangeCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function priceRangeCatalog(kind: 'managed' | 'generic' = 'managed') {
   const deniedProvider = pricedModel('private-provider', '3e-6', '4e-6', kind);
   Object.assign(deniedProvider.routes[0]?.candidates[0] ?? {}, { providerId: 'private-provider' });
   const disabled = pricedModel('disabled', '3e-6', '4e-6', kind);

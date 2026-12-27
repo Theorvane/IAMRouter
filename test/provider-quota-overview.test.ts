@@ -288,7 +288,24 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         enabled: true,
         credential: 'synthetic-openrouter-secret',
       });
-      assert.equal(orRes.status, 201, orRes.text);
+      assert.equal(orRes.status, 400, orRes.text);
+      const legacy = await createAccount({
+        action: 'create',
+        accountId: 'acct-or-free-01',
+        providerKind: 'custom',
+        label: 'Historical fixture',
+        origin: 'https://legacy.fixture.example',
+        enabled: true,
+        credential: 'synthetic-legacy-key',
+        billingTier: 'free',
+        quotaUnit: 'RPD',
+        quotaLimit: 50,
+        quotaResetPolicy: 'midnight_utc',
+      });
+      assert.equal(legacy.status, 201, legacy.text);
+      await db.query(
+        "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai',label='OpenRouter Free' WHERE account_id='acct-or-free-01'",
+      );
 
       // Put OpenRouter Free in cooldown for 42 seconds
       const cdRes = await createAccount({

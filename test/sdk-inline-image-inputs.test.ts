@@ -10,7 +10,7 @@ import {
   imagePrivacy,
   inlineUrl,
 } from './inline-image-inputs-fixture.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 
 const sdkHistory = [
   {
@@ -22,7 +22,7 @@ const sdkHistory = [
     ],
   },
 ];
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const stream of [false, true])
@@ -87,7 +87,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             );
           }
         });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     test(`${kind}: actual SDK image/function follow-ups reevaluate current Deny on ${base}`, async () => {
       const f = imageFixture(kind, { mode: 'function' });

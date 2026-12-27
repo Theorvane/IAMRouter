@@ -45,10 +45,10 @@ _Avoid_: OpenIAM
 An external company or internal platform that supplies model inference to the organization.
 
 **Upstream**:
-A service IAMRouter calls to fulfill a model request. An upstream may be OpenRouter or a direct provider.
+A service IAMRouter calls to fulfill a model request. Retired OpenRouter destinations may remain in historical records but are not executable upstreams.
 
 **OpenRouter client compatibility**:
-The ability of an external model client to use IAMRouter with OpenRouter request and response conventions while organizational access controls remain enforced.
+The ability of an external model client to use IAMRouter with OpenRouter request and response conventions while organizational access controls remain enforced, independently of hosted OpenRouter execution.
 
 **Proxy gateway**:
 The IAMRouter API boundary that authenticates a proxy token and routes an authorized model request to an approved upstream.
@@ -60,10 +60,10 @@ An administrator-approved path from an IAMRouter model alias to an upstream and 
 The administrator-defined candidate restrictions, selection preference, and fallback boundary for a model alias.
 
 **Inference provider**:
-The service that actually runs a model request. On a delegated route, OpenRouter is the upstream and a separate inference provider may serve the request.
+The service that actually runs a model request. Historically, a delegated route used OpenRouter as the upstream and a separate inference provider could serve the request.
 
 **Delegated route**:
-A route that sends an authorized request to OpenRouter, which selects the eventual inference provider.
+A stored legacy route that previously delegated final-provider selection to OpenRouter. It remains readable but cannot execute.
 
 **Managed route**:
 A route for which IAMRouter selects a registered direct provider and model before making the upstream call.
@@ -75,7 +75,7 @@ An optional service that recommends one candidate from already eligible destinat
 A routing strategy that asks Jev to recommend one eligible destination.
 
 **Owned route**:
-A route for which IAMRouter selects and retries registered destinations, including OpenRouter and direct providers.
+A route for which IAMRouter selects and retries executable registered destinations. Retired members may remain stored without becoming eligible.
 
 **Routing strategy**:
 A recommendation rule over the eligible destinations of an owned route.

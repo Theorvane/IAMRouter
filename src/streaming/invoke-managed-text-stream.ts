@@ -11,9 +11,11 @@ import {
 } from '../routing/invoke-jev-managed-route.ts';
 import { encodeTextSse } from './client-sse.ts';
 import type { DirectOpenAITextStreamCompletion } from './direct-openai-text-response.ts';
-import type { StreamChunkIdentity } from './stream-chunks.ts';
+import type { StreamChunkIdentity, TextStreamPayload } from './stream-chunks.ts';
 
-type Complete = Omit<DirectOpenAITextStreamCompletion, 'usageLogprobs'>;
+type ProviderComplete = DirectOpenAITextStreamCompletion &
+  Pick<Extract<TextStreamPayload, { kind: 'usage' }>, 'nativeFinishReason'>;
+type Complete = Omit<ProviderComplete, 'usageLogprobs'>;
 export interface ManagedTextStreamInput extends Omit<JevManagedRouteInput<Complete>, 'ports'> {
   readonly request: ChatRequest;
   readonly signal?: AbortSignal;
@@ -65,7 +67,7 @@ export function createTextStreamDelivery(input: {
     invoke: async (
       operation: (
         onDelta: Parameters<ManagedTextStreamInput['ports']['invokeDirectTextStream']>[2],
-      ) => Promise<DirectOpenAITextStreamCompletion>,
+      ) => Promise<ProviderComplete>,
     ): Promise<Complete> => {
       let emitted = false;
       let identity: StreamChunkIdentity | undefined;
@@ -106,16 +108,28 @@ export function createTextStreamDelivery(input: {
         )
           throw new DirectProviderFailure('other', true, true);
         usageLogprobs = snapshotChatLogprobs(complete.usageLogprobs);
+        const nativeFinishReason: unknown = complete.nativeFinishReason;
+        const serviceTier: unknown = complete.serviceTier;
+        const systemFingerprint: unknown = complete.systemFingerprint;
+        if (
+          [nativeFinishReason, serviceTier, systemFingerprint].some(
+            (value) => value !== undefined && value !== null && typeof value !== 'string',
+          )
+        )
+          throw new DirectProviderFailure('other', true, true);
         return {
           status: 'complete' as const,
           id: complete.id,
           model: complete.model,
           finishReason: complete.finishReason,
           usage: snapshotChatUsage(complete.usage),
-          ...(complete.serviceTier === undefined ? {} : { serviceTier: complete.serviceTier }),
-          ...(complete.systemFingerprint === undefined
+          ...(nativeFinishReason === undefined
             ? {}
-            : { systemFingerprint: complete.systemFingerprint }),
+            : { nativeFinishReason: nativeFinishReason as string | null }),
+          ...(serviceTier === undefined ? {} : { serviceTier: serviceTier as string | null }),
+          ...(systemFingerprint === undefined
+            ? {}
+            : { systemFingerprint: systemFingerprint as string | null }),
         };
       } catch (error) {
         if (emitted || input.signal?.aborted)
@@ -134,6 +148,9 @@ export function createTextStreamDelivery(input: {
         ...state.terminal,
         usage: response.usage,
         ...(usageLogprobs === undefined ? {} : { logprobs: usageLogprobs }),
+        ...(response.nativeFinishReason === undefined
+          ? {}
+          : { nativeFinishReason: response.nativeFinishReason }),
         ...(response.serviceTier === undefined ? {} : { serviceTier: response.serviceTier }),
         ...(response.systemFingerprint === undefined
           ? {}

@@ -289,15 +289,19 @@ test('gateway model listing consumes the stored active route and applies IAM', a
     const request = new Request('http://localhost/v1/models', {
       headers: { authorization: 'Bearer proxy-token' },
     });
+    const before = await db.query('SELECT * FROM catalog_routes');
+    assert.ok(await reader.resolveRoute('chat'));
     const allowed = await makeHandler(true)(request);
     assert.equal(allowed.status, 200);
     assert.deepEqual(
       ((await allowed.json()) as { data: { id: string }[] }).data.map((model) => model.id),
-      ['chat'],
+      [],
     );
     const denied = await makeHandler(false)(request);
     assert.equal(denied.status, 200);
     assert.deepEqual(((await denied.json()) as { data: unknown[] }).data, []);
+    assert.deepEqual((await db.query('SELECT * FROM catalog_routes')).rows, before.rows);
+    assert.ok(await reader.resolveRoute('chat'));
   } finally {
     await db.close();
   }

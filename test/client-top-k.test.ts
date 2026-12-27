@@ -5,6 +5,7 @@ import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
 import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { assertRetiredClientSdkRequest } from './helpers/retired-client-request.ts';
 
 const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
 type Kind = (typeof kinds)[number];
@@ -190,14 +191,21 @@ for (const kind of kinds) {
           topK !== null &&
           (kind === 'openai' || (kind === 'google' && (topK > 2147483647 || topK < -2147483648)));
         const f = httpFixture(kind);
-        assert.equal((await f.handler(request(path, fields))).status, unsupported ? 502 : 200);
-        assert.equal(f.secrets(), unsupported ? 0 : 1);
-        assert.equal(f.sent.length, unsupported ? 0 : 1);
-        assert.equal(f.usage.length, unsupported ? 0 : 1);
-        if (!unsupported) assertTopK(kind, f.sent[0], topK);
+        assert.equal(
+          (await f.handler(request(path, fields))).status,
+          kind === 'openrouter' ? 503 : unsupported ? 502 : 200,
+        );
+        assert.equal(f.secrets(), kind === 'openrouter' || unsupported ? 0 : 1);
+        assert.equal(f.sent.length, kind === 'openrouter' || unsupported ? 0 : 1);
+        assert.equal(f.usage.length, kind === 'openrouter' || unsupported ? 0 : 1);
+        if (kind !== 'openrouter' && !unsupported) assertTopK(kind, f.sent[0], topK);
       }
   });
   test(`${kind}: actual SDK top_k controls pass both client bases`, async () => {
+    if (kind === 'openrouter') {
+      await assertRetiredClientSdkRequest({ top_k: 0 });
+      return;
+    }
     const f = httpFixture(kind),
       server = createNodeRequestServer(f.handler);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -205,13 +213,13 @@ for (const kind of kinds) {
       const address = server.address();
       assert.ok(address && typeof address === 'object');
       for (const base of ['/v1', '/api/v1']) {
-        const topK = kind === 'openai' ? null : 0;
+        const topK: number | null = kind === 'openai' ? null : 0;
         const sdk = new OpenAI({
           apiKey: 'fixture',
           baseURL: `http://127.0.0.1:${address.port}${base}`,
           maxRetries: 0,
         });
-        const result = await sdk.chat.completions.create(
+        const result: OpenAI.ChatCompletion = await sdk.chat.completions.create(
           input({ top_k: topK }) as OpenAI.ChatCompletionCreateParamsNonStreaming,
         );
         assert.equal(result.choices[0]?.message.content, 'reply');
@@ -272,6 +280,13 @@ test('native top_k capture preserves supplied zero during credential await', asy
     const f = adapter(kind, undefined, () => {
       payload.top_k = 42;
     });
+    if (kind === 'openrouter') {
+      await assert.rejects(f.call(payload as unknown as ChatRequest));
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
+      assert.equal(payload.top_k, 0);
+      continue;
+    }
     await f.call(payload as unknown as ChatRequest);
     assertTopK(kind, f.sent[0], 0);
   }
@@ -295,7 +310,10 @@ test('top_k retains IAM, limits and required audit on both paths', async () => {
         [{ audit: true }, 503],
       ] as const) {
         const f = httpFixture(kind, options);
-        assert.equal((await f.handler(request(path, { top_k: 0 }))).status, status);
+        assert.equal(
+          (await f.handler(request(path, { top_k: 0 }))).status,
+          kind === 'openrouter' && status === 429 ? 503 : status,
+        );
         assert.equal(f.secrets(), 0);
         assert.equal(f.sent.length, 0);
         assert.equal(f.usage.length, 0);
@@ -307,8 +325,12 @@ test('top_k retains safe failed-provider audit and usage', async () => {
     const response = await f.handler(
       request('/api/v1/chat/completions', { top_k: kind === 'openai' ? null : 1 }),
     );
-    assert.equal(response.status, 502);
-    assert.equal(f.usage.length, 1);
+    assert.equal(response.status, kind === 'openrouter' ? 503 : 502);
+    assert.equal(f.usage.length, kind === 'openrouter' ? 0 : 1);
+    if (kind === 'openrouter') {
+      assert.equal(f.secrets(), 0);
+      assert.deepEqual(f.sent, []);
+    }
     assert.doesNotMatch(await response.text(), /private prompt|fixture-key/u);
     assert.doesNotMatch(JSON.stringify([f.audits, f.usage]), /private prompt|fixture-key/u);
   }

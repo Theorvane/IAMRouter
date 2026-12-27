@@ -5,10 +5,9 @@ import { OpenRouter } from '@openrouter/sdk';
 import type { ChatHandlerPorts } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
-type Kind = 'managed' | 'delegated';
+type Kind = 'managed' | 'managed-replay';
 type Failure = 'auth' | 'model' | 'provider' | 'limit' | 'selection' | 'outcome' | 'invalid';
 const tools = [
   {
@@ -51,12 +50,7 @@ function fixture(kind: Kind, suppliedFingerprint = true) {
       return 'fixture-upstream-key';
     },
     fetcher: async (url: string | URL | Request, init?: RequestInit) => {
-      assert.equal(
-        String(url),
-        kind === 'delegated'
-          ? 'https://openrouter.ai/api/v1/chat/completions'
-          : 'https://api.openai.com/v1/chat/completions',
-      );
+      assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
       assert.equal(init?.redirect, 'error');
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       const first = sent.length === 1;
@@ -90,13 +84,9 @@ function fixture(kind: Kind, suppliedFingerprint = true) {
     ...transport,
     registrations: [{ providerId: 'openai', kind: 'openai', credentialRef: 'secret/direct' }],
   });
-  const delegated = createOpenRouterChatInvoker({
-    ...transport,
-    credentialRef: 'secret/openrouter',
-  });
   const candidate = {
     id: 'candidate',
-    kind,
+    kind: 'managed' as const,
     providerId: 'openai',
     upstreamModelId: 'openai/example',
   };
@@ -126,9 +116,7 @@ function fixture(kind: Kind, suppliedFingerprint = true) {
     },
     resolveRoute: async () => {
       routes++;
-      return kind === 'delegated'
-        ? { kind, version: 'v1', credentialRef: 'secret/openrouter', candidates: [candidate] }
-        : { kind, version: 'v1', candidates: [candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [candidate] };
     },
     resolveVerifiedProviderSlug: async () => 'OpenAI',
     checkLimit: async () => {
@@ -137,7 +125,7 @@ function fixture(kind: Kind, suppliedFingerprint = true) {
     },
     resolveSecret: async () => assert.fail('unexpected Jev secret lookup'),
     invokeDirect: (selected, request) => direct(selected, request),
-    invokeOpenRouter: (_ref, attempt, request) => delegated(attempt, request),
+    invokeOpenRouter: async () => assert.fail('retired transport invoked'),
     writeAudit: async (event) => {
       if (
         (failure === 'selection' &&
@@ -253,7 +241,7 @@ async function rejected(promise: Promise<unknown>, status: number) {
   });
 }
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'managed-replay'] as const) {
   for (const base of ['/v1', '/api/v1']) {
     for (const supplied of [true, false])
       test(`official SDK ${kind} ${base} completes the two-request function-tool lifecycle with ${supplied ? 'reported' : 'unknown'} fingerprint`, async () => {
@@ -284,13 +272,13 @@ for (const kind of ['managed', 'delegated'] as const) {
         ]);
         for (const body of f.sent) {
           assert.equal(body.model, 'openai/example');
-          assert.deepEqual(body.provider, kind === 'delegated' ? { only: ['OpenAI'] } : undefined);
+          assert.deepEqual(body.provider, undefined);
         }
         assert.deepEqual(f.counts(), { secrets: 2, authentication: 2, routes: 2, limits: 2 });
         assert.equal(f.usage.length, 2);
         assert.equal(new Set(f.usage.map((record) => record.requestId)).size, 2);
         for (const record of f.usage) {
-          assert.equal(record.routeKind, kind);
+          assert.equal(record.routeKind, 'managed');
           assert.equal(record.modelAlias, 'chat');
           assert.equal(record.principalId, 'user-1');
           assert.equal(record.outcome, 'succeeded');

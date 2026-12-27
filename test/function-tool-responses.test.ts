@@ -4,10 +4,9 @@ import OpenAI from 'openai';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 
 function fixture(
-  kind: 'openai' | 'openrouter',
+  kind: 'openai' | 'openai-replay',
   content: unknown,
   refusal: unknown,
   finish = 'stop',
@@ -62,11 +61,6 @@ function fixture(
     resolveSecret,
     fetcher,
   });
-  const delegated = createOpenRouterChatInvoker({
-    credentialRef: 'secret/reference',
-    resolveSecret,
-    fetcher,
-  });
   const handler = createChatHandler({
     newRequestId: () => 'request',
     authenticate: async () => ({
@@ -84,15 +78,7 @@ function fixture(
                 : []),
             ],
     }),
-    resolveRoute: async () =>
-      kind === 'openai'
-        ? { version: 'v1', candidates: [candidate] }
-        : {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [{ ...candidate, kind: 'delegated' }],
-          },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => gate !== 'limit',
     resolveSecret,
     writeAudit: async (event) => {
@@ -103,8 +89,7 @@ function fixture(
       usage.push(record);
     },
     invokeDirect: async (_, request) => direct(candidate, request),
-    invokeOpenRouter: async (_, __, request) =>
-      delegated({ upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] }, request),
+    invokeOpenRouter: async () => assert.fail('retired transport invoked'),
     resolveVerifiedProviderSlug: async () => 'provider',
   });
   return { handler, audits, usage, sent, calls: () => calls };
@@ -127,7 +112,7 @@ const secondCall = {
   type: 'function',
   function: { name: 'summarize', arguments: '{}' },
 };
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: valid tool calls preserve data and finish reason on both HTTP paths`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions'])
       for (const content of [null, 'private prelude', Symbol('omitted content')]) {
@@ -221,7 +206,7 @@ for (const kind of ['openai', 'openrouter'] as const) {
   });
 }
 
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: injected response calls use captured values at both HTTP boundaries`, async () => {
     for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {
       let reads = 0;

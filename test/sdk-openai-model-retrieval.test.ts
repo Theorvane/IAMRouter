@@ -10,7 +10,7 @@ import {
 } from './model-discovery-filters-fixture.ts';
 import { singleModelCatalog } from './single-model-discovery-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const base of ['/v1', '/api/v1'])
     test(`installed OpenAI retrieves ${kind} bare models on ${base} with exact encoded aliases and current IAM`, async () => {
       const f = discoveryFixture([
@@ -53,7 +53,11 @@ for (const kind of ['managed', 'delegated'] as const)
           `${base}/models/fixture%2Fchat:free`,
           `${base}/models/fixture%2F%E6%A8%A1%E5%9E%8B`,
         ]);
-        f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+        f.statements.push({
+          effect: 'Deny',
+          actions: ['*'],
+          resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+        });
         await assert.rejects(sdk.models.retrieve('fixture/chat'), (error: unknown) => {
           assert.ok(error instanceof OpenAI.APIError);
           assert.equal(error.status, 404);

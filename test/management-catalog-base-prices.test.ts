@@ -59,7 +59,7 @@ import {
   discoveryPrivacy,
 } from './model-discovery-filters-fixture.ts';
 
-for (const kind of ['managed', 'delegated'] as const) {
+for (const kind of ['managed', 'generic'] as const) {
   test(`published base prices traverse actual ${kind} HTTP with fresh IAM and required audit`, async () => {
     const f = discoveryFixture([discoveryModel('team/model', { kind })]);
     const server = createNodeRequestServer(f.handler);
@@ -79,7 +79,11 @@ for (const kind of ['managed', 'delegated'] as const) {
       assert.deepEqual(listed.data[0]?.pricing, { prompt: '0.000001', completion: '0.000002' });
       assert.doesNotMatch(JSON.stringify(listed), /private\/canonical|upstream|discount/u);
       assert.deepEqual(await client.detail('team/model'), { state: 'ready', data: listed.data[0] });
-      f.statements.push({ effect: 'Deny', actions: ['*'], resources: ['provider:provider'] });
+      f.statements.push({
+        effect: 'Deny',
+        actions: ['*'],
+        resources: [kind === 'generic' ? 'provider:registered-custom' : 'provider:provider'],
+      });
       assert.deepEqual(await client.list(), { state: 'ready', data: [] });
       assert.deepEqual(await client.detail('team/model'), { state: 'missing' });
       assert.equal(f.reads(), 4);

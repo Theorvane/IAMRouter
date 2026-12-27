@@ -43,7 +43,7 @@ for (const [value, expected] of [
     assert.equal(f.reads(), 1);
     discoveryPrivacy(f);
   });
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   test(`all nine output values match exact metadata on ${kind} without inferring missing capability`, async () => {
     const f = discoveryFixture([
       ...outputs.map((output) => discoveryModel(output, { outputs: [output], kind })),

@@ -82,7 +82,7 @@ function privacy(audit: unknown, usage: unknown) {
 }
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const) {
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const) {
     for (const stream of [false, true]) {
       test(`AI SDK image ${base} ${kind}: ${stream ? 'streamText' : 'generateText'} preserves inline PNG and text order`, {
         timeout: 15000,
@@ -206,12 +206,8 @@ for (const base of ['/v1', '/api/v1'] as const)
     test(`AI SDK image ${base} ${kind}: cancellation interrupts the upstream and retains possible billing`, {
       timeout: 15000,
     }, async () => {
-      const provider = kind === 'openrouter' ? 'openai' : kind;
-      const f = openCodeGatewayFixture(
-        'cancel',
-        kind === 'openrouter' ? 'delegated' : 'managed',
-        provider,
-      );
+      const provider = kind === 'openai-replay' ? 'openai' : kind;
+      const f = openCodeGatewayFixture('cancel', 'managed', provider);
       const controller = new AbortController();
       let interrupted: () => void = () => {};
       const finished = new Promise<void>((resolve) => {

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
-const kinds = ['openai', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number] | 'anthropic';
 const request: ChatRequest = {
   model: 'chat',
@@ -58,7 +58,7 @@ function fixture(
   const records: UsageRecord[] = [];
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
@@ -67,8 +67,8 @@ function fixture(
     return Response.json(nativeBody(kind, collection));
   };
   const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({
+    kind === 'openai-replay'
+      ? createNativeChatReplay({
           credentialRef: 'reference',
           resolveSecret: async () => 'fixture-key',
           fetcher,
@@ -81,8 +81,8 @@ function fixture(
           fetcher,
         });
   const call = () =>
-    kind === 'openrouter'
-      ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
+    kind === 'openai-replay'
+      ? (invoke as ReturnType<typeof createNativeChatReplay>)(
           { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
           request,
         )
@@ -96,10 +96,7 @@ function fixture(
       policyVersions: [],
       statements: options.deny ? [] : [{ effect: 'Allow', actions: ['*'], resources: ['*'] }],
     }),
-    resolveRoute: async () =>
-      kind === 'openrouter'
-        ? { kind: 'delegated', version: 'v1', credentialRef: 'reference', candidates: [candidate] }
-        : { version: 'v1', candidates: [candidate] },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => !options.limited,
     resolveSecret: async () => 'fixture-key',
     resolveVerifiedProviderSlug: async () => 'provider',
@@ -199,7 +196,7 @@ test('both HTTP paths audit and account possibly billed invalid multiplicity wit
   }
 });
 test('IAM, limits and required audit still prevent invalid-response transport', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     for (const [options, status] of [
       [{ deny: true }, 403],
       [{ limited: true }, 429],

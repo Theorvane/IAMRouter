@@ -17,7 +17,7 @@ type List = {
   total_count: number;
   links: { next: string | null };
 };
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const [query, expected] of [
     ['?input_modalities=text,image', ['first', 'partial-parameter', 'second', 'third', 'small']],
     ['?input_modalities=image,text', ['first', 'partial-parameter', 'second', 'third', 'small']],

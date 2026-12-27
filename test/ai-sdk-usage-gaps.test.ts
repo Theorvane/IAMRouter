@@ -5,7 +5,7 @@ import { withAiSdkServer } from './ai-sdk-client-fixture.ts';
 import { probabilityFixture, probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const) {
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     test(`AI SDK ${base} ${kind}: client zero defaults do not invent missing ledger usage`, async () => {
       const f = probabilityFixture(kind, undefined, {
         absent: true,

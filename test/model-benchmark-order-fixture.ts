@@ -13,7 +13,7 @@ export function scoredModel(
   alias: string,
   indices: readonly [number | null, number | null, number | null] | undefined,
   elos: readonly number[] = [],
-  kind: 'managed' | 'delegated' = 'managed',
+  kind: 'managed' | 'generic' = 'managed',
 ) {
   const model = discoveryModel(alias, { name: `Score ${alias}`, kind });
   assert.ok(model.openRouterMetadata);
@@ -40,7 +40,7 @@ export function scoredModel(
   return model;
 }
 
-export function benchmarkOrderCatalog(kind: 'managed' | 'delegated' = 'managed') {
+export function benchmarkOrderCatalog(kind: 'managed' | 'generic' = 'managed') {
   const deniedProvider = scoredModel('private-provider', [999, 999, 999], [999], kind);
   Object.assign(deniedProvider.routes[0]?.candidates[0] ?? {}, { providerId: 'private-provider' });
   const disabled = scoredModel('disabled', [1000, 1000, 1000], [1000], kind);

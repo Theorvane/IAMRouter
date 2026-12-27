@@ -39,7 +39,7 @@ test('internal marked arrays reject noncanonical index properties', async () => 
   await assert.rejects(f.call({ messages: messages(parts) }));
   assert.equal(f.counts().secrets, 0);
 });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = { stream, ...(mode === 'function' ? { tools: probabilityTools } : {}) };
@@ -117,7 +117,7 @@ const invalidMarkers = [
   { mode: 'explicit', ttl: '5m' },
   { mode: 'explicit', private: 'forged' },
 ];
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed markers reject before routes/secrets`, async () => {
       for (const base of bases)
@@ -147,7 +147,7 @@ for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
         assert.equal(f.counts().secrets, 0);
       }
     });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: null markers retain legacy concatenation and exact empty marked text`, async () => {
       for (const base of bases)
@@ -398,7 +398,7 @@ for (const kind of ['anthropic', 'google'] as const)
       breakpointPrivacy(f);
     }
   });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const mode of ['text', 'function'] as const)
     test(`${kind} ${mode}: marked input preserves public body cancellation`, {
       timeout: 3000,

@@ -16,7 +16,7 @@ for (const [index, details] of [
   'https://catalog.example/model-link-private?q=x#fragment',
 ].entries())
   test(`model details link case${index} retains exact text on both route kinds`, async () => {
-    for (const kind of ['managed', 'delegated'] as const) {
+    for (const kind of ['managed', 'generic'] as const) {
       const f = discoveryFixture([detailsModel(details, 'one', kind)]);
       const response = await f.handler(f.request());
       assert.equal(response.status, 200);

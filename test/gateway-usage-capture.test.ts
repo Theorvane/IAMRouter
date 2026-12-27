@@ -98,13 +98,8 @@ test('delegated route records a possibly billed failure with unknown provider an
       },
     },
   });
-  assert.equal(result.status, 'failed');
-  assert.equal(records.length, 1);
-  assert.equal(records[0]?.attemptId, 'request-1/delegated/1');
-  assert.equal(records[0]?.actualInferenceProviderId, null);
-  assert.equal(records[0]?.possiblyBilled, true);
-  assert.equal(records[0]?.usage.status, 'missing');
-  assert.equal(JSON.stringify(records).includes('private prompt'), false);
+  assert.deepEqual(result, { status: 'denied', reason: 'configuration' });
+  assert.deepEqual(records, []);
 });
 
 test('delegated route does not attribute an OpenRouter choice to the first allowed candidate', async () => {
@@ -133,9 +128,7 @@ test('delegated route does not attribute an OpenRouter choice to the first allow
       invokeOpenRouter: async () => completion,
     },
   });
-  assert.equal(records.length, 1);
-  assert.equal(records[0]?.selectedCandidateId, null);
-  assert.equal(records[0]?.actualInferenceProviderId, null);
+  assert.deepEqual(records, []);
 });
 
 test('managed fallback records both attempts and stops when ledger handoff fails', async () => {

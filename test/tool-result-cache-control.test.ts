@@ -10,6 +10,7 @@ import {
   toolCacheFixture,
   toolCachePrivacy,
 } from './function-tool-cache-control-fixture.ts';
+import { nativeFixtureKind } from './nonstream-logprobs-fixture.ts';
 import { blockParts } from './text-block-cache-control-fixture.ts';
 import {
   expectedResultHistory,
@@ -20,7 +21,7 @@ import {
 } from './tool-result-cache-control-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       test(`${kind} ${mode} stream=${stream}: final-only result boundary maps exactly with/without automatic root`, async () => {
@@ -36,13 +37,14 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             assert.doesNotMatch(body, /cache_control|private result prefix|private result end/u);
             assert.deepEqual(
               f.sent[0]?.messages,
-              kind === 'anthropic' ? expectedResultHistory : resultHistory,
+              nativeFixtureKind(kind) === 'anthropic' ? expectedResultHistory : resultHistory,
             );
             assert.deepEqual(
               f.sent[0]?.tools,
-              kind === 'anthropic' ? expectedNativeTools : cachedTools,
+              nativeFixtureKind(kind) === 'anthropic' ? expectedNativeTools : cachedTools,
             );
-            if (kind === 'anthropic') assert.deepEqual(f.sent[0]?.system, blockParts);
+            if (nativeFixtureKind(kind) === 'anthropic')
+              assert.deepEqual(f.sent[0]?.system, blockParts);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'cache_control'), automatic);
             if (automatic) assert.deepEqual(f.sent[0]?.cache_control, cache_control);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
@@ -53,7 +55,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
         else await f.call(resultInput);
         assert.deepEqual(
           f.sent[0]?.messages,
-          kind === 'anthropic' ? expectedResultHistory : resultHistory,
+          nativeFixtureKind(kind) === 'anthropic' ? expectedResultHistory : resultHistory,
         );
       });
       test(`${kind} ${mode} stream=${stream}: final result caching retains every denial/persistence gate`, async () => {
@@ -91,7 +93,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
     }
 const historyWith = (content: unknown) =>
   resultHistory.map((m) => (m.role === 'tool' ? { ...m, content } : m));
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: final TTL/default and empty trailing message drive automatic collision checks`, async () => {
       for (const ttl of [undefined, '5m', '1h'] as const)
@@ -174,7 +176,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
       await r.text();
       assert.deepEqual(
         f.sent[0]?.messages,
-        kind === 'anthropic'
+        nativeFixtureKind(kind) === 'anthropic'
           ? [
               expectedResultHistory[0],
               {
@@ -232,7 +234,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
       else await f.call(fields);
       assert.deepEqual(
         f.sent[0]?.messages,
-        kind === 'anthropic' ? expectedResultHistory : resultHistory,
+        nativeFixtureKind(kind) === 'anthropic' ? expectedResultHistory : resultHistory,
       );
       toolCachePrivacy(f);
     });
@@ -280,7 +282,7 @@ test('exported Anthropic converter applies only final nested boundary and reject
       prepareAnthropicMessages(snapshotChatMessages(historyWith(content)).slice(1)),
     );
 });
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   test(`${kind}: final result function stream cancellation keeps audit/usage`, {
     timeout: 3000,
   }, async () => {

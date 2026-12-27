@@ -29,7 +29,7 @@ interface Page {
   total_count: number;
   links: { next: string | null };
 }
-for (const kind of ['managed', 'delegated'] as const)
+for (const kind of ['managed', 'generic'] as const)
   for (const [query, expected] of [
     ['', ['small', 'multi', 'unknown', 'large']],
     ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],

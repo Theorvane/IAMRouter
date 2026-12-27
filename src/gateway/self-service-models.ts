@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
 import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
 import { capturePublicEndpointTarget } from '../providers/administrator-endpoint-binding.ts';
+import {
+  isKnownRetiredDestination,
+  isRetiredProviderKind,
+} from '../providers/destination-policy.ts';
 import { selectDiscoveryCandidates } from '../providers/discovery-policy.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { type CatalogEntry, UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
@@ -169,6 +173,7 @@ export type SelfServiceErrorCode =
   | 'model_in_router'
   | 'model_modality_unsupported'
   | 'account_not_found'
+  | 'account_provider_retired'
   | 'account_disabled'
   | 'account_credential_missing'
   | 'account_protocol_unsupported'
@@ -731,6 +736,19 @@ export function createSelfServiceModels(
       [],
     );
   }
+  async function isRetiredStoredAccount(
+    accountId: string,
+    client: Pick<MigrationTransaction, 'query'>,
+  ): Promise<boolean> {
+    const result = await client.query(
+      'SELECT provider_kind,origin FROM management_provider_accounts WHERE account_id=$1',
+      [accountId],
+    );
+    if (result.rows.length === 0) return false;
+    if (result.rows.length !== 1) throw new SelfServiceError(503);
+    const row = selfServiceRow(result.rows[0]);
+    return isRetiredProviderKind(row.provider_kind) || isKnownRetiredDestination(row.origin);
+  }
   async function requireAccount(
     accountId: string,
     client: Pick<MigrationTransaction, 'query'> = connection,
@@ -741,6 +759,8 @@ export function createSelfServiceModels(
     );
     if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
     const row = selfServiceRow(result.rows[0]);
+    if (isRetiredProviderKind(row.provider_kind) || isKnownRetiredDestination(row.origin))
+      throw new SelfServiceError(400, 'account_provider_retired');
     if (row.enabled !== true) throw new SelfServiceError(400, 'account_disabled');
     if (typeof row.origin !== 'string' || !isSafePublicHttpsOrigin(row.origin))
       throw new SelfServiceError(400, 'account_origin_unsupported');
@@ -749,15 +769,7 @@ export function createSelfServiceModels(
     const providerKind = String(row.provider_kind);
     const catalog = getProviderCatalogEntry(providerKind);
     const dialect = selfServiceDialect(providerKind);
-    const hostname = new URL(row.origin).hostname.replace(/\.+$/u, '');
-    if (
-      !catalog ||
-      !dialect ||
-      // A custom account can never bypass the final-provider boundary of the OpenRouter adapter.
-      (dialect !== 'openrouter' &&
-        (hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai')))
-    )
-      throw new SelfServiceError(400, 'account_protocol_unsupported');
+    if (!catalog || !dialect) throw new SelfServiceError(400, 'account_protocol_unsupported');
     // These adapters speak to one fixed host only.
     if (dialect !== 'openai' && row.origin !== catalog.defaultOrigin)
       throw new SelfServiceError(400, 'account_origin_unsupported');
@@ -1125,34 +1137,56 @@ export function createSelfServiceModels(
       let written: RegisteredModel | undefined;
       let confirmedUnclassified = false;
       if ('model' in mutation) {
-        const account = await requireAccount(mutation.model.accountId, tx);
-        requireFinalProvider(mutation.model, account);
-        const rebinding =
+        const editingRetired =
           mutation.action === 'update' &&
-          (mutation.model.accountId !== existing?.accountId ||
-            mutation.model.upstreamModelId !== existing?.upstreamModelId);
-        const enablingTransition =
-          mutation.action === 'update' && existing?.enabled === false && mutation.model.enabled;
-        if (mutation.action === 'create' || rebinding || enablingTransition) {
-          confirmedUnclassified = requireWriteModality(
-            mutation.model.accountId,
-            mutation.model.upstreamModelId,
-            mutation.allowUnclassified,
-          );
-        } else if (mutation.model.enabled) {
-          // Settings edit on an already-enabled row: keep working without allowUnclassified,
-          // while still refusing provider-declared non-chat models.
-          if (
-            isHardBlockedModality(
-              classifyModel(mutation.model.accountId, mutation.model.upstreamModelId),
+          existing !== undefined &&
+          (await isRetiredStoredAccount(existing.accountId, tx));
+        if (editingRetired && existing) {
+          const basePath = mutation.model.basePath ?? existing.basePath;
+          const sameBinding =
+            basePath === existing.basePath &&
+            (['accountId', 'upstreamModelId', 'providerSlug'] as const).every(
+              (key) => existing[key] === mutation.model[key],
+            );
+          const sameCapabilities =
+            new Set(existing.capabilities).size === new Set(mutation.model.capabilities).size &&
+            existing.capabilities.every((capability) =>
+              mutation.model.capabilities.includes(capability),
+            );
+          if (!sameBinding || !sameCapabilities || (!existing.enabled && mutation.model.enabled))
+            throw new SelfServiceError(400, 'account_provider_retired');
+          // Stored settings are not runtime authority; execution still uses requireAccount.
+          written = { ...mutation.model, basePath };
+        } else {
+          const account = await requireAccount(mutation.model.accountId, tx);
+          requireFinalProvider(mutation.model, account);
+          const rebinding =
+            mutation.action === 'update' &&
+            (mutation.model.accountId !== existing?.accountId ||
+              mutation.model.upstreamModelId !== existing?.upstreamModelId);
+          const enablingTransition =
+            mutation.action === 'update' && existing?.enabled === false && mutation.model.enabled;
+          if (mutation.action === 'create' || rebinding || enablingTransition) {
+            confirmedUnclassified = requireWriteModality(
+              mutation.model.accountId,
+              mutation.model.upstreamModelId,
+              mutation.allowUnclassified,
+            );
+          } else if (mutation.model.enabled) {
+            // Settings edit on an already-enabled row: keep working without allowUnclassified,
+            // while still refusing provider-declared non-chat models.
+            if (
+              isHardBlockedModality(
+                classifyModel(mutation.model.accountId, mutation.model.upstreamModelId),
+              )
             )
-          )
-            throw new SelfServiceError(400, 'model_modality_unsupported');
+              throw new SelfServiceError(400, 'model_modality_unsupported');
+          }
+          written = {
+            ...mutation.model,
+            basePath: mutation.model.basePath ?? account.defaultBasePath,
+          };
         }
-        written = {
-          ...mutation.model,
-          basePath: mutation.model.basePath ?? account.defaultBasePath,
-        };
       }
       if (mutation.action === 'delete') {
         requireUnranked(routers.routers, [modelId]);
@@ -1165,12 +1199,16 @@ export function createSelfServiceModels(
             ...('enabled' in mutation ? { enabled: mutation.enabled } : {}),
           });
         if (mutation.action === 'set-enabled' && mutation.enabled) {
-          requireFinalProvider(model, await requireAccount(model.accountId, tx));
-          confirmedUnclassified = requireWriteModality(
-            model.accountId,
-            model.upstreamModelId,
-            mutation.allowUnclassified,
-          );
+          const unchangedRetired =
+            existing?.enabled === true && (await isRetiredStoredAccount(existing.accountId, tx));
+          if (!unchangedRetired) {
+            requireFinalProvider(model, await requireAccount(model.accountId, tx));
+            confirmedUnclassified = requireWriteModality(
+              model.accountId,
+              model.upstreamModelId,
+              mutation.allowUnclassified,
+            );
+          }
         } else if (model.enabled && mutation.action !== 'update') {
           requireFinalProvider(model, await requireAccount(model.accountId, tx));
         }
@@ -1232,6 +1270,22 @@ export function createSelfServiceModels(
           const target = modelById.get(candidate.modelId);
           if (target) newCandidateTargets.push(target);
         }
+      }
+      if (newCandidateTargets.length) {
+        const accounts = await tx.query(
+          'SELECT provider_kind,origin FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
+          [[...new Set(newCandidateTargets.map((target) => target.accountId))]],
+        );
+        if (
+          accounts.rows.some((value) => {
+            const account = selfServiceRow(value);
+            return (
+              isRetiredProviderKind(account.provider_kind) ||
+              isKnownRetiredDestination(account.origin)
+            );
+          })
+        )
+          throw new SelfServiceError(400, 'account_provider_retired');
       }
       await loadClassifications(newCandidateTargets, tx, true);
       // Reject newly added provider-declared non-chat models while allowing existing

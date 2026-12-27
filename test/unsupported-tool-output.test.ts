@@ -4,10 +4,10 @@ import OpenAI from 'openai';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 function fixture(
-  kind: 'openai' | 'openrouter',
+  _kind: 'openai' | 'openai-replay',
   content: unknown,
   refusal: unknown,
   finish = 'stop',
@@ -50,7 +50,7 @@ function fixture(
     resolveSecret,
     fetcher,
   });
-  const delegated = createOpenRouterChatInvoker({
+  const delegated = createNativeChatReplay({
     credentialRef: 'secret/reference',
     resolveSecret,
     fetcher,
@@ -72,15 +72,7 @@ function fixture(
                 : []),
             ],
     }),
-    resolveRoute: async () =>
-      kind === 'openai'
-        ? { version: 'v1', candidates: [candidate] }
-        : {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [{ ...candidate, kind: 'delegated' }],
-          },
+    resolveRoute: async () => ({ kind: 'managed', version: 'v1', candidates: [candidate] }),
     checkLimit: async () => gate !== 'limit',
     resolveSecret,
     writeAudit: async (event) => {
@@ -124,7 +116,7 @@ const unsupported: readonly [Record<string, unknown>, string][] = [
   [{ tool_calls: [] }, 'tool_calls'],
   [{ function_call: null }, 'function_call'],
 ];
-for (const kind of ['openai', 'openrouter'] as const) {
+for (const kind of ['openai', 'openai-replay'] as const) {
   test(`${kind}: unsupported invocation outputs fail through both HTTP prefixes with safe accounting`, async () => {
     for (const [extra, finish] of unsupported)
       for (const path of ['/v1/chat/completions', '/api/v1/chat/completions']) {

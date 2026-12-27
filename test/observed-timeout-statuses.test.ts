@@ -8,7 +8,7 @@ import {
 } from './nonstream-logprobs-fixture.ts';
 
 for (const base of ['/v1', '/api/v1'] as const)
-  for (const kind of ['openrouter', 'openai', 'anthropic', 'google'] as const)
+  for (const kind of ['openai-replay', 'openai', 'anthropic', 'google'] as const)
     for (const mode of ['nonstream', 'text-stream', 'function-stream'] as const) {
       const stream = mode !== 'nonstream';
       const fields = stream

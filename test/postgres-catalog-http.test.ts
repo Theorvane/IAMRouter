@@ -87,6 +87,7 @@ async function fixture() {
 test('standalone catalog serves SQL-backed managed/delegated list/detail/count/search with fresh Deny', async () => {
   const f = await fixture();
   try {
+    const before = await f.db.query('SELECT * FROM catalog_routes ORDER BY route_id');
     const response = await f.request();
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -95,7 +96,7 @@ test('standalone catalog serves SQL-backed managed/delegated list/detail/count/s
       JSON.parse(body)
         .data.map((m: { id: string }) => m.id)
         .sort(),
-      ['router', 'team/chat'],
+      ['team/chat'],
     );
     assert.equal(body.includes('private-'), false);
     assert.equal(body.includes(f.issued.token), false);
@@ -107,17 +108,17 @@ test('standalone catalog serves SQL-backed managed/delegated list/detail/count/s
     assert.equal((await json(await f.request('/api/v1/models/count'))).data.count, 0);
     assert.equal(
       (await json(await f.request('/api/v1/models/count?output_modalities=all'))).data.count,
-      2,
+      1,
     );
     assert.equal(
       (await json(await f.request('/api/v1/models/user?output_modalities=all'))).data.length,
-      2,
+      1,
     );
     assert.deepEqual(
       (await json(await f.request('/api/v1/models?q=router'))).data.map(
         (m: { id: string }) => m.id,
       ),
-      ['router'],
+      [],
     );
     await f.db.exec(`INSERT INTO iam_policies VALUES ('deny', 'v2', '[{"effect":"Deny","actions":["llm:UseProvider"],"resources":["provider:openai"]}]');
       INSERT INTO iam_principal_policies VALUES ('reader', 'deny');`);
@@ -126,6 +127,10 @@ test('standalone catalog serves SQL-backed managed/delegated list/detail/count/s
     const audits = await f.db.query<{ kind: string }>('SELECT kind FROM gateway_audit_events');
     assert.ok(audits.rows.some((row) => row.kind === 'models-listed'));
     assert.ok(audits.rows.some((row) => row.kind === 'model-read'));
+    assert.deepEqual(
+      (await f.db.query('SELECT * FROM catalog_routes ORDER BY route_id')).rows,
+      before.rows,
+    );
   } finally {
     await f.close();
   }

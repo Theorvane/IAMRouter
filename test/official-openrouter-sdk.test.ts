@@ -4,9 +4,12 @@ import test from 'node:test';
 import { OpenRouter } from '@openrouter/sdk';
 import { type ChatHandlerPorts, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
-import { createOpenRouterTextStreamInvoker } from '../src/providers/openrouter-stream.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import {
+  COMPATIBLE_REPLAY_URL,
+  createCompatibleTextReplay,
+} from './helpers/compatible-stream-replay.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 function fixture(
   options: {
@@ -25,10 +28,13 @@ function fixture(
     credentialRef: 'secret/openrouter',
     resolveSecret: async () => 'fixture-upstream-key',
     fetcher: async (url: string | URL | Request, init?: RequestInit) => {
-      assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
       const body = JSON.parse(String(init?.body));
+      assert.equal(
+        String(url),
+        body.stream ? COMPATIBLE_REPLAY_URL : 'https://api.openai.com/v1/chat/completions',
+      );
       sent.push(body);
-      assert.deepEqual(body.provider, { only: ['OpenAI'] });
+      assert.equal(body.provider, undefined);
       if (!body.stream)
         return Response.json({
           id: 'gen-1',
@@ -61,8 +67,8 @@ function fixture(
       return new Response(text, { headers: { 'content-type': 'text/event-stream' } });
     },
   };
-  const stream = createOpenRouterTextStreamInvoker(native);
-  const chat = createOpenRouterChatInvoker(native);
+  const stream = createCompatibleTextReplay({ ...native, providerId: 'openai' });
+  const chat = createNativeChatReplay(native);
   const ports: ChatHandlerPorts<unknown> = {
     newRequestId: () => 'req-official',
     authenticate: async (token) =>
@@ -84,13 +90,13 @@ function fixture(
                 ],
           },
     resolveRoute: async () => ({
-      kind: 'delegated',
+      kind: 'managed',
       version: 'v1',
       credentialRef: 'secret/openrouter',
       candidates: [
         {
           id: 'candidate',
-          kind: 'delegated',
+          kind: 'managed',
           providerId: 'openai',
           upstreamModelId: 'openai/example',
         },
@@ -99,9 +105,8 @@ function fixture(
     resolveVerifiedProviderSlug: async () => 'OpenAI',
     checkLimit: async () => !options.limit,
     resolveSecret: async () => assert.fail('unexpected direct secret lookup'),
-    invokeDirect: async () => assert.fail('unexpected direct invocation'),
-    invokeOpenRouterTextStream: (_ref, ...args) => stream(...args),
-    invokeOpenRouter: (_ref, attempt, request) => chat(attempt, request),
+    invokeDirect: (candidate, request) => chat(candidate, request),
+    invokeDirectTextStream: (...args) => stream(...args),
     writeAudit: async (event) => {
       audit.push(event);
     },
@@ -311,11 +316,11 @@ for (const base of ['/v1', '/api/v1']) {
           enabled: true,
           routes: [
             {
-              kind: 'delegated',
+              kind: 'managed',
               candidates: [
                 {
                   id: 'candidate',
-                  kind: 'delegated',
+                  kind: 'managed',
                   providerId: 'openai',
                   upstreamModelId: 'openai/example',
                 },
@@ -424,7 +429,7 @@ test('stream service tiers preserve public first/later failures and denial/accou
         f.ports = {
           ...f.ports,
           writeAudit: async (event) => {
-            if (event.kind === 'delegated-attempt') throw Error('private audit');
+            if (event.kind === 'attempt') throw Error('private audit');
             f.audit.push(event);
           },
         };
@@ -474,7 +479,7 @@ for (const base of ['/v1', '/api/v1'])
       assert.equal(chunks.at(-1)?.usage?.totalTokens, 3);
     });
     assert.equal(f.sent[0]?.min_p, 0.25);
-    assert.deepEqual(f.sent[0]?.provider, { only: ['OpenAI'] });
+    assert.equal(f.sent[0]?.provider, undefined);
     assert.equal(f.usage[0]?.outcome, 'succeeded');
     assert.doesNotMatch(JSON.stringify([f.audit, f.usage]), /private/u);
   });
@@ -498,7 +503,7 @@ for (const base of ['/v1', '/api/v1'])
       assert.equal(chunks.at(-1)?.usage?.totalTokens, 3);
     });
     assert.equal(f.sent[0]?.top_a, 0.25);
-    assert.deepEqual(f.sent[0]?.provider, { only: ['OpenAI'] });
+    assert.equal(f.sent[0]?.provider, undefined);
     assert.equal(f.usage[0]?.outcome, 'succeeded');
     assert.doesNotMatch(JSON.stringify([f.audit, f.usage]), /private/u);
   });
@@ -522,7 +527,7 @@ for (const base of ['/v1', '/api/v1'])
       assert.equal(chunks.at(-1)?.usage?.totalTokens, 3);
     });
     assert.equal(f.sent[0]?.repetition_penalty, 1.25);
-    assert.deepEqual(f.sent[0]?.provider, { only: ['OpenAI'] });
+    assert.equal(f.sent[0]?.provider, undefined);
     assert.equal(f.usage[0]?.outcome, 'succeeded');
     assert.doesNotMatch(JSON.stringify([f.audit, f.usage]), /private/u);
   });

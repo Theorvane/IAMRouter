@@ -11,6 +11,7 @@ import {
   toolCacheFixture,
   toolCachePrivacy,
 } from './function-tool-cache-control-fixture.ts';
+import { nativeFixtureKind } from './nonstream-logprobs-fixture.ts';
 import {
   blockHistory,
   blockParts,
@@ -19,7 +20,7 @@ import {
 } from './text-block-cache-control-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const fields = { stream, tools: cachedTools, messages: blockHistory };
@@ -40,13 +41,14 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             if (stream) assert.ok(body.endsWith('data: [DONE]\n\n'));
             assert.deepEqual(
               f.sent[0]?.tools,
-              kind === 'anthropic' ? expectedNativeTools : cachedTools,
+              nativeFixtureKind(kind) === 'anthropic' ? expectedNativeTools : cachedTools,
             );
             assert.deepEqual(
               f.sent[0]?.messages,
-              kind === 'anthropic' ? expectedNativeHistory : blockHistory,
+              nativeFixtureKind(kind) === 'anthropic' ? expectedNativeHistory : blockHistory,
             );
-            if (kind === 'anthropic') assert.deepEqual(f.sent[0]?.system, expectedSystem);
+            if (nativeFixtureKind(kind) === 'anthropic')
+              assert.deepEqual(f.sent[0]?.system, expectedSystem);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'cache_control'), false);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             toolCachePrivacy(f);
@@ -111,7 +113,7 @@ const invalid = [
   { type: 'ephemeral', ttl: '30m' },
   { type: 'ephemeral', extra: 'private' },
 ];
-for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const)
+for (const kind of ['openai', 'anthropic', 'google', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     test(
       kind + ' stream=' + stream + ': invalid wrapper/nested directives reject before route/secret',
@@ -155,7 +157,7 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const)
         }
       },
     );
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true]) {
     test(
       kind +
@@ -177,13 +179,13 @@ for (const kind of ['anthropic', 'openrouter'] as const)
             const sent = f.sent[0];
             assert.deepEqual(
               sent?.tools,
-              kind === 'anthropic'
+              nativeFixtureKind(kind) === 'anthropic'
                 ? [{ ...expectedNativeTools[0], cache_control: tools[0]?.cache_control }]
                 : tools,
             );
             assert.deepEqual(
               sent?.tool_choice,
-              kind === 'anthropic'
+              nativeFixtureKind(kind) === 'anthropic'
                 ? {
                     type: tool_choice === 'required' ? 'any' : tool_choice,
                     ...(tool_choice === 'none' ? {} : { disable_parallel_tool_use: true }),
@@ -341,7 +343,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
         else await f.call(fields);
         assert.deepEqual(
           f.sent[0]?.tools,
-          kind === 'anthropic' ? expectedNativeTools : cachedTools,
+          nativeFixtureKind(kind) === 'anthropic' ? expectedNativeTools : cachedTools,
         );
         toolCachePrivacy(f);
       },
@@ -416,7 +418,7 @@ for (const stream of [false, true])
       toolCachePrivacy(f);
     },
   );
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   test(kind + ': cached function stream cancellation preserves audit/usage', {
     timeout: 3000,
   }, async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { OwnedConfiguration } from '../configuration/owned-configuration.ts';
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import {
   captureHealthPolicy,
   type HealthDestination,
@@ -91,21 +92,28 @@ export function canonical(value: unknown): string {
 }
 export const digest = (value: unknown): string =>
   createHash('sha256').update(canonical(value)).digest('hex');
-export function parseRuntimeApproval(value: unknown, now: number) {
+export function parseRuntimeApproval(
+  value: unknown,
+  now: number,
+  executableProviderIds?: ReadonlySet<string>,
+) {
   try {
     const approval = schema.parse(structuredClone(value));
+    const entries = approval.entries.filter(
+      (entry) =>
+        isExecutableProviderDestination(undefined, entry.origin) &&
+        (executableProviderIds === undefined ||
+          executableProviderIds.has(entry.transportProviderId)),
+    );
     const healthPolicy = captureHealthPolicy(approval.healthPolicy);
     if (
       approval.approvedAt > now ||
       approval.validUntil <= now ||
-      approval.entries.some(
-        (e) => e.validUntil <= now || e.defaultOutputTokens > e.maxOutputTokens,
-      ) ||
-      new Set(approval.entries.map((e) => canonical([e.alias, e.candidateId]))).size !==
-        approval.entries.length
+      entries.some((e) => e.validUntil <= now || e.defaultOutputTokens > e.maxOutputTokens) ||
+      new Set(entries.map((e) => canonical([e.alias, e.candidateId]))).size !== entries.length
     )
       throw new OwnedRuntimeUnavailable();
-    return { ...approval, healthPolicy };
+    return { ...approval, entries, healthPolicy };
   } catch {
     throw new OwnedRuntimeUnavailable();
   }

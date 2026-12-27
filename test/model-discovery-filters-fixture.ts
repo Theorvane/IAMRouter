@@ -15,7 +15,7 @@ export function discoveryModel(
     basic?: boolean;
     enabled?: boolean;
     provider?: string;
-    kind?: 'managed' | 'delegated';
+    kind?: 'managed' | 'generic';
   } = {},
 ): PublishedModel {
   const kind = options.kind ?? 'managed';
@@ -25,12 +25,12 @@ export function discoveryModel(
     enabled: options.enabled ?? true,
     routes: [
       {
-        kind,
+        kind: 'managed',
         candidates: [
           {
             id: 'candidate',
-            kind,
-            providerId: options.provider ?? 'provider',
+            kind: 'managed',
+            providerId: options.provider ?? (kind === 'generic' ? 'registered-custom' : 'provider'),
             upstreamModelId: 'upstream',
           },
         ],

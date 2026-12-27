@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatHandlerPorts } from '../src/gateway/chat-handler.ts';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
-import { OpenRouterChatFailure } from '../src/providers/openrouter-chat.ts';
 import { DirectProviderFailure } from '../src/routing/invoke-jev-managed-route.ts';
 import {
   probabilityFixture,
@@ -15,9 +14,9 @@ for (const base of ['/v1', '/api/v1'] as const)
   for (const delegated of [false, true])
     for (const functions of [false, true]) {
       const fields = { stream: true, ...(functions ? { tools: probabilityTools } : {}) };
-      const label = `stream error isolation ${base} delegated=${delegated} functions=${functions}`;
+      const label = `stream error isolation ${base} nativeReplay=${delegated} functions=${functions}`;
       test(`${label}: unclassified metadata has no HTTP authority`, async () => {
-        const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+        const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
         const invoke = async () => {
           throw Object.assign(Error('private fixture-provider-key'), {
             category: 'rate-limit',
@@ -46,7 +45,7 @@ for (const base of ['/v1', '/api/v1'] as const)
       test(`${label}: already-started failure retains generic SSE semantics and no advisory metadata`, async () => {
         for (const status of [408, 429, 503, 504])
           for (const interruptionFails of [false, true]) {
-            const f = probabilityFixture(delegated ? 'openrouter' : 'openai');
+            const f = probabilityFixture(delegated ? 'openai-replay' : 'openai');
             const fail = async (
               onDelta: Parameters<
                 NonNullable<ChatHandlerPorts<unknown>['invokeDirectTextStream']>
@@ -62,8 +61,8 @@ for (const base of ['/v1', '/api/v1'] as const)
               });
               const category = status === 429 ? 'rate-limit' : 'server-error';
               throw delegated
-                ? new OpenRouterChatFailure(
-                    status === 408 ? 'upstream' : category,
+                ? new DirectProviderFailure(
+                    status === 408 ? 'other' : category,
                     true,
                     true,
                     7,

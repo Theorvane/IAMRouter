@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
+import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
 import {
   CLOUDFLARE_ACCOUNT_ID_PATTERN,
   isSafePublicHttpsOrigin,
@@ -7,6 +8,7 @@ import {
 } from '../providers/free-tier-openai-compat.ts';
 import {
   getProviderCatalogEntry,
+  getStoredProviderCatalogEntry,
   PROVIDER_ACCOUNT_KINDS,
   PROVIDER_AUTH_MECHANISMS,
   PROVIDER_BILLING_TIERS,
@@ -110,6 +112,7 @@ export interface BuiltinManagementProviderAccountsPort {
   readonly list: (
     context: ProviderAccountAuditContext,
   ) => Promise<readonly RedactedProviderAccount[]>;
+  /** Compare saved bindings; reject retired activation, rotation and rebinding before custody. */
   readonly write: (
     context: ProviderAccountAuditContext,
     mutation: ProviderAccountWriteAction,
@@ -183,7 +186,7 @@ const createActionSchema = z
   })
   .superRefine((data, ctx) => {
     const entry = getProviderCatalogEntry(data.providerKind);
-    if (!entry) {
+    if (!entry || !isExecutableProviderDestination(data.providerKind, data.origin)) {
       ctx.addIssue({ code: 'custom', message: 'Unsupported providerKind' });
       return;
     }
@@ -305,13 +308,22 @@ export function parseProviderAccountWriteAction(
   value: unknown,
 ): ProviderAccountWriteAction | undefined {
   const parsed = writeActionSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success) return undefined;
+  // An update can resubmit a saved origin; the writer compares its stored binding.
+  if (
+    parsed.data.action !== 'update' &&
+    'origin' in parsed.data &&
+    parsed.data.origin !== undefined &&
+    !isExecutableProviderDestination(undefined, parsed.data.origin)
+  )
+    return undefined;
+  return parsed.data;
 }
 
 /** Defense-in-depth projection: strips any extra fields so secrets or credentialRefs never escape. */
 export function projectRedactedProviderAccount(value: unknown): RedactedProviderAccount {
   const parsed = redactedOutputSchema.parse(value);
-  const catalog = getProviderCatalogEntry(parsed.providerKind);
+  const catalog = getStoredProviderCatalogEntry(parsed.providerKind);
   const authMechanism = parsed.authMechanism ?? catalog?.authMechanism ?? 'api_key';
   const billingTier = parsed.billingTier ?? catalog?.billingTier ?? 'payg';
   const quotaUnit =

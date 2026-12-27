@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
+import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 const scenarios = [
   { name: 'string', value: 'private-container-value', invalid: true },
@@ -20,7 +20,7 @@ const scenarios = [
   { name: 'unrecognized object', value: { extra: 'private-container-value' }, invalid: false },
 ] as const;
 
-for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
+for (const kind of ['openai', 'anthropic', 'google', 'openai-replay'] as const) {
   for (const scenario of scenarios) {
     test(`${kind} gateway classifies ${scenario.name} usage container`, async () => {
       const records: UsageRecord[] = [];
@@ -54,7 +54,7 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
       const resolveSecret = async () => 'fixture-key';
       const invokeDirect = createDirectChatInvoker({
         registrations:
-          kind === 'openrouter'
+          kind === 'openai-replay'
             ? []
             : [
                 {
@@ -67,7 +67,7 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
         resolveSecret,
         fetcher,
       });
-      const invokeDelegated = createOpenRouterChatInvoker({
+      const invokeDelegated = createNativeChatReplay({
         credentialRef: 'fixture-ref',
         resolveSecret,
         fetcher,
@@ -82,15 +82,15 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
           statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
         }),
         resolveRoute: async () =>
-          kind === 'openrouter'
+          kind === 'openai-replay'
             ? {
-                kind: 'delegated',
+                kind: 'managed',
                 version: 'v1',
                 credentialRef: 'fixture-ref',
                 candidates: [
                   {
                     id: 'one',
-                    kind: 'delegated',
+                    kind: 'managed',
                     upstreamModelId: 'openai/gpt',
                     providerId: 'provider',
                   },
@@ -110,7 +110,10 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
         resolveVerifiedProviderSlug: async () => 'OpenAI',
         checkLimit: async () => true,
         resolveSecret,
-        invokeDirect,
+        invokeDirect: (candidate, request) =>
+          kind === 'openai-replay'
+            ? invokeDelegated(candidate, request)
+            : invokeDirect(candidate, request),
         invokeOpenRouter: async (_ref, attempt, request) => invokeDelegated(attempt, request),
         writeUsage: async (record) => {
           records.push(record);

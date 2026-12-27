@@ -4,9 +4,8 @@ import OpenAI from 'openai';
 import { type ChatRequest, createChatHandler } from '../src/gateway/chat-handler.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createDirectChatInvoker } from '../src/providers/direct-chat.ts';
-import { createOpenRouterChatInvoker } from '../src/providers/openrouter-chat.ts';
 
-const kinds = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+const kinds = ['openai', 'anthropic', 'google', 'openai-replay'] as const;
 type Kind = (typeof kinds)[number];
 function body(kind: Kind) {
   if (kind === 'anthropic')
@@ -54,36 +53,27 @@ function adapter(
   };
   const candidate = {
     id: 'candidate',
-    kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
+    kind: 'managed' as const,
     providerId: 'provider',
     upstreamModelId: 'model',
   };
-  const invoke =
-    kind === 'openrouter'
-      ? createOpenRouterChatInvoker({ credentialRef: 'secret/reference', resolveSecret, fetcher })
-      : createDirectChatInvoker({
-          registrations: [
-            {
-              providerId: 'provider',
-              kind,
-              credentialRef: 'secret/reference',
-              ...(cap !== undefined || kind === 'anthropic' ? { maxOutputTokens: cap ?? 128 } : {}),
-            },
-          ],
-          resolveSecret,
-          fetcher,
-        });
+  const invoke = createDirectChatInvoker({
+    registrations: [
+      {
+        providerId: 'provider',
+        kind: kind === 'openai-replay' ? 'openai' : kind,
+        credentialRef: 'secret/reference',
+        ...(cap !== undefined || kind === 'anthropic' ? { maxOutputTokens: cap ?? 128 } : {}),
+      },
+    ],
+    resolveSecret,
+    fetcher,
+  });
   return {
     candidate,
     sent,
     secrets: () => secrets,
-    call: (request: ChatRequest) =>
-      kind === 'openrouter'
-        ? (invoke as ReturnType<typeof createOpenRouterChatInvoker>)(
-            { upstreamModelId: 'model', authorizedProviderSlugs: ['provider'] },
-            request,
-          )
-        : (invoke as ReturnType<typeof createDirectChatInvoker>)(candidate, request),
+    call: (request: ChatRequest) => invoke(candidate, request),
   };
 }
 function httpFixture(
@@ -120,14 +110,7 @@ function httpFixture(
     }),
     resolveRoute: async () => {
       routes++;
-      return kind === 'openrouter'
-        ? {
-            kind: 'delegated',
-            version: 'v1',
-            credentialRef: 'secret/reference',
-            candidates: [f.candidate],
-          }
-        : { version: 'v1', candidates: [f.candidate] };
+      return { kind: 'managed', version: 'v1', candidates: [f.candidate] };
     },
     checkLimit: async () => !options.limit,
     resolveSecret: async () => 'unused',
@@ -192,7 +175,7 @@ test('assistant tool-call history may omit content and normalizes it to null', a
     history[2],
     history[3],
   ];
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const response = await f.handler(request('/api/v1/chat/completions', { messages }));
     assert.equal(response.status, 200);
@@ -202,7 +185,7 @@ test('assistant tool-call history may omit content and normalizes it to null', a
   }
 });
 test('an empty assistant tool-call list preserves ordinary text history', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const response = await f.handler(
       request('/api/v1/chat/completions', {
@@ -353,7 +336,7 @@ for (const kind of kinds) {
   });
 }
 test('installed SDK carries function history across both compatible bases', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const f = httpFixture(kind);
     const server = createNodeRequestServer(f.handler);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -382,7 +365,7 @@ test('installed SDK carries function history across both compatible bases', asyn
   }
 });
 test('installed SDK completes a non-streaming function call round trip on both routes', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const upstreamCall = {
       id: 'call_one',
       type: 'function',
@@ -459,7 +442,7 @@ test('installed SDK completes a non-streaming function call round trip on both r
   }
 });
 test('native assistant call history snapshots arguments before secret await', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     const messages = structuredClone([
       ...history.slice(0, 2),
       { role: 'tool', tool_call_id: 'call_two', content: 'private result two' },
@@ -480,7 +463,7 @@ test('native assistant call history snapshots arguments before secret await', as
   }
 });
 test('tool history preserves shared IAM gates and safe failed-attempt accounting', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     for (const [options, status] of [
       [{ deny: true }, 403],
       [{ explicitDeny: true }, 403],
@@ -503,7 +486,7 @@ test('tool history preserves shared IAM gates and safe failed-attempt accounting
   }
 });
 test('direct and delegated invokers forward matched single-captured function history before credential mutation', async () => {
-  for (const kind of ['openai', 'openrouter'] as const) {
+  for (const kind of ['openai', 'openai-replay'] as const) {
     let argumentsReads = 0;
     let resultReads = 0;
     const operation = Object.defineProperty({ name: 'lookup' }, 'arguments', {

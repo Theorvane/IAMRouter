@@ -712,51 +712,59 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
     });
     await assert.rejects(broken.synchronizeModels(actor, 'synthetic', [{ id: 'chat-new' }]));
     assert.equal((await f.service.listModels()).length, 2);
-    await f.accounts.write(actor, {
+    const rejected = await f.accounts.write(actor, {
       action: 'create',
       accountId: 'openrouter',
       providerKind: 'openrouter',
-      label: 'Synthetic OpenRouter',
+      label: 'Retired fixture',
       origin: 'https://openrouter.ai',
       enabled: true,
-      credential: 'synthetic-openrouter-key',
+      credential: 'synthetic-retired-key',
     });
+    assert.equal(rejected.status, 'invalid');
+    const created = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'openrouter',
+      providerKind: 'custom',
+      label: 'Historical fixture',
+      origin: 'https://legacy.fixture.example',
+      enabled: true,
+      credential: 'synthetic-legacy-key',
+    });
+    assert.equal(created.status, 'ok');
     await f.service.writeModel(actor, {
       action: 'discovery-policy',
       accountId: 'openrouter',
       policy: 'all',
     });
     await f.service.synchronizeModels(actor, 'openrouter', [{ id: 'vendor/chat' }]);
-    const model = (await f.service.listModels()).find((row) => row.accountId === 'openrouter');
+    await f.db.query(
+      "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai' WHERE account_id='openrouter'",
+    );
+    const models = await f.service.listModels();
+    const model = models.find((row) => row.accountId === 'openrouter');
     assert.ok(model);
+    const accounts = await f.accounts.list(actor);
     assert.equal(model.enabled, false);
     await assert.rejects(
       f.service.writeModel(actor, { action: 'set-enabled', id: model.id, enabled: true }),
-      (error: unknown) => (error as { code: string }).code === 'final_provider_required',
     );
-    await f.db.query(
-      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{enabled}','true') WHERE model_id=$1",
-      [model.id],
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'activate',
+        models: [{ ...model, providerSlug: 'groq' }],
+      }),
     );
     assert.ok(
       !(await f.runtime().listPublishedModels(f.principal)).some((row) => row.alias === model.id),
     );
-    await f.db.query(
-      "UPDATE self_service_registered_models SET definition=jsonb_set(definition,'{enabled}','false') WHERE model_id=$1",
-      [model.id],
-    );
-    await f.service.writeModel(actor, {
-      action: 'activate',
-      models: [{ ...model, providerSlug: 'groq' }],
-    });
-    assert.equal(
-      (await f.service.listModels()).find((row) => row.id === model.id)?.providerSlug,
-      'groq',
-    );
+    assert.deepEqual(await f.service.listModels(), models);
+    assert.deepEqual(await f.accounts.list(actor), accounts);
   } finally {
     await f.close();
   }
 });
+
 test('monetary admission indexes 8192 models while preserving every liability and one attempt', async () => {
   const f = await executionFixture();
   try {

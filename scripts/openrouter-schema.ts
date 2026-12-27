@@ -368,48 +368,10 @@ export function compareOfficialSchema(source: unknown, pin: unknown): boolean {
     canonicalSchema(validateSchemaPin(pin).projection)
   );
 }
+/** Historical compatibility entry; hosted refresh is retired, offline pins remain. */
 export async function fetchOfficialSchema(
-  fetcher: typeof fetch = fetch,
-  timeoutMs = 10000,
+  _fetcher: typeof fetch = fetch,
+  _timeoutMs = 10000,
 ): Promise<unknown> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error();
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error());
-      }, timeoutMs);
-    });
-    const download = async () => {
-      const response = await fetcher(OFFICIAL_SCHEMA_URL, {
-        redirect: 'error',
-        credentials: 'omit',
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) throw new Error();
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          total += next.value.byteLength;
-          if (total > 8 * 1024 * 1024) throw new Error();
-          chunks.push(next.value);
-        }
-        return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-    };
-    return await Promise.race([download(), deadline]);
-  } catch {
-    throw new Error('Official schema unavailable');
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    controller.abort();
-  }
+  throw new Error('Official schema unavailable');
 }

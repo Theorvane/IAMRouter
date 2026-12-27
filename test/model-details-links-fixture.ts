@@ -9,7 +9,7 @@ export const relativeDetails = '/api/v1/models/fixture/model-link-private/endpoi
 export function detailsModel(
   details: unknown = relativeDetails,
   alias = 'one',
-  kind: 'managed' | 'delegated' = 'managed',
+  kind: 'managed' | 'generic' = 'managed',
 ) {
   const model = discoveryModel(alias, { kind });
   assert.ok(model.openRouterMetadata);

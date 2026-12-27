@@ -311,6 +311,31 @@ test('each provider dialect lists models through its own fixed path, header and 
       ['zhipu', 'https://api.z.ai', 'zhipu-secret', '/api/paas/v4/models', 'Bearer zhipu-secret'],
     ] as const;
     for (const [providerKind, origin, credential, path, auth] of cases) {
+      if (providerKind === 'openrouter') {
+        const rejected = await f.accounts.write(actor, {
+          action: 'create',
+          accountId: providerKind,
+          providerKind,
+          origin,
+          label: 'Retired fixture',
+          enabled: true,
+          credential,
+        });
+        assert.equal(rejected.status, 'invalid');
+        await f.addAccount({ accountId: providerKind });
+        await f.connection.query(
+          "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai' WHERE account_id='openrouter'",
+          [],
+        );
+        const before = await f.accounts.list(actor);
+        const runtime = runtimeFor(f, {
+          resolveHost: async () => assert.fail('retired DNS'),
+          httpsRequest: () => assert.fail('retired connection'),
+        });
+        assert.equal(await reasonOf(runtime.discover(providerKind)), 'account_provider_retired');
+        assert.deepEqual(await f.accounts.list(actor), before);
+        continue;
+      }
       await f.addAccount({ accountId: providerKind, providerKind, origin, credential });
       const seen: { path: string; auth: string }[] = [];
       const runtime = runtimeFor(f, {
@@ -344,38 +369,25 @@ test('each provider dialect lists models through its own fixed path, header and 
   }
 });
 
-test('OpenRouter lists the final providers of one model for explicit pinning', async () => {
+test('historical OpenRouter final-provider discovery denies before secrets DNS and connect', async () => {
   const f = await selfServiceFixture();
   try {
-    await f.addAccount({
-      accountId: 'openrouter',
-      providerKind: 'openrouter',
-      origin: 'https://openrouter.ai',
-    });
-    const runtime = runtimeFor(f, {
-      httpsRequest: syntheticUpstream(({ options }) => {
-        assert.equal(options.path, '/api/v1/models/openai/gpt-oss-20b/endpoints');
-        return {
-          status: 200,
-          body: JSON.stringify({
-            data: {
-              endpoints: [
-                { tag: 'deepinfra/bf16' },
-                { tag: 'deepinfra/bf16/flex' },
-                { tag: 'groq' },
-                { tag: 'bad tag' },
-              ],
-            },
-          }),
-        };
-      }),
-    });
-    const result = await runtime.discover('openrouter', { modelId: 'openai/gpt-oss-20b' });
-    assert.deepEqual(result.data, [{ id: 'deepinfra' }, { id: 'groq' }]);
-    assert.equal(
-      await reasonOf(runtime.discover('openrouter', { modelId: '../keys' })),
-      'self_service_unavailable',
+    await f.addAccount({ accountId: 'openrouter' });
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai' WHERE account_id='openrouter'",
+      [],
     );
+    const before = await f.accounts.list(actor);
+    const runtime = runtimeFor(f, {
+      resolveHost: async () => assert.fail('retired DNS'),
+      httpsRequest: () => assert.fail('retired connection'),
+    });
+    for (const modelId of ['openai/gpt-oss-20b', '../keys'])
+      assert.equal(
+        await reasonOf(runtime.discover('openrouter', { modelId })),
+        modelId === '../keys' ? 'self_service_unavailable' : 'account_provider_retired',
+      );
+    assert.deepEqual(await f.accounts.list(actor), before);
   } finally {
     await f.close();
   }
