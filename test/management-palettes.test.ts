@@ -31,6 +31,37 @@ test('signed-out appearance is read-only and keeps changes in authenticated Sett
   assert.match(html, /id="login-lang-en"/u);
   assert.ok(html.indexOf('/management-theme.js') < html.indexOf('/management.css'));
   assert.doesNotMatch(themePrepaintScript, /setItem|removeItem/u);
+
+  const asset = (path: string, destination: 'script' | 'style') =>
+    managementBrowserResponse(
+      new Request(`${origin}${path}`, {
+        headers: {
+          host: 'synthetic.test',
+          'sec-fetch-site': 'same-origin',
+          'sec-fetch-mode': 'no-cors',
+          'sec-fetch-dest': destination,
+        },
+      }),
+      origin,
+    );
+  const script = asset('/management.js', 'script');
+  assert.equal(script?.status, 200);
+  const javascript = (await script?.text()) ?? '';
+  assert.doesNotMatch(javascript, /appearance-(?:palette|mode)/u);
+  // Validated appearance reads and authenticated Settings are still legitimate.
+  assert.match(javascript, /iamrouter\.palette/u);
+  assert.match(javascript, /data-palette-option/u);
+  assert.match(javascript, /data-theme-option/u);
+
+  const style = asset('/management.css', 'style');
+  assert.equal(style?.status, 200);
+  const css = (await style?.text()) ?? '';
+  assert.doesNotMatch(css, /\.appearance-controls/u);
+  assert.match(css, /\[data-palette="theorvane"\]/u);
+
+  const prepaint = asset('/management-theme.js', 'script');
+  assert.equal(prepaint?.status, 200);
+  assert.equal(await prepaint?.text(), themePrepaintScript);
 });
 
 test('palette and mode persist independently and preserve legacy mode attributes', () => {
