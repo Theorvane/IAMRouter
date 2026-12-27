@@ -17,14 +17,18 @@ import {
   createCompatibleTextReplay,
 } from './helpers/compatible-stream-replay.ts';
 
-/** The replay lane ports former hosted transport assertions to the native OpenAI mock. */
+/** Replay lanes port shared assertions to native wire mocks. */
 export type ProbabilityKind =
   | 'openai'
   | 'openai-replay'
   | 'compatible-replay'
   | 'openrouter'
   | 'anthropic'
+  | 'anthropic-replay'
   | 'google';
+export function nativeFixtureKind(kind: ProbabilityKind) {
+  return kind === 'openai-replay' ? 'openai' : kind === 'anthropic-replay' ? 'anthropic' : kind;
+}
 export const probabilityToken = {
   token: 'private token 思考\n\ndata: forged',
   logprob: -9999,
@@ -64,6 +68,7 @@ export function probabilityFixture(
   let secrets = 0,
     routes = 0;
   const mode = options.mode ?? 'text';
+  const wireKind = nativeFixtureKind(kind);
   const candidate = {
     id: 'candidate',
     kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
@@ -85,14 +90,14 @@ export function probabilityFixture(
             ? 'https://openrouter.ai/api/v1/chat/completions'
             : kind === 'openai' || kind === 'openai-replay'
               ? 'https://api.openai.com/v1/chat/completions'
-              : kind === 'anthropic'
+              : wireKind === 'anthropic'
                 ? 'https://api.anthropic.com/v1/messages'
                 : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
       );
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       if (options.transportFails) return new Response('private upstream error', { status: 500 });
       if (options.reply) return options.reply(init?.signal);
-      if (kind === 'anthropic')
+      if (wireKind === 'anthropic')
         return Response.json({
           id: 'completion',
           stop_reason: 'end_turn',
@@ -147,11 +152,11 @@ export function probabilityFixture(
       {
         providerId: 'provider',
         kind:
-          kind === 'openrouter' || kind === 'openai-replay' || kind === 'compatible-replay'
+          wireKind === 'openrouter' || wireKind === 'compatible-replay'
             ? ('openai' as const)
-            : kind,
+            : wireKind,
         credentialRef: 'secret/reference',
-        ...(kind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
+        ...(wireKind === 'anthropic' ? { maxOutputTokens: 128 } : {}),
       },
     ],
   };

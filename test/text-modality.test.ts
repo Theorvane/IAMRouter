@@ -19,7 +19,7 @@ const invalid = [
   [null],
   [1],
 ];
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = { stream, ...(mode === 'function' ? { tools: probabilityTools } : {}) };
@@ -37,8 +37,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             assert.deepEqual(f.sent[0]?.modalities, modalities ?? undefined);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'modalities'), modalities != null);
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             modalityPrivacy(f);
@@ -81,7 +80,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         modalityPrivacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: unavailable/malformed selectors reject before routes/secrets`, async () => {
       for (const base of bases)
@@ -133,7 +132,7 @@ for (const kind of ['anthropic', 'google'] as const)
         modalityPrivacy(f);
       }
   });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: root/length/index capture survives credential mutation`, async () => {
       let roots = 0,
@@ -251,7 +250,7 @@ for (const kind of ['openai', 'openrouter'] as const)
       modalityPrivacy(f);
     });
   }
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const mode of ['text', 'function'] as const)
     test(`${kind} ${mode}: text selector preserves public body cancellation`, {
       timeout: 3000,
@@ -291,7 +290,7 @@ for (const kind of ['openai', 'openrouter'] as const)
       }
     });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: modality cannot bypass prediction restrictions`, async () => {
       const fields = {

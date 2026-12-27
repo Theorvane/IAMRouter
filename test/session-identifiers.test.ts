@@ -23,54 +23,49 @@ const ids = [
 for (const stream of [false, true])
   for (const mode of ['text', 'refusal', 'function'] as const) {
     const controls = { stream, ...(mode === 'function' ? { tools: probabilityTools } : {}) };
-    test(`${mode} stream=${stream}: exact session strings and omission survive both bases and public adapters`, async () => {
+    test(`${mode} stream=${stream}: retired exact session inputs remain intact and cannot execute on either base`, async () => {
       for (const base of bases)
         for (const session_id of ids) {
           const f = sessionFixture('openrouter', { stream, mode });
           const fields = { ...controls, ...(session_id === undefined ? {} : { session_id }) };
+          const before = structuredClone(fields);
           const r = await f.handler(f.request(base, fields));
-          assert.equal(r.status, 200);
-          const body = await r.text();
-          assert.doesNotMatch(body, /supplied session|CaseSensitive session/u);
-          if (stream) assert.ok(body.endsWith('data: [DONE]\n\n'));
-          assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'session_id'), session_id !== undefined);
-          assert.equal(f.sent[0]?.session_id, session_id);
-          assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-          assert.equal(f.sent[0]?.model, 'upstream-model');
-          assert.equal(f.records[0]?.usage.totalTokens, 3);
+          assert.equal(r.status, 503);
+          assert.doesNotMatch(await r.text(), /supplied session|CaseSensitive session|\[DONE\]/u);
+          assert.deepEqual(fields, before);
+          assert.equal(f.counts().secrets, 0);
+          assert.deepEqual(f.sent, []);
+          assert.deepEqual(f.records, []);
           sessionPrivacy(f);
         }
       const f = sessionFixture('openrouter', { stream, mode });
-      const fields = { ...controls, session_id: suppliedSession };
-      if (stream) await f.stream(mode === 'function', fields);
-      else await f.call(fields);
-      assert.equal(f.sent[0]?.session_id, suppliedSession);
+      await assert.rejects(() =>
+        stream
+          ? f.stream(mode === 'function', { ...controls, session_id: suppliedSession })
+          : f.call({ ...controls, session_id: suppliedSession }),
+      );
+      assert.equal(f.counts().secrets, 0);
+      assert.deepEqual(f.sent, []);
     });
     test(`${mode} stream=${stream}: selected body/header values obey precedence and invalidity`, async () => {
       for (const base of bases)
-        for (const [field, header, expected, status] of [
-          [{}, 'private header session', 'private header session', 200],
-          [{}, '', '', 200],
-          [{}, 'private'.repeat(50), undefined, 400],
-          [
-            { session_id: 'private body session' },
-            'private header session',
-            'private body session',
-            200,
-          ],
-          [{ session_id: '' }, 'private'.repeat(50), '', 200],
-          [{ session_id: null }, 'private valid header', undefined, 400],
-          [{ session_id: 'x'.repeat(257) }, 'private valid header', undefined, 400],
+        for (const [field, header, status] of [
+          [{}, 'private header session', 503],
+          [{}, '', 503],
+          [{}, 'private'.repeat(50), 400],
+          [{ session_id: 'private body session' }, 'private header session', 503],
+          [{ session_id: '' }, 'private'.repeat(50), 503],
+          [{ session_id: null }, 'private valid header', 400],
+          [{ session_id: 'x'.repeat(257) }, 'private valid header', 400],
         ] as const) {
           const f = sessionFixture('openrouter', { stream, mode });
           const r = await f.handler(sessionRequest(f, base, { ...controls, ...field }, header));
           assert.equal(r.status, status);
           await r.text();
-          if (status === 400) assert.deepEqual(f.counts(), { secrets: 0, routes: 0 });
-          else {
-            assert.equal(f.sent[0]?.session_id, expected);
-            assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-          }
+          assert.equal(f.counts().routes, status === 400 ? 0 : 1);
+          assert.equal(f.counts().secrets, 0);
+          assert.deepEqual(f.sent, []);
+          assert.deepEqual(f.records, []);
           sessionPrivacy(f);
         }
     });
@@ -82,37 +77,36 @@ for (const stream of [false, true])
             ['implicit', 403],
             ['model', 403],
             ['provider', 403],
-            ['limit', 429],
+            ['limit', 503],
             ['selection', 503],
             ['audit', 503],
             ['usage', 503],
           ] as const) {
             const f = sessionFixture('openrouter', { stream, mode, gate });
-            const fields = {
-              ...controls,
-              ...(source === 'body' ? { session_id: suppliedSession } : {}),
-            };
             const r = await f.handler(
               sessionRequest(
                 f,
                 base,
-                fields,
+                { ...controls, ...(source === 'body' ? { session_id: suppliedSession } : {}) },
                 source === 'header' ? 'private supplied session' : undefined,
               ),
             );
-            assert.equal(r.status, stream && (gate === 'audit' || gate === 'usage') ? 200 : status);
+            assert.equal(r.status, status);
             assert.doesNotMatch(await r.text(), /supplied session|fixture-.*key|\[DONE\]/u);
-            assert.equal(f.counts().secrets, gate === 'audit' || gate === 'usage' ? 1 : 0);
+            assert.equal(f.counts().secrets, 0);
+            assert.deepEqual(f.sent, []);
+            assert.deepEqual(f.records, []);
             sessionPrivacy(f);
           }
     });
     test(`${mode} stream=${stream}: sessions never supply missing token usage`, async () => {
       const f = sessionFixture('openrouter', { stream, mode, missingUsage: true });
       const r = await f.handler(f.request('/api/v1', { ...controls, session_id: suppliedSession }));
-      assert.equal(r.status, 200);
+      assert.equal(r.status, 503);
       await r.text();
-      assert.equal(f.records[0]?.usage.status, 'missing');
-      assert.equal(f.records[0]?.usage.totalTokens, null);
+      assert.equal(f.counts().secrets, 0);
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.records, []);
       sessionPrivacy(f);
     });
   }
@@ -164,25 +158,21 @@ for (const kind of ['openai', 'anthropic', 'google'] as const)
     });
 for (const stream of [false, true]) {
   test(`stream=${stream}: direct session getter is captured once before credential mutation`, async () => {
-    let reads = 0,
-      value = suppliedSession;
+    let reads = 0;
     const fields = {
       get session_id() {
         reads++;
-        return value;
+        return suppliedSession;
       },
     };
     const f = sessionFixture('openrouter', {
       stream,
-      mutate: () => {
-        assert.equal(reads, 1);
-        value = 'private changed session';
-      },
+      mutate: () => assert.fail('retired credential read'),
     });
-    if (stream) await f.stream(false, fields);
-    else await f.call(fields);
+    await assert.rejects(() => (stream ? f.stream(false, fields) : f.call(fields)));
     assert.equal(reads, 1);
-    assert.equal(f.sent[0]?.session_id, suppliedSession);
+    assert.equal(f.counts().secrets, 0);
+    assert.deepEqual(f.sent, []);
     sessionPrivacy(f);
   });
   test(`stream=${stream}: throwing session getter has safe fixed error before secrets`, async () => {
@@ -214,30 +204,26 @@ for (const stream of [false, true]) {
       prompt_cache_key: 'private separate key',
       metadata: { session_id: 'private metadata session' },
     };
+    const before = structuredClone(fields);
     for (const base of bases) {
       const r = await f.handler(f.request(base, fields));
-      assert.equal(r.status, 200);
+      assert.equal(r.status, 503);
       await r.text();
+      assert.deepEqual(fields, before);
     }
-    assert.equal(f.records.length, 2);
-    for (const body of f.sent) {
-      assert.equal(body.session_id, suppliedSession);
-      assert.equal(body.user, fields.user);
-      assert.equal(body.prompt_cache_key, fields.prompt_cache_key);
-      assert.deepEqual(body.metadata, fields.metadata);
-      assert.deepEqual(body.messages, fields.messages);
-      assert.deepEqual(body.cache_control, fields.cache_control);
-      assert.deepEqual(body.provider, { only: ['provider'] });
-    }
+    assert.equal(f.counts().secrets, 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.records, []);
     sessionPrivacy(f);
   });
-  test(`stream=${stream}: opened session request failures retain possible billing`, async () => {
+  test(`stream=${stream}: retired sessions never open a failing provider or create billing records`, async () => {
     const f = sessionFixture('openrouter', { stream, transportFails: true });
     const r = await f.handler(f.request('/api/v1', { session_id: suppliedSession, stream }));
-    assert.equal(r.status, 502);
+    assert.equal(r.status, 503);
     assert.doesNotMatch(await r.text(), /supplied session|fixture-.*key/u);
-    assert.equal(f.records[0]?.possiblyBilled, true);
-    assert.equal(f.records[0]?.outcome, 'failed');
+    assert.equal(f.counts().secrets, 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.records, []);
     sessionPrivacy(f);
   });
 }
@@ -254,32 +240,28 @@ test('session preference preserves the complete HTTP body size limit', async () 
     assert.deepEqual(f.counts(), { secrets: 0, routes: 0 });
   }
 });
-test('session function stream cancellation persists interruption without preference disclosure', {
+test('retired function stream cancellation cannot create provider work or accounting', {
   timeout: 3000,
 }, async () => {
-  const f = sessionFixture('openrouter', { stream: true, mode: 'function' });
-  let done: () => void = () => {};
-  const interrupted = new Promise<void>((r) => {
-    done = r;
+  const f = sessionFixture('openrouter', { stream: true, mode: 'function' }),
+    controller = new AbortController();
+  const request = f.request('/api/v1', {
+    session_id: suppliedSession,
+    stream: true,
+    tools: probabilityTools,
   });
-  const handler = createChatHandler({
-    ...f.ports,
-    writeAudit: async (e) => {
-      await f.ports.writeAudit(e);
-      if (e.kind === 'stream-interrupted') done();
-    },
-  });
-  const r = await handler(
-    f.request('/api/v1', { session_id: suppliedSession, stream: true, tools: probabilityTools }),
+  const r = await f.handler(new Request(request, { signal: controller.signal }));
+  assert.equal(r.status, 503);
+  controller.abort();
+  await r.body?.cancel();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.counts().secrets, 0);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.records, []);
+  assert.deepEqual(
+    f.audits.map((e) => (e as { kind: string }).kind),
+    ['delegated-denied'],
   );
-  assert.equal(r.status, 200);
-  const reader = r.body?.getReader();
-  assert.ok(reader);
-  assert.equal((await reader.read()).done, false);
-  await reader.cancel('private supplied session cancellation');
-  await interrupted;
-  assert.equal(f.records[0]?.possiblyBilled, true);
-  assert.equal(f.records[0]?.outcome, 'failed');
   sessionPrivacy(f);
 });
 
@@ -398,11 +380,17 @@ for (const kind of ['openai', 'anthropic', 'google', 'openrouter'] as const)
       },
     });
     const response = await handler(request);
+    if (kind === 'openrouter') {
+      assert.equal(response.status, 503);
+      await response.text();
+      assert.equal(f.counts().secrets, 0);
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.records, []);
+      sessionPrivacy(f);
+      return;
+    }
     assert.equal(response.status, 200);
     await response.text();
-    assert.equal(
-      f.sent[0]?.session_id,
-      kind === 'openrouter' ? 'private supplied session' : undefined,
-    );
+    assert.equal(f.sent[0]?.session_id, undefined);
     sessionPrivacy(f);
   });

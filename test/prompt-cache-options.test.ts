@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatHandler } from '../src/gateway/chat-handler.ts';
+import { cacheControlFixture } from './cache-control-fixture.ts';
 import { probabilityTools } from './nonstream-logprobs-fixture.ts';
 import {
   cacheOptionsFixture,
@@ -29,7 +30,7 @@ const invalid = [
   { mode: 'explicit', ttl: '' },
   { mode: 'explicit', private: 'forged' },
 ];
-for (const kind of ['openrouter', 'openai'] as const)
+for (const kind of ['openai-replay', 'openai'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = {
@@ -64,8 +65,7 @@ for (const kind of ['openrouter', 'openai'] as const)
               prompt_cache_options != null,
             );
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
+            assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             cacheOptionsPrivacy(f);
@@ -112,7 +112,7 @@ for (const kind of ['openrouter', 'openai'] as const)
         cacheOptionsPrivacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'openai-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed cache controls reject before routes/secrets`, async () => {
       for (const base of bases)
@@ -165,7 +165,7 @@ for (const kind of ['anthropic', 'google'] as const)
       cacheOptionsPrivacy(f);
     }
   });
-for (const kind of ['openrouter', 'openai'] as const) {
+for (const kind of ['openai-replay', 'openai'] as const) {
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: options root/mode/TTL snapshots survive mutation before credentials`, async () => {
       let roots = 0,
@@ -268,7 +268,7 @@ for (const kind of ['openrouter', 'openai'] as const) {
 }
 test('delegated cache options remains independent from caller attribution/cache placement/metadata', async () => {
   for (const stream of [false, true]) {
-    const f = cacheOptionsFixture('openrouter', { stream });
+    const f = cacheOptionsFixture('openai-replay', { stream });
     const response = await f.handler(
       f.request('/api/v1', {
         prompt_cache_options: suppliedCacheOptions,
@@ -288,7 +288,7 @@ test('delegated cache options remains independent from caller attribution/cache 
   }
 });
 
-for (const kind of ['openrouter', 'openai'] as const)
+for (const kind of ['openai-replay', 'openai'] as const)
   for (const mode of ['text', 'function'] as const)
     test(`${kind} ${mode}: cache preference preserves body-cancellation accounting`, {
       timeout: 3000,
@@ -329,7 +329,7 @@ for (const kind of ['openrouter', 'openai'] as const)
       }
     });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: options reject unverified automatic-cache coexistence before routes and credentials`, async () => {
       for (const base of bases) {
@@ -417,10 +417,10 @@ for (const kind of ['anthropic', 'google'] as const)
     }
   });
 for (const stream of [false, true])
-  test(`delegated stream=${stream}: null options do not restrict existing automatic caching`, async () => {
+  test(`native Anthropic stream=${stream}: null options do not restrict existing automatic caching`, async () => {
     let options = 0,
       automatic = 0;
-    const f = cacheOptionsFixture('openrouter', { stream });
+    const f = cacheControlFixture('anthropic', { stream });
     const fields = {
       get prompt_cache_options() {
         options++;

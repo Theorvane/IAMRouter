@@ -7,7 +7,7 @@ import {
   cacheControlPrivacy,
   suppliedCacheControl,
 } from './cache-control-fixture.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 
 const bases = ['/v1', '/api/v1'];
 const valid = [
@@ -30,7 +30,7 @@ const invalid = [
   { type: 'ephemeral', ttl: '' },
   { type: 'ephemeral', private: 'forged' },
 ];
-for (const kind of ['openrouter', 'anthropic'] as const)
+for (const kind of ['anthropic-replay', 'anthropic'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       const controls = {
@@ -57,9 +57,8 @@ for (const kind of ['openrouter', 'anthropic'] as const)
               cache_control !== undefined,
             );
             assert.equal(f.sent[0]?.model, 'upstream-model');
-            if (kind === 'openrouter')
-              assert.deepEqual(f.sent[0]?.provider, { only: ['provider'] });
-            else assert.equal(f.sent[0]?.max_tokens, 128);
+            assert.equal(f.sent[0]?.provider, undefined);
+            assert.equal(f.sent[0]?.max_tokens, 128);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             cacheControlPrivacy(f);
@@ -106,7 +105,7 @@ for (const kind of ['openrouter', 'anthropic'] as const)
         cacheControlPrivacy(f);
       });
     }
-for (const kind of ['openai', 'openrouter', 'anthropic', 'google'] as const)
+for (const kind of ['openai', 'anthropic-replay', 'anthropic', 'google'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: malformed cache controls reject before routes/secrets`, async () => {
       for (const base of bases)
@@ -153,7 +152,7 @@ for (const kind of ['openai', 'google'] as const)
       cacheControlPrivacy(f);
     }
   });
-for (const kind of ['openrouter', 'anthropic'] as const) {
+for (const kind of ['anthropic-replay', 'anthropic'] as const) {
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: directive root/type/TTL snapshots survive mutation before credentials`, async () => {
       let roots = 0,
@@ -268,7 +267,7 @@ for (const stream of [false, true])
         cacheControlPrivacy(f);
       }
     });
-test('delegated cache directive remains independent from caller attribution/cache placement/metadata', async () => {
+test('retired combined cache and attribution controls deny before credentials', async () => {
   for (const stream of [false, true]) {
     const f = cacheControlFixture('openrouter', { stream });
     const response = await f.handler(
@@ -280,17 +279,16 @@ test('delegated cache directive remains independent from caller attribution/cach
         ...(stream ? { stream: true } : {}),
       }),
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 503);
     assert.doesNotMatch(await response.text(), /private placement|private client|arbitrary tag/u);
-    assert.deepEqual(f.sent[0]?.cache_control, suppliedCacheControl);
-    assert.equal(f.sent[0]?.prompt_cache_key, 'private placement');
-    assert.equal(f.sent[0]?.user, 'private client');
-    assert.deepEqual(f.sent[0]?.metadata, { cache_control: 'private arbitrary tag' });
+    assert.equal(f.counts().secrets, 0);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.records, []);
     cacheControlPrivacy(f);
   }
 });
 
-for (const kind of ['openrouter', 'anthropic'] as const)
+for (const kind of ['anthropic-replay', 'anthropic'] as const)
   for (const mode of ['text', 'function'] as const)
     test(`${kind} ${mode}: cache preference preserves body-cancellation accounting`, {
       timeout: 3000,

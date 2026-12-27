@@ -5,9 +5,9 @@ import { OpenRouter } from '@openrouter/sdk';
 import OpenAI from 'openai';
 import { createNodeChatServer } from '../src/gateway/node-chat-server.ts';
 import { clientUserFixture, clientUserPrivacy } from './client-user-fixture.ts';
-import { probabilityTools } from './nonstream-logprobs-fixture.ts';
+import { nativeFixtureKind, probabilityTools } from './nonstream-logprobs-fixture.ts';
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const stream of [false, true])
       for (const mode of ['text', 'refusal', 'function'] as const)
@@ -29,7 +29,7 @@ for (const kind of ['openai', 'openrouter'] as const)
               retryConfig: { strategy: 'none' },
               timeoutMs: 3000,
             });
-            for (const tier of (kind === 'openai'
+            for (const tier of (nativeFixtureKind(kind) === 'openai'
               ? ['default', 'fast', null]
               : ['default', null]) as readonly ('default' | 'fast' | null)[]) {
               const fields = {
@@ -54,10 +54,10 @@ for (const kind of ['openai', 'openrouter'] as const)
                 assert.equal(body.service_tier, tier ?? undefined);
                 assert.equal(Object.hasOwn(body, 'service_tier'), tier !== null);
                 assert.equal(body.model, 'upstream-model');
-                if (kind === 'openrouter') assert.deepEqual(body.provider, { only: ['provider'] });
+                assert.equal(body.provider, undefined);
               }
             }
-            assert.equal(f.sent.length, kind === 'openai' ? 6 : 4);
+            assert.equal(f.sent.length, nativeFixtureKind(kind) === 'openai' ? 6 : 4);
             assert.equal(f.records.length, f.sent.length);
             clientUserPrivacy(f);
             assert.doesNotMatch(JSON.stringify([f.records, f.audits]), /service_tier|serviceTier/u);
@@ -66,7 +66,7 @@ for (const kind of ['openai', 'openrouter'] as const)
             await new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
           }
         });
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const base of ['/v1', '/api/v1'])
     for (const stream of [false, true])
       test(`${kind} ${base} stream=${stream}: installed SDK requests cannot enable unsupported tiers`, async () => {
@@ -75,7 +75,7 @@ for (const kind of ['openai', 'openrouter'] as const)
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
         try {
           const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${base}`;
-          const tier = kind === 'openai' ? 'ultrafast' : 'priority';
+          const tier = nativeFixtureKind(kind) === 'openai' ? 'ultrafast' : 'priority';
           // Exercise the gateway's raw extension boundary beyond OpenAI's static enum.
           const extension: Record<string, unknown> = { service_tier: tier };
           const raw = new OpenAI({

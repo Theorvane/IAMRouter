@@ -9,7 +9,11 @@ import {
   tool,
 } from './anthropic-function-stream-fixture.ts';
 import { clientUserFixture } from './client-user-fixture.ts';
-import { probabilityFixture, probabilityPrivacy } from './nonstream-logprobs-fixture.ts';
+import {
+  nativeFixtureKind,
+  probabilityFixture,
+  probabilityPrivacy,
+} from './nonstream-logprobs-fixture.ts';
 
 export const suppliedCacheControl = { type: 'ephemeral' as const, ttl: '1h' as const };
 export function cacheControlFixture(
@@ -19,7 +23,7 @@ export function cacheControlFixture(
     nativeUsage?: unknown;
   } = {},
 ) {
-  if (kind !== 'anthropic') return clientUserFixture(kind, options);
+  if (nativeFixtureKind(kind) !== 'anthropic') return clientUserFixture(kind, options);
   const mode = options.mode ?? 'text';
   const reason = mode === 'refusal' ? 'refusal' : mode === 'function' ? 'tool_use' : 'end_turn';
   const usage = options.missingUsage

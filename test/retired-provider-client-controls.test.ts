@@ -16,6 +16,7 @@ const controls: readonly [string, Record<string, unknown>][] = [
   ['session', { session_id: 'synthetic-session' }],
   ['text modality', { modalities: ['text'] }],
   ['service tier', { service_tier: 'default' }],
+  ['priority service tier', { service_tier: 'priority' }],
 ];
 
 for (const base of ['/v1', '/api/v1'])

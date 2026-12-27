@@ -38,7 +38,9 @@ export function imageToolFixture(kind: ProbabilityKind, stream: boolean) {
     kind === 'openrouter' ? 'delegated' : 'managed',
     kind === 'openrouter' || kind === 'openai-replay' || kind === 'compatible-replay'
       ? 'openai'
-      : kind,
+      : kind === 'anthropic-replay'
+        ? 'anthropic'
+        : kind,
   );
   let requests = 0;
   return {

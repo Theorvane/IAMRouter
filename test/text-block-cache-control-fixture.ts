@@ -51,7 +51,7 @@ export function blockPrivacy(f: ReturnType<typeof blockFixture>) {
     /cache_control|private prefix|changing suffix|ephemeral|ttl/u,
   );
 }
-export function sdkBlockHistory(kind: 'anthropic' | 'openrouter') {
+export function sdkBlockHistory(kind: 'anthropic' | 'anthropic-replay' | 'openrouter') {
   return (kind === 'openrouter' ? delegatedBlockHistory : blockHistory).map((message) => {
     const content =
       typeof message.content === 'string'

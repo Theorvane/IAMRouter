@@ -11,7 +11,7 @@ const user = (marker: unknown) => [
     content: [{ type: 'text', text: 'private TTL text', prompt_cache_breakpoint: marker }],
   },
 ];
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       test(`${kind} ${mode} stream=${stream}: text breakpoint TTL preserves all roles, root controls and both bases`, async () => {
@@ -67,7 +67,7 @@ for (const kind of ['openai', 'openrouter'] as const)
           }
       });
     }
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: TTL absence/null/undefined omits only the member without defaults`, async () => {
       for (const marker of [
@@ -187,7 +187,7 @@ for (const kind of ['anthropic', 'google'] as const)
       }
     });
 
-for (const kind of ['openai', 'openrouter'] as const)
+for (const kind of ['openai', 'openai-replay'] as const)
   for (const stream of [false, true])
     test(`${kind} stream=${stream}: mixed breakpoint lifetimes retain exact ordering without root defaults`, async () => {
       const content = [

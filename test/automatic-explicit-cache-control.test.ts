@@ -13,6 +13,7 @@ import {
   toolCacheFixture,
   toolCachePrivacy,
 } from './function-tool-cache-control-fixture.ts';
+import { nativeFixtureKind } from './nonstream-logprobs-fixture.ts';
 import { expectedSystem } from './text-block-cache-control-fixture.ts';
 
 const root = { type: 'ephemeral' as const };
@@ -26,7 +27,7 @@ const part = (cache_control = long) => ({
 const tools = cachedTools.map(({ cache_control, ...t }) => t);
 const bases = ['/v1', '/api/v1'];
 
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const) {
       test(`${kind} ${mode} stream=${stream}: automatic plus three tool/text directives preserve exact wire on both bases`, async () => {
@@ -40,10 +41,14 @@ for (const kind of ['anthropic', 'openrouter'] as const)
           assert.deepEqual(f.sent[0]?.cache_control, root);
           assert.deepEqual(
             f.sent[0]?.tools,
-            kind === 'anthropic' ? expectedNativeTools : cachedTools,
+            nativeFixtureKind(kind) === 'anthropic' ? expectedNativeTools : cachedTools,
           );
-          assert.deepEqual(f.sent[0]?.messages, kind === 'anthropic' ? nativeHistory : history);
-          if (kind === 'anthropic') assert.deepEqual(f.sent[0]?.system, expectedSystem);
+          assert.deepEqual(
+            f.sent[0]?.messages,
+            nativeFixtureKind(kind) === 'anthropic' ? nativeHistory : history,
+          );
+          if (nativeFixtureKind(kind) === 'anthropic')
+            assert.deepEqual(f.sent[0]?.system, expectedSystem);
           assert.equal(f.records[0]?.usage.totalTokens, 3);
           toolCachePrivacy(f);
         }
@@ -314,7 +319,7 @@ for (const result of ['', 'private result'])
     },
     status: 200,
   });
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true])
     for (const c of cases)
       test(`${kind} stream=${stream}: ${c.name}`, async () => {
@@ -338,7 +343,7 @@ for (const kind of ['anthropic', 'openrouter'] as const)
           assert.equal(f.counts().secrets, 0);
         } else await invoke();
       });
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   for (const stream of [false, true]) {
     test(`${kind} stream=${stream}: cache root and nested parts are captured once before mutation`, async () => {
       let roots = 0,
@@ -424,7 +429,7 @@ for (const kind of ['openai', 'google'] as const)
       assert.equal(f.counts().secrets, 0);
       assert.equal(f.sent.length, 0);
     });
-for (const kind of ['anthropic', 'openrouter'] as const)
+for (const kind of ['anthropic', 'anthropic-replay'] as const)
   test(`${kind}: combined function stream cancellation persists interruption`, {
     timeout: 3000,
   }, async () => {

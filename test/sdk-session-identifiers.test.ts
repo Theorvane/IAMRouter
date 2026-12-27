@@ -34,13 +34,19 @@ for (const base of ['/v1', '/api/v1'])
   for (const stream of [false, true])
     for (const mode of ['text', 'refusal', 'function'] as const)
       for (const source of sources)
-        test(`${base} ${mode} stream=${stream}: ${source.name} passes both installed SDK sockets`, async () => {
+        test(`${base} ${mode} stream=${stream}: ${source.name} retired destination rejects both installed SDK sockets before provider work`, async () => {
           const f = sessionFixture('openrouter', { stream, mode });
           const server = createNodeChatServer(f.ports);
           await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
           try {
             const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${base}`;
             const headers = source.header === undefined ? {} : { 'x-session-id': source.header };
+            const controls = {
+              model: 'chat',
+              messages: [{ role: 'user' as const, content: 'private prompt' }],
+              stream,
+              ...(mode === 'function' ? { tools: probabilityTools } : {}),
+            };
             const raw = new OpenAI({
               apiKey: 'fixture-proxy-key',
               baseURL: url,
@@ -48,50 +54,45 @@ for (const base of ['/v1', '/api/v1'])
               timeout: 3000,
               defaultHeaders: headers,
             });
-            const controls = {
-              model: 'chat',
-              messages: [{ role: 'user' as const, content: 'private prompt' }],
-              stream,
-              ...(mode === 'function' ? { tools: probabilityTools } : {}),
-            };
-            const result = await raw.chat.completions.create({
-              ...controls,
-              ...(source.id === undefined ? {} : { session_id: source.id }),
-            });
-            if (Symbol.asyncIterator in result) {
-              const chunks = [];
-              for await (const c of result) chunks.push(c);
-              assert.ok(chunks.length >= 2);
-              assert.doesNotMatch(JSON.stringify(chunks), /supplied session/u);
-            } else assert.equal(result.choices[0]?.message.role, 'assistant');
-            const client = new OpenRouter({
+            await assert.rejects(
+              raw.chat.completions.create({
+                ...controls,
+                ...(source.id === undefined ? {} : { session_id: source.id }),
+              }),
+              (error: unknown) => {
+                assert.ok(error instanceof OpenAI.APIError);
+                assert.equal(error.status, 503);
+                assert.doesNotMatch(error.message, /supplied session|private prompt/u);
+                return true;
+              },
+            );
+            const compatible = new OpenRouter({
               apiKey: 'fixture-proxy-key',
               serverURL: url,
               retryConfig: { strategy: 'none' },
               timeoutMs: 3000,
             });
-            const compatible = await client.chat.send(
-              {
-                chatRequest: {
-                  ...controls,
-                  ...(source.id === undefined ? {} : { sessionId: source.id }),
+            await assert.rejects(
+              compatible.chat.send(
+                {
+                  chatRequest: {
+                    ...controls,
+                    ...(source.id === undefined ? {} : { sessionId: source.id }),
+                  },
                 },
+                { headers },
+              ),
+              (error: unknown) => {
+                assert.ok(error instanceof Error && 'statusCode' in error);
+                assert.equal(error.statusCode, 503);
+                assert.doesNotMatch(error.message, /supplied session|private prompt/u);
+                return true;
               },
-              { headers },
             );
-            if (Symbol.asyncIterator in compatible) {
-              const chunks = [];
-              for await (const c of compatible) chunks.push(c);
-              assert.ok(chunks.length >= 2);
-              assert.doesNotMatch(JSON.stringify(chunks), /supplied session/u);
-            } else assert.ok('choices' in compatible);
-            assert.equal(f.sent.length, 2);
-            for (const body of f.sent) {
-              assert.equal(body.session_id, source.expected);
-              assert.deepEqual(body.provider, { only: ['provider'] });
-              assert.equal(body.model, 'upstream-model');
-            }
-            assert.equal(f.records.length, 2);
+            assert.equal(f.counts().routes, 2);
+            assert.equal(f.counts().secrets, 0);
+            assert.deepEqual(f.sent, []);
+            assert.deepEqual(f.records, []);
             sessionPrivacy(f);
           } finally {
             server.closeAllConnections();
