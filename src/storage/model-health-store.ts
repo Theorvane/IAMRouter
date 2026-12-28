@@ -1,6 +1,8 @@
 import {
+  isModelHealthReasonCode,
   MODEL_HEALTH_STATUSES,
   type ModelHealthCooldownKind,
+  type ModelHealthReasonCode,
   type ModelHealthStatus,
 } from '../routing/model-health-policy.ts';
 import type { PostgresConnection } from './postgres-connection.ts';
@@ -16,7 +18,7 @@ export interface ModelHealthRecord {
   readonly cooldownKind: ModelHealthCooldownKind;
   readonly cooldownUntilMs: number | null;
   readonly httpStatus: number | null;
-  readonly reasonCode: string | null;
+  readonly reasonCode: ModelHealthReasonCode | null;
   readonly consecutiveFailures: number;
   readonly lastCheckedAtMs: number;
   readonly lastOkAtMs: number | null;
@@ -33,7 +35,7 @@ export interface RecordHealthResultInput {
   readonly cooldownKind: ModelHealthCooldownKind;
   readonly cooldownUntilMs: number | null;
   readonly httpStatus?: number | null | undefined;
-  readonly reasonCode?: string | null | undefined;
+  readonly reasonCode?: ModelHealthReasonCode | null | undefined;
   readonly checkedAtMs: number;
   readonly source: Exclude<ModelHealthSource, 'manual_reset'>;
   readonly latencyMs?: number | null | undefined;
@@ -89,7 +91,6 @@ const MAX_AUDIT_SCAN_LIMIT = 50_000;
 const VALID_STATUSES = new Set<string>(MODEL_HEALTH_STATUSES);
 const VALID_COOLDOWN_KINDS = new Set<string>(['none', 'short', 'long']);
 const VALID_SOURCES = new Set<string>(['runtime', 'probe', 'audit_backfill', 'manual_reset']);
-const REASON_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 export function modelHealthKey(accountId: string, modelId: string): string {
   return `${accountId}\0${modelId}`;
@@ -129,9 +130,9 @@ function parseNullableInt(value: unknown): number | null {
   throw new Error('Invalid integer column in model_health_state');
 }
 
-function sanitizeReasonCode(value: string | null | undefined): string | null {
+function sanitizeReasonCode(value: string | null | undefined): ModelHealthReasonCode | null {
   if (value === null || value === undefined) return null;
-  if (!REASON_CODE_PATTERN.test(value)) {
+  if (!isModelHealthReasonCode(value)) {
     throw new RangeError('Invalid reasonCode');
   }
   return value;
@@ -160,6 +161,14 @@ function mapHealthRow(raw: unknown): ModelHealthRecord {
   if (lastCheckedAtMs === null || updatedAtMs === null) {
     throw new Error('Missing timestamp in model_health_state');
   }
+  const reasonCodeRaw = row.reason_code;
+  if (
+    reasonCodeRaw !== null &&
+    reasonCodeRaw !== undefined &&
+    !isModelHealthReasonCode(reasonCodeRaw)
+  ) {
+    throw new Error('Invalid reason_code in model_health_state');
+  }
   return Object.freeze({
     accountId: String(row.account_id),
     modelId: String(row.model_id),
@@ -167,7 +176,7 @@ function mapHealthRow(raw: unknown): ModelHealthRecord {
     cooldownKind: cooldownKind as ModelHealthCooldownKind,
     cooldownUntilMs: parseNullableBigint(row.cooldown_until_ms),
     httpStatus: parseNullableInt(row.http_status),
-    reasonCode: typeof row.reason_code === 'string' ? row.reason_code : null,
+    reasonCode: reasonCodeRaw === null || reasonCodeRaw === undefined ? null : reasonCodeRaw,
     consecutiveFailures,
     lastCheckedAtMs,
     lastOkAtMs: parseNullableBigint(row.last_ok_at_ms),
@@ -239,41 +248,73 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
           ? null
           : assertNonNegativeInt(input.latencyMs, 'latencyMs');
 
+      // Atomically preserve newer observations and manual resets:
+      // - Strictly newer last_checked_at_ms always wins.
+      // - Strictly older last_checked_at_ms is ignored and the retained row is returned.
+      // - Exact timestamp ties: manual_reset > live runtime/probe > audit_backfill;
+      //   within live observations, non-ok failure wins over ok.
       const result = await connection.query(
-        `INSERT INTO model_health_state (
-           account_id,
-           model_id,
-           status,
-           cooldown_kind,
-           cooldown_until_ms,
-           http_status,
-           reason_code,
-           consecutive_failures,
-           last_checked_at_ms,
-           last_ok_at_ms,
-           last_source,
-           manual_override,
-           latency_ms,
-           updated_at_ms
+        `WITH attempted AS (
+           INSERT INTO model_health_state (
+             account_id,
+             model_id,
+             status,
+             cooldown_kind,
+             cooldown_until_ms,
+             http_status,
+             reason_code,
+             consecutive_failures,
+             last_checked_at_ms,
+             last_ok_at_ms,
+             last_source,
+             manual_override,
+             latency_ms,
+             updated_at_ms
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $9)
+           ON CONFLICT (account_id, model_id) DO UPDATE SET
+             status = EXCLUDED.status,
+             cooldown_kind = EXCLUDED.cooldown_kind,
+             cooldown_until_ms = EXCLUDED.cooldown_until_ms,
+             http_status = EXCLUDED.http_status,
+             reason_code = EXCLUDED.reason_code,
+             consecutive_failures = CASE
+               WHEN EXCLUDED.status = 'ok' THEN 0
+               ELSE model_health_state.consecutive_failures + 1
+             END,
+             last_checked_at_ms = EXCLUDED.last_checked_at_ms,
+             last_ok_at_ms = COALESCE(EXCLUDED.last_ok_at_ms, model_health_state.last_ok_at_ms),
+             last_source = EXCLUDED.last_source,
+             manual_override = false,
+             latency_ms = EXCLUDED.latency_ms,
+             updated_at_ms = EXCLUDED.updated_at_ms
+           WHERE (
+             EXCLUDED.last_checked_at_ms > model_health_state.last_checked_at_ms
+             OR (
+               EXCLUDED.last_checked_at_ms = model_health_state.last_checked_at_ms
+               AND model_health_state.last_source <> 'manual_reset'
+               AND (
+                 (
+                   model_health_state.last_source = 'audit_backfill'
+                   AND EXCLUDED.last_source IN ('runtime', 'probe')
+                 )
+                 OR (
+                   model_health_state.status = 'ok'
+                   AND EXCLUDED.status <> 'ok'
+                   AND EXCLUDED.last_source IN ('runtime', 'probe')
+                 )
+               )
+             )
+           )
+           RETURNING ${SELECT_COLUMNS}, true AS applied
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $9)
-         ON CONFLICT (account_id, model_id) DO UPDATE SET
-           status = EXCLUDED.status,
-           cooldown_kind = EXCLUDED.cooldown_kind,
-           cooldown_until_ms = EXCLUDED.cooldown_until_ms,
-           http_status = EXCLUDED.http_status,
-           reason_code = EXCLUDED.reason_code,
-           consecutive_failures = CASE
-             WHEN EXCLUDED.status = 'ok' THEN 0
-             ELSE model_health_state.consecutive_failures + 1
-           END,
-           last_checked_at_ms = EXCLUDED.last_checked_at_ms,
-           last_ok_at_ms = COALESCE(EXCLUDED.last_ok_at_ms, model_health_state.last_ok_at_ms),
-           last_source = EXCLUDED.last_source,
-           manual_override = false,
-           latency_ms = EXCLUDED.latency_ms,
-           updated_at_ms = EXCLUDED.updated_at_ms
-         RETURNING ${SELECT_COLUMNS}`,
+         SELECT * FROM attempted
+         UNION ALL
+         SELECT ${SELECT_COLUMNS}, false AS applied
+         FROM model_health_state
+         WHERE account_id = $1
+           AND model_id = $2
+           AND NOT EXISTS (SELECT 1 FROM attempted)`,
         [
           accountId,
           modelId,
@@ -290,7 +331,11 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
         ],
       );
 
-      if (input.recordHistory === true) {
+      const row = result.rows[0];
+      if (!row) throw new Error('model_health_state upsert returned no row');
+      const applied = (row as Record<string, unknown>).applied === true;
+
+      if (input.recordHistory === true && applied) {
         await connection.query(
           `INSERT INTO model_health_probe_events (
              account_id,
@@ -318,8 +363,6 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
         );
       }
 
-      const row = result.rows[0];
-      if (!row) throw new Error('model_health_state upsert returned no row');
       return mapHealthRow(row);
     },
 
@@ -366,19 +409,30 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
       const safeModel = assertBoundedId(modelId, 'modelId');
       const safeNow = assertNonNegativeInt(nowMs, 'nowMs');
       const result = await connection.query(
-        `UPDATE model_health_state
-         SET status = 'unverified',
-             cooldown_kind = 'none',
-             cooldown_until_ms = NULL,
-             http_status = NULL,
-             reason_code = 'manual_reset',
-             consecutive_failures = 0,
-             last_source = 'manual_reset',
-             manual_override = true,
-             updated_at_ms = $3
+        `WITH updated AS (
+           UPDATE model_health_state
+           SET status = 'unverified',
+               cooldown_kind = 'none',
+               cooldown_until_ms = NULL,
+               http_status = NULL,
+               reason_code = 'manual_reset',
+               consecutive_failures = 0,
+               last_checked_at_ms = $3,
+               last_source = 'manual_reset',
+               manual_override = true,
+               updated_at_ms = $3
+           WHERE account_id = $1
+             AND model_id = $2
+             AND last_checked_at_ms <= $3
+           RETURNING ${SELECT_COLUMNS}
+         )
+         SELECT * FROM updated
+         UNION ALL
+         SELECT ${SELECT_COLUMNS}
+         FROM model_health_state
          WHERE account_id = $1
            AND model_id = $2
-         RETURNING ${SELECT_COLUMNS}`,
+           AND NOT EXISTS (SELECT 1 FROM updated)`,
         [safeAccount, safeModel, safeNow],
       );
       const row = result.rows[0];
@@ -416,6 +470,9 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
 
       // Uses verified columns of gateway_audit_events (migrations/003_gateway_audit.sql)
       // and details keys from src/shared/audit/event-projection.ts.
+      // Note: `scanLimit` bounds aggregation input rows, not physical table pages scanned,
+      // unless the optional partial index `gateway_audit_succeeded_time_idx` documented in
+      // contracts/sql/model-health.sql is installed on `gateway_audit_events`.
       const result = await connection.query(
         `WITH recent_successes AS (
            SELECT

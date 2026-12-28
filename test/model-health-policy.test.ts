@@ -11,6 +11,8 @@ import {
   isCooldownActive,
   isEligibleForChatRouting,
   isHealthSelectable,
+  isModelHealthReasonCode,
+  MODEL_HEALTH_REASON_CODES,
   MODEL_HEALTH_STATUSES,
   sortByModelHealthPriority,
 } from '../src/routing/model-health-policy.ts';
@@ -311,4 +313,91 @@ test('cooldown evaluation and badge formatting match contract', () => {
     tone: 'success',
     coolingDown: false,
   });
+});
+
+test('Layer 1 requires unambiguous HTTP 200 and prioritizes transport failures', () => {
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 204 }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'unexpected_http_status',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 201 }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'unexpected_http_status',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 200, timeout: true }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'timeout',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 200, networkError: true }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'network_error',
+  });
+});
+
+test('Layer 1 does not turn request-specific unsupported input errors into 24h non_chat exclusion', () => {
+  const inputError = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'Unsupported modality: image. Text only.',
+  });
+  assert.equal(inputError.status, 'error');
+  assert.equal(inputError.cooldownKind, 'short');
+  assert.equal(inputError.reasonCode, 'http_422');
+
+  const inputError400 = classifyModelHealthFailure({
+    httpStatus: 400,
+    errorMessage: 'Image input is not supported for this request; text only.',
+  });
+  assert.equal(inputError400.status, 'error');
+  assert.equal(inputError400.cooldownKind, 'short');
+  assert.equal(inputError400.reasonCode, 'http_400');
+
+  // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
+  const chatUnsupported = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'This model does not support chat completions; use /v1/embeddings.',
+  });
+  assert.equal(chatUnsupported.status, 'non_chat');
+  assert.equal(chatUnsupported.cooldownKind, 'long');
+  assert.equal(chatUnsupported.reasonCode, 'modality_mismatch');
+});
+
+test('Layer 2 respects explicit capabilities.chat:false and order-independent endpoint sets', () => {
+  const chatDisabledWithTextOutput = classifyModelHealthModality('vendor/text-only-nonchat', {
+    output_modalities: ['text'],
+    capabilities: { chat: false },
+  });
+  assert.equal(chatDisabledWithTextOutput.chatEligibleByDefault, false);
+  assert.equal(chatDisabledWithTextOutput.source, 'metadata');
+  assert.equal(chatDisabledWithTextOutput.reasonCode, 'metadata_chat_disabled');
+
+  const endpointsA = classifyModelHealthModality('vendor/dual-endpoint', {
+    endpoints: ['/v1/completions', '/v1/chat/completions'],
+  });
+  const endpointsB = classifyModelHealthModality('vendor/dual-endpoint', {
+    endpoints: ['/v1/chat/completions', '/v1/completions'],
+  });
+  assert.equal(endpointsA.modality, 'chat');
+  assert.equal(endpointsA.chatEligibleByDefault, true);
+  assert.deepEqual(endpointsA, endpointsB);
+
+  const nonChatEndpoints = classifyModelHealthModality('vendor/embed-only', {
+    endpoints: ['/v1/embeddings', '/v1/rerank'],
+  });
+  assert.equal(nonChatEndpoints.chatEligibleByDefault, false);
+});
+
+test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
+  assert.equal(isModelHealthReasonCode('http_200'), true);
+  assert.equal(isModelHealthReasonCode('unexpected_http_status'), true);
+  assert.equal(isModelHealthReasonCode('not_in_enum'), false);
+  assert.ok(MODEL_HEALTH_REASON_CODES.includes('origin_blocked'));
+  assert.ok(MODEL_HEALTH_REASON_CODES.includes('manual_reset'));
 });

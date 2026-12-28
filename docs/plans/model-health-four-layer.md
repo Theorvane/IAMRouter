@@ -2,7 +2,8 @@
 
 ## Issue and problem
 
-- Reference: Owner decision `feb5d038`, Orchestrator item `1861`, IAMRouter PM item `1862`.
+- Reference: Linear `THE-281`, Owner decision `feb5d038`, Orchestrator item `1861`, IAMRouter PM item `1862`.
+- Branch/plan naming note: `CONTRIBUTING.md` specifies `<type>/<issue-number>-<topic>` and `docs/plans/<issue-number>-<topic>.md`. Because no GitHub issue exists yet for Linear `THE-281`, this Phase 1 standalone PR uses an explicitly documented exception (`feat/model-health-phase1-core` and `docs/plans/model-health-four-layer.md`). Phase 2/3 follow-ups should cross-reference a GitHub issue once opened.
 - Base commit: `Theorvane/IAMRouter` `main` at `3216e60c58e46b51a34601b412af0fd52ceba456`.
 - Problem and affected users: Large self-service catalogs (2,218+ discovered models across free-tier and account-scoped providers) contain stale, unauthorized, non-chat (embeddings, rerank, image, STT/TTS, completion-only, NER/PII), and transiently rate-limited models. Without structured health tracking and capability pre-filtering, routers repeatedly attempt unusable candidates, increasing latency, error rates, and avoidable quota/billing risk.
 - Current behavior and evidence:
@@ -111,6 +112,19 @@ Exact planned integration points:
 1. **Red phase**: Write focused test files (`test/model-health-policy.test.ts`, `test/model-health-store.test.ts`, `test/model-health-prober.test.ts`) importing the new standalone modules; run `node --experimental-strip-types --test test/model-health-*.test.ts` and record `ERR_MODULE_NOT_FOUND` failures.
 2. **Green phase**: Implement `src/routing/model-health-policy.ts`, `src/storage/model-health-store.ts`, and `src/gateway/model-health-prober.ts` with the smallest strict TypeScript code satisfying all cases.
 3. **Refactor and verify**: Run `npm run format`, focused tests, `npm run typecheck`, `npm run lint`, `python3 scripts/check.py`, `npm run compatibility:check`, and `npm run check`.
+
+## Review 6525586159 remediation notes
+
+- **P1 timer overflow**: Exported `MAX_SAFE_TIMER_MS` (`2_147_483_647`), rejected out-of-range `intervalMs`/`minIntervalMs` with `RangeError`, and chunked `defaultSleep` waits with deadline rechecks.
+- **P1 synchronous target snapshot**: `runBatch` copies the target list and primitive fields (`accountId`, `modelId`, `origin`) synchronously before any `await`.
+- **P2 freshness preservation**: `recordHealthResult` and `resetHealth` use atomic `ON CONFLICT ... WHERE` / `UPDATE ... WHERE` CTEs to reject older observations and preserve retained rows with deterministic tie-break rules (`manual_reset` > live `runtime`/`probe` > `audit_backfill`; live non-`ok` beats live `ok`).
+- **P2 unsupported input vs. non-chat**: Narrowed `CHAT_UNSUPPORTED_MODEL_PATTERN` so request-specific errors like `"Unsupported modality: image. Text only."` stay short-cooldown `error` instead of 24h model-wide `non_chat`.
+- **P2 explicit chat capability & endpoint order**: Checked `capabilities.chat === false` before generic `text` output and evaluated the full normalized endpoint set before inferring eligibility.
+- **P2 unambiguous success**: Transport failures (`timeout`/`networkError`) take precedence over `httpStatus`; only exact HTTP `200` returns `ok`.
+- **P2 cancellation after validation**: Rechecked `AbortSignal` after `validateOrigin` (both success and throw paths) and before dispatch.
+- **P2 scheduler tick failures**: Caught both sync throws and async rejections inside `setInterval`, emitting only safe code `'tick_failed'` and always clearing `running`.
+- **P2 audit scan bound**: Documented that `scanLimit` bounds aggregation input rows unless the optional partial index `gateway_audit_succeeded_time_idx` is installed, and verified the index-backed plan with PGlite `EXPLAIN ANALYZE`.
+- **P3 closed-set reason codes**: Exported `MODEL_HEALTH_REASON_CODES` / `isModelHealthReasonCode` and enforced the identical `IN (...)` allowlist in policy, store, and `contracts/sql/model-health.sql`.
 
 ## Delivery
 

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   createModelHealthProber,
   createModelHealthProbeScheduler,
+  MAX_SAFE_TIMER_MS,
   ProbeBatchLimitExceededError,
   ProbeConfirmationRequiredError,
 } from '../src/gateway/model-health-prober.ts';
@@ -218,4 +219,139 @@ test('optional background scheduler defaults to disabled and fails closed withou
       }),
     ProbeConfirmationRequiredError,
   );
+});
+
+test('scheduler and prober reject timer delays that overflow Node setTimeout/setInterval', () => {
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  assert.equal(MAX_SAFE_TIMER_MS, 2_147_483_647);
+  assert.throws(
+    () =>
+      createModelHealthProbeScheduler({
+        enabled: true,
+        confirmBillingRisk: true,
+        intervalMs: thirtyDaysMs,
+        runTick: async () => {},
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      createModelHealthProber({
+        minIntervalMs: thirtyDaysMs,
+        transport: async () => ({ httpStatus: 200 }),
+      }),
+    RangeError,
+  );
+});
+
+test('prober snapshots confirmed targets synchronously so caller mutation cannot bypass cap or swap targets', async () => {
+  const seenModels: string[] = [];
+  const target = { accountId: 'acct-1', modelId: 'm-original', origin: 'https://api.example.test' };
+  const targets = [target];
+
+  const prober = createModelHealthProber({
+    maxBatchSize: 1,
+    minIntervalMs: 0,
+    validateOrigin: async () => {
+      // Mutate target object during async validation.
+      target.modelId = 'm-swapped';
+      target.accountId = 'acct-swapped';
+      target.origin = 'https://evil.example.test';
+    },
+    transport: async (req) => {
+      seenModels.push(`${req.accountId}:${req.modelId}:${req.origin}`);
+      return { httpStatus: 200 };
+    },
+  });
+
+  const promise = prober.runBatch({ targets, confirmBillingRisk: true });
+  // Append a second item synchronously after calling runBatch.
+  targets.push({ accountId: 'acct-2', modelId: 'm-extra', origin: 'https://api.example.test' });
+  const outcome = await promise;
+
+  assert.equal(outcome.results.length, 1);
+  assert.deepEqual(seenModels, ['acct-1:m-original:https://api.example.test']);
+});
+
+test('prober rechecks AbortSignal after origin validation and does not dispatch or record spurious cooldown', async () => {
+  const controller = new AbortController();
+  let transportCalls = 0;
+  let recordedCalls = 0;
+
+  const prober = createModelHealthProber({
+    minIntervalMs: 0,
+    validateOrigin: async () => {
+      controller.abort();
+    },
+    recordResult: async () => {
+      recordedCalls += 1;
+    },
+    transport: async () => {
+      transportCalls += 1;
+      return { networkError: true };
+    },
+  });
+
+  const res = await prober.runBatch({
+    confirmBillingRisk: true,
+    signal: controller.signal,
+    targets: [{ accountId: 'acct-1', modelId: 'm1', origin: 'https://api.example.test' }],
+  });
+
+  assert.equal(transportCalls, 0);
+  assert.equal(recordedCalls, 0);
+  assert.equal(res.cancelled, true);
+  assert.equal(res.skipped, 1);
+  assert.equal(res.results.length, 0);
+
+  // Abort combined with throwing validateOrigin must also cancel without recording origin_blocked.
+  const controller2 = new AbortController();
+  let recorded2 = 0;
+  const prober2 = createModelHealthProber({
+    minIntervalMs: 0,
+    validateOrigin: async () => {
+      controller2.abort();
+      throw new Error('aborted during validation');
+    },
+    recordResult: async () => {
+      recorded2 += 1;
+    },
+    transport: async () => ({ httpStatus: 200 }),
+  });
+
+  const res2 = await prober2.runBatch({
+    confirmBillingRisk: true,
+    signal: controller2.signal,
+    targets: [{ accountId: 'acct-1', modelId: 'm1', origin: 'https://api.example.test' }],
+  });
+  assert.equal(recorded2, 0);
+  assert.equal(res2.cancelled, true);
+  assert.equal(res2.skipped, 1);
+});
+
+test('scheduler catches both sync throws and async rejections, emits safe code, and releases running flag', async () => {
+  const errorCodes: string[] = [];
+  let attempts = 0;
+  const scheduler = createModelHealthProbeScheduler({
+    enabled: true,
+    confirmBillingRisk: true,
+    intervalMs: 1_000,
+    onTickError: (code) => {
+      errorCodes.push(code);
+    },
+    runTick: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('sync-secret-failure');
+      if (attempts === 2) return Promise.reject(new Error('async-secret-failure'));
+      return Promise.resolve();
+    },
+  });
+
+  const started = scheduler.start();
+  assert.deepEqual(started, { active: true });
+  await new Promise((resolve) => setTimeout(resolve, 3_250));
+  scheduler.stop();
+
+  assert.ok(attempts >= 3, `expected running flag to recover, attempts=${attempts}`);
+  assert.deepEqual(errorCodes, ['tick_failed', 'tick_failed']);
 });

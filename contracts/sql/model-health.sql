@@ -15,9 +15,22 @@ CREATE TABLE IF NOT EXISTS model_health_state (
   cooldown_until_ms bigint CHECK (cooldown_until_ms IS NULL OR cooldown_until_ms >= 0),
   http_status integer CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
   reason_code text CHECK (
-    reason_code IS NULL OR (
-      length(reason_code) BETWEEN 1 AND 64
-      AND reason_code ~ '^[a-z0-9][a-z0-9._-]{0,63}$'
+    reason_code IS NULL OR reason_code IN (
+      'http_200',
+      'http_404',
+      'http_403',
+      'http_401',
+      'modality_mismatch',
+      'http_400',
+      'http_422',
+      'http_429',
+      'http_5xx',
+      'timeout',
+      'network_error',
+      'unexpected_http_status',
+      'unknown_error',
+      'origin_blocked',
+      'manual_reset'
     )
   ),
   consecutive_failures integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
@@ -48,9 +61,22 @@ CREATE TABLE IF NOT EXISTS model_health_probe_events (
   ),
   http_status integer CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
   reason_code text CHECK (
-    reason_code IS NULL OR (
-      length(reason_code) BETWEEN 1 AND 64
-      AND reason_code ~ '^[a-z0-9][a-z0-9._-]{0,63}$'
+    reason_code IS NULL OR reason_code IN (
+      'http_200',
+      'http_404',
+      'http_403',
+      'http_401',
+      'modality_mismatch',
+      'http_400',
+      'http_422',
+      'http_429',
+      'http_5xx',
+      'timeout',
+      'network_error',
+      'unexpected_http_status',
+      'unknown_error',
+      'origin_blocked',
+      'manual_reset'
     )
   ),
   latency_ms integer CHECK (latency_ms IS NULL OR latency_ms >= 0),

@@ -2,12 +2,15 @@ import {
   classifyModelHealthFailure,
   type ModelHealthCooldownKind,
   type ModelHealthPolicyOptions,
+  type ModelHealthReasonCode,
   type ModelHealthStatus,
 } from '../routing/model-health-policy.ts';
 
 export const DEFAULT_MAX_PROBE_BATCH_SIZE = 20;
 export const HARD_MAX_PROBE_BATCH_SIZE = 100;
 export const DEFAULT_PROBE_MIN_INTERVAL_MS = 2_000;
+/** Max signed 32-bit timer delay supported by Node.js setTimeout/setInterval without overflow. */
+export const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 export class ProbeConfirmationRequiredError extends Error {
   constructor() {
@@ -65,7 +68,7 @@ export interface ModelHealthProbeOutcome {
   readonly cooldownMs: number;
   readonly cooldownUntilMs: number | null;
   readonly httpStatus: number | null;
-  readonly reasonCode: string;
+  readonly reasonCode: ModelHealthReasonCode;
   readonly latencyMs: number;
   readonly checkedAtMs: number;
 }
@@ -77,7 +80,7 @@ export interface ModelHealthProbeRecordInput {
   readonly cooldownKind: ModelHealthCooldownKind;
   readonly cooldownUntilMs: number | null;
   readonly httpStatus: number | null;
-  readonly reasonCode: string;
+  readonly reasonCode: ModelHealthReasonCode;
   readonly checkedAtMs: number;
   readonly source: 'probe';
   readonly latencyMs: number;
@@ -115,25 +118,32 @@ export interface ModelHealthProber {
   runBatch(input: RunProbeBatchInput): Promise<RunProbeBatchResult>;
 }
 
-function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
+async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  const deadline = Date.now() + ms;
+  while (true) {
+    if (signal?.aborted) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    const chunkMs = Math.min(MAX_SAFE_TIMER_MS, remaining);
+    await new Promise<void>((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, chunkMs);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
       }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
+    });
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -149,11 +159,41 @@ function clampMaxBatchSize(value: number | undefined): number {
   return Math.min(HARD_MAX_PROBE_BATCH_SIZE, Math.floor(value));
 }
 
-function clampMinIntervalMs(value: number | undefined): number {
+function validateMinIntervalMs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_PROBE_MIN_INTERVAL_MS;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return DEFAULT_PROBE_MIN_INTERVAL_MS;
+    throw new RangeError('Probe minIntervalMs must be a finite non-negative number.');
   }
-  return Math.floor(value);
+  const floored = Math.floor(value);
+  if (floored > MAX_SAFE_TIMER_MS) {
+    throw new RangeError(`Probe minIntervalMs must not exceed ${MAX_SAFE_TIMER_MS} ms.`);
+  }
+  return floored;
+}
+
+function snapshotTargets(targets: readonly ModelHealthProbeTarget[]): ModelHealthProbeTarget[] {
+  if (!Array.isArray(targets)) {
+    throw new TypeError('Probe targets must be an array.');
+  }
+  const snapshot: ModelHealthProbeTarget[] = [];
+  for (let i = 0; i < targets.length; i += 1) {
+    const entry = targets[i];
+    if (typeof entry !== 'object' || entry === null) {
+      throw new TypeError('Probe target must be an object.');
+    }
+    const accountId = entry.accountId;
+    const modelId = entry.modelId;
+    const origin = entry.origin;
+    if (
+      typeof accountId !== 'string' ||
+      typeof modelId !== 'string' ||
+      typeof origin !== 'string'
+    ) {
+      throw new TypeError('Probe target fields must be strings.');
+    }
+    snapshot.push(Object.freeze({ accountId, modelId, origin }));
+  }
+  return snapshot;
 }
 
 /**
@@ -165,7 +205,7 @@ function clampMinIntervalMs(value: number | undefined): number {
  */
 export function createModelHealthProber(options: ModelHealthProberOptions): ModelHealthProber {
   const maxBatchSize = clampMaxBatchSize(options.maxBatchSize);
-  const minIntervalMs = clampMinIntervalMs(options.minIntervalMs);
+  const minIntervalMs = validateMinIntervalMs(options.minIntervalMs);
   const now = options.now ?? (() => Date.now());
   const sleep = options.sleep ?? defaultSleep;
 
@@ -202,7 +242,8 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
     if (options.validateOrigin) {
       try {
         await options.validateOrigin(target.origin);
-      } catch {
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) return 'cancelled';
         const checkedAtMs = now();
         const cooldownUntilMs = checkedAtMs + 30_000;
         const blocked: ModelHealthProbeOutcome = Object.freeze({
@@ -232,6 +273,7 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
         });
         return blocked;
       }
+      if (signal.aborted) return 'cancelled';
     }
 
     if (minIntervalMs > 0) {
@@ -242,6 +284,8 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
         if (signal.aborted) return 'cancelled';
       }
     }
+
+    if (signal.aborted) return 'cancelled';
 
     const startedAtMs = now();
     accountNextAllowedAtMs.set(target.accountId, startedAtMs + minIntervalMs);
@@ -312,8 +356,11 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
       if (input.confirmBillingRisk !== true) {
         throw new ProbeConfirmationRequiredError();
       }
-      if (input.targets.length > maxBatchSize) {
-        throw new ProbeBatchLimitExceededError(input.targets.length, maxBatchSize);
+      // Snapshot targets and primitive fields synchronously before any await so
+      // post-call mutation cannot bypass the batch cap or swap confirmed destinations.
+      const targets = snapshotTargets(input.targets);
+      if (targets.length > maxBatchSize) {
+        throw new ProbeBatchLimitExceededError(targets.length, maxBatchSize);
       }
 
       const signal = input.signal ?? new AbortController().signal;
@@ -321,7 +368,7 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
       let cancelled = false;
       let skipped = 0;
 
-      for (const target of input.targets) {
+      for (const target of targets) {
         if (signal.aborted) {
           cancelled = true;
           skipped += 1;
@@ -351,6 +398,8 @@ export interface ModelHealthProbeSchedulerOptions {
   readonly confirmBillingRisk?: boolean | undefined;
   readonly intervalMs: number;
   readonly runTick: (signal: AbortSignal) => Promise<void>;
+  /** Receives only a closed-set safe failure code, never raw error text or secrets. */
+  readonly onTickError?: ((code: 'tick_failed') => void) | undefined;
 }
 
 export interface ModelHealthProbeScheduler {
@@ -369,14 +418,27 @@ export function createModelHealthProbeScheduler(
   if (enabled && options.confirmBillingRisk !== true) {
     throw new ProbeConfirmationRequiredError();
   }
-  const intervalMs =
-    Number.isFinite(options.intervalMs) && options.intervalMs >= 1_000
-      ? Math.floor(options.intervalMs)
-      : 60_000;
+  if (
+    typeof options.intervalMs !== 'number' ||
+    !Number.isFinite(options.intervalMs) ||
+    options.intervalMs < 1_000 ||
+    Math.floor(options.intervalMs) > MAX_SAFE_TIMER_MS
+  ) {
+    throw new RangeError(`Scheduler intervalMs must be between 1000 and ${MAX_SAFE_TIMER_MS} ms.`);
+  }
+  const intervalMs = Math.floor(options.intervalMs);
 
   let timer: ReturnType<typeof setInterval> | undefined;
   let controller: AbortController | undefined;
   let running = false;
+
+  function notifyTickError(): void {
+    try {
+      options.onTickError?.('tick_failed');
+    } catch {
+      // Monitoring callback must never crash the scheduler loop.
+    }
+  }
 
   return {
     start() {
@@ -387,9 +449,21 @@ export function createModelHealthProbeScheduler(
       timer = setInterval(() => {
         if (running || activeSignal.aborted) return;
         running = true;
-        void options.runTick(activeSignal).finally(() => {
+        let tickPromise: Promise<void>;
+        try {
+          tickPromise = Promise.resolve(options.runTick(activeSignal));
+        } catch {
           running = false;
-        });
+          notifyTickError();
+          return;
+        }
+        void tickPromise
+          .catch(() => {
+            notifyTickError();
+          })
+          .finally(() => {
+            running = false;
+          });
       }, intervalMs);
       timer.unref?.();
       return Object.freeze({ active: true });

@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import {
+  MODEL_HEALTH_REASON_CODES,
+  type ModelHealthReasonCode,
+} from '../src/routing/model-health-policy.ts';
 import { createModelHealthStore, modelHealthKey } from '../src/storage/model-health-store.ts';
 
 async function setupDb() {
@@ -222,5 +226,184 @@ test('Layer 3 queries real gateway_audit_events schema within bounded time windo
     lastSuccessAtMs: now - 2_000,
     successCount: 1,
   });
+  await db.close();
+});
+
+test('store preserves newer health decisions and manual resets against stale updates', async () => {
+  const { db, store } = await setupDb();
+  const unauthorized = await store.recordHealthResult({
+    accountId: 'acct-a',
+    modelId: 'vendor/model-1',
+    status: 'unauthorized',
+    cooldownKind: 'long',
+    cooldownUntilMs: 200 + 86_400_000,
+    httpStatus: 403,
+    reasonCode: 'http_403',
+    checkedAtMs: 200,
+    source: 'runtime',
+  });
+  assert.equal(unauthorized.status, 'unauthorized');
+
+  // Older audit_backfill must NOT clear the newer unauthorized cooldown or regress timestamps.
+  const retainedAfterBackfill = await store.recordHealthResult({
+    accountId: 'acct-a',
+    modelId: 'vendor/model-1',
+    status: 'ok',
+    cooldownKind: 'none',
+    cooldownUntilMs: null,
+    httpStatus: 200,
+    reasonCode: 'http_200',
+    checkedAtMs: 100,
+    source: 'audit_backfill',
+  });
+  assert.equal(retainedAfterBackfill.status, 'unauthorized');
+  assert.equal(retainedAfterBackfill.cooldownUntilMs, 200 + 86_400_000);
+  assert.equal(retainedAfterBackfill.lastCheckedAtMs, 200);
+  assert.equal(retainedAfterBackfill.lastOkAtMs, null);
+  assert.equal(retainedAfterBackfill.lastSource, 'runtime');
+
+  // Manual reset at t=300 must not be overwritten by older observations or same-time backfill.
+  const reset = await store.resetHealth('acct-a', 'vendor/model-1', 300);
+  assert.ok(reset);
+  assert.equal(reset.lastCheckedAtMs, 300);
+
+  const retainedAfterStaleProbe = await store.recordHealthResult({
+    accountId: 'acct-a',
+    modelId: 'vendor/model-1',
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownUntilMs: 30_250,
+    httpStatus: 503,
+    reasonCode: 'http_5xx',
+    checkedAtMs: 250,
+    source: 'probe',
+  });
+  assert.equal(retainedAfterStaleProbe.status, 'unverified');
+  assert.equal(retainedAfterStaleProbe.manualOverride, true);
+  assert.equal(retainedAfterStaleProbe.lastCheckedAtMs, 300);
+
+  const retainedAfterTiedBackfill = await store.recordHealthResult({
+    accountId: 'acct-a',
+    modelId: 'vendor/model-1',
+    status: 'ok',
+    cooldownKind: 'none',
+    cooldownUntilMs: null,
+    httpStatus: 200,
+    reasonCode: 'http_200',
+    checkedAtMs: 300,
+    source: 'audit_backfill',
+  });
+  assert.equal(retainedAfterTiedBackfill.status, 'unverified');
+  assert.equal(retainedAfterTiedBackfill.manualOverride, true);
+
+  // Same-timestamp live runtime failure beats audit_backfill success.
+  await store.recordHealthResult({
+    accountId: 'acct-b',
+    modelId: 'vendor/model-2',
+    status: 'ok',
+    cooldownKind: 'none',
+    cooldownUntilMs: null,
+    httpStatus: 200,
+    reasonCode: 'http_200',
+    checkedAtMs: 500,
+    source: 'audit_backfill',
+  });
+  const liveWinsTie = await store.recordHealthResult({
+    accountId: 'acct-b',
+    modelId: 'vendor/model-2',
+    status: 'not_found',
+    cooldownKind: 'long',
+    cooldownUntilMs: 500 + 86_400_000,
+    httpStatus: 404,
+    reasonCode: 'http_404',
+    checkedAtMs: 500,
+    source: 'runtime',
+  });
+  assert.equal(liveWinsTie.status, 'not_found');
+  assert.equal(liveWinsTie.lastSource, 'runtime');
+  await db.close();
+});
+
+test('store and SQL reject reason codes outside the shared closed-set allowlist', async () => {
+  const { db, store } = await setupDb();
+  await assert.rejects(
+    () =>
+      store.recordHealthResult({
+        accountId: 'acct-a',
+        modelId: 'vendor/model-1',
+        status: 'error',
+        cooldownKind: 'short',
+        cooldownUntilMs: 30_000,
+        reasonCode: 'not_in_enum' as unknown as ModelHealthReasonCode,
+        checkedAtMs: 1_000,
+        source: 'probe',
+      }),
+    RangeError,
+  );
+  await assert.rejects(() =>
+    db.query(
+      `INSERT INTO model_health_state (
+         account_id, model_id, status, cooldown_kind, cooldown_until_ms,
+         reason_code, last_checked_at_ms, updated_at_ms
+       ) VALUES ('a', 'm', 'error', 'short', 30000, 'not_in_enum', 1000, 1000)`,
+    ),
+  );
+  for (const code of MODEL_HEALTH_REASON_CODES) {
+    await db.query(
+      `INSERT INTO model_health_probe_events (
+         account_id, model_id, probed_at_ms, status, reason_code, cooldown_kind, cooldown_until_ms
+       ) VALUES ('a', 'm', 1000, 'error', $1, 'none', NULL)`,
+      [code],
+    );
+  }
+  await db.close();
+});
+
+test('Layer 3 optional partial index enables bounded index scan on gateway_audit_events', async () => {
+  const { db } = await setupDb();
+  const now = 1_750_000_000_000;
+  await db.query(
+    `INSERT INTO gateway_audit_events
+       (occurred_at_ms, kind, request_id, principal_id, credential_id, policy_versions, details)
+     SELECT $1::bigint + g,
+            'attempt',
+            'req-' || g,
+            'human:alice',
+            'cred-1',
+            '[{"id":"p","version":"1"}]'::jsonb,
+            jsonb_build_object(
+              'routeVersion', 'v1',
+              'modelAlias', 'router-chat',
+              'candidateId', 'cand-' || g,
+              'outcome', 'succeeded'
+            )
+     FROM generate_series(1, 500) AS g`,
+    [now - 10_000],
+  );
+  await db.exec(`
+    CREATE INDEX IF NOT EXISTS gateway_audit_succeeded_time_idx
+      ON gateway_audit_events (occurred_at_ms DESC, event_id DESC)
+      WHERE kind IN ('attempt', 'delegated-attempt')
+        AND details->>'outcome' = 'succeeded';
+    ANALYZE gateway_audit_events;
+  `);
+  const explain = await db.query<{ 'QUERY PLAN': string }>(
+    `EXPLAIN (ANALYZE, BUFFERS false)
+     SELECT event_id, occurred_at_ms, details->>'modelAlias'
+     FROM gateway_audit_events
+     WHERE kind IN ('attempt', 'delegated-attempt')
+       AND details->>'outcome' = 'succeeded'
+       AND occurred_at_ms >= $1::bigint
+       AND occurred_at_ms <= $2::bigint
+       AND details->>'modelAlias' IS NOT NULL
+     ORDER BY occurred_at_ms DESC, event_id DESC
+     LIMIT 1`,
+    [now - 86_400_000, now],
+  );
+  const planText = explain.rows.map((row) => row['QUERY PLAN']).join('\n');
+  assert.ok(
+    planText.includes('gateway_audit_succeeded_time_idx'),
+    `expected index scan:\n${planText}`,
+  );
   await db.close();
 });

@@ -12,6 +12,32 @@ export type ModelHealthStatus = (typeof MODEL_HEALTH_STATUSES)[number];
 
 export type ModelHealthCooldownKind = 'none' | 'short' | 'long';
 
+export const MODEL_HEALTH_REASON_CODES = [
+  'http_200',
+  'http_404',
+  'http_403',
+  'http_401',
+  'modality_mismatch',
+  'http_400',
+  'http_422',
+  'http_429',
+  'http_5xx',
+  'timeout',
+  'network_error',
+  'unexpected_http_status',
+  'unknown_error',
+  'origin_blocked',
+  'manual_reset',
+] as const;
+
+export type ModelHealthReasonCode = (typeof MODEL_HEALTH_REASON_CODES)[number];
+
+const REASON_CODE_SET = new Set<string>(MODEL_HEALTH_REASON_CODES);
+
+export function isModelHealthReasonCode(value: unknown): value is ModelHealthReasonCode {
+  return typeof value === 'string' && REASON_CODE_SET.has(value);
+}
+
 export const HEALTH_MODEL_MODALITIES = [
   'chat',
   'embeddings',
@@ -54,7 +80,7 @@ export interface ModelHealthClassification {
   readonly status: ModelHealthStatus;
   readonly cooldownKind: ModelHealthCooldownKind;
   readonly cooldownMs: number;
-  readonly reasonCode: string;
+  readonly reasonCode: ModelHealthReasonCode;
 }
 
 export interface ModalityClassificationResult {
@@ -80,8 +106,10 @@ export interface ModelHealthBadge {
   readonly coolingDown: boolean;
 }
 
-const MODALITY_MISMATCH_PATTERN =
-  /(?:not a chat model|chat completions? (?:is )?not supported|does not support chat|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat|is an embedding model|use \/v1\/(?:embeddings|completions|audio|images|rerank)|unsupported modality|invalid model type|only supports (?:the )?(?:legacy )?completions endpoint)/iu;
+// Require positive evidence that chat itself is unsupported for this model,
+// never generic request-specific input modality rejections (e.g. "Unsupported modality: image. Text only.").
+const CHAT_UNSUPPORTED_MODEL_PATTERN =
+  /(?:not a chat model|chat completions? (?:is |are )?not supported|does not support chat|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model|use \/v1\/(?:embeddings|completions|audio|images|rerank)|only supports (?:the )?(?:legacy )?completions endpoint|chat endpoint (?:is )?not supported|not supported on (?:the )?(?:\/v1\/)?chat)/iu;
 
 const BADGE_META: Readonly<
   Record<ModelHealthStatus, { readonly label: string; readonly tone: ModelHealthBadge['tone'] }>
@@ -129,12 +157,12 @@ function computeShortCooldownMs(options: {
 
 function detectsModalityMismatch(input: ModelHealthFailureInput): boolean {
   if (input.modalityMismatch === true) return true;
-  if (typeof input.errorCode === 'string' && MODALITY_MISMATCH_PATTERN.test(input.errorCode)) {
+  if (typeof input.errorCode === 'string' && CHAT_UNSUPPORTED_MODEL_PATTERN.test(input.errorCode)) {
     return true;
   }
   if (
     typeof input.errorMessage === 'string' &&
-    MODALITY_MISMATCH_PATTERN.test(input.errorMessage)
+    CHAT_UNSUPPORTED_MODEL_PATTERN.test(input.errorMessage)
   ) {
     return true;
   }
@@ -156,12 +184,52 @@ export function classifyModelHealthFailure(
   const maxRetryAfterMs = positiveIntOr(options.maxRetryAfterMs, DEFAULT_MAX_RETRY_AFTER_MS);
   const httpStatus = validHttpStatus(input.httpStatus);
 
-  if (httpStatus !== undefined && httpStatus >= 200 && httpStatus < 300) {
+  // Transport failures take precedence even if a partial/stale HTTP status (including 200) is present.
+  if (input.timeout === true) {
+    return {
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownMs: computeShortCooldownMs({
+        schedule,
+        maxRetryAfterMs,
+        consecutiveTransientFailures: input.consecutiveTransientFailures,
+      }),
+      reasonCode: 'timeout',
+    };
+  }
+
+  if (input.networkError === true) {
+    return {
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownMs: computeShortCooldownMs({
+        schedule,
+        maxRetryAfterMs,
+        consecutiveTransientFailures: input.consecutiveTransientFailures,
+      }),
+      reasonCode: 'network_error',
+    };
+  }
+
+  if (httpStatus === 200) {
     return {
       status: 'ok',
       cooldownKind: 'none',
       cooldownMs: 0,
-      reasonCode: httpStatus === 200 ? 'http_200' : 'http_2xx',
+      reasonCode: 'http_200',
+    };
+  }
+
+  if (httpStatus !== undefined && httpStatus > 200 && httpStatus < 300) {
+    return {
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownMs: computeShortCooldownMs({
+        schedule,
+        maxRetryAfterMs,
+        consecutiveTransientFailures: input.consecutiveTransientFailures,
+      }),
+      reasonCode: 'unexpected_http_status',
     };
   }
 
@@ -232,7 +300,7 @@ export function classifyModelHealthFailure(
     };
   }
 
-  if (httpStatus === 408 || input.timeout === true) {
+  if (httpStatus === 408) {
     return {
       status: 'error',
       cooldownKind: 'short',
@@ -242,19 +310,6 @@ export function classifyModelHealthFailure(
         consecutiveTransientFailures: input.consecutiveTransientFailures,
       }),
       reasonCode: 'timeout',
-    };
-  }
-
-  if (input.networkError === true) {
-    return {
-      status: 'error',
-      cooldownKind: 'short',
-      cooldownMs: computeShortCooldownMs({
-        schedule,
-        maxRetryAfterMs,
-        consecutiveTransientFailures: input.consecutiveTransientFailures,
-      }),
-      reasonCode: 'network_error',
     };
   }
 
@@ -401,6 +456,12 @@ function classifyDeclaredLabel(raw: string): ModalityClassificationResult | unde
 function classifyMetadata(
   metadata: Record<string, unknown>,
 ): ModalityClassificationResult | undefined {
+  const caps = asRecord(metadata.capabilities);
+  // Explicit chat:false always wins over generic text output or heuristic inference.
+  if (caps && (caps.chat === false || caps.chat_completions === false)) {
+    return modalityResult('other', 'metadata', 'metadata_chat_disabled');
+  }
+
   const arch = asRecord(metadata.architecture);
   const modalitiesObj = asRecord(metadata.modalities);
   let inputTokens =
@@ -441,26 +502,32 @@ function classifyMetadata(
   const endpointTokens =
     normalizeTokens(metadata.supported_endpoint_types) ?? normalizeTokens(metadata.endpoints);
   if (endpointTokens) {
+    let hasChat = false;
+    let hasRerank = false;
+    let hasEmbeddings = false;
+    let hasImage = false;
+    let hasStt = false;
+    let hasTts = false;
+    let hasCompletion = false;
     for (const ep of endpointTokens) {
-      if (ep.includes('rerank')) return modalityResult('rerank', 'metadata', 'metadata_rerank');
-      if (ep.includes('embed')) {
-        return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
-      }
-      if (ep.includes('image')) return modalityResult('image', 'metadata', 'metadata_image');
-      if (ep.includes('transcription') || ep.includes('stt') || ep.includes('asr')) {
-        return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
-      }
-      if (ep.includes('speech') || ep.includes('tts')) {
-        return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
-      }
-      if (ep.includes('chat')) return modalityResult('chat', 'metadata', 'metadata_chat');
-      if (ep.includes('completion')) {
-        return modalityResult('completion', 'metadata', 'metadata_completion');
-      }
+      if (ep.includes('chat')) hasChat = true;
+      else if (ep.includes('rerank')) hasRerank = true;
+      else if (ep.includes('embed')) hasEmbeddings = true;
+      else if (ep.includes('image')) hasImage = true;
+      else if (ep.includes('transcription') || ep.includes('stt') || ep.includes('asr')) {
+        hasStt = true;
+      } else if (ep.includes('speech') || ep.includes('tts')) hasTts = true;
+      else if (ep.includes('completion')) hasCompletion = true;
     }
+    if (hasChat) return modalityResult('chat', 'metadata', 'metadata_chat');
+    if (hasRerank) return modalityResult('rerank', 'metadata', 'metadata_rerank');
+    if (hasEmbeddings) return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
+    if (hasImage) return modalityResult('image', 'metadata', 'metadata_image');
+    if (hasStt) return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
+    if (hasTts) return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
+    if (hasCompletion) return modalityResult('completion', 'metadata', 'metadata_completion');
   }
 
-  const caps = asRecord(metadata.capabilities);
   if (caps) {
     if (caps.embeddings === true || caps.embedding === true) {
       return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
@@ -482,9 +549,6 @@ function classifyMetadata(
     }
     if (caps.chat === true || caps.chat_completions === true) {
       return modalityResult('chat', 'metadata', 'metadata_chat');
-    }
-    if (caps.chat === false || caps.chat_completions === false) {
-      return modalityResult('other', 'metadata', 'metadata_chat_disabled');
     }
   }
 
