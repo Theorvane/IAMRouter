@@ -766,3 +766,51 @@ test('shadcn Providers issue list joins authorized accounts, intersects search/t
   const panelSource = await readFile('src/management/shadcn/views/SelfServicePanel.tsx', 'utf8');
   assert.match(panelSource, /onAccountIssues/u);
 });
+
+test('both management console bundles ship Phase 3 health controls, purpose-aware routing and preserve account issue snapshot wiring', async () => {
+  const shadcn = await buildManagementShadcnAssets(process.cwd());
+  const builtinRes = managementBrowserResponse(
+    new Request('https://management.example.com/management.js', {
+      headers: {
+        host: 'management.example.com',
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    }),
+    'https://management.example.com',
+  );
+  assert.ok(builtinRes);
+  assert.equal(builtinRes.status, 200);
+  const builtin = await builtinRes.text();
+  for (const [label, bundle] of [
+    ['shadcn', shadcn.javascript],
+    ['builtin', builtin],
+  ] as const) {
+    for (const needle of [
+      'registered-models/probe',
+      'registered-models/reset-health',
+      'registered-models/chat-opt-in',
+      'Check model health',
+      'Reset cooldown',
+      'Chat opt-in',
+      'Confirm check',
+      'Show unclassified / other',
+      'router-purpose',
+      'Chat router',
+      'non-chat excluded',
+      'Model health storage is not active',
+    ])
+      assert.ok(bundle.includes(needle), `${label} bundle missing ${needle}`);
+    assert.match(bundle, /onAccountIssues/u, `${label} keeps Models account issue snapshot`);
+  }
+  const panelSource = await readFile('src/management/model-router-panel.ts', 'utf8');
+  assert.match(panelSource, /confirmBillingRisk: true/u);
+  assert.match(panelSource, /nextFocus = 'probe:cancel'/u);
+  const selfServicePanel = await readFile(
+    'src/management/shadcn/views/SelfServicePanel.tsx',
+    'utf8',
+  );
+  assert.match(selfServicePanel, /onAccountIssues/u);
+  assert.match(selfServicePanel, /mountModelRouterPanel/u);
+});

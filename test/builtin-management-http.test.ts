@@ -1038,3 +1038,31 @@ test('bootstrap signup and standard login enforce 12-byte minimum password bound
     await f.db.close();
   }
 });
+
+test('Phase 3 health management routes fail closed when self-service is not wired and never fall through', async () => {
+  const f = await fixture();
+  try {
+    const logged = await f.login();
+    for (const [path, body] of [
+      [
+        '/management/v1/registered-models/reset-health',
+        { id: 'x', expectedRevision: 'a'.repeat(64) },
+      ],
+      [
+        '/management/v1/registered-models/chat-opt-in',
+        { id: 'x', expectedRevision: 'a'.repeat(64), enabled: true },
+      ],
+      [
+        '/management/v1/registered-models/probe',
+        { id: 'x', expectedRevision: 'a'.repeat(64), confirmBillingRisk: true },
+      ],
+    ] as const) {
+      const response = await f.request(path, 'POST', logged.cookie, body, {
+        'x-csrf-token': logged.csrf,
+      });
+      assert.equal(response.status, 404, path);
+    }
+  } finally {
+    await f.db.close();
+  }
+});

@@ -24,6 +24,7 @@ import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
 import { managementStylesheet } from '../src/management/builtin-management-css.ts';
+import { createModelHealthStore } from '../src/storage/model-health-store.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import {
   applyPostgresMigrations,
@@ -58,7 +59,7 @@ const connection: MigrationConnection & Pick<MigrationTransaction, 'query'> = {
     ),
 };
 await applyPostgresMigrations(connection, await loadPostgresMigrationSources(), Date.now);
-for (const name of ['encrypted-provider-storage', 'management-provider-accounts'])
+for (const name of ['encrypted-provider-storage', 'management-provider-accounts', 'model-health'])
   await db.exec(await readFile(new URL(`../contracts/sql/${name}.sql`, import.meta.url), 'utf8'));
 const discoveryPolicyFixture = process.env.IAMROUTER_FIXTURE_DISCOVERY_POLICY === '1';
 if (discoveryPolicyFixture)
@@ -663,6 +664,145 @@ const server = createServer(async (req, res) => {
         ],
       );
       reply({ models: await models.listProjectedModels(), routers: await models.listRouters() });
+      return;
+    }
+    if (url.pathname === '/fixture/phase3' && req.method === 'POST') {
+      const now = Date.now();
+      catalogMode = 'empty';
+      const context = { actorId: 'user:fixture', requestId: 'phase3-fixture', policyVersions: [] };
+      await db.query('DELETE FROM model_health_probe_events');
+      await db.query('DELETE FROM model_health_state');
+      await db.query('DELETE FROM self_service_registered_models');
+      await db.query(
+        "DELETE FROM management_provider_accounts WHERE account_id <> 'local-provider'",
+      );
+      await db.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+          'utf8',
+        ),
+      );
+      await models.recordClassifications('local-provider', [
+        {
+          id: 'gpt-4o-health-ok',
+          modality: 'chat',
+          classificationSource: 'provider',
+          inputModalities: ['text', 'image'],
+          outputModalities: ['text'],
+          supportedEndpoints: ['/v1/chat/completions'],
+        },
+        {
+          id: 'declared-image',
+          modality: 'image',
+          classificationSource: 'provider',
+          outputModalities: ['image'],
+          supportedEndpoints: [],
+        },
+        {
+          id: 'declared-image-2',
+          modality: 'image',
+          classificationSource: 'provider',
+          outputModalities: ['image'],
+          supportedEndpoints: [],
+        },
+      ]);
+      const chatModels = [
+        ['fixture/ok', 'gpt-4o-health-ok'],
+        ['fixture/not-found', 'gpt-4o-health-not-found'],
+        ['fixture/unauthorized', 'gpt-4o-health-unauthorized'],
+        ['fixture/rate-limited', 'gpt-4o-health-rate-limited'],
+        ['fixture/non-chat', 'gpt-4o-health-non-chat'],
+        ['fixture/error', 'gpt-4o-health-error'],
+        ['fixture/unverified', 'gpt-4o-health-unverified'],
+        ['fixture/unknown', 'vendor/opaque'],
+        ['fixture/heuristic', 'qwen-image-edit'],
+      ] as const;
+      for (const [id, upstreamModelId] of chatModels)
+        await models.writeModel(context, {
+          action: 'create',
+          allowUnclassified: true,
+          model: { id, accountId: 'local-provider', upstreamModelId, enabled: true },
+        });
+      for (const id of ['fixture/image-legacy', 'fixture/image-legacy-2']) {
+        const upstreamModelId = id.endsWith('-2') ? 'declared-image-2' : 'declared-image';
+        const definition = registeredModelSchema.parse({
+          id,
+          accountId: 'local-provider',
+          upstreamModelId,
+          enabled: false,
+        });
+        await db.query(
+          'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+          [definition.id, definition.accountId, JSON.stringify(definition), now],
+        );
+      }
+      const health = createModelHealthStore(connection);
+      const statuses = [
+        ['gpt-4o-health-ok', 'ok', 'none', null, 'http_200', 200],
+        ['gpt-4o-health-not-found', 'not_found', 'long', now + 86_400_000, 'http_404', 404],
+        ['gpt-4o-health-unauthorized', 'unauthorized', 'long', now + 86_400_000, 'http_403', 403],
+        ['gpt-4o-health-rate-limited', 'rate_limited', 'short', now + 120_000, 'http_429', 429],
+        ['gpt-4o-health-non-chat', 'non_chat', 'long', now + 86_400_000, 'modality_mismatch', 422],
+        ['gpt-4o-health-error', 'error', 'short', now + 60_000, 'http_5xx', 500],
+      ] as const;
+      for (const [
+        modelId,
+        status,
+        cooldownKind,
+        cooldownUntilMs,
+        reasonCode,
+        httpStatus,
+      ] of statuses)
+        await health.recordHealthResult({
+          accountId: 'local-provider',
+          modelId,
+          status,
+          cooldownKind,
+          cooldownUntilMs,
+          httpStatus,
+          reasonCode,
+          checkedAtMs: now,
+          source: 'runtime',
+        });
+      await db.query(
+        `UPDATE self_service_router_configuration
+         SET generation=generation+1, routers=$1::jsonb WHERE singleton=true`,
+        [
+          JSON.stringify([
+            {
+              id: 'router/custom-1',
+              displayName: 'Main chat router',
+              enabled: true,
+              purpose: 'chat',
+              strategy: 'priority',
+              maxAttempts: 4,
+              totalTimeoutMs: 60000,
+              sharePrompt: false,
+              candidates: [
+                { modelId: 'fixture/ok', priority: 0, weight: 1 },
+                { modelId: 'fixture/unknown', priority: 0, weight: 1 },
+                { modelId: 'fixture/image-legacy', priority: 1, weight: 1 },
+                { modelId: 'fixture/image-legacy-2', priority: 2, weight: 1 },
+              ],
+            },
+            {
+              id: 'router/embeddings',
+              displayName: 'Embedding router',
+              enabled: true,
+              purpose: 'embeddings',
+              strategy: 'priority',
+              maxAttempts: 1,
+              totalTimeoutMs: 60000,
+              sharePrompt: false,
+              candidates: [{ modelId: 'fixture/unverified', priority: 0, weight: 1 }],
+            },
+          ]),
+        ],
+      );
+      reply({
+        models: await models.listProjectedModels(),
+        routers: await models.listRouters(),
+      });
       return;
     }
     if (url.pathname === '/fixture/evidence') {

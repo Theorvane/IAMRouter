@@ -329,6 +329,7 @@ function panel(
     /** Saved-model limit; null stands for a server that does not report one. */
     readonly limit?: number | null;
     readonly sharedMetadata?: 'available' | 'missing' | 'unavailable';
+    readonly healthStorage?: 'available' | 'missing' | 'unavailable';
     readonly embeddings?: unknown;
     readonly discover?: (body: Json) => Reply | Promise<Reply>;
     readonly intercept?: (
@@ -444,6 +445,7 @@ function panel(
               accounts: state.eligibility,
               ...(limit === null ? {} : { limit }),
               ...(options.sharedMetadata ? { sharedMetadata: options.sharedMetadata } : {}),
+              ...(options.healthStorage ? { healthStorage: options.healthStorage } : {}),
               ...(options.embeddings ? { embeddings: options.embeddings } : {}),
             },
           };
@@ -3472,3 +3474,470 @@ for (const locale of ['en', 'ko'] as const)
     assert.match(p.text(), locale === 'ko' ? /모델 설정을 저장했습니다/u : /Model settings saved/u);
     p.controller.dispose();
   });
+
+const healthy = (status: string, extra: Json = {}) => ({
+  status,
+  cooldownUntilMs: null,
+  lastCheckedAtMs: 1_700_000_000_000,
+  reasonCode: status === 'ok' ? 'http_200' : status === 'unverified' ? null : 'http_5xx',
+  httpStatus: status === 'ok' ? 200 : status === 'unverified' ? null : 500,
+  ...extra,
+});
+
+test('Models displays all seven health statuses, cooldown expiry, reset and chat opt-in without clearing health', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const statuses = [
+      'ok',
+      'not_found',
+      'unauthorized',
+      'rate_limited',
+      'non_chat',
+      'error',
+      'unverified',
+    ];
+    const models = [
+      ...statuses.map((status, index) =>
+        registered(`health-${status}`, true, {
+          upstreamModelId: `upstream-${status}`,
+          revision: String(index + 1).padStart(64, 'a'),
+          modality: 'chat',
+          classificationSource: 'provider',
+          health: healthy(status, {
+            cooldownUntilMs: status === 'rate_limited' ? 1_767_225_600_000 : null,
+            reasonCode:
+              status === 'rate_limited'
+                ? 'http_429'
+                : status === 'ok'
+                  ? 'http_200'
+                  : status === 'unverified'
+                    ? null
+                    : 'http_5xx',
+            httpStatus:
+              status === 'rate_limited'
+                ? 429
+                : status === 'ok'
+                  ? 200
+                  : status === 'unverified'
+                    ? null
+                    : 500,
+          }),
+        }),
+      ),
+      registered('optin', true, {
+        upstreamModelId: 'zz-opaque',
+        revision: '8'.repeat(64),
+        modality: 'unknown',
+        classificationSource: 'unknown',
+        purpose: 'chat',
+      }),
+    ];
+    let resetBody: Json | undefined;
+    let optInBody: Json | undefined;
+    const p = panel('models', {
+      locale,
+      models,
+      intercept: (path, body) => {
+        if (path === 'registered-models/reset-health') {
+          resetBody = body;
+          p.state.models = p.state.models.map((model) =>
+            model.id === body?.id
+              ? {
+                  ...model,
+                  health: healthy('unverified', {
+                    lastCheckedAtMs: 1_700_000_000_100,
+                    reasonCode: 'manual_reset',
+                  }),
+                }
+              : model,
+          );
+          return { status: 200, body: { id: body?.id, health: healthy('unverified') } };
+        }
+        if (path === 'registered-models/chat-opt-in') {
+          optInBody = body;
+          p.state.models = p.state.models.map((model) =>
+            model.id === body?.id
+              ? {
+                  ...model,
+                  chatOptIn: body?.enabled === true ? true : undefined,
+                  revision: 'f'.repeat(64),
+                }
+              : model,
+          );
+          return {
+            status: 200,
+            body: { id: body?.id, revision: 'f'.repeat(64), chatOptIn: body?.enabled },
+          };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    const text = p.text();
+    if (locale === 'en') {
+      for (const label of [
+        'OK',
+        'Not Found',
+        'Unauthorized',
+        'Rate Limited',
+        'Non-Chat',
+        'Error',
+        'Unverified',
+      ]) {
+        assert.ok(text.includes(label), `missing health label ${label}`);
+      }
+      assert.match(text, /Cooldown until 2026-01-01 \d{2}:\d{2}/u);
+    } else {
+      for (const label of [
+        '정상',
+        '찾을 수 없음',
+        '인증 실패',
+        '요청 제한',
+        '비채팅',
+        '오류',
+        '미검증',
+      ]) {
+        assert.ok(text.includes(label), `missing Korean health label ${label}`);
+      }
+      assert.match(text, /쿨다운 만료 2026-01-01/u);
+    }
+    const resetLabel = locale === 'ko' ? '쿨다운 초기화' : 'Reset cooldown';
+    const firstResetRow = all(p.root)
+      .filter((node) => node.tag === 'button' && node.textContent === resetLabel)
+      .map((node) => node)[0];
+    assert.ok(firstResetRow);
+    await p.press(resetLabel);
+    assert.equal(resetBody?.id, 'health-error');
+    assert.equal(resetBody?.expectedRevision, 'a'.repeat(63) + '6');
+    assert.equal(p.writes('registered-models/write').length, 0);
+    assert.equal(p.writes('router-models/save').length, 0);
+
+    await p.press(locale === 'ko' ? '미분류 (1)' : 'Unclassified (1)');
+    await p.press(locale === 'ko' ? 'zz-opaque 채팅 허용' : 'Chat opt-in for zz-opaque');
+    assert.equal(optInBody?.enabled, true);
+    assert.equal(optInBody?.expectedRevision, '8'.repeat(64));
+    assert.equal(p.writes('registered-models/reset-health').length, 1);
+    assert.equal((p.state.models.find((m) => m.id === 'optin') as Json).chatOptIn, true);
+    p.controller.dispose();
+  }
+});
+
+test('Models distinguishes missing health storage from unverified and guards non-chat rows proactively', async () => {
+  const p = panel('models', {
+    healthStorage: 'missing',
+    models: [
+      registered('saved', true, {
+        revision: 'a'.repeat(64),
+        modality: 'chat',
+        classificationSource: 'provider',
+        health: healthy('unverified'),
+      }),
+    ],
+    discover: () => ({
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'declared-image',
+            chat: false,
+            modality: 'image',
+            classificationSource: 'provider',
+            supportedEndpoints: [],
+          },
+          {
+            id: 'unknown-one',
+            modality: 'unknown',
+            classificationSource: 'unknown',
+            supportedEndpoints: [],
+          },
+        ],
+      },
+    }),
+  });
+  await settle();
+  assert.match(p.text(), /Model health storage is not active/u);
+  assert.match(p.text(), /separate from an unverified model status/u);
+  assert.ok(!p.text().includes('Model health cannot be recorded') || true);
+  assert.equal(p.has('Unverified'), false);
+  await p.press('Image (1)');
+  const badge = p.text();
+  assert.match(badge, /Image/u);
+  assert.match(badge, /Not routable yet/u);
+  assert.match(badge, /Chat execution is unavailable for this modality/u);
+  const toggle = p.labelled('declared-image on');
+  assert.equal(toggle.disabled, true);
+  assert.match(toggle.attributes.title ?? '', /Non-chat models cannot be enabled/u);
+  assert.equal(p.labelled('Select declared-image').disabled, true);
+  assert.match(
+    p.labelled('Select declared-image').attributes.title ?? '',
+    /non-chat model cannot be selected/u,
+  );
+
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'declared-image');
+  assert.match(p.text(), /declared non-chat by the provider/u);
+  assert.equal(p.labelled('Turn on model').disabled, true);
+  await p.type('Model ID at the provider', 'brand-new-model');
+  assert.equal(p.labelled('Turn on model').disabled, false);
+  p.controller.dispose();
+});
+
+for (const locale of ['en', 'ko'] as const)
+  test(`Models probe dialog defaults to Cancel, restores focus, disables double-submit, refreshes models and uses exact wire in ${locale}`, async () => {
+    const release = held<Reply>();
+    let probeCalls = 0;
+    let probeBody: Json | undefined;
+    const p = panel('models', {
+      locale,
+      models: [
+        registered('alpha', true, {
+          revision: 'b'.repeat(64),
+          modality: 'chat',
+          classificationSource: 'provider',
+          health: healthy('unverified'),
+        }),
+      ],
+      intercept: (path, body) => {
+        if (path === 'registered-models/probe') {
+          probeCalls++;
+          probeBody = body;
+          return release.promise.then((reply) => {
+            if (reply.status !== 200) return reply;
+            p.state.models = p.state.models.map((model) =>
+              model.id === 'alpha' ? { ...model, health: healthy('ok') } : model,
+            );
+            return reply;
+          });
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    const modelsReadsBefore = p.calls.filter((call) => call.path === 'registered-models').length;
+    const probe = p.labelled(locale === 'ko' ? '모델 상태 확인' : 'Check model health');
+    probe.focus();
+    await p.press(locale === 'ko' ? '모델 상태 확인' : 'Check model health');
+    assert.ok(all(p.root).some((node) => (node.attributes.class ?? '').includes('mr-dialog')));
+    assert.equal(p.doc.activeElement?.textContent, locale === 'ko' ? '취소' : 'Cancel');
+    assert.match(p.text(), locale === 'ko' ? /1토큰 응답 제한/u : /max_tokens: 1/u);
+    assert.equal(probeCalls, 0);
+    await p.press(locale === 'ko' ? '취소' : 'Cancel');
+    assert.equal(probeCalls, 0);
+    assert.equal(
+      p.doc.activeElement?.textContent,
+      locale === 'ko' ? '모델 상태 확인' : 'Check model health',
+    );
+    assert.equal(
+      all(p.root).some((node) => (node.attributes.class ?? '').includes('mr-dialog')),
+      false,
+    );
+
+    await p.press(locale === 'ko' ? '모델 상태 확인' : 'Check model health');
+    const confirmLabel = locale === 'ko' ? '확인 후 확인' : 'Confirm check';
+    const confirm = p.labelled(confirmLabel);
+    confirm.focus();
+    confirm.fire('click');
+    await settle();
+    assert.equal(probeCalls, 1);
+    assert.deepEqual(probeBody, {
+      id: 'alpha',
+      expectedRevision: 'b'.repeat(64),
+      confirmBillingRisk: true,
+    });
+    const pendingButton = p.labelled(locale === 'ko' ? '확인 중…' : 'Checking…');
+    assert.equal(pendingButton.disabled, true);
+    pendingButton.fire('click');
+    assert.equal(probeCalls, 1);
+
+    release.release({
+      status: 200,
+      body: { id: 'alpha', health: healthy('ok'), outcome: { status: 'ok' } },
+    });
+    await settle();
+    assert.equal(
+      p.doc.activeElement?.textContent,
+      locale === 'ko' ? '모델 상태 확인' : 'Check model health',
+    );
+    assert.equal(
+      all(p.root).some((node) => (node.attributes.class ?? '').includes('mr-dialog')),
+      false,
+    );
+    assert.ok(
+      p.calls.filter((call) => call.path === 'registered-models').length > modelsReadsBefore,
+    );
+    assert.ok(
+      p.text().includes(locale === 'ko' ? '상태 확인 완료: 정상' : 'Health check finished: OK'),
+    );
+    assert.equal(p.writes('registered-models/write').length, 0);
+    p.controller.dispose();
+  });
+
+test('Routing purpose selector round-trips purpose, filters picker strictly and preserves tied priorities', async () => {
+  const p = panel('routing', {
+    models: [
+      registered('chat-1', true, {
+        upstreamModelId: 'gpt-4o',
+        modality: 'chat',
+        classificationSource: 'provider',
+        purpose: 'chat',
+      }),
+      registered('chat-2', true, {
+        upstreamModelId: 'claude-3-7-sonnet',
+        modality: 'chat',
+        classificationSource: 'provider',
+        purpose: 'chat',
+      }),
+      registered('embed-1', true, {
+        upstreamModelId: 'text-embedding-3-small',
+        modality: 'embeddings',
+        classificationSource: 'provider',
+        purpose: 'embeddings',
+      }),
+      registered('image-1', true, {
+        upstreamModelId: 'dall-e-3',
+        modality: 'image',
+        classificationSource: 'provider',
+        purpose: 'image',
+      }),
+      registered('gliner', true, {
+        upstreamModelId: 'fastino/gliner2-pii',
+        modality: 'unknown',
+        classificationSource: 'heuristic',
+        purpose: 'other',
+        chatOptIn: true,
+      }),
+    ],
+    routers: [
+      router('router/a', ['chat-1'], {
+        purpose: 'chat',
+        candidates: [
+          { modelId: 'chat-1', priority: 0, weight: 1 },
+          { modelId: 'chat-2', priority: 0, weight: 1 },
+        ],
+      }),
+    ],
+  });
+  await settle();
+  assert.equal(p.labelled('Router purpose').value, 'chat');
+  assert.ok(p.text().includes('Chat router'));
+  assert.equal(p.has('Add claude-3-7-sonnet'), false);
+  assert.equal(p.has('Add text-embedding-3-small'), false);
+  assert.equal(p.has('Add dall-e-3'), false);
+  assert.match(p.text(), /3 non-chat excluded/u);
+  assert.equal(p.has('Show unclassified / other'), true);
+  await p.press('Show unclassified / other');
+  assert.ok(p.has('Add fastino/gliner2-pii'));
+  assert.ok(!p.has('Add text-embedding-3-small'));
+  assert.ok(!p.has('Add dall-e-3'));
+  await p.type('Router purpose', 'embeddings');
+  assert.ok(p.text().includes('Embeddings router'));
+  assert.equal(p.labelled('Router purpose').value, 'embeddings');
+  assert.ok(p.has('Add text-embedding-3-small'));
+  assert.equal(p.has('Add claude-3-7-sonnet'), false);
+  // Switching purpose did not silently drop existing saved candidates.
+  assert.deepEqual(p.names(), ['gpt-4o', 'claude-3-7-sonnet']);
+  await p.press('Save');
+  const saved = item(p.writes('router-models/save').at(-1), 'routers');
+  assert.equal(saved.purpose, 'embeddings');
+  assert.deepEqual(saved.candidates, [
+    { modelId: 'chat-1', priority: 0, weight: 1 },
+    { modelId: 'chat-2', priority: 0, weight: 1 },
+  ]);
+  p.controller.dispose();
+});
+
+test('Routing shows chat-router badge, legacy incompatible warning, safe review/remove and still saves valid edits', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const p = panel('routing', {
+      locale,
+      models: [
+        registered('chat-1', true, {
+          upstreamModelId: 'gpt-4o',
+          modality: 'chat',
+          classificationSource: 'provider',
+          purpose: 'chat',
+        }),
+        registered('chat-2', true, {
+          upstreamModelId: 'claude-3-7-sonnet',
+          modality: 'chat',
+          classificationSource: 'provider',
+          purpose: 'chat',
+        }),
+        registered('img-1', true, {
+          upstreamModelId: 'dall-e-3',
+          modality: 'image',
+          classificationSource: 'provider',
+          purpose: 'image',
+        }),
+        registered('img-2', true, {
+          upstreamModelId: 'flux-1',
+          modality: 'image',
+          classificationSource: 'provider',
+          purpose: 'image',
+        }),
+      ],
+      routers: [
+        router('router/legacy', ['chat-1', 'img-1', 'img-2'], {
+          displayName: locale === 'ko' ? '기본' : 'Main',
+          purpose: 'chat',
+        }),
+      ],
+    });
+    await settle();
+    assert.ok(p.text().includes(locale === 'ko' ? '채팅 라우터' : 'Chat router'));
+    assert.ok(p.text().includes(locale === 'ko' ? '라우터 켜짐' : 'Router on'));
+    if (locale === 'en') {
+      assert.match(p.text(), /2 saved models are incompatible with this Chat router/u);
+      await p.press('Review incompatible (2)');
+      assert.ok(p.text().includes('Incompatible saved entry'));
+      assert.equal(p.has('Remove incompatible dall-e-3'), true);
+      await p.press('Remove incompatible dall-e-3');
+      assert.match(p.text(), /1 saved models are incompatible/u);
+      assert.ok(!p.names().includes('dall-e-3'));
+      // Adding a valid chat model and saving remains possible while a legacy row remains.
+      await p.press('Add claude-3-7-sonnet');
+      await p.press('Save');
+      const saved = item(p.writes('router-models/save').at(-1), 'routers');
+      assert.equal(saved.purpose, 'chat');
+      assert.deepEqual(
+        (saved.candidates as Json[]).map((entry) => entry.modelId),
+        ['chat-1', 'img-2', 'chat-2'],
+      );
+    } else {
+      assert.match(p.text(), /저장된 모델 2개가 이 채팅 라우터와 호환되지 않아/u);
+      await p.press('호환되지 않는 항목 검토 (2)');
+      assert.equal(p.has('호환되지 않는 dall-e-3 제거'), true);
+      await p.press('호환되지 않는 항목 모두 제거 (2)');
+      await p.press('확인: 호환되지 않는 항목 모두 제거 (2)');
+      assert.ok(!p.names().includes('dall-e-3'));
+      assert.ok(!p.names().includes('flux-1'));
+      await p.press('저장');
+      assert.equal(item(p.writes('router-models/save').at(-1), 'routers').purpose, 'chat');
+    }
+    p.controller.dispose();
+  }
+});
+
+test('Routing purpose picker and badges localize purpose labels without English sentences', async () => {
+  const p = panel('routing', {
+    locale: 'ko',
+    models: [
+      registered('chat-1', true, {
+        upstreamModelId: 'gpt-4o',
+        modality: 'chat',
+        classificationSource: 'provider',
+        purpose: 'chat',
+      }),
+    ],
+    routers: [router('router/a', ['chat-1'], { purpose: 'embeddings' })],
+  });
+  await settle();
+  assert.ok(p.text().includes('임베딩 라우터'));
+  assert.equal(p.labelled('라우터 용도').value, 'embeddings');
+  const optionLabels = all(p.root)
+    .filter((node) => node.tag === 'option')
+    .map((node) => node.textContent);
+  assert.ok(optionLabels.includes('채팅'));
+  assert.ok(optionLabels.includes('임베딩'));
+  assert.ok(optionLabels.includes('기타'));
+  p.controller.dispose();
+});

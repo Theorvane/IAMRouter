@@ -34,7 +34,7 @@ export const modelRouterPanelStylesheet = `
 .mr-sub, .mr-meta, .mr-hint, .mr-field-label { color: var(--ds-ink-muted); font-size: 13px; }
 .mr-name { font-weight: 500; overflow-wrap: anywhere; }
 .mr-meta { overflow-wrap: anywhere; }
-.mr-actions, .mr-id, .mr-callout { flex-wrap: wrap; }
+.mr-actions, .mr-row-actions, .mr-id, .mr-callout { flex-wrap: wrap; }
 .mr-row-actions { flex: none; justify-content: flex-end; }
 
 .mr-btn, .mr-icon, .mr-tab, .mr-segment, .mr-handle, .mr-disclosure-head {
@@ -137,6 +137,13 @@ export const modelRouterPanelStylesheet = `
 .mr-chips:empty { display: none; }
 .mr-chip { margin-top: 4px; padding: 1px 8px; border-radius: 6px; font-size: 12px; background: var(--ds-surface-track); color: var(--ds-ink-muted); }
 .mr-chip-modality { background: var(--ds-brand-soft); color: var(--tv-accent-soft-fg); font-weight: 500; }
+.mr-chip-purpose { background: var(--ds-brand-soft); color: var(--tv-accent-soft-fg); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.mr-chip-health { font-weight: 500; }
+.mr-chip-health-ok { background: var(--ds-success-soft); color: var(--ds-success); }
+.mr-chip-health-not_found, .mr-chip-health-unauthorized { background: var(--ds-danger-soft); color: var(--ds-danger); }
+.mr-chip-health-rate_limited, .mr-chip-health-error { background: var(--ds-warning-soft); color: var(--ds-warning); }
+.mr-chip-health-non_chat, .mr-chip-health-unverified { background: var(--ds-surface-track); color: var(--ds-ink-muted); }
+.mr-meta-warn { color: var(--ds-danger); }
 .mr-chip-warn { background: var(--ds-warning-soft); color: var(--ds-warning); }
 .mr-settings { padding: 0 16px 12px 48px; }
 .mr-settings { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; padding-bottom: 16px; }
@@ -177,6 +184,36 @@ export const modelRouterPanelStylesheet = `
 .mr-notice-ok { background: var(--ds-success-soft); color: var(--ds-success); }
 .mr-notice-bad { background: var(--ds-danger-soft); color: var(--ds-danger); }
 .mr-callout { justify-content: space-between; padding: 8px 16px; border-radius: 8px; background: var(--ds-warning-soft); color: var(--ds-warning); }
+.mr-incompatible { flex-direction: column; align-items: flex-start; }
+.mr-incompatible > .mr-list { width: 100%; border: 1px solid var(--ds-line); border-radius: 8px; }
+.mr-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: rgba(15, 14, 20, 0.56);
+}
+.mr-dialog {
+  width: 100%;
+  max-width: 480px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--ds-line);
+  border-radius: 12px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+}
+.mr-dialog .mr-actions { justify-content: flex-end; }
+:root[data-theme="dark"] .mr-dialog-backdrop { background-color: rgba(0, 0, 0, 0.72); }
+.mr-row-actions { max-width: 100%; }
 .mr-bulk, .mr-save {
   position: sticky;
   bottom: 8px;

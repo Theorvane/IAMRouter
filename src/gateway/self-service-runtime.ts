@@ -71,12 +71,20 @@ import {
 import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
+import {
+  createModelHealthProber,
+  type ModelHealthProbeOutcome,
+  type ModelHealthProbeRequest,
+  type ModelHealthProbeTransportResult,
+} from './model-health-prober.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresProxyCredentialStore } from './postgres-proxy-credentials.ts';
 import {
   isUnmeasurableQuota,
+  probeModelHealthStorage,
   type RegisteredModel,
+  type RegisteredModelHealth,
   type RouterModel,
   SelfServiceError,
   type SelfServiceErrorCode,
@@ -273,9 +281,42 @@ function extractBounded400ErrorMessage(body: Uint8Array): string | undefined {
 }
 
 /** Shared executor for external HTTP and session-authenticated Playground; no legacy downgrade. */
+interface ProbeCapture {
+  upstream?: ModelHealthProbeTransportResult;
+  localDenial?: SelfServiceError;
+}
+type ProbeScope = {
+  resolved: Resolved;
+  principal: AuthenticatedPrincipal;
+  probe?: ProbeCapture;
+};
+type ProbeRun = {
+  readonly accountId: string;
+  readonly modelId: string;
+  readonly origin: string;
+  readonly denial: { current?: SelfServiceError };
+  readonly run: (
+    request: ModelHealthProbeRequest,
+    signal: AbortSignal,
+  ) => Promise<ModelHealthProbeTransportResult>;
+};
+export interface ProbeModelInput {
+  readonly principal: AuthenticatedPrincipal;
+  readonly id: string;
+  readonly expectedRevision: string;
+  readonly confirmBillingRisk: true;
+  readonly signal: AbortSignal;
+  readonly requestId: string;
+}
+export interface ModelProbeResult {
+  readonly id: string;
+  readonly cancelled: boolean;
+  readonly health: RegisteredModelHealth;
+  readonly outcome?: ModelHealthProbeOutcome;
+}
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
-  const scopes = new WeakMap<object, { resolved: Resolved; principal: AuthenticatedPrincipal }>();
+  const scopes = new WeakMap<object, ProbeScope>();
   const traces = ports.traceStore ?? createRoutingTraceStore();
   const targets = ports.targetStateStore ?? createRoutingTargetStateStore();
   const resolveSecret = createEncryptedProviderSecretResolver(connection, {
@@ -617,6 +658,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(503);
     const { principal, requestId, request } = input;
     const { router } = scope.resolved;
+    const probing = scope.probe !== undefined;
+    const probeCapture = scope.probe;
     const denial = async (reason: 'no-candidates' | 'limit') => {
       await audit.append({
         principalId: principal.id,
@@ -687,7 +730,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       classification: ReturnType<typeof classifyModelHealthFailure>,
       httpStatus: number | null,
     ): Promise<void> {
-      if (healthMode !== 'read-write') return;
+      if (probing || healthMode !== 'read-write') return;
       try {
         await healthStore.recordHealthResult({
           accountId: model.accountId,
@@ -823,9 +866,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           throw new DirectProviderFailure('other', true, true);
         await fresh();
         const successStatus = observedStatus ?? 200;
+        if (probeCapture) probeCapture.upstream = { httpStatus: successStatus };
         if (observedStatus !== undefined) observedHttpStatus.set(model.id, observedStatus);
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
-        if (completionHealth.status === 'ok')
+        if (!probing && completionHealth.status === 'ok')
           await persistHealth(model, now(), completionHealth, 200);
         completions.set(model.id, completion);
         return completion;
@@ -847,6 +891,35 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attemptSignal.aborted ? 'aborted' : 'read-error',
               )
             : error;
+        if (probeCapture) {
+          if (!started) {
+            probeCapture.localDenial ??=
+              effectiveError instanceof SelfServiceError
+                ? effectiveError
+                : new SelfServiceError(503);
+          } else if (
+            effectiveError instanceof DirectProviderFailure ||
+            effectiveError instanceof OpenRouterChatFailure
+          ) {
+            const observedErrorStatus =
+              observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
+            probeCapture.upstream = {
+              ...(observedErrorStatus !== undefined ? { httpStatus: observedErrorStatus } : {}),
+              ...(effectiveError.category === 'timeout' ? { timeout: true } : {}),
+              ...(effectiveError instanceof DirectProviderFailure && effectiveError.networkError
+                ? { networkError: true }
+                : {}),
+              ...(effectiveError.retryAfterSeconds !== undefined
+                ? { retryAfterSeconds: effectiveError.retryAfterSeconds }
+                : {}),
+              ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
+            };
+          } else if (effectiveError instanceof SelfServiceError) {
+            probeCapture.localDenial ??= effectiveError;
+          } else {
+            probeCapture.localDenial ??= new SelfServiceError(503);
+          }
+        }
         if (
           effectiveError instanceof DirectProviderFailure ||
           effectiveError instanceof OpenRouterChatFailure
@@ -903,7 +976,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           }
           const successlikeErrorStatus =
             observedStatus !== undefined && observedStatus >= 200 && observedStatus < 300;
-          if (started && !signal.aborted && !input.signal.aborted && !successlikeErrorStatus) {
+          if (
+            !probing &&
+            started &&
+            !signal.aborted &&
+            !input.signal.aborted &&
+            !successlikeErrorStatus
+          ) {
             const observedErrorStatus =
               observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
             const prior = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
@@ -934,9 +1013,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     try {
       await fresh();
-      healthMode = await probeHealthMode();
-      durableHealth = healthMode === 'read-write';
-      if (healthMode !== 'unavailable') {
+      if (!probing) {
+        healthMode = await probeHealthMode();
+        durableHealth = healthMode === 'read-write';
+      }
+      if (!probing && healthMode !== 'unavailable') {
         try {
           healthMap = await healthStore.getHealthMap([...new Set(capable.map((m) => m.accountId))]);
         } catch {
@@ -1108,11 +1189,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         maxAttempts: router.maxAttempts,
         totalTimeoutMs: router.totalTimeoutMs,
         traceStore: traces,
-        targetStateStore: targets,
+        targetStateStore: probing ? createRoutingTargetStateStore() : targets,
         ...(ports.random ? { random: ports.random } : {}),
         candidates: capable.map((m) => {
           const healthKey = modelHealthKey(m.accountId, m.upstreamModelId);
-          const healthy = isHealthSelectable(healthMap?.get(healthKey), now());
+          const healthy = probing || isHealthSelectable(healthMap?.get(healthKey), now());
           const verified = verifiedModelKeys.has(healthKey);
           return {
             id: m.id,
@@ -1152,7 +1233,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             }
             return audit.append(event);
           },
-          durableHealth: () => durableHealth,
+          durableHealth: () => probing || durableHealth,
           reserve: async ({ candidates }) => {
             await fresh();
             const policy = await connection.query(
@@ -1198,7 +1279,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!model) throw new SelfServiceError(503);
             const account = await models.account(model.accountId);
             if (!account) throw new SelfServiceError(503);
-            if (healthMode !== 'unavailable') {
+            if (!probing && healthMode !== 'unavailable') {
               try {
                 const latest = await healthStore.getHealthMap([model.accountId]);
                 if (
@@ -1599,6 +1680,220 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       },
     };
   }
+  const probeRuns = new Map<string, ProbeRun[]>();
+  const probeRunKey = (accountId: string, modelId: string) => `${accountId}\0${modelId}`;
+  function takeProbeRun(request: ModelHealthProbeRequest): ProbeRun | undefined {
+    const key = probeRunKey(request.accountId, request.modelId);
+    const list = probeRuns.get(key);
+    if (!list?.length) return undefined;
+    const index = list.findIndex((run) => run.origin === request.origin);
+    if (index < 0) return undefined;
+    const [run] = list.splice(index, 1);
+    if (!list.length) probeRuns.delete(key);
+    return run;
+  }
+  function probeAbortError() {
+    const error = new Error('probe local denial');
+    error.name = 'AbortError';
+    return error;
+  }
+  async function validateProbeTarget(
+    id: string,
+    expectedRevision: string,
+    principal: AuthenticatedPrincipal,
+  ) {
+    await assertPrincipal(principal);
+    const current = await models.readRegisteredModel(id);
+    if (!current) throw new SelfServiceError(404);
+    if (current.revision !== expectedRevision)
+      throw new SelfServiceError(409, 'model_revision_conflict', {
+        current: models.projectModel(current.model, current.revision),
+      });
+    if (!current.model.enabled) throw new SelfServiceError(400);
+    const configuration = await models.listRouters();
+    if (configuration.routers.some((router) => router.id === id)) throw new SelfServiceError(400);
+    await models.loadClassifications([current.model]);
+    const classification = models.classifyModel(
+      current.model.accountId,
+      current.model.upstreamModelId,
+    );
+    if (
+      !isModelChatEligible(
+        classification,
+        current.model.upstreamModelId,
+        current.model.chatOptIn === true,
+      )
+    )
+      throw new SelfServiceError(400, 'model_modality_unsupported');
+    if (
+      !permitted(principal, 'llm:InvokeModel', `model:${id}`) ||
+      !permitted(principal, 'llm:UseProvider', `provider:${current.model.accountId}`) ||
+      (current.model.providerSlug !== undefined &&
+        !permitted(principal, 'llm:UseProvider', `provider:${current.model.providerSlug}`))
+    )
+      throw new SelfServiceError(403);
+    const account = await models.requireAccount(current.model.accountId);
+    return { current, account };
+  }
+  async function buildProbeScope(
+    id: string,
+    principal: AuthenticatedPrincipal,
+    capture: ProbeCapture,
+  ) {
+    const resolved = await resolve(id, principal);
+    if (
+      !resolved ||
+      resolved.router.id !== id ||
+      resolved.router.candidates.length !== 1 ||
+      resolved.router.candidates[0]?.modelId !== id ||
+      resolved.models.length !== 1 ||
+      resolved.models[0]?.id !== id
+    )
+      throw new SelfServiceError(400);
+    const reference = Object.freeze({});
+    scopes.set(reference, { resolved, principal: structuredClone(principal), probe: capture });
+    return {
+      kind: 'owned' as const,
+      reference,
+      version: `self-service/${resolved.fingerprint}`,
+    };
+  }
+  const runtimeProber = createModelHealthProber({
+    maxBatchSize: 1,
+    minIntervalMs: 2_000,
+    now,
+    validateOrigin: async (origin) => {
+      await resolvePublicEndpoint(
+        { origin, path: '/v1/chat/completions' },
+        AbortSignal.timeout(5000),
+        ports.resolveHost,
+      );
+    },
+    transport: async (request, signal) => {
+      const run = takeProbeRun(request);
+      if (!run) throw probeAbortError();
+      try {
+        return await run.run(request, signal);
+      } catch (error) {
+        if (!signal.aborted)
+          run.denial.current ??=
+            error instanceof SelfServiceError ? error : new SelfServiceError(503);
+        throw probeAbortError();
+      }
+    },
+    recordResult: async (input) => {
+      await connection.transaction(async (tx) => {
+        await createModelHealthStore(tx).recordHealthResult({
+          ...input,
+          source: 'probe',
+          recordHistory: true,
+        });
+      });
+    },
+  });
+  async function probeModel(input: ProbeModelInput): Promise<ModelProbeResult> {
+    if (
+      typeof input.id !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(input.id) ||
+      typeof input.expectedRevision !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(input.expectedRevision) ||
+      input.confirmBillingRisk !== true
+    )
+      throw new SelfServiceError(400);
+    const emptyHealth: RegisteredModelHealth = {
+      status: 'unverified',
+      cooldownUntilMs: null,
+      lastCheckedAtMs: null,
+      reasonCode: null,
+      httpStatus: null,
+    };
+    if (input.signal.aborted) return { id: input.id, cancelled: true, health: emptyHealth };
+    const principal = structuredClone(input.principal);
+    if ((await probeModelHealthStorage(connection, 'probe')) !== 'available')
+      throw new SelfServiceError(503);
+    const validated = await validateProbeTarget(input.id, input.expectedRevision, principal);
+    if (input.signal.aborted) return { id: input.id, cancelled: true, health: emptyHealth };
+    const target = {
+      accountId: validated.current.model.accountId,
+      modelId: validated.current.model.upstreamModelId,
+      origin: validated.account.origin,
+    };
+    const denial: { current?: SelfServiceError } = {};
+    const runEntry: ProbeRun = {
+      ...target,
+      denial,
+      run: async (_request, signal) => {
+        if (signal.aborted) throw probeAbortError();
+        const capture: ProbeCapture = {};
+        try {
+          const current = await validateProbeTarget(input.id, input.expectedRevision, principal);
+          if (current.account.origin !== target.origin)
+            throw new SelfServiceError(400, 'account_origin_unsupported');
+          const route = await buildProbeScope(input.id, principal, capture);
+          const result = await invokeOwned({
+            route,
+            principal,
+            requestId: input.requestId,
+            request: {
+              model: input.id,
+              messages: [{ role: 'user' as const, content: 'ping' as const }],
+              max_tokens: 1,
+            },
+            signal,
+          });
+          if (capture.upstream) return capture.upstream;
+          if (capture.localDenial) throw capture.localDenial;
+          if (result.status === 'denied') {
+            if (result.reason === 'limit') throw new SelfServiceError(429);
+            throw new SelfServiceError(
+              permitted(principal, 'llm:InvokeModel', `model:${input.id}`) ? 503 : 403,
+            );
+          }
+          if (result.status === 'failed') throw new SelfServiceError(503);
+          return { httpStatus: 200 };
+        } catch (error) {
+          if (signal.aborted) throw probeAbortError();
+          if (error instanceof OwnedRequestUnsupported)
+            throw new SelfServiceError(400, 'model_modality_unsupported');
+          if (error instanceof SelfServiceError) throw error;
+          throw new SelfServiceError(503);
+        }
+      },
+    };
+    const key = probeRunKey(target.accountId, target.modelId);
+    const queue = probeRuns.get(key);
+    if (queue) queue.push(runEntry);
+    else probeRuns.set(key, [runEntry]);
+    try {
+      const batch = await runtimeProber.runBatch({
+        targets: [target],
+        confirmBillingRisk: true,
+        signal: input.signal,
+      });
+      if (denial.current) throw denial.current;
+      const outcome = batch.results[0];
+      if (!outcome) return { id: input.id, cancelled: true, health: emptyHealth };
+      return {
+        id: input.id,
+        cancelled: false,
+        health: {
+          status: outcome.status,
+          cooldownUntilMs: outcome.cooldownUntilMs,
+          lastCheckedAtMs: outcome.checkedAtMs,
+          reasonCode: outcome.reasonCode,
+          httpStatus: outcome.httpStatus,
+        },
+        outcome,
+      };
+    } finally {
+      const list = probeRuns.get(key);
+      if (list) {
+        const index = list.indexOf(runEntry);
+        if (index >= 0) list.splice(index, 1);
+        if (!list.length) probeRuns.delete(key);
+      }
+    }
+  }
   const embeddings = createEmbeddingRuntime({
     configuration: createEmbeddingConfiguration({
       connection,
@@ -1622,6 +1917,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     invokeOwned,
     discover,
     playground,
+    probeModel,
     owns: (route: OwnedChatRoute) => scopes.has(route.reference),
     trace: (requestId: string) => traces.get(requestId),
   };

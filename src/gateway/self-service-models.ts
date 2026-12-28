@@ -30,8 +30,17 @@ import {
 } from '../providers/model-modality.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
-import type { HealthModelModality } from '../routing/model-health-policy.ts';
+import type {
+  HealthModelModality,
+  ModelHealthReasonCode,
+  ModelHealthStatus,
+} from '../routing/model-health-policy.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
+import {
+  createModelHealthStore,
+  type ModelHealthRecord,
+  modelHealthKey as modelHealthKeyFor,
+} from '../storage/model-health-store.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
 import { readDiscoveryPolicy, writeDiscoveryPolicy } from './discovery-policy-store.ts';
@@ -137,12 +146,152 @@ function sameModelRevision(left: string, right: string): boolean {
   const b = Buffer.from(right, 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
 }
+export interface RegisteredModelHealth {
+  readonly status: ModelHealthStatus;
+  readonly cooldownUntilMs: number | null;
+  readonly lastCheckedAtMs: number | null;
+  readonly reasonCode: ModelHealthReasonCode | null;
+  readonly httpStatus: number | null;
+}
+export type HealthStorageStatus = 'available' | 'missing' | 'unavailable';
+function emptyModelHealth(): RegisteredModelHealth {
+  return {
+    status: 'unverified',
+    cooldownUntilMs: null,
+    lastCheckedAtMs: null,
+    reasonCode: null,
+    httpStatus: null,
+  };
+}
+function projectModelHealth(record: ModelHealthRecord | undefined): RegisteredModelHealth {
+  if (!record) return emptyModelHealth();
+  return {
+    status: record.status,
+    cooldownUntilMs: record.cooldownUntilMs,
+    lastCheckedAtMs: record.lastCheckedAtMs,
+    reasonCode: record.reasonCode,
+    httpStatus: record.httpStatus,
+  };
+}
+/** Optional health storage inspection; fail-closed modes reject absent or partial schemas. */
+export async function probeModelHealthStorage(
+  client: Pick<MigrationTransaction, 'query'>,
+  mode: 'read' | 'reset' | 'probe',
+): Promise<HealthStorageStatus> {
+  try {
+    const result = await client.query(
+      `SELECT
+        to_regclass('model_health_state') IS NOT NULL AS state_present,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN has_table_privilege(current_user, 'model_health_state', 'SELECT')
+          ELSE false END AS state_can_select,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN has_table_privilege(current_user, 'model_health_state', 'INSERT')
+          ELSE false END AS state_can_insert,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN has_table_privilege(current_user, 'model_health_state', 'UPDATE')
+          ELSE false END AS state_can_update,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN (
+            SELECT (NOT c.relrowsecurity)
+              OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
+              OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+            FROM pg_class c WHERE c.oid = to_regclass('model_health_state')
+          )
+          ELSE false END AS state_rls_usable,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN (
+            SELECT count(*)::int = 2
+              AND bool_and(a.attname IN ('account_id', 'model_id'))
+            FROM pg_index i
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+            WHERE i.indrelid = to_regclass('model_health_state')
+              AND i.indisprimary
+              AND i.indisvalid
+          )
+          ELSE false END AS state_pk_usable,
+        CASE WHEN to_regclass('model_health_state') IS NOT NULL
+          THEN (
+            SELECT count(*)::int FROM pg_attribute
+            WHERE attrelid = to_regclass('model_health_state')
+              AND attnum > 0 AND NOT attisdropped
+              AND (attname, atttypid) IN (
+                ('account_id','text'::regtype), ('model_id','text'::regtype),
+                ('status','text'::regtype), ('cooldown_kind','text'::regtype),
+                ('cooldown_until_ms','bigint'::regtype), ('http_status','integer'::regtype),
+                ('reason_code','text'::regtype), ('consecutive_failures','integer'::regtype),
+                ('last_checked_at_ms','bigint'::regtype), ('last_ok_at_ms','bigint'::regtype),
+                ('last_source','text'::regtype), ('manual_override','boolean'::regtype),
+                ('latency_ms','integer'::regtype), ('updated_at_ms','bigint'::regtype)
+              )
+          )
+          ELSE 0 END AS state_col_count,
+        to_regclass('model_health_probe_events') IS NOT NULL AS events_present,
+        CASE WHEN to_regclass('model_health_probe_events') IS NOT NULL
+          THEN has_table_privilege(current_user, 'model_health_probe_events', 'INSERT')
+          ELSE false END AS events_can_insert,
+        CASE WHEN to_regclass('model_health_probe_events') IS NOT NULL
+          THEN (
+            SELECT (NOT c.relrowsecurity)
+              OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
+              OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+            FROM pg_class c WHERE c.oid = to_regclass('model_health_probe_events')
+          )
+          ELSE false END AS events_rls_usable,
+        CASE WHEN to_regclass('model_health_probe_events') IS NOT NULL
+          THEN (
+            SELECT count(*)::int FROM pg_attribute
+            WHERE attrelid = to_regclass('model_health_probe_events')
+              AND attnum > 0 AND NOT attisdropped
+              AND attname IN (
+                'event_id','account_id','model_id','probed_at_ms','status','http_status',
+                'reason_code','latency_ms','cooldown_kind','cooldown_until_ms'
+              )
+          )
+          ELSE 0 END AS events_col_count,
+        to_regclass('model_health_probe_events_event_id_seq') IS NOT NULL AS seq_present,
+        CASE WHEN to_regclass('model_health_probe_events_event_id_seq') IS NOT NULL
+          THEN has_sequence_privilege(
+            current_user, 'model_health_probe_events_event_id_seq', 'USAGE'
+          )
+          ELSE false END AS seq_usage`,
+      [],
+    );
+    const row = selfServiceRow(result.rows[0] ?? {});
+    if (row.state_present !== true) return 'missing';
+    if (
+      Number(row.state_col_count) !== 14 ||
+      row.state_pk_usable !== true ||
+      row.state_rls_usable !== true ||
+      row.state_can_select !== true
+    )
+      return 'unavailable';
+    if (mode === 'reset' && row.state_can_update !== true) return 'unavailable';
+    if (mode === 'probe') {
+      if (row.state_can_insert !== true || row.state_can_update !== true) return 'unavailable';
+      if (
+        row.events_present !== true ||
+        row.events_can_insert !== true ||
+        row.events_rls_usable !== true ||
+        Number(row.events_col_count) !== 10 ||
+        row.seq_present !== true ||
+        row.seq_usage !== true
+      )
+        return 'unavailable';
+    }
+    return 'available';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 /** API response projection: classification and revision are never persisted inside the strict definition JSONB. */
 export type ProjectedRegisteredModel = RegisteredModel &
   ModelClassification & {
     readonly healthModality: HealthModelModality;
     readonly purpose: RouterPurpose;
     readonly execution: ModelExecutionEligibility;
+    readonly health: RegisteredModelHealth;
     readonly revision?: string;
   };
 /** What a read returns. Unlike a Save, a stored router may turn out to have no candidate left. */
@@ -249,11 +398,11 @@ export type SelfServiceErrorCode =
   | 'discovery_rejected'
   | 'discovery_response_invalid';
 export class SelfServiceError extends Error {
-  readonly status: 400 | 404 | 409 | 429 | 503;
+  readonly status: 400 | 403 | 404 | 409 | 429 | 503;
   readonly code: SelfServiceErrorCode;
   readonly current?: ProjectedRegisteredModel;
   constructor(
-    status: 400 | 404 | 409 | 429 | 503,
+    status: 400 | 403 | 404 | 409 | 429 | 503,
     code: SelfServiceErrorCode = 'self_service_unavailable',
     details?: { readonly current?: ProjectedRegisteredModel },
   ) {
@@ -313,6 +462,15 @@ const saveSchema = z.strictObject({
     .min(0)
     .max(Number.MAX_SAFE_INTEGER - 1),
   routers: z.array(savedRouterSchema).max(128),
+});
+const healthMutationSchema = z.strictObject({
+  id,
+  expectedRevision: modelRevisionSchema,
+});
+const chatOptInMutationSchema = z.strictObject({
+  id,
+  expectedRevision: modelRevisionSchema,
+  enabled: z.boolean(),
 });
 export type SharedMetadataStatus = 'available' | 'missing' | 'unavailable';
 export interface SelfServiceModelLogEntry {
@@ -663,7 +821,11 @@ export function createSelfServiceModels(
       classifyModelId(upstreamModelId)
     );
   }
-  function projectModel(model: RegisteredModel, revision?: string): ProjectedRegisteredModel {
+  function projectModel(
+    model: RegisteredModel,
+    revision?: string,
+    health?: RegisteredModelHealth,
+  ): ProjectedRegisteredModel {
     const classification = classifyModel(model.accountId, model.upstreamModelId);
     const healthModality = projectHealthModality(classification, model.upstreamModelId);
     return {
@@ -672,6 +834,7 @@ export function createSelfServiceModels(
       healthModality,
       purpose: routerPurposeFor(healthModality),
       execution: modelExecutionEligibility(classification, model.enabled),
+      health: health ?? emptyModelHealth(),
       ...(revision !== undefined ? { revision } : {}),
     };
   }
@@ -731,9 +894,54 @@ export function createSelfServiceModels(
     );
     return result.rows.map((row) => registeredModelSchema.parse(selfServiceRow(row).definition));
   }
-  async function listProjectedModels(
+  async function readRegisteredModel(
+    modelId: string,
     client: Pick<MigrationTransaction, 'query'> = connection,
-  ): Promise<ProjectedRegisteredModel[]> {
+    forUpdate = false,
+  ) {
+    const result = await client.query(
+      `SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models WHERE model_id=$1${forUpdate ? ' FOR UPDATE' : ''}`,
+      [modelId],
+    );
+    if (result.rows.length === 0) return undefined;
+    if (result.rows.length !== 1) throw new SelfServiceError(503);
+    const parsed = selfServiceRow(result.rows[0]);
+    const model = registeredModelSchema.parse(parsed.definition);
+    const updatedAtMs = updatedAtMsSchema.parse(parsed.updated_at_ms);
+    return {
+      model,
+      revision: computeModelRevision(model, updatedAtMs),
+      rawDefinition: parsed.definition,
+      updatedAtMs,
+    };
+  }
+  async function healthMapFor(
+    models: readonly RegisteredModel[],
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ) {
+    const status = await probeModelHealthStorage(client, 'read');
+    if (status !== 'available') return { status, map: undefined };
+    const accountIds = [...new Set(models.map((model) => model.accountId))];
+    if (!accountIds.length) return { status, map: new Map<string, ModelHealthRecord>() };
+    try {
+      return { status, map: await createModelHealthStore(client).getHealthMap(accountIds) };
+    } catch {
+      return { status: 'unavailable' as const, map: undefined };
+    }
+  }
+  async function healthForModel(
+    model: RegisteredModel,
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ): Promise<RegisteredModelHealth> {
+    const { map } = await healthMapFor([model], client);
+    return projectModelHealth(map?.get(modelHealthKeyFor(model.accountId, model.upstreamModelId)));
+  }
+  async function listProjectedModelsWithHealth(
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ): Promise<{
+    readonly data: ProjectedRegisteredModel[];
+    readonly healthStorage: HealthStorageStatus;
+  }> {
     const result = await client.query(
       'SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models ORDER BY model_id',
       [],
@@ -748,7 +956,29 @@ export function createSelfServiceModels(
       entries.map((entry) => entry.model),
       client,
     );
-    return entries.map(({ model, revision }) => projectModel(model, revision));
+    const health = await healthMapFor(
+      entries.map((entry) => entry.model),
+      client,
+    );
+    return {
+      data: entries.map(({ model, revision }) =>
+        projectModel(
+          model,
+          revision,
+          health.map
+            ? projectModelHealth(
+                health.map.get(modelHealthKeyFor(model.accountId, model.upstreamModelId)),
+              )
+            : undefined,
+        ),
+      ),
+      healthStorage: health.status,
+    };
+  }
+  async function listProjectedModels(
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ): Promise<ProjectedRegisteredModel[]> {
+    return (await listProjectedModelsWithHealth(client)).data;
   }
   /** Keyset pages keep even maximum-width definitions comfortably below 1 MiB. */
   async function listModelPage(search: URLSearchParams) {
@@ -791,19 +1021,38 @@ export function createSelfServiceModels(
       parsedRows.map((entry) => entry.model),
       connection,
     );
-    const matched: ProjectedRegisteredModel[] = [];
-    for (const { model, revision } of parsedRows) {
-      const projected = projectModel(model, revision);
-      if (modality !== null && projected.modality !== modality) continue;
-      matched.push(projected);
+    const matched: typeof parsedRows = [];
+    for (const entry of parsedRows) {
+      if (
+        modality !== null &&
+        classifyModel(entry.model.accountId, entry.model.upstreamModelId).modality !== modality
+      )
+        continue;
+      matched.push(entry);
       if (matched.length > pageLimit) break;
     }
-    const data = matched.slice(0, pageLimit);
+    const entries = matched.slice(0, pageLimit);
+    const health = await healthMapFor(
+      entries.map((entry) => entry.model),
+      connection,
+    );
+    const data = entries.map(({ model, revision }) =>
+      projectModel(
+        model,
+        revision,
+        health.map
+          ? projectModelHealth(
+              health.map.get(modelHealthKeyFor(model.accountId, model.upstreamModelId)),
+            )
+          : undefined,
+      ),
+    );
     return {
       object: 'list',
       data,
       ...(matched.length > data.length ? { next: data.at(-1)?.id } : {}),
       limit: MODEL_LIMIT,
+      healthStorage: health.status,
     };
   }
   async function listRouters(client: Pick<MigrationTransaction, 'query'> = connection) {
@@ -1459,6 +1708,99 @@ export function createSelfServiceModels(
       return nextRevision !== undefined ? { id: modelId, revision: nextRevision } : { id: modelId };
     });
   }
+  async function conflictCurrent(
+    current: { readonly model: RegisteredModel; readonly revision: string },
+    tx: MigrationTransaction,
+  ) {
+    await loadClassifications([current.model], tx, true);
+    return projectModel(current.model, current.revision, await healthForModel(current.model, tx));
+  }
+  async function resetModelHealth(context: ProviderAccountAuditContext, input: unknown) {
+    const parsed = healthMutationSchema.safeParse(input);
+    if (!parsed.success) throw new SelfServiceError(400);
+    if ((await probeModelHealthStorage(connection, 'reset')) !== 'available')
+      throw new SelfServiceError(503);
+    return durable.transaction(async (tx) => {
+      const current = await readRegisteredModel(parsed.data.id, tx, true);
+      if (!current) throw new SelfServiceError(404);
+      if (!sameModelRevision(current.revision, parsed.data.expectedRevision)) {
+        throw new SelfServiceError(409, 'model_revision_conflict', {
+          current: await conflictCurrent(current, tx),
+        });
+      }
+      const record = await createModelHealthStore(tx).resetHealth(
+        current.model.accountId,
+        current.model.upstreamModelId,
+        now(),
+      );
+      await audit(tx, context, 'registered-models-reset-health', parsed.data.id, 'allowed');
+      return { id: parsed.data.id, health: projectModelHealth(record) };
+    });
+  }
+  async function setModelChatOptIn(context: ProviderAccountAuditContext, input: unknown) {
+    const parsed = chatOptInMutationSchema.safeParse(input);
+    if (!parsed.success) throw new SelfServiceError(400);
+    return durable.transaction(async (tx) => {
+      const current = await readRegisteredModel(parsed.data.id, tx, true);
+      if (!current) throw new SelfServiceError(404);
+      if (!sameModelRevision(current.revision, parsed.data.expectedRevision)) {
+        throw new SelfServiceError(409, 'model_revision_conflict', {
+          current: await conflictCurrent(current, tx),
+        });
+      }
+      await loadClassifications([current.model], tx, true);
+      const classification = classifyModel(current.model.accountId, current.model.upstreamModelId);
+      if (parsed.data.enabled) {
+        if (isHardBlockedModality(classification) || !requiresOperatorConfirmation(classification))
+          throw new SelfServiceError(400, 'model_modality_unsupported');
+      }
+      const hadOptIn = current.model.chatOptIn === true;
+      if (hadOptIn === parsed.data.enabled) {
+        await audit(tx, context, 'registered-models-chat-opt-in', parsed.data.id, 'allowed');
+        return { id: parsed.data.id, revision: current.revision, chatOptIn: hadOptIn };
+      }
+      const { chatOptIn: _existingOptIn, ...withoutOptIn } = current.model;
+      const nextModel = registeredModelSchema.parse(
+        parsed.data.enabled ? { ...withoutOptIn, chatOptIn: true } : withoutOptIn,
+      );
+      const eventId = await audit(
+        tx,
+        context,
+        'registered-models-chat-opt-in',
+        parsed.data.id,
+        'allowed',
+      );
+      const updated = await tx.query(
+        `UPDATE self_service_registered_models
+         SET definition=$2::jsonb,
+             updated_at_ms=GREATEST($3::bigint, updated_at_ms + 1)
+         WHERE model_id=$1
+           AND updated_at_ms=$4::bigint
+           AND definition=$5::jsonb
+         RETURNING updated_at_ms::text AS updated_at_ms`,
+        [
+          parsed.data.id,
+          JSON.stringify(nextModel),
+          versionStamp(eventId),
+          current.updatedAtMs,
+          JSON.stringify(current.rawDefinition),
+        ],
+      );
+      if (updated.rows.length !== 1) {
+        const reread = await readRegisteredModel(parsed.data.id, tx);
+        if (!reread) throw new SelfServiceError(404);
+        throw new SelfServiceError(409, 'model_revision_conflict', {
+          current: await conflictCurrent(reread, tx),
+        });
+      }
+      const updatedAtMs = updatedAtMsSchema.parse(selfServiceRow(updated.rows[0]).updated_at_ms);
+      return {
+        id: parsed.data.id,
+        revision: computeModelRevision(nextModel, updatedAtMs),
+        chatOptIn: parsed.data.enabled,
+      };
+    });
+  }
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
@@ -1623,6 +1965,8 @@ export function createSelfServiceModels(
   return {
     listModels,
     listProjectedModels,
+    listProjectedModelsWithHealth,
+    readRegisteredModel,
     listModelPage,
     sharedMetadataStatus,
     recordClassifications,
@@ -1634,6 +1978,8 @@ export function createSelfServiceModels(
     readDiscoveryPreference,
     listRouters,
     writeModel,
+    resetModelHealth,
+    setModelChatOptIn,
     saveRouters,
     registry,
     mergeRegistry,
