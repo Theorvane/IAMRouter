@@ -1,3 +1,7 @@
+// Keep local constants inside src/shared so browser workspace builds stay self-contained.
+const MAX_JEV_OPTIONS = 8;
+const MAX_LEGACY_JEV_OPTIONS = 255;
+
 /** Exact nonsecret principal references; never normalized or interpreted as patterns. */
 export function validAuditPrincipalReference(value: unknown): value is string {
   return (
@@ -160,6 +164,33 @@ function ownedArray(value: unknown, minimum: number, maximum = 1024): unknown[] 
   });
 }
 
+export const OWNED_JEV_FALLBACK_REASONS = [
+  'invalid-request',
+  'unauthorized',
+  'rate-limited',
+  'upstream-error',
+  'unavailable',
+  'state-limit',
+  'invalid-options',
+  'invalid-response',
+  'invalid-thresholds',
+  'below-threshold',
+  'timeout',
+  'jev-error',
+  'single-candidate',
+  'tool-continuation',
+  'disabled',
+  'circuit-open',
+] as const;
+
+export type OwnedJevFallbackReason = (typeof OWNED_JEV_FALLBACK_REASONS)[number];
+
+function ownedHttpStatus(value: unknown): number {
+  const status = count(value);
+  if (status < 100 || status > 599) throw new InvalidGatewayAuditEvent();
+  return status;
+}
+
 function ownedShortlist(value: unknown): RecordValue {
   const input = ownedFields(value, ['eligibleCount', 'shortlistedCount', 'omittedCount', 'reason']);
   const eligibleCount = count(input.eligibleCount);
@@ -170,14 +201,16 @@ function ownedShortlist(value: unknown): RecordValue {
     'state-limit',
     'candidate-and-state-limit',
   ] as const);
+  const isValidForCap = (cap: number) =>
+    (reason === 'candidate-limit' && eligibleCount > cap && shortlistedCount === cap) ||
+    (reason === 'state-limit' && eligibleCount <= cap && shortlistedCount < eligibleCount) ||
+    (reason === 'candidate-and-state-limit' && eligibleCount > cap && shortlistedCount < cap);
   const reasonMatchesCounts =
-    (reason === 'candidate-limit' && eligibleCount > 255 && shortlistedCount === 255) ||
-    (reason === 'state-limit' && eligibleCount <= 255 && shortlistedCount < eligibleCount) ||
-    (reason === 'candidate-and-state-limit' && eligibleCount > 255 && shortlistedCount < 255);
+    isValidForCap(MAX_JEV_OPTIONS) || isValidForCap(MAX_LEGACY_JEV_OPTIONS);
   if (
     eligibleCount < 2 ||
     eligibleCount > 8192 ||
-    shortlistedCount > 255 ||
+    shortlistedCount > MAX_LEGACY_JEV_OPTIONS ||
     shortlistedCount > eligibleCount ||
     omittedCount < 1 ||
     shortlistedCount + omittedCount !== eligibleCount ||
@@ -194,14 +227,21 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     ownedFields(value, ['routeVersion', 'modelAlias', 'candidateIds']);
   else if (kind === 'owned-selection') {
     const input = record(value);
-    const hasShortlist = Object.hasOwn(input, 'shortlist');
-    ownedFields(
-      value,
-      hasShortlist
-        ? ['routeVersion', 'modelAlias', 'candidateId', 'selection', 'strategy', 'shortlist']
-        : ['routeVersion', 'modelAlias', 'candidateId', 'selection', 'strategy'],
+    const optionalKeys = ['shortlist', 'jevFallbackReason', 'jevHttpStatus'].filter((key) =>
+      Object.hasOwn(input, key),
     );
-    if (hasShortlist) ownedShortlist(input.shortlist);
+    ownedFields(value, [
+      'routeVersion',
+      'modelAlias',
+      'candidateId',
+      'selection',
+      'strategy',
+      ...optionalKeys,
+    ]);
+    if (Object.hasOwn(input, 'shortlist')) ownedShortlist(input.shortlist);
+    if (Object.hasOwn(input, 'jevFallbackReason'))
+      oneOf(input.jevFallbackReason, OWNED_JEV_FALLBACK_REASONS);
+    if (Object.hasOwn(input, 'jevHttpStatus')) ownedHttpStatus(input.jevHttpStatus);
   } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
@@ -216,13 +256,22 @@ function ownedDetails(event: RecordValue): RecordValue {
     'modelAlias',
   ];
   const hasShortlist = event.kind === 'owned-selection' && Object.hasOwn(event, 'shortlist');
+  const hasJevFallbackReason =
+    event.kind === 'owned-selection' && Object.hasOwn(event, 'jevFallbackReason');
+  const hasJevHttpStatus =
+    event.kind === 'owned-selection' && Object.hasOwn(event, 'jevHttpStatus');
   const fields =
     event.kind === 'owned-selection-started'
       ? ['candidateIds']
       : event.kind === 'owned-selection'
-        ? hasShortlist
-          ? ['candidateId', 'selection', 'strategy', 'shortlist']
-          : ['candidateId', 'selection', 'strategy']
+        ? [
+            'candidateId',
+            'selection',
+            'strategy',
+            ...(hasShortlist ? ['shortlist'] : []),
+            ...(hasJevFallbackReason ? ['jevFallbackReason'] : []),
+            ...(hasJevHttpStatus ? ['jevHttpStatus'] : []),
+          ]
         : ['reason'];
   ownedFields(event, [...common, ...fields]);
   for (const entry of ownedArray(event.policyVersions, 0)) ownedFields(entry, ['id', 'version']);
@@ -246,6 +295,10 @@ function ownedDetails(event: RecordValue): RecordValue {
         'custom',
       ] as const),
       ...(hasShortlist ? { shortlist: ownedShortlist(event.shortlist) } : {}),
+      ...(hasJevFallbackReason
+        ? { jevFallbackReason: oneOf(event.jevFallbackReason, OWNED_JEV_FALLBACK_REASONS) }
+        : {}),
+      ...(hasJevHttpStatus ? { jevHttpStatus: ownedHttpStatus(event.jevHttpStatus) } : {}),
     };
   return {
     ...base,

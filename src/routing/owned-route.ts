@@ -1,6 +1,10 @@
 import type { AuditAttribution } from '../audit/attribution.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import { type OpenRouterChatAttempt, OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
+import {
+  OWNED_JEV_FALLBACK_REASONS,
+  type OwnedJevFallbackReason,
+} from '../shared/audit/event-projection.ts';
 import type { UsageRecord } from '../usage/record-usage.ts';
 import { authorizeCandidates, type RouteCandidate } from './authorize-candidates.ts';
 import {
@@ -46,6 +50,8 @@ export interface OwnedCandidate {
   readonly description?: string;
   /** Optional positive integer weight used by stage-level weighted strategy (default 1). */
   readonly weight?: number;
+  /** Optional chat-verification tie-break tier (lower is more verified); never overrides priority. */
+  readonly fallbackTier?: number;
   /** Optional cooldown/circuit state key (defaults to candidate id). */
   readonly stateKey?: string;
 }
@@ -76,6 +82,8 @@ export type OwnedAuditEvent =
       readonly selection?: 'strategy' | 'deterministic-fallback';
       readonly strategy?: 'administrator-priority' | 'jev-research' | 'custom';
       readonly shortlist?: JevShortlistSummary;
+      readonly jevFallbackReason?: OwnedJevFallbackReason;
+      readonly jevHttpStatus?: number;
       readonly reason?: 'no-candidates' | 'configuration' | 'reservation';
     });
 
@@ -231,6 +239,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       upstreamModelId: candidate.upstreamModelId,
       ...(candidate.providerSlug === undefined ? {} : { providerSlug: candidate.providerSlug }),
       ...(candidate.weight === undefined ? {} : { weight: candidate.weight }),
+      ...(candidate.fallbackTier === undefined ? {} : { fallbackTier: candidate.fallbackTier }),
       ...(candidate.description === undefined ? {} : { description: candidate.description }),
       capabilityEligible: candidate.capabilityEligible === true,
       healthy: candidate.healthy === true,
@@ -310,14 +319,16 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     const strategyCandidates =
       normalizedStrategy === 'jev' && firstStage.length >= 2 ? firstStage : eligible;
     const metadata = Object.freeze(
-      strategyCandidates.map(({ id, priority, providerId, upstreamModelId, description }) =>
-        Object.freeze({
-          id,
-          priority,
-          providerId,
-          upstreamModelId,
-          ...(description === undefined ? {} : { description }),
-        }),
+      strategyCandidates.map(
+        ({ id, priority, providerId, upstreamModelId, description, fallbackTier }) =>
+          Object.freeze({
+            id,
+            priority,
+            providerId,
+            upstreamModelId,
+            ...(description === undefined ? {} : { description }),
+            ...(fallbackTier === undefined ? {} : { fallbackTier }),
+          }),
       ),
     );
 
@@ -381,6 +392,18 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     const ordered = finalPlan.attempts.map((entry) => entry.owned);
     const primary = ordered[0];
     if (!primary) throw new Error('Empty admitted candidate set');
+    const jevFallbackReason =
+      jevDecision?.fallbackReason !== undefined &&
+      (OWNED_JEV_FALLBACK_REASONS as readonly string[]).includes(jevDecision.fallbackReason)
+        ? (jevDecision.fallbackReason as OwnedJevFallbackReason)
+        : undefined;
+    const jevHttpStatus =
+      jevDecision?.httpStatus !== undefined &&
+      Number.isSafeInteger(jevDecision.httpStatus) &&
+      jevDecision.httpStatus >= 100 &&
+      jevDecision.httpStatus <= 599
+        ? jevDecision.httpStatus
+        : undefined;
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection',
@@ -391,6 +414,8 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           : 'deterministic-fallback',
       strategy: strategyKind,
       ...(jevDecision?.shortlist ? { shortlist: jevDecision.shortlist } : {}),
+      ...(jevFallbackReason !== undefined ? { jevFallbackReason } : {}),
+      ...(jevHttpStatus !== undefined ? { jevHttpStatus } : {}),
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));
@@ -516,6 +541,12 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
                 : { fallbackReason: outcome.fallbackReason }),
               latencyMs: outcome.latencyMs,
               possiblyBilled: outcome.possiblyBilled,
+              ...(outcome.classification?.billingGuarantee === undefined
+                ? {}
+                : { billingGuarantee: outcome.classification.billingGuarantee }),
+              ...(outcome.classification?.diagnosticReason === undefined
+                ? {}
+                : { diagnosticReason: outcome.classification.diagnosticReason }),
               contentDelivered: outcome.contentDelivered,
             });
           },

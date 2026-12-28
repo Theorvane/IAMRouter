@@ -1,3 +1,134 @@
-/** Existing local Jev client boundaries, not a claim about remote server capacity. */
-export const MAX_JEV_OPTIONS = 255;
-export const MAX_JEV_WIRE_STATE_CHARS = 32768;
+/** Server-enforced Malkuth-2B Jev `/v1/decisions` contract boundaries. */
+export const MIN_JEV_OPTIONS = 2;
+export const MAX_JEV_OPTIONS = 8;
+export const MAX_JEV_OPTION_CHARS = 160;
+export const MAX_JEV_MAX_RENDERED_TOKENS = 512;
+export const MAX_JEV_HEAD_LEN = 384;
+export const JEV_TEMPLATE_OVERHEAD_TOKENS = 40;
+/** Conservative character cap aligned with the 512 rendered-token / 384 head-token budget. */
+export const MAX_JEV_WIRE_STATE_CHARS = 1200;
+/** Historical client cap accepted when reading previously persisted audit/trace shortlist rows. */
+export const MAX_LEGACY_JEV_OPTIONS = 255;
+
+/**
+ * Conservative token estimator for Jev `/v1/decisions` rendered prompts (no external tokenizer).
+ * Overestimates slightly so requests stay safely under `head_max_len: 384` and `max_rendered_tokens: 512`:
+ * - Non-ASCII code points (CJK, emoji, multibyte UTF-8): 2 tokens each.
+ * - Optional leading whitespace + ASCII alphanumeric word/identifier: ceil(len / 4) tokens.
+ * - Punctuation/symbol runs (e.g. JSON delimiters): ceil(len * 0.75) tokens.
+ * - Standalone whitespace runs: 1 token.
+ */
+export function estimateJevTokens(text: string): number {
+  let tokens = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.codePointAt(i) ?? 0;
+    const charLen = code > 0xffff ? 2 : 1;
+    if (code > 0x7f) {
+      tokens += 2;
+      i += charLen;
+      continue;
+    }
+    const ch = text[i] ?? '';
+    if (/\s/u.test(ch)) {
+      let end = i + 1;
+      while (end < text.length && /\s/u.test(text[end] ?? '')) end++;
+      if (end < text.length && /[A-Za-z0-9]/u.test(text[end] ?? '')) {
+        let wordEnd = end + 1;
+        while (wordEnd < text.length && /[A-Za-z0-9]/u.test(text[wordEnd] ?? '')) wordEnd++;
+        tokens += Math.ceil((wordEnd - end) / 4);
+        i = wordEnd;
+      } else {
+        tokens += 1;
+        i = end;
+      }
+      continue;
+    }
+    if (/[A-Za-z0-9]/u.test(ch)) {
+      let end = i + 1;
+      while (end < text.length && /[A-Za-z0-9]/u.test(text[end] ?? '')) end++;
+      tokens += Math.ceil((end - i) / 4);
+      i = end;
+      continue;
+    }
+    let end = i + 1;
+    while (
+      end < text.length &&
+      (text.codePointAt(end) ?? 0) <= 0x7f &&
+      !/[\sA-Za-z0-9]/u.test(text[end] ?? '')
+    ) {
+      end++;
+    }
+    tokens += Math.ceil((end - i) * 0.75);
+    i = end;
+  }
+  return tokens;
+}
+
+/** True when a candidate Jev `/v1/decisions` option satisfies the server length and non-empty contract. */
+export function isValidJevOption(option: string): boolean {
+  return option.trim().length > 0 && option.length <= MAX_JEV_OPTION_CHARS;
+}
+
+/** True when an option list satisfies `2..8` distinct nonempty `<=160`-char string entries. */
+export function isValidJevOptionList(options: unknown): options is readonly string[] {
+  if (
+    !Array.isArray(options) ||
+    options.length < MIN_JEV_OPTIONS ||
+    options.length > MAX_JEV_OPTIONS
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const option of options) {
+    if (typeof option !== 'string' || !isValidJevOption(option) || seen.has(option)) {
+      return false;
+    }
+    seen.add(option);
+  }
+  return true;
+}
+
+/** Validates a caller-supplied Jev option cap (`2..8` finite safe integer). */
+export function validateJevMaxOptions(maxOptions: unknown): number {
+  if (
+    typeof maxOptions !== 'number' ||
+    !Number.isSafeInteger(maxOptions) ||
+    maxOptions < MIN_JEV_OPTIONS ||
+    maxOptions > MAX_JEV_OPTIONS
+  ) {
+    throw new RangeError('Invalid Jev maxOptions');
+  }
+  return maxOptions;
+}
+
+/** Validates a caller-supplied Jev wire-state character cap (`1..MAX_JEV_WIRE_STATE_CHARS`). */
+export function validateJevMaxWireStateChars(maxWireStateChars: unknown): number {
+  if (
+    typeof maxWireStateChars !== 'number' ||
+    !Number.isSafeInteger(maxWireStateChars) ||
+    maxWireStateChars < 1 ||
+    maxWireStateChars > MAX_JEV_WIRE_STATE_CHARS
+  ) {
+    throw new RangeError('Invalid Jev maxWireStateChars');
+  }
+  return maxWireStateChars;
+}
+
+/** Checks conservative head-token (`384`) and total rendered-token (`512`) limits for a Jev call. */
+export function fitsJevPromptBudget(input: {
+  readonly stateJson: string;
+  readonly instruction: string;
+  readonly options: readonly string[];
+  readonly maxWireStateChars?: number;
+}): boolean {
+  const stateCap = input.maxWireStateChars ?? MAX_JEV_WIRE_STATE_CHARS;
+  if (input.stateJson.length > stateCap) return false;
+  const headTokens =
+    JEV_TEMPLATE_OVERHEAD_TOKENS +
+    estimateJevTokens(input.instruction) +
+    estimateJevTokens(input.stateJson);
+  if (headTokens > MAX_JEV_HEAD_LEN) return false;
+  const totalTokens = headTokens + estimateJevTokens(JSON.stringify(input.options));
+  return totalTokens <= MAX_JEV_MAX_RENDERED_TOKENS;
+}

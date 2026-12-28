@@ -10,8 +10,12 @@ import {
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
 import { createRoutingTraceStore, sanitizeRoutingTrace } from '../src/routing/routing-trace.ts';
-import { decodeSanhouseResearchDecision } from '../src/routing/sanhouse-choice.ts';
+import {
+  createSanhouseTransport,
+  decodeSanhouseResearchDecision,
+} from '../src/routing/sanhouse-choice.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
+import { projectGatewayAuditEvent } from '../src/shared/audit/event-projection.ts';
 import { consumeDirectOpenAITextResponse } from '../src/streaming/direct-openai-text-response.ts';
 import { consumeOpenRouterTextResponse } from '../src/streaming/openrouter-stream-response.ts';
 
@@ -870,9 +874,7 @@ test('THE-263: 2,218-candidate Jev shortlist exposes bounded audit/trace metadat
   const trace = traceStore.get('req-the-263-verified-404');
   assert.ok(trace?.jev?.shortlist);
   assert.equal(trace.jev.shortlist.eligibleCount, 2218);
-  assert.ok(
-    trace.jev.shortlist.shortlistedCount >= 2 && trace.jev.shortlist.shortlistedCount <= 255,
-  );
+  assert.ok(trace.jev.shortlist.shortlistedCount >= 2 && trace.jev.shortlist.shortlistedCount <= 8);
   assert.equal(trace.jev.shortlist.omittedCount, 2218 - trace.jev.shortlist.shortlistedCount);
   assert.equal(trace.jev.shortlist.reason, 'candidate-and-state-limit');
   const selectionAudit = audits.find((e) => e.kind === 'owned-selection');
@@ -970,4 +972,253 @@ test('THE-263: 2,218-candidate Jev shortlist exposes bounded audit/trace metadat
     });
     assert.equal(sanitized.jev?.shortlist, undefined);
   }
+});
+
+test('HTTP 422 Jev rejection propagates sanitized invalid-request reason and status into trace and audit', async () => {
+  const traceStore = createRoutingTraceStore();
+  const audits: OwnedAuditEvent[] = [];
+  const transport = createSanhouseTransport({
+    credentialRef: 'jev-secret',
+    resolveSecret: async () => 'synthetic-jev-token',
+    fetcher: async () =>
+      new Response('{"error":"too many options secret-leak"}', {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: transport,
+  });
+  const res = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-jev-422-trace',
+    routeVersion: 'v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [{ id: 'p1', providerId: 'p1', kind: 'direct' }],
+    candidates: [
+      {
+        id: 'c1',
+        registrationId: 'p1',
+        providerId: 'p1',
+        upstreamModelId: 'gpt-4o-mini',
+        priority: 0,
+        capabilityEligible: true,
+        healthy: true,
+        quotaEligible: true,
+      },
+      {
+        id: 'c2',
+        registrationId: 'p1',
+        providerId: 'p1',
+        upstreamModelId: 'gpt-4o',
+        priority: 0,
+        capabilityEligible: true,
+        healthy: true,
+        quotaEligible: true,
+      },
+    ],
+    strategy,
+    routeStrategy: 'jev',
+    traceStore,
+    ports: {
+      now: () => 1000,
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async (event) => {
+        audits.push(event);
+      },
+      writeUsage: async () => {},
+      invokeDirect: async () => 'ok',
+    },
+  });
+  assert.equal(res.status, 'invoked');
+  const trace = traceStore.get('req-jev-422-trace');
+  assert.equal(trace?.jev?.outcome, 'error');
+  assert.equal(trace?.jev?.fallbackReason, 'invalid-request');
+  assert.equal(trace?.jev?.httpStatus, 422);
+  const selAudit = audits.find((e) => e.kind === 'owned-selection');
+  assert.ok(selAudit && selAudit.kind === 'owned-selection');
+  assert.equal(selAudit.jevFallbackReason, 'invalid-request');
+  assert.equal(selAudit.jevHttpStatus, 422);
+  assert.equal(JSON.stringify(trace).includes('secret-leak'), false);
+  assert.equal(JSON.stringify(audits).includes('secret-leak'), false);
+});
+
+test('planRoute prefers verified chat fallbackTier over unknown defaults on equal priority while preserving explicit priority', () => {
+  const equalPriority = planRoute({
+    candidates: [
+      {
+        id: 'a-starcoder',
+        stage: 0,
+        transportProviderId: 'nv',
+        providerId: 'nv',
+        upstreamModelId: 'bigcode/starcoder2-15b',
+        fallbackTier: 2,
+      },
+      {
+        id: 'b-gliner',
+        stage: 0,
+        transportProviderId: 'nv',
+        providerId: 'nv',
+        upstreamModelId: 'fastino/gliner2-pii',
+        fallbackTier: 2,
+      },
+      {
+        id: 'c-verified-chat',
+        stage: 0,
+        transportProviderId: 'oa',
+        providerId: 'oa',
+        upstreamModelId: 'gpt-4o-mini',
+        fallbackTier: 0,
+      },
+      {
+        id: 'd-heuristic-chat',
+        stage: 0,
+        transportProviderId: 'rt',
+        providerId: 'rt',
+        upstreamModelId: 'llama-3.1-8b-instruct',
+        fallbackTier: 1,
+      },
+    ],
+    authorizedIds: new Set(['a-starcoder', 'b-gliner', 'c-verified-chat', 'd-heuristic-chat']),
+    strategy: 'priority',
+    now: 1000,
+  });
+  assert.deepEqual(
+    equalPriority.attempts.map((c) => c.id),
+    ['c-verified-chat', 'd-heuristic-chat', 'a-starcoder', 'b-gliner'],
+  );
+
+  // Explicit user priority MUST still win over fallbackTier
+  const explicitPriority = planRoute({
+    candidates: [
+      {
+        id: 'a-starcoder',
+        stage: 0,
+        transportProviderId: 'nv',
+        providerId: 'nv',
+        upstreamModelId: 'bigcode/starcoder2-15b',
+        fallbackTier: 2,
+      },
+      {
+        id: 'c-verified-chat',
+        stage: 1,
+        transportProviderId: 'oa',
+        providerId: 'oa',
+        upstreamModelId: 'gpt-4o-mini',
+        fallbackTier: 0,
+      },
+    ],
+    authorizedIds: new Set(['a-starcoder', 'c-verified-chat']),
+    strategy: 'priority',
+    now: 1000,
+  });
+  assert.deepEqual(
+    explicitPriority.attempts.map((c) => c.id),
+    ['a-starcoder', 'c-verified-chat'],
+  );
+});
+
+test('review 6525512379 P2: mixed 8 valid + 1 over-length ID shortlist passes real audit projection', async () => {
+  const mixed: OwnedCandidate[] = [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      id: `v${i}`,
+      registrationId: 'p1',
+      providerId: 'p1',
+      upstreamModelId: `m${i}`,
+      priority: i,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    })),
+    {
+      id: 'x'.repeat(161),
+      registrationId: 'p1',
+      providerId: 'p1',
+      upstreamModelId: 'm-long',
+      priority: 8,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+  ];
+  const traceStore = createRoutingTraceStore();
+  const projectedAudits: ReturnType<typeof projectGatewayAuditEvent>[] = [];
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    question: 'Pick id',
+    decode: (_body, options) => options[0],
+    fetchDecision: async () => ({}),
+  });
+  const res = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-mixed-9-8-1',
+    routeVersion: 'v1',
+    modelAlias: 'router/custom-1',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [{ id: 'p1', providerId: 'p1', kind: 'direct' }],
+    candidates: mixed,
+    strategy,
+    routeStrategy: 'jev',
+    traceStore,
+    ports: {
+      now: () => 1000,
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async (event) => {
+        projectedAudits.push(projectGatewayAuditEvent(event, 1000));
+      },
+      writeUsage: async () => {},
+      invokeDirect: async () => 'ok',
+    },
+  });
+  assert.equal(res.status, 'invoked');
+  const trace = traceStore.get('req-mixed-9-8-1');
+  assert.deepEqual(trace?.jev?.shortlist, {
+    eligibleCount: 9,
+    shortlistedCount: 8,
+    omittedCount: 1,
+    reason: 'candidate-limit',
+  });
+  const selAudit = projectedAudits.find((e) => e.kind === 'owned-selection');
+  assert.ok(selAudit);
+});
+
+test('review 6525512379 P2: equal latency scores break ties by verified-chat fallbackTier before ASCII ID', () => {
+  const plan = planRoute({
+    candidates: [
+      {
+        id: 'a-unknown',
+        stage: 0,
+        transportProviderId: 'nv',
+        providerId: 'nv',
+        upstreamModelId: 'bigcode/starcoder2-15b',
+        fallbackTier: 2,
+      },
+      {
+        id: 'c-verified-chat',
+        stage: 0,
+        transportProviderId: 'oa',
+        providerId: 'oa',
+        upstreamModelId: 'gpt-4o-mini',
+        fallbackTier: 0,
+      },
+    ],
+    authorizedIds: new Set(['a-unknown', 'c-verified-chat']),
+    strategy: 'latency',
+    latencyExploreRate: 0,
+    now: 1000,
+  });
+  assert.deepEqual(
+    plan.attempts.map((c) => c.id),
+    ['c-verified-chat', 'a-unknown'],
+  );
 });

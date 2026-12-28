@@ -39,6 +39,7 @@ import {
   validatePromptCacheHistory,
 } from '../gateway/prompt-cache-parts.ts';
 import type { RouteCandidate } from '../routing/authorize-candidates.ts';
+import type { Http404DiagnosticReason } from '../routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { normalizeAnthropicChatUsage } from './anthropic-chat-usage.ts';
@@ -132,6 +133,8 @@ export interface DirectChatPorts {
   readonly resolveSecret: (credentialRef: string) => Promise<string | undefined>;
   readonly fetcher?: typeof fetch;
   readonly timeoutMs?: number;
+  /** Owner e23045: opt in non-OpenAI HTTP 404 fallback retry when no usage/content/stream data is present. */
+  readonly allowNonOpenAi404Fallback?: boolean;
 }
 
 export interface ChatCompletion {
@@ -173,6 +176,8 @@ function fail(
   contentDelivered?: boolean,
   networkError = false,
   verifiedNonbillableModelMissing = false,
+  nonUsageHttp404Fallback = false,
+  diagnosticReason?: Http404DiagnosticReason,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -183,6 +188,8 @@ function fail(
     contentDelivered,
     networkError,
     verifiedNonbillableModelMissing,
+    nonUsageHttp404Fallback,
+    diagnosticReason,
   );
 }
 
@@ -312,32 +319,243 @@ function hasUniqueJsonObjectKeys(text: string): boolean {
   return pos === len;
 }
 
+/** Strip all non-alphanumerics (including `_`, `-`, `.`, `:`, spaces, Unicode dashes U+2013/U+2014). */
+function normalize404Compact(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/gu, '');
+}
+
+const COMPACT_TOKEN_OR_BILLING_PATTERN =
+  /(?:usage|tokens?|billed|billing|cost|price|pricing|invoice|charges?|charged|credits?|metered|quota|payment)/u;
+// Only keys are compacted. Prose is tokenized so "feedback" is not "fee".
+const PAYMENT_404_TEXT =
+  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|(?:sur)?charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoice[ds]?|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
+const USAGE_OR_QUOTA_404_TEXT =
+  /\b(?:metered|usage(?:metadata)?|(?:total|input|output|prompt|completion|billed)?tokens?(?:count)?|quota|insufficient|rate ?limit(?:ed)?|limit ?exceeded|quotaexceeded|insufficientquota)\b/u;
+const ERROR_CODE_404_FIELDS = new Set([
+  'code',
+  'type',
+  'reason',
+  'errorcode',
+  'errortype',
+  'error',
+  'errors',
+  'detail',
+  'details',
+  'message',
+  'title',
+]);
+const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
+const CONTENT_404_KEYS = new Set([
+  'content',
+  'output',
+  'outputtext',
+  'generatedtext',
+  'generation',
+  'generations',
+  'completion',
+  'completions',
+  'completiontext',
+  'text',
+  'delta',
+  'toolcalls',
+  'functioncall',
+  'reasoning',
+  'reasoningcontent',
+  'thinking',
+  'response',
+  'answer',
+  'result',
+  'results',
+]);
+
+const NOT_FOUND_404_VALUES = new Set<unknown>([
+  'model_not_found',
+  'MODEL_NOT_FOUND',
+  'not_found',
+  'NOT_FOUND',
+]);
+const STATUS_404_VALUES = new Set<unknown>([404, '404', 'NOT_FOUND', 'not_found']);
+
 /**
- * Verifies the authoritative OpenAI direct `model_not_found` HTTP 404 contract:
- * bounded UTF-8 JSON (<= 16 KiB), abort-safe, never logs/retains error text,
- * zero phrase matching, rejects any duplicate JSON keys at any depth, and requires
- * `error.type === 'invalid_request_error'`, `error.code === 'model_not_found'`,
- * and absent `usage` property.
+ * Defense-in-depth recursive scan across ALL keys/objects/arrays (even disallowed ones)
+ * using punctuation- and Unicode-dash-stripped lowercase normalization so diagnostic
+ * reasons accurately report usage/output/billing/quota rejections.
  */
-async function isVerifiedOpenAiModelNotFound(
+function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticReason | undefined {
+  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH || value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = scanForbidden404Fields(item, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    const compact = normalize404Compact(key);
+    if (COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact)) return 'usage-present';
+    if (CHOICES_404_KEYS.has(compact)) return 'choices-present';
+    if (CONTENT_404_KEYS.has(compact)) return 'content-present';
+  }
+  for (const [key, val] of Object.entries(obj)) {
+    if (!ERROR_CODE_404_FIELDS.has(normalize404Compact(key))) continue;
+    for (const entry of Array.isArray(val) ? val : [val]) {
+      if (typeof entry !== 'string') continue;
+      const words = entry
+        .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+        .replace(/([a-z])([A-Z])/gu, '$1 $2')
+        .toLowerCase()
+        .replace(/[^a-z]+/gu, ' ');
+      if (
+        PAYMENT_404_TEXT.test(words) ||
+        USAGE_OR_QUOTA_404_TEXT.test(words) ||
+        /[$€£]\s*\d/u.test(entry)
+      ) {
+        return 'billing-or-quota-error';
+      }
+      if (/\bgenerated ?text\b/u.test(words)) return 'content-present';
+    }
+  }
+  for (const key of Object.keys(obj)) {
+    const found = scanForbidden404Fields(obj[key], depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+// Root and nested objects share a closed scalar vocabulary. Only the root can
+// introduce error/errors. Diagnostics from the separate scan never authorize retry.
+function isAllowed404ErrorEnvelope(
+  value: unknown,
+  allowEmptyOrProblemDetails: boolean,
+  depth = 0,
+): boolean {
+  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return false;
+  const obj = record(value);
+  if (!obj) return false;
+  const entries = Object.entries(obj);
+  if (depth === 0) {
+    if (entries.length === 0) return allowEmptyOrProblemDetails;
+    if (Object.hasOwn(obj, 'error') && Object.hasOwn(obj, 'errors')) return false;
+  }
+  let hasStatus = false;
+  for (const [key, val] of entries) {
+    switch (key) {
+      case 'error':
+        if (depth !== 0 || !isAllowed404ErrorEnvelope(val, false, 1)) return false;
+        break;
+      case 'errors':
+        if (depth !== 0 || !Array.isArray(val)) return false;
+        if (!val.every((entry) => isAllowed404ErrorEnvelope(entry, false, 1))) return false;
+        break;
+      case 'details':
+        if (Array.isArray(val)) {
+          if (!val.every((entry) => isAllowed404ErrorEnvelope(entry, false, depth + 1)))
+            return false;
+        } else if (!isAllowed404ErrorEnvelope(val, false, depth + 1)) return false;
+        break;
+      case 'status':
+      case 'http_status':
+      case 'status_code':
+        if (!STATUS_404_VALUES.has(val)) return false;
+        hasStatus = true;
+        break;
+      case 'code':
+        if (val !== null && !STATUS_404_VALUES.has(val) && !NOT_FOUND_404_VALUES.has(val))
+          return false;
+        break;
+      case 'reason':
+        if (val !== null && !NOT_FOUND_404_VALUES.has(val)) return false;
+        break;
+      case 'type':
+        if (
+          val !== null &&
+          val !== 'invalid_request_error' &&
+          val !== 'not_found_error' &&
+          !NOT_FOUND_404_VALUES.has(val)
+        )
+          return false;
+        break;
+      case 'param':
+        if (val !== null && val !== 'model') return false;
+        break;
+      case 'id':
+      case 'request_id':
+      case 'requestId':
+        if (
+          val !== null &&
+          (typeof val !== 'string' ||
+            !/^(?:req_)?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu.test(val))
+        )
+          return false;
+        break;
+      case 'message':
+      case 'detail':
+      case 'title':
+        if (val === null || val === '') break;
+        if (typeof val !== 'string') return false;
+        // Match the entire field. Only the model ID varies, with paired quotes
+        // and no whitespace. Prose alone cannot verify an OpenAI rejection.
+        if (
+          /^(?:missing|(?:model )?not found|no such model|function not found for account)\.?$/i.test(
+            val,
+          )
+        )
+          break;
+        if (
+          !/^(?:the )?model ([`'"]?)[a-z0-9](?:[a-z0-9._:/@-]*[a-z0-9])?\1 (?:not found|does not exist(?: or you do not have access to it)?)\.?$/i.test(
+            val,
+          )
+        )
+          return false;
+        break;
+      default:
+        return false;
+    }
+  }
+  return depth > 0 || Object.hasOwn(obj, 'error') || (allowEmptyOrProblemDetails && hasStatus);
+}
+
+/**
+ * Combines defense-in-depth forbidden field/code scanning with a strict safe error-only
+ * envelope allowlist. Any usage/billing/output/quota indicator, incompatible status value,
+ * arbitrary metadata, or unknown key/shape fails closed before either verified OpenAI
+ * nonbillable or e23045 non-OpenAI 404 retry.
+ */
+function detectUsageOrContentInJson(
+  value: unknown,
+  allowEmptyOrProblemDetails = true,
+): Http404DiagnosticReason | undefined {
+  const forbidden = scanForbidden404Fields(value, 0);
+  if (forbidden) return forbidden;
+  if (!isAllowed404ErrorEnvelope(value, allowEmptyOrProblemDetails)) return 'unrecognized-envelope';
+  return undefined;
+}
+
+async function readBounded404Body(
   response: Response,
   signal: AbortSignal,
-): Promise<boolean> {
-  if (response.status !== 404) return false;
+): Promise<
+  | { readonly ok: true; readonly text: string; readonly contentType: string | undefined }
+  | { readonly ok: false; readonly reason: Http404DiagnosticReason }
+> {
+  if (signal.aborted) return { ok: false, reason: 'aborted' };
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-  if (contentType && contentType !== 'application/json' && !contentType.endsWith('+json')) {
+  if (contentType === 'text/event-stream') {
     void response.body?.cancel().catch(() => {});
-    return false;
+    return { ok: false, reason: 'stream-data-present' };
   }
   const declared = response.headers.get('content-length');
   if (declared !== null) {
     const length = Number(declared);
     if (Number.isFinite(length) && length > MAX_DIRECT_ERROR_BODY_BYTES) {
       void response.body?.cancel().catch(() => {});
-      return false;
+      return { ok: false, reason: 'oversized-body' };
     }
   }
-  if (!response.body) return false;
+  if (!response.body) return { ok: true, text: '', contentType };
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let totalBytes = 0;
@@ -348,34 +566,120 @@ async function isVerifiedOpenAiModelNotFound(
   };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    if (signal.aborted) return false;
+    if (signal.aborted) return { ok: false, reason: 'aborted' };
     for (;;) {
-      if (signal.aborted) return false;
+      if (signal.aborted) return { ok: false, reason: 'aborted' };
       const next = await waitForStreamOperation(reader.read(), signal);
-      if (signal.aborted) return false;
+      if (signal.aborted) return { ok: false, reason: 'aborted' };
       if (next.done) {
         finished = true;
         break;
       }
       totalBytes += next.value.byteLength;
-      if (totalBytes > MAX_DIRECT_ERROR_BODY_BYTES) return false;
+      if (totalBytes > MAX_DIRECT_ERROR_BODY_BYTES) {
+        return { ok: false, reason: 'oversized-body' };
+      }
       text += decoder.decode(next.value, { stream: true });
     }
     text += decoder.decode();
-    const parsed: unknown = JSON.parse(text);
-    if (!hasUniqueJsonObjectKeys(text)) return false;
-    const root = record(parsed);
-    if (!root || Object.hasOwn(root, 'usage')) return false;
-    const err = record(root.error);
-    if (!err) return false;
-    return err.type === 'invalid_request_error' && err.code === 'model_not_found';
+    return { ok: true, text, contentType };
   } catch {
-    return false;
+    return { ok: false, reason: signal.aborted ? 'aborted' : 'read-error' };
   } finally {
     if (!finished) void reader.cancel().catch(() => {});
     signal.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
+}
+
+/**
+ * Verifies the authoritative OpenAI direct `model_not_found` HTTP 404 contract:
+ * bounded UTF-8 JSON (<= 16 KiB), abort-safe, never logs/retains error text,
+ * rejects unrecognized prose and duplicate JSON keys at any depth, and requires
+ * `error.type === 'invalid_request_error'`, `error.code === 'model_not_found'`,
+ * and absent `usage`/choice/content properties.
+ */
+async function classifyDirectOpenAi404(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{ readonly verified: boolean; readonly reason: Http404DiagnosticReason }> {
+  if (response.status !== 404) return { verified: false, reason: 'read-error' };
+  if (signal.aborted) return { verified: false, reason: 'aborted' };
+  const read = await readBounded404Body(response, signal);
+  if (!read.ok) return { verified: false, reason: read.reason };
+  if (
+    read.contentType &&
+    read.contentType !== 'application/json' &&
+    !read.contentType.endsWith('+json')
+  ) {
+    return { verified: false, reason: 'non-json' };
+  }
+  if (!read.text.trim()) return { verified: false, reason: 'empty-body' };
+  if (/(?:^|\r?\n)\s*(?:data|event):/u.test(read.text)) {
+    return { verified: false, reason: 'stream-data-present' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch {
+    return { verified: false, reason: 'invalid-json' };
+  }
+  if (!hasUniqueJsonObjectKeys(read.text)) {
+    return { verified: false, reason: 'duplicate-json-key' };
+  }
+  const root = record(parsed);
+  if (!root) return { verified: false, reason: 'invalid-json' };
+  if (Object.hasOwn(root, 'usage')) return { verified: false, reason: 'usage-present' };
+  const payloadLeak = detectUsageOrContentInJson(root, false);
+  if (payloadLeak) return { verified: false, reason: payloadLeak };
+  const err = record(root.error);
+  if (!err) return { verified: false, reason: 'missing-model-not-found-code' };
+  if (err.type !== 'invalid_request_error')
+    return { verified: false, reason: 'unexpected-error-type' };
+  if (err.code !== 'model_not_found')
+    return { verified: false, reason: 'missing-model-not-found-code' };
+  return { verified: true, reason: 'openai-model-not-found' };
+}
+
+/**
+ * Classifies a non-OpenAI HTTP 404 response for owner-approved (e23045) fallback retry.
+ * Retries ONLY when NOT aborted, NOT truncated/errored, NOT SSE/stream data, and either
+ * a genuinely completed empty body OR unique-key JSON with NO usage/choices/content/output.
+ * Always keeps `possiblyBilled: true` so billing provenance remains honestly unverified.
+ */
+export async function failNonOpenAi404(response: Response, signal: AbortSignal): Promise<never> {
+  const read = await readBounded404Body(response, signal);
+  if (!read.ok) {
+    fail('other', true, true, undefined, 404, false, false, false, false, read.reason);
+  }
+  const trimmed = read.text.trim();
+  if (!trimmed) {
+    fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
+  }
+  if (/(?:^|\r?\n)\s*(?:data|event):/u.test(read.text)) {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'stream-data-present');
+  }
+  const isJsonContentType =
+    !read.contentType ||
+    read.contentType === 'application/json' ||
+    read.contentType.endsWith('+json');
+  if (!isJsonContentType || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'non-json');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'invalid-json');
+  }
+  if (!hasUniqueJsonObjectKeys(read.text)) {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'duplicate-json-key');
+  }
+  const payloadLeak = detectUsageOrContentInJson(parsed);
+  if (payloadLeak) {
+    fail('other', true, true, undefined, 404, false, false, false, false, payloadLeak);
+  }
+  fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
 }
 
 /**
@@ -387,9 +691,9 @@ export async function failVerifiedDirectOpenAi404(
   response: Response,
   signal: AbortSignal,
 ): Promise<never> {
-  const verified = await isVerifiedOpenAiModelNotFound(response, signal);
-  if (verified) fail('other', false, true, undefined, 404, false, false, true);
-  fail('other', true, true, undefined, 404, false);
+  const { verified, reason } = await classifyDirectOpenAi404(response, signal);
+  if (verified) fail('other', false, true, undefined, 404, false, false, true, false, reason);
+  fail('other', true, true, undefined, 404, false, false, false, false, reason);
 }
 function completion(
   id: unknown,
@@ -1207,8 +1511,14 @@ export function createDirectChatInvoker(
         response.status,
         false,
       );
-    if (response.status === 404 && authoritativeModelNotFoundContract === 'openai-direct') {
-      await failVerifiedDirectOpenAi404(response, signal);
+    if (response.status === 404) {
+      if (authoritativeModelNotFoundContract === 'openai-direct') {
+        await failVerifiedDirectOpenAi404(response, signal);
+      }
+      if (ports.allowNonOpenAi404Fallback === true) {
+        await failNonOpenAi404(response, signal);
+      }
+      fail('other', true, true, undefined, 404, false, false, false, false, 'non-openai-host');
     }
     if (!response.ok) fail('other', true, true, undefined, response.status, false);
     let body: unknown;

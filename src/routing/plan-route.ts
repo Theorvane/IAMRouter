@@ -23,6 +23,8 @@ export interface PlannedCandidate {
   readonly upstreamModelId: string;
   readonly providerSlug?: string | null;
   readonly weight?: number;
+  /** Optional chat-verification tie-break tier (lower is more verified); never overrides stage. */
+  readonly fallbackTier?: number;
   readonly description?: string;
   readonly disabled?: boolean;
   readonly capabilityEligible?: boolean;
@@ -153,7 +155,7 @@ function orderLatency<T extends PlannedCandidate>(
   exploreRate: number,
   random: () => number,
 ): T[] {
-  const base = [...candidates].sort((a, b) => compareId(a.id, b.id));
+  const base = [...candidates].sort(compareCandidate);
   if (base.length <= 1) return base;
 
   const measured: number[] = [];
@@ -173,7 +175,7 @@ function orderLatency<T extends PlannedCandidate>(
       hasEnough && state?.latencyEmaMs !== null ? (state?.latencyEmaMs ?? median) : median;
     return { cand, score, underSampled: !hasEnough };
   });
-  scored.sort((a, b) => a.score - b.score || compareId(a.cand.id, b.cand.id));
+  scored.sort((a, b) => a.score - b.score || compareCandidate(a.cand, b.cand));
   const ordered = scored.map((entry) => entry.cand);
 
   // Bounded exploration so cold-start or recovering candidates still gather latency samples.
@@ -189,6 +191,10 @@ function orderLatency<T extends PlannedCandidate>(
   return ordered;
 }
 
+function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
+  return (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) || compareId(a.id, b.id);
+}
+
 function orderStageFallback<T extends PlannedCandidate>(
   candidates: readonly T[],
   strategy: StageFallbackStrategy,
@@ -200,7 +206,7 @@ function orderStageFallback<T extends PlannedCandidate>(
   if (strategy === 'weighted') return orderWeighted(candidates, random);
   if (strategy === 'latency')
     return orderLatency(candidates, targetStates, minSamples, exploreRate, random);
-  return [...candidates].sort((a, b) => compareId(a.id, b.id));
+  return [...candidates].sort(compareCandidate);
 }
 
 function checkTargetRuntime(
@@ -243,7 +249,7 @@ export function planRoute<T extends PlannedCandidate>(
       : 0.1;
 
   const sortedInput = [...input.candidates].sort(
-    (a, b) => a.stage - b.stage || compareId(a.id, b.id),
+    (a, b) => a.stage - b.stage || compareCandidate(a, b),
   );
 
   const excluded: PlannedExclusion[] = [];

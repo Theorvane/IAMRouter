@@ -1,4 +1,5 @@
 import type { JevShortlistSummary } from '../routing/routing-trace.ts';
+import type { OwnedJevFallbackReason } from '../shared/audit/event-projection.ts';
 import type { AuditAttribution } from './attribution.ts';
 
 type OwnedRoutingAuditBase = AuditAttribution & {
@@ -17,6 +18,8 @@ export type OwnedRoutingAuditEvent = OwnedRoutingAuditBase &
         readonly selection: 'strategy' | 'deterministic-fallback';
         readonly strategy: 'administrator-priority' | 'jev-research' | 'custom';
         readonly shortlist?: JevShortlistSummary;
+        readonly jevFallbackReason?: OwnedJevFallbackReason;
+        readonly jevHttpStatus?: number;
       }
     | {
         readonly kind: 'owned-denied';

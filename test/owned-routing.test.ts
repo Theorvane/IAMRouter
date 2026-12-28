@@ -82,9 +82,15 @@ test('THE-255 large Jev fallback preserves explicit plans, contacts, 404 stops a
         assert.ok(trace);
         assert.equal(trace.jev?.fallbackReason, 'jev-error');
         assert.equal(trace.jev?.shortlist?.eligibleCount, 2218);
-        assert.equal(trace.jev?.shortlist?.shortlistedCount, 255);
-        assert.equal(trace.jev?.shortlist?.omittedCount, 2218 - 255);
-        assert.equal(trace.jev?.shortlist?.reason, 'candidate-limit');
+        assert.ok(
+          (trace.jev?.shortlist?.shortlistedCount ?? 0) >= 2 &&
+            (trace.jev?.shortlist?.shortlistedCount ?? 0) <= 8,
+        );
+        assert.equal(
+          trace.jev?.shortlist?.omittedCount,
+          2218 - (trace.jev?.shortlist?.shortlistedCount ?? 0),
+        );
+        assert.equal(trace.jev?.shortlist?.reason, 'candidate-and-state-limit');
         assert.equal(trace.maxAttempts, maxAttempts);
         assert.equal(trace.plannedCandidates.length, maxAttempts);
         // The existing trace store retains at most 128 exclusions; the plan itself retains all.
