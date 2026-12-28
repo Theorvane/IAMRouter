@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { runLxc125GatewayService } from '../src/gateway/lxc125-gateway-deployment.ts';
+import {
+  runLxc125GatewayService,
+  startLxc125GatewayDeployment,
+} from '../src/gateway/lxc125-gateway-deployment.ts';
 import { startPostgresDatabaseOwnedRoutingGateway } from '../src/gateway/postgres-gateway-runtime.ts';
 import type { PostgresConnection } from '../src/storage/postgres-connection.ts';
 import { lxc125Fixture } from './helpers/lxc125-fixture.ts';
@@ -202,4 +205,169 @@ test('review P3.3: partitioned parent privileges cannot bypass inference ACL che
         await f.close();
       }
     });
+});
+
+test('issue #1206: isDeployment rejects non-string, empty, and malformed installedMigrationDigest', async () => {
+  const f = await lxc125Fixture();
+  try {
+    const valid = f.factory();
+    const validDigest = valid.installedMigrationDigest;
+    const { installedMigrationDigest: _omitted, ...withoutDigest } = valid;
+    const invalidCases: readonly { readonly label: string; readonly gateway: unknown }[] = [
+      { label: 'missing property', gateway: withoutDigest },
+      { label: 'undefined', gateway: { ...valid, installedMigrationDigest: undefined } },
+      { label: 'null', gateway: { ...valid, installedMigrationDigest: null } },
+      { label: 'number', gateway: { ...valid, installedMigrationDigest: 12345 } },
+      { label: 'boolean', gateway: { ...valid, installedMigrationDigest: true } },
+      {
+        label: 'object with toString',
+        gateway: { ...valid, installedMigrationDigest: { toString: () => validDigest } },
+      },
+      { label: 'array', gateway: { ...valid, installedMigrationDigest: [validDigest] } },
+      { label: 'empty string', gateway: { ...valid, installedMigrationDigest: '' } },
+      { label: 'whitespace', gateway: { ...valid, installedMigrationDigest: '   ' } },
+      {
+        label: 'leading whitespace',
+        gateway: { ...valid, installedMigrationDigest: ` ${validDigest}` },
+      },
+      {
+        label: 'trailing whitespace',
+        gateway: { ...valid, installedMigrationDigest: `${validDigest} ` },
+      },
+      { label: 'non-hex string', gateway: { ...valid, installedMigrationDigest: 'not-a-digest' } },
+      { label: '63-char hex', gateway: { ...valid, installedMigrationDigest: 'a'.repeat(63) } },
+      { label: '65-char hex', gateway: { ...valid, installedMigrationDigest: 'a'.repeat(65) } },
+      { label: 'uppercase hex', gateway: { ...valid, installedMigrationDigest: 'A'.repeat(64) } },
+      {
+        label: 'invalid hex char',
+        gateway: { ...valid, installedMigrationDigest: 'g'.repeat(64) },
+      },
+    ];
+    for (const { label, gateway } of invalidCases) {
+      const signals = new EventEmitter();
+      const exits: number[] = [];
+      const reports: string[] = [];
+      let starts = 0;
+      await runLxc125GatewayService({
+        env: {
+          IAMROUTER_ROUTING_MODE: 'owned-database',
+          IAMROUTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts',
+          IAMROUTER_HOST: '127.0.0.1',
+          IAMROUTER_PORT: String(f.config.listener.port),
+        },
+        signals,
+        exit: (code) => exits.push(code),
+        report: (message) => {
+          reports.push(message);
+          if (message === 'Gateway listening') signals.emit('SIGTERM');
+        },
+        loadModule: async () => ({
+          createLxc125DeploymentPorts: () => ({
+            gateway,
+            management: { origin: 'https://llm.sanhouse.kr', openConnection: () => f.admin },
+          }),
+        }),
+        start: async () => {
+          starts++;
+          return { close: async () => {} };
+        },
+      });
+      assert.equal(starts, 0, label);
+      assert.deepEqual(exits, [1], label);
+      assert.deepEqual(reports, ['Gateway startup unavailable'], label);
+    }
+
+    const signals = new EventEmitter();
+    const exits: number[] = [];
+    let starts = 0;
+    await runLxc125GatewayService({
+      env: {
+        IAMROUTER_ROUTING_MODE: 'owned-database',
+        IAMROUTER_BOOTSTRAP_MODULE: '/trusted/bootstrap.ts',
+        IAMROUTER_HOST: '127.0.0.1',
+        IAMROUTER_PORT: String(f.config.listener.port),
+      },
+      signals,
+      exit: (code) => exits.push(code),
+      report: (message) => {
+        if (message === 'Gateway listening') signals.emit('SIGTERM');
+      },
+      loadModule: async () => ({
+        createLxc125DeploymentPorts: () => ({
+          gateway: f.factory(),
+          management: { origin: 'https://llm.sanhouse.kr', openConnection: () => f.admin },
+        }),
+      }),
+      start: async (ports) => {
+        starts++;
+        assert.equal(ports.gateway.installedMigrationDigest, validDigest);
+        return { close: async () => {} };
+      },
+    });
+    assert.equal(starts, 1);
+    assert.deepEqual(exits, [0]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('issue #1206: startLxc125GatewayDeployment rejects invalid installedMigrationDigest before DB contact', async () => {
+  const f = await lxc125Fixture();
+  try {
+    const valid = f.factory();
+    const validDigest = valid.installedMigrationDigest;
+    const invalidDigests: readonly { readonly label: string; readonly value: unknown }[] = [
+      { label: 'undefined', value: undefined },
+      { label: 'null', value: null },
+      { label: 'number', value: 12345 },
+      { label: 'object', value: { toString: () => validDigest } },
+      { label: 'empty string', value: '' },
+      { label: 'whitespace', value: '   ' },
+      { label: 'uppercase hex', value: 'A'.repeat(64) },
+      { label: 'malformed string', value: 'not-a-digest' },
+    ];
+    for (const { label, value } of invalidDigests) {
+      let gatewayOpens = 0;
+      let managementOpens = 0;
+      await assert.rejects(
+        startLxc125GatewayDeployment({
+          gateway: {
+            ...valid,
+            installedMigrationDigest: value as string,
+            openConnection: async () => {
+              gatewayOpens++;
+              return f.restricted;
+            },
+          },
+          management: {
+            origin: 'https://llm.sanhouse.kr',
+            openConnection: () => {
+              managementOpens++;
+              return f.admin;
+            },
+          },
+          ...f.config.listener,
+          now: f.now,
+          newRequestId: () => `invalid-${label}`,
+        }),
+        /LXC 125 gateway unavailable/,
+        label,
+      );
+      assert.equal(gatewayOpens, 0, label);
+      assert.equal(managementOpens, 0, label);
+      assert.equal(f.closes(), 0, label);
+    }
+
+    const runtime = await startLxc125GatewayDeployment({
+      gateway: f.factory(),
+      management: { origin: 'https://llm.sanhouse.kr', openConnection: () => f.admin },
+      ...f.config.listener,
+      now: f.now,
+      newRequestId: () => 'valid-digest',
+    });
+    await runtime.close();
+    assert.equal(f.closes(), 1);
+  } finally {
+    await f.close();
+  }
 });
