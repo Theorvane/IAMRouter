@@ -894,9 +894,9 @@ body {
 
 /* Focus rings */
 :root body :focus-visible {
-  outline: 2px solid var(--focus-ring);
-  box-shadow: 0 0 0 5px var(--tv-accent);
-  outline-offset: 2px;
+  outline: 2px solid var(--tv-ring);
+  outline-offset: 1px;
+  box-shadow: none;
   transition: outline-color 120ms ease;
 }
 
@@ -2666,7 +2666,7 @@ body {
 
 .input:focus,
 .console .input:focus {
-  border-color: var(--ds-brand);
+  border-color: var(--tv-fg-muted);
 }
 
 .btn-primary,
@@ -4241,7 +4241,7 @@ input.input, select.input, textarea.input, .console .input { border-color: var(-
 :root[data-theme="dark"] .input:focus,
 :root[data-theme="dark"] select.input:focus,
 :root[data-theme="dark"] textarea.input:focus {
-  border-color: var(--tv-accent);
+  border-color: var(--tv-fg-muted);
 }
 
 :root[data-theme="dark"] .btn-primary {
