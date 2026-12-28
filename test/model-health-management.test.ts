@@ -15,6 +15,7 @@ import {
 } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { createModelHealthStore, modelHealthKey } from '../src/storage/model-health-store.ts';
+import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
 import {
   actor,
   selfServiceFixture,
@@ -1004,3 +1005,182 @@ test('built-in management socket admits only bounded new health routes and does 
 });
 
 async function f_close_noop() {}
+
+function conditionalFailConnection(
+  base: SelfServiceRuntimePorts['connection'],
+  shouldFail: (sql: string, params: readonly unknown[]) => boolean,
+): SelfServiceRuntimePorts['connection'] {
+  return {
+    query: async (sql: string, params: readonly unknown[]) => {
+      if (shouldFail(sql, params)) throw new Error('synthetic connection failure');
+      return base.query(sql, params);
+    },
+    transaction: <T>(callback: (tx: MigrationTransaction) => Promise<T>): Promise<T> =>
+      base.transaction((tx) =>
+        callback({
+          exec: (sql) => tx.exec(sql),
+          query: (sql: string, params: readonly unknown[]) => {
+            if (shouldFail(sql, params)) throw new Error('synthetic connection failure');
+            return tx.query(sql, params);
+          },
+        }),
+      ),
+  };
+}
+
+test('probe propagates post-response usage and outcome-audit failures as 503 without false OK health or retry', async () => {
+  for (const failureMode of ['usage-unavailable', 'outcome-audit-unavailable'] as const) {
+    const f = await fixture();
+    try {
+      const model = await createModel(f, 'm1');
+      const failingConnection = conditionalFailConnection(f.connection, (sql, params) => {
+        if (failureMode === 'usage-unavailable') return sql.startsWith('INSERT INTO usage_records');
+        return (
+          sql.includes('gateway_audit_events') &&
+          params.some(
+            (param) => typeof param === 'string' && param.includes('"outcome":"succeeded"'),
+          )
+        );
+      });
+      const failingRuntime = f.runtimeFor({ connection: failingConnection });
+      const s = await f.session(failingRuntime);
+      const response = await s.post('/management/v1/registered-models/probe', {
+        id: 'm1',
+        expectedRevision: model.revision,
+        confirmBillingRisk: true,
+      });
+      assert.equal(response.status, 503, failureMode);
+      assert.equal(f.upstream.calls.length, 1, `${failureMode}: no second upstream request`);
+      const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
+        modelHealthKey('one', 'upstream-m1'),
+      );
+      assert.equal(state, undefined, `${failureMode}: no health write`);
+      const events = await f.connection.query(
+        'SELECT count(*)::int AS count FROM model_health_probe_events',
+        [],
+      );
+      assert.equal((events.rows[0] as { count: number }).count, 0);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('malformed HTTP 200 probe body does not report OK or clear an existing cooldown', async () => {
+  const f = await fixture();
+  try {
+    const model = await createModel(f, 'm1');
+    const cooldownUntilMs = f.clock() + 86_400_000;
+    await seedHealth(f, {
+      modelId: 'upstream-m1',
+      status: 'not_found',
+      cooldownUntilMs,
+      reasonCode: 'http_404',
+      httpStatus: 404,
+      checkedAtMs: f.clock() - 1000,
+    });
+    f.upstream.reply = () => ({ status: 200, body: '{"not":"a completion"}' });
+    const s = await f.session();
+    const response = await s.post('/management/v1/registered-models/probe', {
+      id: 'm1',
+      expectedRevision: model.revision,
+      confirmBillingRisk: true,
+    });
+    assert.equal(response.status, 503);
+    assert.equal(f.upstream.calls.length, 1);
+    const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
+      modelHealthKey('one', 'upstream-m1'),
+    );
+    assert.equal(state?.status, 'not_found');
+    assert.equal(state?.cooldownUntilMs, cooldownUntilMs);
+    assert.equal(state?.reasonCode, 'http_404');
+    assert.equal(state?.lastSource, 'runtime');
+    const events = await f.connection.query(
+      'SELECT count(*)::int AS count FROM model_health_probe_events',
+      [],
+    );
+    assert.equal((events.rows[0] as { count: number }).count, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('probe maps local quota exhaustion to 429 without health writes while upstream 429 remains a recorded outcome', async () => {
+  const f = await fixture();
+  try {
+    const model = await createModel(f, 'm1');
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET quota_unit='RPD', quota_limit=1, quota_reset_policy='rolling_24h' WHERE account_id='one'",
+      [],
+    );
+    await f.connection.query(
+      "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms,quota_units) VALUES('pre','pre','user:admin','m1','one','1',$1,1)",
+      [f.clock()],
+    );
+    const s = await f.session();
+    const localDenied = await s.post('/management/v1/registered-models/probe', {
+      id: 'm1',
+      expectedRevision: model.revision,
+      confirmBillingRisk: true,
+    });
+    assert.equal(localDenied.status, 429);
+    assert.equal(f.upstream.calls.length, 0);
+    const localHealth = await f.connection.query(
+      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='upstream-m1'",
+      [],
+    );
+    assert.equal((localHealth.rows[0] as { count: number }).count, 0);
+    const localEvents = await f.connection.query(
+      'SELECT count(*)::int AS count FROM model_health_probe_events',
+      [],
+    );
+    assert.equal((localEvents.rows[0] as { count: number }).count, 0);
+    const localAudit = await f.connection.query(
+      "SELECT outcome FROM self_service_management_audit WHERE operation='registered-models-probe' ORDER BY event_id DESC LIMIT 1",
+      [],
+    );
+    assert.equal((localAudit.rows[0] as { outcome: string }).outcome, 'denied');
+    const managementAudit = await f.connection.query(
+      "SELECT outcome FROM management_auth_audit WHERE operation='session' ORDER BY event_id DESC LIMIT 1",
+      [],
+    );
+    assert.equal((managementAudit.rows[0] as { outcome: string }).outcome, 'throttled');
+
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET quota_limit=NULL, quota_reset_policy=NULL WHERE account_id='one'",
+      [],
+    );
+    f.upstream.reply = () => ({
+      status: 429,
+      body: JSON.stringify({ error: { message: 'provider rate limited' } }),
+    });
+    const upstreamLimited = await s.post('/management/v1/registered-models/probe', {
+      id: 'm1',
+      expectedRevision: model.revision,
+      confirmBillingRisk: true,
+    });
+    assert.equal(upstreamLimited.status, 200);
+    const body = (await upstreamLimited.json()) as {
+      health: { status: string; reasonCode: string; httpStatus: number };
+      outcome: { status: string; reasonCode: string; httpStatus: number };
+    };
+    assert.equal(body.outcome.status, 'rate_limited');
+    assert.equal(body.outcome.reasonCode, 'http_429');
+    assert.equal(body.outcome.httpStatus, 429);
+    assert.equal(body.health.status, 'rate_limited');
+    assert.equal(f.upstream.calls.length, 1);
+    const upstreamHealth = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
+      modelHealthKey('one', 'upstream-m1'),
+    );
+    assert.equal(upstreamHealth?.status, 'rate_limited');
+    assert.equal(upstreamHealth?.lastSource, 'probe');
+    assert.equal(upstreamHealth?.reasonCode, 'http_429');
+    const upstreamEvents = await f.connection.query(
+      'SELECT status, reason_code FROM model_health_probe_events ORDER BY event_id DESC LIMIT 1',
+      [],
+    );
+    assert.deepEqual(upstreamEvents.rows[0], { status: 'rate_limited', reason_code: 'http_429' });
+  } finally {
+    await f.close();
+  }
+});

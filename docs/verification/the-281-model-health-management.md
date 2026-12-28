@@ -76,3 +76,15 @@ Owner UX addendum `2c4b5a31` and interaction evidence (`13` files):
 - Optional model-health storage remains an operational prerequisite; without `contracts/sql/model-health.sql` and its least-privilege grants, Models shows the distinct storage notice and health mutations/probes return 503.
 - Background probing cadence and budget remain disabled by default and require separate owner approval.
 - Local results are not a substitute for required CI and review.
+
+
+## Round 1 review remediation (PR #1274)
+
+Review `6534061107` passed the 382/382 offline test run, both builds and all 45 PNG dimension checks; four remaining findings were fixed with red-to-green regressions:
+
+- **Usage and outcome-audit failures after a synthetic completion**: `test/model-health-management.test.ts` now fails both post-response paths (`INSERT INTO usage_records` failure and succeeded-attempt `gateway_audit_events` failure), proving the probe returns HTTP 503 rather than 200, writes no `model_health_state` or probe history row, and sends exactly one upstream request. The runtime propagates accounting/reconciliation/audit result failures as 503 before consuming `capture.upstream`, accepting captured outcomes only for completed invocations and genuine provider failures.
+- **Malformed HTTP 200 with an active cooldown**: a new regression seeds a long `not_found` cooldown, returns malformed completion JSON with HTTP 200, and asserts HTTP 503, no probe history, and the existing status/cooldown/reason/source are untouched. The probe capture no longer copies observed HTTP 200 when completion validation fails.
+- **Local quota exhaustion vs upstream HTTP 429**: a new regression exhausts an RPD quota and asserts HTTP 429, zero upstream contacts, no health write, self-service audit outcome `denied` and management audit outcome `throttled`; after removing the quota it returns upstream HTTP 429 and asserts a recorded `rate_limited`/`http_429` probe state and history row.
+- **Probe controls for disabled or chat-ineligible rows**: `test/model-router-panel.test.ts` covers disabled chat and provider-declared non-chat rows in EN and KO, asserting disabled probe buttons with localized tooltip/inline explanations; enabled chat rows remain probeable. All 45 sanitized screenshots were recaptured with the updated panel and the image-guard captures now show the disabled probe control (45 captures plus manifest).
+- Final R1 focused command: `node --experimental-strip-types --test test/{model-health-management,account-self-service,model-health-prober,model-router-panel,management-shadcn-ui,builtin-management-http,self-service-dashboard,model-health-runtime,self-service-models}.test.ts` — `389` tests, `387` passed, `0` failed, `2` skipped (PostgreSQL-only grant cases).
+- Final R1 validation: `npm run typecheck`, `npm run lint`, Biome on changed TS files, `management:build`, `management:workspace:build`, `python3 scripts/check.py`, `npm run compatibility:check` and `git diff --check` passed. Screenshot manifest still reports zero overflow and zero leaks (45 captures).

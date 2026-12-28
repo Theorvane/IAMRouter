@@ -3941,3 +3941,63 @@ test('Routing purpose picker and badges localize purpose labels without English 
   assert.ok(optionLabels.includes('기타'));
   p.controller.dispose();
 });
+
+for (const locale of ['en', 'ko'] as const)
+  test(`Models disables probe for disabled and provider-declared non-chat rows with localized explanations in ${locale}`, async () => {
+    const p = panel('models', {
+      locale,
+      models: [
+        registered('disabled-chat', false, {
+          upstreamModelId: 'gpt-4o-disabled',
+          revision: '1'.repeat(64),
+          modality: 'chat',
+          classificationSource: 'provider',
+          health: healthy('unverified'),
+        }),
+        registered('enabled-chat', true, {
+          upstreamModelId: 'gpt-4o-enabled',
+          revision: '2'.repeat(64),
+          modality: 'chat',
+          classificationSource: 'provider',
+          health: healthy('unverified'),
+        }),
+        registered('declared-image', true, {
+          upstreamModelId: 'dall-e-3',
+          revision: '3'.repeat(64),
+          modality: 'image',
+          classificationSource: 'provider',
+          health: healthy('unverified'),
+        }),
+      ],
+    });
+    await settle();
+    const probeText = locale === 'ko' ? '모델 상태 확인' : 'Check model health';
+    const probeFor = (upstream: string) =>
+      all(p.root).find(
+        (node) =>
+          node.tag === 'button' &&
+          node.textContent === probeText &&
+          (node.attributes.title ?? '').includes(upstream),
+      );
+    const disabledProbe = probeFor('gpt-4o-disabled');
+    assert.ok(disabledProbe);
+    assert.equal(disabledProbe.disabled, true);
+    assert.match(
+      disabledProbe.attributes.title ?? '',
+      locale === 'ko' ? /먼저 이 모델을 활성화하세요/u : /Turn this model on first/u,
+    );
+    const enabledProbe = probeFor('gpt-4o-enabled');
+    assert.ok(enabledProbe);
+    assert.equal(enabledProbe.disabled, false);
+    assert.equal(probeFor('dall-e-3'), undefined);
+
+    await p.press(locale === 'ko' ? '이미지 (1)' : 'Image (1)');
+    const imageProbe = probeFor('dall-e-3');
+    assert.ok(imageProbe);
+    assert.equal(imageProbe.disabled, true);
+    assert.match(
+      imageProbe.attributes.title ?? '',
+      locale === 'ko' ? /채팅 호환 모델에서만/u : /chat-compatible model/u,
+    );
+    p.controller.dispose();
+  });

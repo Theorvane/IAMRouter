@@ -235,11 +235,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let issuesRefreshId = 0;
   let issuesSettledId = 0;
   let writing = 0;
-  /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
   let models: RegisteredModel[] = [];
   let modelsById = new Map<string, RegisteredModel>();
-  /** Most models the server keeps; undefined for a server that does not report it. */
   let limit: number | undefined;
   let accounts: Account[] = [];
   let routers: Router[] = [];
@@ -247,7 +245,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let generation = 0;
   let current: Router | undefined;
   let conflict = false;
-  /** Rankings came from an older server; none may be saved until a compatible reload succeeds. */
   let oldServer = false;
   const catalogs = new Map<string, Catalog>();
   const expanded = new Set<string>();
@@ -255,7 +252,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const selected = new Map<string, ModelRow>();
   const pinned = new Set<string>();
   let outcome: Outcome | undefined;
-  /** The bulk bar shows the removal question instead of its buttons. */
   let asking = false;
   let search = '';
   let shown: 'all' | 'on' | 'off' = 'all';
@@ -500,7 +496,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         classificationSource?: 'provider' | 'heuristic' | 'unknown';
       }
     | undefined;
-  /** Strips read-only classification projections so strict server write schemas stay clean. */
   function wireModel(model: RegisteredModel) {
     return {
       id: model.id,
@@ -624,9 +619,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return wrap;
   }
   let nextFocus: string | undefined;
-  /** Focus waiting for a control that is disabled while a write is running. */
   let heldFocus: string | undefined;
-  /** Replaces one region and returns focus to the control that carried it. */
   function paint(region: PanelNode, ...nodes: PanelNode[]) {
     const active = doc.activeElement as PanelNode | null | undefined;
     const activeKey = active ? keyOf.get(active) : undefined;
@@ -690,7 +683,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     noticeRegion.setAttribute('class', `mr-notice${tone ? ` mr-notice-${tone}` : ''}`);
     noticeRegion.textContent = text;
   }
-  /** Shows the result of an action: in the bar that stays in view, or above the rankings. */
   function report(text: string, tone: Outcome['tone'], more: Partial<Outcome> = {}) {
     if (!alive) return;
     if (env.mode === 'routing') {
@@ -1037,7 +1029,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const isPath = (value: unknown) =>
     typeof value === 'string' && /^(?:\/[A-Za-z0-9_-]+)*$/u.test(value);
   const isRevision = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
-  /** Rows of one list; `key` must be unique and every row must pass `valid`. */
   function rowsFrom(
     value: unknown,
     key: string,
@@ -1129,7 +1120,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paintEmbeddingSection(obj(value)?.embeddings);
     return rowsFrom(obj(value)?.data, 'id', isValidModelRow) as unknown as RegisteredModel[];
   }
-  /** Rows of a provider list; one bad row makes the whole list unreadable. */
   function parseCatalog(value: unknown): Catalog['models'] {
     try {
       return rowsFrom(
@@ -1234,7 +1224,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }),
     };
   }
-  /** Ties and group gaps are deliberate: save each candidate's priority unchanged. */
   function wire(list: readonly Router[]) {
     return list.map((router) => ({
       id: router.id,
@@ -1365,7 +1354,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         });
     }
   }
-  /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
   function acceptModels(next: RegisteredModel[]) {
     models = next;
     modelsById = new Map(next.map((model) => [model.id, model]));
@@ -1426,7 +1414,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       });
     return failure;
   }
-  /** Each request is atomic, so a later failure still leaves a readable, confirmed state. */
   function inBatches<T>(items: readonly T[], body: (part: T[]) => unknown) {
     const batches: unknown[] = [];
     for (let start = 0; start < items.length; start += 128)
@@ -1445,7 +1432,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }),
     );
   }
-  /** Runs one user action at a time so readbacks always describe the latest write. */
   let lane: Promise<void> = Promise.resolve();
   function act(task: () => Promise<void>, repaint: () => void) {
     writing++;
@@ -2642,6 +2628,20 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'title',
         tr(`Reset health cooldown for ${name}`, `${name} 상태 쿨다운 초기화`),
       );
+      const probeChatEligible =
+        !rowHardBlocked && !(modelPurposeOf(model) !== 'chat' && model.chatOptIn !== true);
+      const probeDisabledReason = !probeChatEligible
+        ? tr(
+            'Check model health is disabled: only a chat-compatible model can be checked.',
+            '모델 상태 확인이 비활성화됨: 채팅 호환 모델에서만 확인할 수 있습니다.',
+          )
+        : !model.enabled
+          ? tr(
+              'Check model health is disabled while the model is off. Turn this model on first.',
+              '모델 상태 확인이 비활성화됨: 모델이 꺼져 있습니다. 먼저 이 모델을 활성화하세요.',
+            )
+          : undefined;
+      if (probeDisabledReason) main.append(el('span', 'mr-meta', probeDisabledReason));
       const probeButton = button(
         `probe:${row.key}`,
         tr('Check model health', '모델 상태 확인'),
@@ -2649,12 +2649,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         {
           className: 'mr-btn mr-btn-small',
           write: true,
-          disabled: writing > 0 || !healthWritable || !hasRevision,
+          disabled:
+            writing > 0 || !healthWritable || !hasRevision || probeDisabledReason !== undefined,
         },
       );
       probeButton.setAttribute(
         'title',
-        tr(`Check model health for ${name}`, `${name} 모델 상태 확인`),
+        probeDisabledReason
+          ? tr(
+              `Check model health for ${name}: ${probeDisabledReason}`,
+              `${name} 모델 상태 확인: ${probeDisabledReason}`,
+            )
+          : tr(`Check model health for ${name}`, `${name} 모델 상태 확인`),
       );
       actions.append(resetButton, probeButton);
     }

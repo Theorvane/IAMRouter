@@ -903,17 +903,25 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           ) {
             const observedErrorStatus =
               observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
-            probeCapture.upstream = {
-              ...(observedErrorStatus !== undefined ? { httpStatus: observedErrorStatus } : {}),
-              ...(effectiveError.category === 'timeout' ? { timeout: true } : {}),
-              ...(effectiveError instanceof DirectProviderFailure && effectiveError.networkError
-                ? { networkError: true }
-                : {}),
-              ...(effectiveError.retryAfterSeconds !== undefined
-                ? { retryAfterSeconds: effectiveError.retryAfterSeconds }
-                : {}),
-              ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
-            };
+            if (
+              observedErrorStatus === 200 &&
+              effectiveError.category !== 'timeout' &&
+              !effectiveError.networkError
+            ) {
+              probeCapture.localDenial ??= new SelfServiceError(503);
+            } else {
+              probeCapture.upstream = {
+                ...(observedErrorStatus !== undefined ? { httpStatus: observedErrorStatus } : {}),
+                ...(effectiveError.category === 'timeout' ? { timeout: true } : {}),
+                ...(effectiveError instanceof DirectProviderFailure && effectiveError.networkError
+                  ? { networkError: true }
+                  : {}),
+                ...(effectiveError.retryAfterSeconds !== undefined
+                  ? { retryAfterSeconds: effectiveError.retryAfterSeconds }
+                  : {}),
+                ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
+              };
+            }
           } else if (effectiveError instanceof SelfServiceError) {
             probeCapture.localDenial ??= effectiveError;
           } else {
@@ -1841,7 +1849,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             },
             signal,
           });
-          if (capture.upstream) return capture.upstream;
+          if (result.status === 'failed' && result.reason !== 'provider-failed')
+            throw new SelfServiceError(503);
           if (capture.localDenial) throw capture.localDenial;
           if (result.status === 'denied') {
             if (result.reason === 'limit') throw new SelfServiceError(429);
@@ -1849,7 +1858,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               permitted(principal, 'llm:InvokeModel', `model:${input.id}`) ? 503 : 403,
             );
           }
-          if (result.status === 'failed') throw new SelfServiceError(503);
+          if (result.status === 'failed') {
+            if (capture.upstream) return capture.upstream;
+            if (result.upstreamStatus === 429) throw new SelfServiceError(429);
+            throw new SelfServiceError(503);
+          }
+          if (capture.upstream) return capture.upstream;
           return { httpStatus: 200 };
         } catch (error) {
           if (signal.aborted) throw probeAbortError();
