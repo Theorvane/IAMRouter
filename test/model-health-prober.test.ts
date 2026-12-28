@@ -437,3 +437,36 @@ test('scheduler catches async rejecting onTickError observer and runs subsequent
   assert.equal(observerCalls, 1);
   assert.ok(tickCount >= 2, `expected next tick to run, tickCount=${tickCount}`);
 });
+
+test('single-target runtime prober admits one target and rejects two with identical validation', async () => {
+  const outcomes: unknown[] = [];
+  const prober = createModelHealthProber({
+    maxBatchSize: 1,
+    minIntervalMs: 0,
+    now: () => 1_700_000_000_000,
+    validateOrigin: async () => {},
+    recordResult: async (entry) => {
+      outcomes.push(entry);
+    },
+    transport: async (request) => ({ httpStatus: request.modelId === 'ok' ? 200 : 404 }),
+  });
+  const accepted = await prober.runBatch({
+    confirmBillingRisk: true,
+    targets: [{ accountId: 'acct-1', modelId: 'ok', origin: 'https://provider.example.com' }],
+  });
+  assert.equal(accepted.results[0]?.status, 'ok');
+  assert.equal((outcomes[0] as { source?: string; recordHistory?: boolean }).source, 'probe');
+  assert.equal((outcomes[0] as { recordHistory?: boolean }).recordHistory, true);
+  await assert.rejects(
+    () =>
+      prober.runBatch({
+        confirmBillingRisk: true,
+        targets: [
+          { accountId: 'acct-1', modelId: 'ok', origin: 'https://provider.example.com' },
+          { accountId: 'acct-1', modelId: 'missing', origin: 'https://provider.example.com' },
+        ],
+      }),
+    ProbeBatchLimitExceededError,
+  );
+  assert.equal(outcomes.length, 1);
+});

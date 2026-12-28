@@ -84,6 +84,9 @@ type DomainRoute =
   | 'registered-models-list'
   | 'registered-models-write'
   | 'registered-models-registry'
+  | 'registered-models-reset-health'
+  | 'registered-models-chat-opt-in'
+  | 'registered-models-probe'
   | 'router-models-list'
   | 'router-models-save'
   | 'provider-models-discover'
@@ -130,6 +133,9 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/registered-models': 'registered-models-list',
   '/management/v1/registered-models/write': 'registered-models-write',
   '/management/v1/registered-models/registry': 'registered-models-registry',
+  '/management/v1/registered-models/reset-health': 'registered-models-reset-health',
+  '/management/v1/registered-models/chat-opt-in': 'registered-models-chat-opt-in',
+  '/management/v1/registered-models/probe': 'registered-models-probe',
   '/management/v1/router-models': 'router-models-list',
   '/management/v1/router-models/save': 'router-models-save',
   '/management/v1/provider-accounts/discover-models': 'provider-models-discover',
@@ -1727,10 +1733,16 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             let status = 200;
             if (domain === 'registered-models-list')
               data = {
-                object: 'list',
                 ...(url.search
                   ? await service.models.listModelPage(url.searchParams)
-                  : { data: await service.models.listProjectedModels() }),
+                  : await (async () => {
+                      const full = await service.models.listProjectedModelsWithHealth();
+                      return {
+                        object: 'list' as const,
+                        data: full.data,
+                        healthStorage: full.healthStorage,
+                      };
+                    })()),
                 limit: MODEL_LIMIT,
                 accounts: await service.models.listAccountEligibility(),
                 sharedMetadata: await service.models.sharedMetadataStatus(),
@@ -1763,7 +1775,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                     ? ROUTER_MODELS_MAX_BYTES
                     : domain === 'registered-models-write' || domain === 'playground-test'
                       ? 262144
-                      : 32768,
+                      : domain === 'registered-models-reset-health' ||
+                          domain === 'registered-models-chat-opt-in' ||
+                          domain === 'registered-models-probe'
+                        ? 4096
+                        : 32768,
                 );
               } catch {
                 throw new SelfServiceError(400);
@@ -1802,6 +1818,61 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                     routing,
                   );
                 } else data = await service.models.saveRouters(context, body);
+              } else if (domain === 'registered-models-reset-health') {
+                await audit('allowed', principalId, policy.policyVersions);
+                data = await service.models.resetModelHealth(context, body);
+              } else if (domain === 'registered-models-chat-opt-in') {
+                await audit('allowed', principalId, policy.policyVersions);
+                data = await service.models.setModelChatOptIn(context, body);
+              } else if (domain === 'registered-models-probe') {
+                if (
+                  Object.keys(body).some(
+                    (key) => !['id', 'expectedRevision', 'confirmBillingRisk'].includes(key),
+                  ) ||
+                  typeof body.id !== 'string' ||
+                  !/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(body.id) ||
+                  typeof body.expectedRevision !== 'string' ||
+                  !/^[0-9a-f]{64}$/u.test(body.expectedRevision) ||
+                  body.confirmBillingRisk !== true
+                )
+                  throw new SelfServiceError(400);
+                await audit('allowed', principalId, policy.policyVersions);
+                service.runtime.admitManagement(principalId);
+                const probed = await service.runtime.probeModel({
+                  principal: {
+                    id: principalId,
+                    active: true,
+                    statements: policy.statements,
+                    policyVersions: policy.policyVersions,
+                    credentialId: 'management-session',
+                  },
+                  id: body.id,
+                  expectedRevision: body.expectedRevision,
+                  confirmBillingRisk: true,
+                  signal: request.signal,
+                  requestId,
+                });
+                if (probed.cancelled) throw new SelfServiceError(503);
+                await service.models.audit(context, domain, 'allowed');
+                const outcome = probed.outcome;
+                data = {
+                  id: probed.id,
+                  health: probed.health,
+                  ...(outcome
+                    ? {
+                        outcome: {
+                          status: outcome.status,
+                          cooldownKind: outcome.cooldownKind,
+                          cooldownMs: outcome.cooldownMs,
+                          cooldownUntilMs: outcome.cooldownUntilMs,
+                          httpStatus: outcome.httpStatus,
+                          reasonCode: outcome.reasonCode,
+                          latencyMs: outcome.latencyMs,
+                          checkedAtMs: outcome.checkedAtMs,
+                        },
+                      }
+                    : {}),
+                };
               } else if (domain === 'provider-models-discover') {
                 service.runtime.admitDiscovery(principalId);
                 if (
@@ -1841,7 +1912,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                     );
                   }
                 }
-              } else {
+              } else if (domain === 'playground-test') {
                 service.runtime.admitManagement(principalId);
                 const result = await service.runtime.playground(
                   {
@@ -1857,9 +1928,17 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 );
                 status = result.status;
                 data = result.body;
+              } else {
+                throw new SelfServiceError(400);
               }
             }
-            if (domain !== 'registered-models-write' && domain !== 'router-models-save') {
+            if (
+              domain !== 'registered-models-write' &&
+              domain !== 'router-models-save' &&
+              domain !== 'registered-models-reset-health' &&
+              domain !== 'registered-models-chat-opt-in' &&
+              domain !== 'registered-models-probe'
+            ) {
               await service.models.audit(
                 context,
                 domain,
@@ -1896,12 +1975,16 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                     ? 'not_found'
                     : status === 400
                       ? 'invalid'
-                      : status === 429
+                      : status === 429 || status === 403
                         ? 'denied'
                         : 'unavailable',
               );
               await audit(
-                status === 429 ? 'throttled' : status === 400 ? 'denied' : 'unavailable',
+                status === 429
+                  ? 'throttled'
+                  : status === 400 || status === 403
+                    ? 'denied'
+                    : 'unavailable',
                 principalId,
                 policy.policyVersions,
               );

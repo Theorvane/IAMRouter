@@ -18,6 +18,7 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   const root = new FakeNode('div');
   const mounted: string[] = [];
   const disposed: string[] = [];
+  const issueCallbacks: boolean[] = [];
   const chats: { canSend: boolean; enabled: boolean; canOpenIam: boolean }[] = [];
   let refreshed = 0;
   let openRouting: (() => void) | undefined;
@@ -39,6 +40,7 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
     }),
     mountSelfService: (node, mode, canWrite, options) => {
       assert.equal(canWrite, true);
+      issueCallbacks.push(options.onAccountIssues !== undefined);
       openRouting = options.openRouting;
       mounted.push(mode);
       node.textContent = `self-service-${mode}`;
@@ -109,11 +111,13 @@ test('capability-gated dashboard preserves a panel across renders and disposes i
   dashboard.open(session);
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(mounted, ['models']);
+  assert.deepEqual(issueCallbacks, [true]);
   // The Models page can lead on to Routing through the console's own navigation.
   assert.ok(openRouting);
   openRouting();
   for (let i = 0; i < 15; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(mounted, ['models', 'routing']);
+  assert.deepEqual(issueCallbacks, [true, false]);
   assert.deepEqual(disposed, ['models']);
   assert.ok(
     all(root).some(

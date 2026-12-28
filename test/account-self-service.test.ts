@@ -1397,6 +1397,9 @@ test('shadcn bundle builds Account password/session and IAM reset UI cleanly and
   assert.match(assets.javascript, /Sign out all other sessions/);
   assert.match(assets.javascript, /Reset local password for/);
   assert.match(assets.javascript, /currentPrincipalId/);
+  assert.match(assets.javascript, /registered-models\/probe/);
+  assert.match(assets.javascript, /Check model health/);
+  assert.match(assets.javascript, /Show unclassified \/ other/);
   assert.doesNotMatch(assets.javascript, /sessionStorage|process\.env|['"]node:/);
   assert.doesNotMatch(
     assets.javascript,

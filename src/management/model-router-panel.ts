@@ -23,6 +23,30 @@ interface ExecutionEligibility {
   requiresConfirmation: boolean;
   routingEligibility: 'eligible' | 'model_disabled' | 'unsupported_modality';
 }
+type RouterPurpose =
+  | 'chat'
+  | 'embeddings'
+  | 'rerank'
+  | 'image'
+  | 'audio-stt'
+  | 'audio-tts'
+  | 'completion'
+  | 'other';
+type HealthStatus =
+  | 'ok'
+  | 'not_found'
+  | 'unauthorized'
+  | 'rate_limited'
+  | 'non_chat'
+  | 'error'
+  | 'unverified';
+interface ModelHealth {
+  status: HealthStatus;
+  cooldownUntilMs: number | null;
+  lastCheckedAtMs: number | null;
+  reasonCode: string | null;
+  httpStatus: number | null;
+}
 interface RegisteredModel {
   id: string;
   accountId: string;
@@ -43,6 +67,10 @@ interface RegisteredModel {
   outputModalities?: string[];
   supportedEndpoints?: string[];
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
+  healthModality?: string;
+  purpose?: RouterPurpose;
+  chatOptIn?: true;
+  health?: ModelHealth;
   execution?: ExecutionEligibility;
   /** Read-only server-projected revision digest for optimistic concurrency (CAS); never written inside model. */
   revision?: string;
@@ -57,6 +85,7 @@ interface Router {
   id: string;
   displayName?: string;
   enabled: boolean;
+  purpose: RouterPurpose;
   strategy: Strategy;
   candidates: Candidate[];
   maxAttempts: number;
@@ -206,11 +235,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let issuesRefreshId = 0;
   let issuesSettledId = 0;
   let writing = 0;
-  /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
   let models: RegisteredModel[] = [];
   let modelsById = new Map<string, RegisteredModel>();
-  /** Most models the server keeps; undefined for a server that does not report it. */
   let limit: number | undefined;
   let accounts: Account[] = [];
   let routers: Router[] = [];
@@ -218,7 +245,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let generation = 0;
   let current: Router | undefined;
   let conflict = false;
-  /** Rankings came from an older server; none may be saved until a compatible reload succeeds. */
   let oldServer = false;
   const catalogs = new Map<string, Catalog>();
   const expanded = new Set<string>();
@@ -226,7 +252,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const selected = new Map<string, ModelRow>();
   const pinned = new Set<string>();
   let outcome: Outcome | undefined;
-  /** The bulk bar shows the removal question instead of its buttons. */
   let asking = false;
   let search = '';
   let shown: 'all' | 'on' | 'off' = 'all';
@@ -234,6 +259,16 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let showAllDiscovered = false;
   let modalityTab: ModelModality = 'chat';
   let modelSearch = '';
+  let showOtherCandidates = false;
+  let probeTarget:
+    | {
+        readonly id: string;
+        readonly name: string;
+        readonly revision: string;
+        readonly trigger: string;
+      }
+    | undefined;
+  let probeRunning = false;
   const MODALITIES: readonly ModelModality[] = [
     'chat',
     'image',
@@ -245,6 +280,124 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     'unknown',
   ];
   const modalitySet = new Set<string>(MODALITIES);
+  const PURPOSES: readonly RouterPurpose[] = [
+    'chat',
+    'embeddings',
+    'rerank',
+    'image',
+    'audio-stt',
+    'audio-tts',
+    'completion',
+    'other',
+  ];
+  const purposeSet = new Set<string>(PURPOSES);
+  const HEALTH_STATUSES: readonly HealthStatus[] = [
+    'ok',
+    'not_found',
+    'unauthorized',
+    'rate_limited',
+    'non_chat',
+    'error',
+    'unverified',
+  ];
+  const healthStatusSet = new Set<string>(HEALTH_STATUSES);
+  const HEALTH_REASONS = new Set<string>([
+    'http_200',
+    'http_404',
+    'http_403',
+    'http_401',
+    'modality_mismatch',
+    'http_400',
+    'http_422',
+    'http_429',
+    'http_5xx',
+    'timeout',
+    'network_error',
+    'unexpected_http_status',
+    'unknown_error',
+    'origin_blocked',
+    'manual_reset',
+  ]);
+  function purposeLabel(purpose: RouterPurpose, router = false): string {
+    const labels: Record<RouterPurpose, [string, string, string, string]> = {
+      chat: ['Chat', '채팅', 'Chat router', '채팅 라우터'],
+      embeddings: ['Embeddings', '임베딩', 'Embeddings router', '임베딩 라우터'],
+      rerank: ['Rerank', '리랭크', 'Rerank router', '리랭크 라우터'],
+      image: ['Image', '이미지', 'Image router', '이미지 라우터'],
+      'audio-stt': [
+        'Audio transcription',
+        '오디오 음성 인식',
+        'Audio transcription router',
+        '오디오 음성 인식 라우터',
+      ],
+      'audio-tts': [
+        'Audio speech',
+        '오디오 음성 합성',
+        'Audio speech router',
+        '오디오 음성 합성 라우터',
+      ],
+      completion: [
+        'Text completion',
+        '텍스트 완성',
+        'Text completion router',
+        '텍스트 완성 라우터',
+      ],
+      other: ['Other', '기타', 'Other router', '기타 라우터'],
+    };
+    const pair = labels[purpose];
+    return router ? tr(pair[2], pair[3]) : tr(pair[0], pair[1]);
+  }
+  function healthLabel(status: HealthStatus): string {
+    const labels: Record<HealthStatus, [string, string]> = {
+      ok: ['OK', '정상'],
+      not_found: ['Not Found', '찾을 수 없음'],
+      unauthorized: ['Unauthorized', '인증 실패'],
+      rate_limited: ['Rate Limited', '요청 제한'],
+      non_chat: ['Non-Chat', '비채팅'],
+      error: ['Error', '오류'],
+      unverified: ['Unverified', '미검증'],
+    };
+    const pair = labels[status];
+    return tr(pair[0], pair[1]);
+  }
+  function formatTimestamp(ms: number): string {
+    const iso = new Date(ms).toISOString();
+    return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
+  }
+  function modelPurposeOf(model: RegisteredModel): RouterPurpose {
+    if (model.purpose && purposeSet.has(model.purpose)) return model.purpose;
+    if (model.healthModality === 'unknown') return 'chat';
+    if (
+      model.healthModality === 'chat' ||
+      model.healthModality === 'embeddings' ||
+      model.healthModality === 'rerank' ||
+      model.healthModality === 'image' ||
+      model.healthModality === 'audio-stt' ||
+      model.healthModality === 'audio-tts' ||
+      model.healthModality === 'completion' ||
+      model.healthModality === 'other'
+    )
+      return model.healthModality;
+    const modality = modelModalityOf(model);
+    if (modality === 'embeddings' || modality === 'rerank' || modality === 'image') return modality;
+    if (modality === 'audio')
+      return model.subModality === 'transcription'
+        ? 'audio-stt'
+        : model.subModality === 'speech'
+          ? 'audio-tts'
+          : 'other';
+    if (modality === 'video' || modality === 'moderation') return 'other';
+    return 'chat';
+  }
+  function modelFitsPurpose(purpose: RouterPurpose, model: RegisteredModel): boolean {
+    const modality = modelModalityOf(model);
+    if (purpose === 'chat') {
+      if (isHardBlocked(modality, model.classificationSource)) return false;
+      if (modelPurposeOf(model) === 'chat') return true;
+      return model.chatOptIn === true;
+    }
+    return modelPurposeOf(model) === purpose;
+  }
   function modalityLabel(modality: ModelModality, subModality?: string): string {
     if (modality === 'audio' && subModality === 'speech')
       return tr('Audio · Speech', '오디오 · 음성 합성');
@@ -271,6 +424,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let sharedMetadata: SharedMetadataStatus | undefined;
   const parseSharedMetadata = (value: unknown): SharedMetadataStatus | undefined => {
     const raw = obj(value)?.sharedMetadata;
+    return raw === 'available' || raw === 'missing' || raw === 'unavailable' ? raw : undefined;
+  };
+  let healthStorage: SharedMetadataStatus | undefined;
+  const parseHealthStorage = (value: unknown): SharedMetadataStatus | undefined => {
+    const raw = obj(value)?.healthStorage;
     return raw === 'available' || raw === 'missing' || raw === 'unavailable' ? raw : undefined;
   };
   const isHardBlocked = (modality: ModelModality, source?: 'provider' | 'heuristic' | 'unknown') =>
@@ -338,7 +496,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         classificationSource?: 'provider' | 'heuristic' | 'unknown';
       }
     | undefined;
-  /** Strips read-only classification projections so strict server write schemas stay clean. */
   function wireModel(model: RegisteredModel) {
     return {
       id: model.id,
@@ -356,7 +513,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     };
   }
 
-  /* ---------- elements, focus and announcements ---------- */
   const keyed = new Map<string, PanelNode>();
   const keyOf = new WeakMap<DashboardNode, string>();
   function el(tag: string, className = '', text = ''): PanelNode {
@@ -463,9 +619,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return wrap;
   }
   let nextFocus: string | undefined;
-  /** Focus waiting for a control that is disabled while a write is running. */
   let heldFocus: string | undefined;
-  /** Replaces one region and returns focus to the control that carried it. */
   function paint(region: PanelNode, ...nodes: PanelNode[]) {
     const active = doc.activeElement as PanelNode | null | undefined;
     const activeKey = active ? keyOf.get(active) : undefined;
@@ -524,11 +678,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   noticeRegion.setAttribute('aria-live', 'polite');
   const live = el('div', 'mr-sr');
   live.setAttribute('aria-live', 'assertive');
+  const dialogRegion = el('div');
   function notify(text: string, tone: 'ok' | 'bad' | '' = '') {
     noticeRegion.setAttribute('class', `mr-notice${tone ? ` mr-notice-${tone}` : ''}`);
     noticeRegion.textContent = text;
   }
-  /** Shows the result of an action: in the bar that stays in view, or above the rankings. */
   function report(text: string, tone: Outcome['tone'], more: Partial<Outcome> = {}) {
     if (!alive) return;
     if (env.mode === 'routing') {
@@ -541,7 +695,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   const count = (value: number) => value.toLocaleString('en-US');
 
-  /* ---------- wording ---------- */
   function reasonText(
     code: string,
     host = tr('the provider', '공급자'),
@@ -791,7 +944,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
   }
 
-  /* ---------- server access ---------- */
   async function request(
     path: string,
     body?: unknown,
@@ -877,7 +1029,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const isPath = (value: unknown) =>
     typeof value === 'string' && /^(?:\/[A-Za-z0-9_-]+)*$/u.test(value);
   const isRevision = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
-  /** Rows of one list; `key` must be unique and every row must pass `valid`. */
   function rowsFrom(
     value: unknown,
     key: string,
@@ -896,6 +1047,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const isStringList = (value: unknown) =>
     value === undefined ||
     (Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== ''));
+  const isPurpose = (value: unknown): value is RouterPurpose =>
+    typeof value === 'string' && purposeSet.has(value);
+  const isNullableNonNegativeInt = (value: unknown) =>
+    value === null || value === undefined || inside(value, 0, Number.MAX_SAFE_INTEGER);
+  const isValidHealth = (value: unknown) => {
+    const health = obj(value);
+    if (!health || Object.keys(health).length !== 5) return false;
+    return (
+      typeof health.status === 'string' &&
+      healthStatusSet.has(health.status) &&
+      (health.cooldownUntilMs === null ||
+        inside(health.cooldownUntilMs, 0, Number.MAX_SAFE_INTEGER)) &&
+      (health.lastCheckedAtMs === null ||
+        inside(health.lastCheckedAtMs, 0, Number.MAX_SAFE_INTEGER)) &&
+      (health.reasonCode === null ||
+        (typeof health.reasonCode === 'string' && HEALTH_REASONS.has(health.reasonCode))) &&
+      (health.httpStatus === null || inside(health.httpStatus, 100, 599))
+    );
+  };
   const isValidModelRow = (row: Record<string, unknown>) =>
     isId(row.id) &&
     filled(row.accountId) &&
@@ -920,6 +1090,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     isStringList(row.inputModalities) &&
     isStringList(row.outputModalities) &&
     isStringList(row.supportedEndpoints) &&
+    (row.purpose === undefined || isPurpose(row.purpose)) &&
+    (row.healthModality === undefined ||
+      (typeof row.healthModality === 'string' &&
+        [
+          'chat',
+          'embeddings',
+          'rerank',
+          'image',
+          'audio-stt',
+          'audio-tts',
+          'completion',
+          'other',
+          'unknown',
+        ].includes(row.healthModality))) &&
+    (row.chatOptIn === undefined || row.chatOptIn === true) &&
+    (row.health === undefined || isValidHealth(row.health)) &&
     validExecution(row) &&
     (row.classificationSource === undefined ||
       row.classificationSource === 'provider' ||
@@ -934,7 +1120,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     paintEmbeddingSection(obj(value)?.embeddings);
     return rowsFrom(obj(value)?.data, 'id', isValidModelRow) as unknown as RegisteredModel[];
   }
-  /** Rows of a provider list; one bad row makes the whole list unreadable. */
   function parseCatalog(value: unknown): Catalog['models'] {
     try {
       return rowsFrom(
@@ -1000,6 +1185,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         isId(row.id) &&
         optional(row.displayName) &&
         typeof row.enabled === 'boolean' &&
+        (row.purpose === undefined || isPurpose(row.purpose)) &&
         ['priority', 'weighted', 'latency', 'jev'].includes(str(row.strategy)) &&
         inside(row.maxAttempts, 1, 32) &&
         inside(row.totalTimeoutMs, 500, 120000) &&
@@ -1025,6 +1211,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         if (candidates.length > 8192) throw new Error('unavailable');
         const router = {
           ...row,
+          purpose: isPurpose(row.purpose) ? row.purpose : 'chat',
           candidates: candidates.map((entry) => ({
             modelId: str(entry.modelId),
             priority: Number(entry.priority),
@@ -1037,12 +1224,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }),
     };
   }
-  /** Ties and group gaps are deliberate: save each candidate's priority unchanged. */
   function wire(list: readonly Router[]) {
     return list.map((router) => ({
       id: router.id,
       ...(router.displayName?.trim() ? { displayName: router.displayName.trim() } : {}),
       enabled: router.enabled,
+      purpose: router.purpose,
       strategy: router.strategy,
       candidates: router.candidates.map((entry) => ({
         modelId: entry.modelId,
@@ -1167,7 +1354,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         });
     }
   }
-  /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
   function acceptModels(next: RegisteredModel[]) {
     models = next;
     modelsById = new Map(next.map((model) => [model.id, model]));
@@ -1207,6 +1393,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const next = parseModels(data);
     limit = parseLimit(data);
     sharedMetadata = parseSharedMetadata(data);
+    healthStorage = parseHealthStorage(data);
     acceptModels(next);
   }
   /**
@@ -1227,7 +1414,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       });
     return failure;
   }
-  /** Each request is atomic, so a later failure still leaves a readable, confirmed state. */
   function inBatches<T>(items: readonly T[], body: (part: T[]) => unknown) {
     const batches: unknown[] = [];
     for (let start = 0; start < items.length; start += 128)
@@ -1246,7 +1432,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }),
     );
   }
-  /** Runs one user action at a time so readbacks always describe the latest write. */
   let lane: Promise<void> = Promise.resolve();
   function act(task: () => Promise<void>, repaint: () => void) {
     writing++;
@@ -1262,6 +1447,129 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       });
     return lane;
   }
+  function closeProbeDialog(restoreFocus = true) {
+    const trigger = probeTarget?.trigger;
+    probeTarget = undefined;
+    probeRunning = false;
+    if (restoreFocus && trigger) nextFocus = trigger;
+    paintDialog();
+    if (restoreFocus && alive && env.mode === 'models') paintModels();
+  }
+  function paintDialog() {
+    if (!probeTarget) {
+      paint(dialogRegion);
+      return;
+    }
+    const target = probeTarget;
+    const backdrop = el('div', 'mr-dialog-backdrop');
+    const dialog = el('div', 'mr-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'mr-probe-dialog-title');
+    const title = el('h3', 'mr-title', tr('Check model health?', '모델 상태를 확인할까요?'));
+    title.setAttribute('id', 'mr-probe-dialog-title');
+    dialog.append(
+      title,
+      el(
+        'p',
+        '',
+        tr(
+          `This sends one real test request to ${target.name} with a one-token response limit (max_tokens: 1). It may incur provider billing or consume quota such as requests per minute or per day.`,
+          `${target.name}에 1토큰 응답 제한으로 실제 테스트 요청을 한 번 보냅니다. 공급자 과금이 발생하거나 분당·일일 요청 한도를 소모할 수 있습니다.`,
+        ),
+      ),
+    );
+    const actions = el('div', 'mr-actions');
+    actions.append(
+      button(
+        'probe:cancel',
+        tr('Cancel', '취소'),
+        () => {
+          if (!probeRunning) closeProbeDialog();
+        },
+        { className: 'mr-btn', disabled: probeRunning },
+      ),
+      button(
+        'probe:confirm',
+        probeRunning ? tr('Checking…', '확인 중…') : tr('Confirm check', '확인 후 확인'),
+        () => runProbeCheck(),
+        {
+          className: 'mr-btn mr-btn-primary',
+          write: true,
+          disabled: probeRunning || !isRevision(target.revision),
+        },
+      ),
+    );
+    dialog.append(actions);
+    dialog.addEventListener('keydown', (event) => {
+      if (String(event.key ?? '') === 'Escape' && !probeRunning) closeProbeDialog();
+    });
+    backdrop.append(dialog);
+    paint(dialogRegion, backdrop);
+  }
+  function openProbeDialog(row: ModelRow, model: RegisteredModel) {
+    if (
+      probeRunning ||
+      writing > 0 ||
+      typeof model.revision !== 'string' ||
+      !isRevision(model.revision)
+    )
+      return;
+    probeTarget = {
+      id: model.id,
+      name: rowName(row),
+      revision: model.revision,
+      trigger: `probe:${row.key}`,
+    };
+    nextFocus = 'probe:cancel';
+    paintDialog();
+  }
+  function runProbeCheck() {
+    if (probeRunning || !probeTarget) return;
+    const target = probeTarget;
+    probeRunning = true;
+    paintDialog();
+    void act(
+      async () => {
+        let failure: unknown;
+        let result: Record<string, unknown> | undefined;
+        try {
+          result = obj(
+            await request('registered-models/probe', {
+              id: target.id,
+              expectedRevision: target.revision,
+              confirmBillingRisk: true,
+            }),
+          );
+        } catch (error) {
+          failure = error;
+        }
+        await readModels().catch((error: unknown) => {
+          if (!failure) failure = new Error('unverified', { cause: error });
+        });
+        probeRunning = false;
+        probeTarget = undefined;
+        nextFocus = target.trigger;
+        if (failure) throw failure;
+        const outcome = obj(result?.outcome);
+        const status = str(outcome?.status);
+        const tone = status === 'ok' ? 'ok' : 'bad';
+        report(
+          status && healthStatusSet.has(status)
+            ? tr(
+                `Health check finished: ${healthLabel(status as HealthStatus)}`,
+                `상태 확인 완료: ${healthLabel(status as HealthStatus)}`,
+              )
+            : tr('Health check finished.', '상태 확인을 완료했습니다.'),
+          tone,
+        );
+      },
+      () => {
+        paintDialog();
+        paintModels();
+      },
+    );
+  }
   async function copyId(id: string) {
     try {
       if (!env.copy) throw new Error('unavailable');
@@ -1272,7 +1580,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
   }
 
-  /* ---------- router edits ---------- */
   function rankOf(router: Router, modelId: string) {
     return router.candidates.findIndex((entry) => entry.modelId === modelId) + 1;
   }
@@ -1288,6 +1595,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       id: `router/custom-${n}`,
       displayName: tr(`Router ${n}`, `라우터 ${n}`),
       enabled: true,
+      purpose: 'chat',
       strategy: 'priority',
       candidates: [],
       maxAttempts: 32,
@@ -1336,7 +1644,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     acceptRouters(next);
   }
 
-  /* ---------- Models screen ---------- */
   const regions = {
     summary: el('p', 'mr-sub'),
     issues: el('div'),
@@ -2161,9 +2468,54 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         : []),
     ];
     if (meta.length) main.append(el('span', 'mr-meta', meta.join(' · ')));
-    const chips = el('span', 'mr-chips');
     const rowHardBlocked = isHardBlocked(row.modality, row.classificationSource);
     const rowNeedsConfirm = needsConfirm(row.modality, row.classificationSource);
+    const healthWritable = healthStorage !== 'missing' && healthStorage !== 'unavailable';
+    const hasRevision = typeof row.model?.revision === 'string' && isRevision(row.model.revision);
+    if (rowHardBlocked) {
+      main.append(
+        el(
+          'span',
+          'mr-meta mr-meta-warn',
+          tr(
+            'Chat execution is unavailable for this modality. Enable and add controls are disabled.',
+            '이 모달리티는 채팅 실행을 지원하지 않아 활성화 및 추가를 사용할 수 없습니다.',
+          ),
+        ),
+      );
+    }
+    const health = row.model?.health;
+    if (row.model && healthWritable) {
+      const status: HealthStatus =
+        health && healthStatusSet.has(health.status) ? health.status : 'unverified';
+      main.append(
+        el(
+          'span',
+          'mr-meta',
+          health?.cooldownUntilMs !== null && health?.cooldownUntilMs !== undefined
+            ? tr(
+                `Cooldown until ${formatTimestamp(health.cooldownUntilMs)}`,
+                `쿨다운 만료 ${formatTimestamp(health.cooldownUntilMs)}`,
+              )
+            : tr('No active cooldown', '활성 쿨다운 없음'),
+        ),
+      );
+    }
+    const chips = el('span', 'mr-chips');
+    if (row.model && healthWritable) {
+      const status: HealthStatus =
+        health && healthStatusSet.has(health.status) ? health.status : 'unverified';
+      const badge = el(
+        'span',
+        `mr-chip mr-chip-health mr-chip-health-${status}`,
+        healthLabel(status),
+      );
+      badge.setAttribute(
+        'aria-label',
+        tr(`Health status: ${healthLabel(status)}`, `상태: ${healthLabel(status)}`),
+      );
+      chips.append(badge);
+    }
     if (rowHardBlocked) {
       chips.append(
         el('span', 'mr-chip mr-chip-modality', modalityLabel(row.modality, row.subModality)),
@@ -2211,6 +2563,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const settingsKey = `settings:${row.key}`;
     const confirmKey = `confirm-unclassified:${row.key}`;
     if (row.model) {
+      const model = row.model;
       const node = button(
         `open:${settingsKey}`,
         tr('Settings', '설정'),
@@ -2225,30 +2578,130 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
       node.setAttribute('aria-expanded', String(expanded.has(settingsKey)));
       actions.append(node);
-    }
-    const enabled = el('td');
-    enabled.append(
-      toggle(
-        `switch:${row.key}`,
-        tr(`${name} on`, `${name} 켜기`),
-        on,
+      if (rowNeedsConfirm && !rowHardBlocked) {
+        const optWrap = el('div', 'mr-id');
+        const optButton = toggle(
+          `chatoptin:${row.key}`,
+          tr(`Chat opt-in for ${name}`, `${name} 채팅 허용`),
+          model.chatOptIn === true,
+          () => {
+            void act(async () => {
+              await request('registered-models/chat-opt-in', {
+                id: model.id,
+                expectedRevision: model.revision,
+                enabled: model.chatOptIn !== true,
+              });
+              await readModels();
+              report(
+                model.chatOptIn === true
+                  ? tr(`Chat opt-in disabled for ${name}.`, `${name}의 채팅 허용을 해제했습니다.`)
+                  : tr(`Chat opt-in enabled for ${name}.`, `${name}의 채팅 허용을 켰습니다.`),
+                'ok',
+              );
+            }, paintModels);
+          },
+          writing > 0 || !hasRevision,
+        );
+        optWrap.append(optButton, el('span', 'mr-meta', tr('Chat opt-in', '채팅 허용')));
+        actions.append(optWrap);
+      }
+      const resetButton = button(
+        `reset-health:${row.key}`,
+        tr('Reset cooldown', '쿨다운 초기화'),
         () => {
-          if (on) {
-            expanded.delete(confirmKey);
-            void act(() => turnOff([row]).then(() => {}), paintModels);
-            return;
-          }
-          if (rowNeedsConfirm) {
-            expanded.add(confirmKey);
-            nextFocus = `confirm-on:${row.key}`;
-            repaint();
-            return;
-          }
-          void act(() => turnOn([row]).then(() => {}), paintModels);
+          void act(async () => {
+            await request('registered-models/reset-health', {
+              id: model.id,
+              expectedRevision: model.revision,
+            });
+            await readModels();
+            report(tr(`Cooldown reset for ${name}.`, `${name}의 쿨다운을 초기화했습니다.`), 'ok');
+          }, paintModels);
         },
-        writing > 0 || (!on && (rowHardBlocked || blocked !== undefined)),
-      ),
+        {
+          className: 'mr-btn mr-btn-small',
+          write: true,
+          disabled: writing > 0 || !healthWritable || !hasRevision,
+        },
+      );
+      resetButton.setAttribute(
+        'title',
+        tr(`Reset health cooldown for ${name}`, `${name} 상태 쿨다운 초기화`),
+      );
+      const probeChatEligible =
+        !rowHardBlocked && !(modelPurposeOf(model) !== 'chat' && model.chatOptIn !== true);
+      const probeDisabledReason = !probeChatEligible
+        ? tr(
+            'Check model health is disabled: only a chat-compatible model can be checked.',
+            '모델 상태 확인이 비활성화됨: 채팅 호환 모델에서만 확인할 수 있습니다.',
+          )
+        : !model.enabled
+          ? tr(
+              'Check model health is disabled while the model is off. Turn this model on first.',
+              '모델 상태 확인이 비활성화됨: 모델이 꺼져 있습니다. 먼저 이 모델을 활성화하세요.',
+            )
+          : undefined;
+      if (probeDisabledReason) main.append(el('span', 'mr-meta', probeDisabledReason));
+      const probeButton = button(
+        `probe:${row.key}`,
+        tr('Check model health', '모델 상태 확인'),
+        () => openProbeDialog(row, model),
+        {
+          className: 'mr-btn mr-btn-small',
+          write: true,
+          disabled:
+            writing > 0 || !healthWritable || !hasRevision || probeDisabledReason !== undefined,
+        },
+      );
+      probeButton.setAttribute(
+        'title',
+        probeDisabledReason
+          ? tr(
+              `Check model health for ${name}: ${probeDisabledReason}`,
+              `${name} 모델 상태 확인: ${probeDisabledReason}`,
+            )
+          : tr(`Check model health for ${name}`, `${name} 모델 상태 확인`),
+      );
+      actions.append(resetButton, probeButton);
+    }
+    if (!row.chat && !row.model) {
+      const note = tr(
+        'This non-chat model cannot be selected or enabled for chat execution.',
+        '이 비채팅 모델은 채팅 실행을 위해 선택하거나 활성화할 수 없습니다.',
+      );
+      select.setAttribute('title', note);
+      keyed.get(`select:${row.key}`)?.setAttribute('title', note);
+    }
+    const switchNode = toggle(
+      `switch:${row.key}`,
+      tr(`${name} on`, `${name} 켜기`),
+      on,
+      () => {
+        if (on) {
+          expanded.delete(confirmKey);
+          void act(() => turnOff([row]).then(() => {}), paintModels);
+          return;
+        }
+        if (rowNeedsConfirm) {
+          expanded.add(confirmKey);
+          nextFocus = `confirm-on:${row.key}`;
+          repaint();
+          return;
+        }
+        void act(() => turnOn([row]).then(() => {}), paintModels);
+      },
+      writing > 0 || (!on && (rowHardBlocked || blocked !== undefined)),
     );
+    if (!on && rowHardBlocked)
+      switchNode.setAttribute(
+        'title',
+        tr(
+          'Non-chat models cannot be enabled for chat execution.',
+          '비채팅 모델은 채팅 실행을 위해 활성화할 수 없습니다.',
+        ),
+      );
+    const enabled = el('td');
+    enabled.append(switchNode);
     const selection = el('td');
     selection.append(select);
     const tools = el('td');
@@ -2435,6 +2888,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           tr(
             'Shared model metadata is not active. Console discovery and the public gateway can classify provider-declared models differently until contracts/sql/self-service-model-metadata.sql and its grants are applied.',
             '공유 모델 메타데이터 테이블이 활성화되지 않았습니다. 관리자가 선택형 메타데이터 테이블과 권한을 적용하기 전까지 콘솔과 공개 게이트웨이의 분류 결과가 다를 수 있습니다.',
+          ),
+        ),
+      );
+    }
+    if (healthStorage === 'missing' || healthStorage === 'unavailable') {
+      nodes.push(
+        el(
+          'div',
+          'mr-callout',
+          tr(
+            'Model health storage is not active, so model health cannot be recorded, reset or probed until contracts/sql/model-health.sql and its grants are applied. This is separate from an unverified model status.',
+            '모델 상태 저장소가 활성화되지 않아 contracts/sql/model-health.sql과 권한을 적용하기 전까지 상태를 기록·초기화·확인할 수 없습니다. 이는 모델의 미검증 상태와 별개입니다.',
           ),
         ),
       );
@@ -3049,6 +3514,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   manual.modelId = value;
                   manualConfirm = undefined;
                 },
+                { commit: () => paintMore() },
               ),
             );
             if (openRouter)
@@ -3068,73 +3534,110 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   },
                 ),
               );
-            const manualNodes: PanelNode[] = [
-              grid,
-              button(
-                'manual:add',
-                tr('Turn on model', '모델 켜기'),
-                () => {
-                  const upstreamId = manual.modelId.trim();
-                  const accountId = manual.accountId;
-                  const typed = { ...manual };
-                  if (!/^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,200}$/u.test(upstreamId)) {
-                    report(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
-                    return;
-                  }
-                  const account = usable.find((entry) => entry.id === accountId);
-                  const model = models.find(
-                    (entry) =>
-                      entry.accountId === accountId && entry.upstreamModelId === upstreamId,
-                  );
-                  const discovered = catalogs
-                    .get(accountId)
-                    ?.models.find((entry) => entry.id === upstreamId);
-                  const modality: ModelModality =
-                    model?.modality && modalitySet.has(model.modality)
-                      ? model.modality
-                      : (discovered?.modality ?? 'unknown');
-                  const classificationSource =
-                    model?.classificationSource ??
-                    discovered?.classificationSource ??
-                    (modality === 'unknown' ? 'unknown' : undefined);
-                  if (isHardBlocked(modality, classificationSource)) {
-                    report(reasonText('model_modality_unsupported').title, 'bad');
-                    return;
-                  }
-                  const slug = openRouter ? typed.slug.trim() : '';
-                  if (needsConfirm(modality, classificationSource)) {
-                    manualConfirm = {
-                      accountId,
-                      upstreamId,
-                      slug,
-                      modality,
-                      ...(classificationSource ? { classificationSource } : {}),
-                    };
-                    nextFocus = 'manual:confirm';
-                    paintMore();
-                    return;
-                  }
-                  const row: ModelRow = {
-                    key: `${accountId}\n${newModelId(accountId, upstreamId)}`,
-                    account,
+            const typedId = manual.modelId.trim();
+            const typedModel = models.find(
+              (entry) => entry.accountId === manual.accountId && entry.upstreamModelId === typedId,
+            );
+            const typedDiscovered = catalogs
+              .get(manual.accountId)
+              ?.models.find((entry) => entry.id === typedId);
+            const typedModality: ModelModality =
+              typedModel?.modality && modalitySet.has(typedModel.modality)
+                ? typedModel.modality
+                : (typedDiscovered?.modality ?? 'unknown');
+            const typedSource =
+              typedModel?.classificationSource ??
+              typedDiscovered?.classificationSource ??
+              (typedModality === 'unknown' ? 'unknown' : undefined);
+            const manualHardBlocked = typedId !== '' && isHardBlocked(typedModality, typedSource);
+            const manualNodes: PanelNode[] = [grid];
+            if (manualHardBlocked)
+              manualNodes.push(
+                el(
+                  'div',
+                  'mr-callout',
+                  tr(
+                    'This model is declared non-chat by the provider. It cannot be turned on for chat execution.',
+                    '이 모델은 공급자가 비채팅으로 선언했습니다. 채팅 실행을 위해 켤 수 없습니다.',
+                  ),
+                ),
+              );
+            const manualAdd = button(
+              'manual:add',
+              tr('Turn on model', '모델 켜기'),
+              () => {
+                const upstreamId = manual.modelId.trim();
+                const accountId = manual.accountId;
+                const typed = { ...manual };
+                if (!/^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,200}$/u.test(upstreamId)) {
+                  report(tr('Enter a valid model ID.', '올바른 모델 ID를 입력하세요.'), 'bad');
+                  return;
+                }
+                const account = usable.find((entry) => entry.id === accountId);
+                const model = models.find(
+                  (entry) => entry.accountId === accountId && entry.upstreamModelId === upstreamId,
+                );
+                const discovered = catalogs
+                  .get(accountId)
+                  ?.models.find((entry) => entry.id === upstreamId);
+                const modality: ModelModality =
+                  model?.modality && modalitySet.has(model.modality)
+                    ? model.modality
+                    : (discovered?.modality ?? 'unknown');
+                const classificationSource =
+                  model?.classificationSource ??
+                  discovered?.classificationSource ??
+                  (modality === 'unknown' ? 'unknown' : undefined);
+                if (isHardBlocked(modality, classificationSource)) {
+                  report(reasonText('model_modality_unsupported').title, 'bad');
+                  return;
+                }
+                const slug = openRouter ? typed.slug.trim() : '';
+                if (needsConfirm(modality, classificationSource)) {
+                  manualConfirm = {
                     accountId,
                     upstreamId,
-                    chat: true,
-                    modality: 'chat',
+                    slug,
+                    modality,
                     ...(classificationSource ? { classificationSource } : {}),
-                    ...(model ? { model } : {}),
                   };
-                  void act(async () => {
-                    await turnOn([row], slug);
-                    pinned.add(`${accountId}\n${upstreamId}`);
-                    if (manual.modelId === typed.modelId) manual.modelId = '';
-                    if (manual.slug === typed.slug) manual.slug = '';
-                    paintMore();
-                  }, paintModels);
-                },
-                { className: 'mr-btn mr-btn-primary', write: true },
-              ),
-            ];
+                  nextFocus = 'manual:confirm';
+                  paintMore();
+                  return;
+                }
+                const row: ModelRow = {
+                  key: `${accountId}\n${newModelId(accountId, upstreamId)}`,
+                  account,
+                  accountId,
+                  upstreamId,
+                  chat: true,
+                  modality: 'chat',
+                  ...(classificationSource ? { classificationSource } : {}),
+                  ...(model ? { model } : {}),
+                };
+                void act(async () => {
+                  await turnOn([row], slug);
+                  pinned.add(`${accountId}\n${upstreamId}`);
+                  if (manual.modelId === typed.modelId) manual.modelId = '';
+                  if (manual.slug === typed.slug) manual.slug = '';
+                  paintMore();
+                }, paintModels);
+              },
+              {
+                className: 'mr-btn mr-btn-primary',
+                write: true,
+                disabled: manualHardBlocked,
+              },
+            );
+            if (manualHardBlocked)
+              manualAdd.setAttribute(
+                'title',
+                tr(
+                  'Non-chat models cannot be enabled for chat execution.',
+                  '비채팅 모델은 채팅 실행을 위해 활성화할 수 없습니다.',
+                ),
+              );
+            manualNodes.push(manualAdd);
             if (manualConfirm) {
               const pending = manualConfirm;
               const box = el('div', 'mr-callout');
@@ -3383,6 +3886,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         accounts = parseAccounts(modelData, accountData);
         limit = nextLimit;
         sharedMetadata = parseSharedMetadata(modelData);
+        healthStorage = parseHealthStorage(modelData);
         acceptModels(nextModels);
         acceptRouters(nextRouters);
         pinned.clear();
@@ -3495,7 +3999,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     );
   }
 
-  /* ---------- Routing & Fallback screen ---------- */
   const strategies = (): { value: Strategy; label: string; text: string }[] => [
     {
       value: 'priority',
@@ -3697,23 +4200,28 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       );
     }
+    const fitsPurpose = model ? modelFitsPurpose(router.purpose, model) : false;
     const warning = !model
       ? tr('Model was removed', '삭제된 모델')
       : modality && isHardBlocked(modality, model.classificationSource)
         ? tr('Skipped: not a chat model', '건너뜀: 채팅 모델이 아님')
-        : !model.enabled
-          ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
-          : account?.blocked || account?.notice
-            ? tr(
-                `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
-                `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
-              )
-            : ranked && before >= router.maxAttempts
+        : !fitsPurpose
+          ? router.purpose === 'chat'
+            ? tr('Skipped: not a chat model', '건너뜀: 채팅 모델이 아님')
+            : tr('Skipped: different purpose', '건너뜀: 다른 용도')
+          : !model.enabled
+            ? tr('Skipped: model is off', '건너뜀: 모델이 꺼져 있음')
+            : account?.blocked || account?.notice
               ? tr(
-                  `Not reached: only ${router.maxAttempts} tries per request`,
-                  `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
+                  `Skipped: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
+                  `건너뜀: ${reasonText(account.blocked ?? account.notice ?? '').title}`,
                 )
-              : '';
+              : ranked && before >= router.maxAttempts
+                ? tr(
+                    `Not reached: only ${router.maxAttempts} tries per request`,
+                    `도달하지 않음: 요청당 ${router.maxAttempts}번만 시도`,
+                  )
+                : '';
     if (warning || (modality && needsConfirm(modality, model?.classificationSource))) {
       const chips = el('span', 'mr-chips');
       if (modality && needsConfirm(modality, model?.classificationSource))
@@ -3800,15 +4308,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const title = ranked
       ? tr('On, not ranked in this router', '켜져 있지만 이 라우터 순위에 없음')
       : tr('On, not in this router', '켜져 있지만 이 라우터에 없음');
-    // A model that cannot be called or is not a chat model is never offered for chat routing.
     const usable = (model: RegisteredModel) =>
       accounts.some((account) => account.id === model.accountId && !account.blocked);
-    const waiting = models.filter(
-      (model) =>
-        model.enabled &&
-        !isHardBlocked(modelModalityOf(model), model.classificationSource) &&
-        !rankOf(router, model.id),
+    const enabledNotRanked = models.filter((model) => model.enabled && !rankOf(router, model.id));
+    const purposeMatched = enabledNotRanked.filter((model) =>
+      modelFitsPurpose(router.purpose, model),
     );
+    const exceptions =
+      router.purpose === 'chat'
+        ? purposeMatched.filter((model) => modelPurposeOf(model) !== 'chat')
+        : [];
+    const waiting = purposeMatched.filter(
+      (model) => showOtherCandidates || !exceptions.includes(model),
+    );
+    const excludedCount = enabledNotRanked.filter(
+      (model) =>
+        !modelFitsPurpose(router.purpose, model) ||
+        (router.purpose === 'chat' && !showOtherCandidates && modelPurposeOf(model) !== 'chat'),
+    ).length;
     const offered = waiting.filter(usable);
     const refused = waiting.filter((model) => !usable(model));
     const full = router.candidates.length >= 8192;
@@ -3879,7 +4396,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       });
       const note = !models.some((model) => model.enabled)
         ? tr('Turn on models on the Models page first.', '먼저 모델 페이지에서 모델을 켜세요.')
-        : !waiting.length
+        : !purposeMatched.length
           ? tr('Every model that is on is already here.', '켜진 모델이 모두 추가되어 있습니다.')
           : !open.length && modelSearch
             ? tr('No models that are on match.', '켜진 모델 중 일치하는 항목이 없습니다.')
@@ -3914,7 +4431,36 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 ),
         ),
       );
+    if (excludedCount > 0)
+      head.append(
+        el(
+          'p',
+          'mr-hint',
+          router.purpose === 'chat'
+            ? tr(
+                `${count(excludedCount)} non-chat excluded`,
+                `비-채팅 ${count(excludedCount)}개 제외됨`,
+              )
+            : tr(
+                `${count(excludedCount)} different purpose excluded`,
+                `다른 용도 ${count(excludedCount)}개 제외됨`,
+              ),
+        ),
+      );
     box.append(head);
+    if (exceptions.length > 0) {
+      const toggleNode = button(
+        'show-other-candidates',
+        tr('Show unclassified / other', '미분류 / 기타 표시'),
+        () => {
+          showOtherCandidates = !showOtherCandidates;
+          paintCard();
+        },
+        { className: showOtherCandidates ? 'mr-btn mr-btn-primary' : 'mr-btn' },
+      );
+      toggleNode.setAttribute('aria-pressed', String(showOtherCandidates));
+      box.append(toggleNode);
+    }
     if (offered.length > 6 || modelSearch)
       box.append(
         field(
@@ -3989,6 +4535,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           () => {
             current = router;
             modelSearch = '';
+            showOtherCandidates = false;
             expanded.delete('delete-router');
             paintRouting();
           },
@@ -4045,6 +4592,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     id.append(
       el('span', 'mr-hint', tr('Use as "model" in API calls', 'API 호출의 "model" 값')),
       el('code', 'mr-code', router.id),
+      el('span', 'mr-chip mr-chip-purpose', purposeLabel(router.purpose, true)),
       button('copy-router', tr('Copy', '복사'), () => void copyId(router.id), {
         className: 'mr-btn mr-btn-small',
         label: tr(`Copy ${router.id}`, `${router.id} 복사`),
@@ -4063,7 +4611,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         paintRouting();
       }),
     );
-    head.append(name, id, state);
+    const purposeSelector = choose(
+      'router-purpose',
+      tr('Router purpose', '라우터 용도'),
+      router.purpose,
+      PURPOSES.map((value) => ({ value, label: purposeLabel(value) })),
+      (value) => {
+        if (!isPurpose(value)) return;
+        router.purpose = value;
+        showOtherCandidates = false;
+        changed();
+        paintTabs();
+        paintCard();
+      },
+      true,
+    );
+    head.append(name, purposeSelector, id, state);
     const modes = el('div', 'mr-segments');
     modes.setAttribute('role', 'group');
     modes.setAttribute('aria-label', tr('How to choose a model', '모델 선택 방식'));
@@ -4096,6 +4659,134 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           )
         : (strategies().find((option) => option.value === router.strategy)?.text ?? ''),
     );
+    const incompatible = router.candidates.flatMap((entry) => {
+      const model = modelsById.get(entry.modelId);
+      return model && !modelFitsPurpose(router.purpose, model) ? [{ entry, model }] : [];
+    });
+    const incompatibleNodes: PanelNode[] = [];
+    if (incompatible.length) {
+      const box = el('div', 'mr-callout mr-incompatible');
+      const summary = el(
+        'p',
+        '',
+        tr(
+          `${count(incompatible.length)} saved models are incompatible with this ${purposeLabel(router.purpose, true)} and are skipped at runtime. They stay saved until you remove them.`,
+          `저장된 모델 ${count(incompatible.length)}개가 이 ${purposeLabel(router.purpose, true)}와 호환되지 않아 실행 시 건너뜁니다. 제거하기 전까지 저장된 상태로 유지됩니다.`,
+        ),
+      );
+      const reviewKey = `incompatible:${router.id}`;
+      const open = expanded.has(reviewKey);
+      const review = button(
+        reviewKey,
+        open
+          ? tr(
+              `Hide incompatible (${count(incompatible.length)})`,
+              `호환되지 않는 항목 숨기기 (${count(incompatible.length)})`,
+            )
+          : tr(
+              `Review incompatible (${count(incompatible.length)})`,
+              `호환되지 않는 항목 검토 (${count(incompatible.length)})`,
+            ),
+        () => {
+          if (!expanded.delete(reviewKey)) expanded.add(reviewKey);
+          paintCard();
+        },
+        { className: 'mr-btn mr-btn-small' },
+      );
+      review.setAttribute('aria-expanded', String(open));
+      box.append(summary, review);
+      if (open) {
+        const rowsList = el('ul', 'mr-list');
+        for (const { entry, model } of incompatible.slice(0, 50)) {
+          const item = el('li', 'mr-item');
+          const row = el('div', 'mr-row');
+          const main = el('div', 'mr-main');
+          main.append(el('span', 'mr-name', modelName(model.id)));
+          const itemChips = el('span', 'mr-chips');
+          itemChips.append(
+            el(
+              'span',
+              'mr-chip mr-chip-modality',
+              modalityLabel(modelModalityOf(model), model.subModality),
+            ),
+            el(
+              'span',
+              'mr-chip mr-chip-warn',
+              tr('Incompatible saved entry', '호환되지 않는 저장 항목'),
+            ),
+          );
+          main.append(itemChips);
+          row.append(
+            main,
+            button(
+              `remove-incompatible:${entry.modelId}`,
+              tr('Remove', '제거'),
+              () => {
+                router.candidates = router.candidates.filter(
+                  (candidate) => candidate.modelId !== entry.modelId,
+                );
+                changed();
+                paintCard();
+              },
+              {
+                className: 'mr-btn mr-btn-small mr-btn-danger',
+                write: true,
+                label: tr(
+                  `Remove incompatible ${modelName(model.id)}`,
+                  `호환되지 않는 ${modelName(model.id)} 제거`,
+                ),
+              },
+            ),
+          );
+          item.append(row);
+          rowsList.append(item);
+        }
+        if (incompatible.length > 50)
+          box.append(
+            el(
+              'p',
+              'mr-hint',
+              tr(
+                `Showing 50 of ${count(incompatible.length)}. Use Remove all incompatible or edit the router candidates.`,
+                `${count(incompatible.length)}개 중 50개만 표시합니다. 호환되지 않는 항목 모두 제거를 사용하거나 라우터 후보를 편집하세요.`,
+              ),
+            ),
+          );
+        if (incompatible.length > 0) box.append(rowsList);
+        const confirmKey = `incompatible-confirm:${router.id}`;
+        const confirming = expanded.has(confirmKey);
+        box.append(
+          button(
+            'incompatible-remove-all',
+            confirming
+              ? tr(
+                  `Confirm: remove all incompatible (${count(incompatible.length)})`,
+                  `확인: 호환되지 않는 항목 모두 제거 (${count(incompatible.length)})`,
+                )
+              : tr(
+                  `Remove all incompatible (${count(incompatible.length)})`,
+                  `호환되지 않는 항목 모두 제거 (${count(incompatible.length)})`,
+                ),
+            () => {
+              if (!confirming) {
+                expanded.add(confirmKey);
+                paintCard();
+                return;
+              }
+              expanded.delete(confirmKey);
+              router.candidates = router.candidates.filter((candidate) => {
+                const model = modelsById.get(candidate.modelId);
+                return !model || modelFitsPurpose(router.purpose, model);
+              });
+              changed();
+              paintCard();
+            },
+            { className: 'mr-btn mr-btn-danger mr-btn-small', write: true },
+          ),
+        );
+      }
+      incompatibleNodes.push(box);
+    }
     const list = el('ol', 'mr-list');
     list.setAttribute(
       'aria-label',
@@ -4118,7 +4809,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           tr('Add at least one model below.', '아래에서 모델을 하나 이상 추가하세요.'),
         ),
       );
-    const nodes: PanelNode[] = [modes, explain, list];
+    const nodes: PanelNode[] = [modes, explain, ...incompatibleNodes, list];
+    if (router.purpose !== 'chat')
+      nodes.push(
+        el(
+          'p',
+          'mr-hint',
+          tr(
+            'Non-chat router purposes are saved as configuration only and are not executed by chat requests yet.',
+            '비채팅 라우터 용도는 설정으로만 저장되며 아직 채팅 요청으로 실행되지 않습니다.',
+          ),
+        ),
+      );
     if (router.unreadable)
       nodes.unshift(
         el(
@@ -4340,6 +5042,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const nextModels = parseModels(modelData);
       const nextRouters = parseRouters(routerData);
       accounts = parseAccounts(modelData, accountData);
+      healthStorage = parseHealthStorage(modelData);
       acceptModels(nextModels);
       // Edits made while this was loading stay; saving them still checks the generation.
       if (!loaded || !dirty()) acceptRouters(nextRouters);
@@ -4349,7 +5052,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     });
   }
 
-  /* ---------- lifecycle ---------- */
   let embeddingBusy = false;
   let embeddingPage = 0;
   function paintEmbeddingSection(value: unknown) {
@@ -4664,6 +5366,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     noticeRegion,
     live,
     ...body,
+    dialogRegion,
     embeddingSection,
   );
   void start(false);
