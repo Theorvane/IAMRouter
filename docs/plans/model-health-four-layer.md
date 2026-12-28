@@ -1,0 +1,119 @@
+# Model Health Four-Layer Exclusion and Capability-Aware Plan
+
+## Issue and problem
+
+- Reference: Owner decision `feb5d038`, Orchestrator item `1861`, IAMRouter PM item `1862`.
+- Base commit: `Theorvane/IAMRouter` `main` at `3216e60c58e46b51a34601b412af0fd52ceba456`.
+- Problem and affected users: Large self-service catalogs (2,218+ discovered models across free-tier and account-scoped providers) contain stale, unauthorized, non-chat (embeddings, rerank, image, STT/TTS, completion-only, NER/PII), and transiently rate-limited models. Without structured health tracking and capability pre-filtering, routers repeatedly attempt unusable candidates, increasing latency, error rates, and avoidable quota/billing risk.
+- Current behavior and evidence:
+  - `src/providers/model-modality.ts` provides catalog-time modality classification, and `src/routing/target-state.ts` tracks in-memory transient circuit-breaker state (`rate-limit`, `server-error`, `timeout`, `network`).
+  - `src/routing/failure-disposition.ts` stops on unverified 404/403/400/422 errors without persisting durable cooldowns across restarts.
+  - `migrations/003_gateway_audit.sql` defines `gateway_audit_events` with `(event_id, occurred_at_ms, kind, request_id, principal_id, credential_id, policy_versions, details)`. Successful attempts emit `kind = 'attempt'` or `kind = 'delegated-attempt'` with `details->>'outcome' = 'succeeded'`, `modelAlias`, `candidateId` (managed) or `upstreamModelId` (delegated), without an `account_id` column.
+
+## Role separation rule (2026-12-24)
+
+This plan strictly honors the separation between **Models** and **Routing**:
+
+- **Models** owns enablement, modality tags, manual opt-in overrides for non-chat/unknown entries, health badges (`ok`, `not_found`, `unauthorized`, `rate_limited`, `non_chat`, `error`, `unverified`), cooldown visibility, manual reset/re-probe controls, and opt-in billing-risk-confirmed probes.
+- **Routing** owns selection strategy (`priority`, `weighted`, `latency`, `jev`), fallback stages, candidate ordering (explicit user priority first, then `verified` HTTP 200 history ahead of `unverified` on ties), and skipping cooling-down or excluded candidates. Routing never silently re-enables a disabled model or bypasses IAM evaluation.
+
+## Four-layer architecture
+
+1. **Layer 1 — Failure learning (reactive cooldowns)**
+   - Long cooldown (default 24h, configurable, clearable by manual re-probe/reset) for `not_found` (404), `unauthorized` (403/401), and `non_chat` (400/422 modality mismatch).
+   - Short circuit-breaker cooldown (30s -> 1m -> 2m -> 5m backoff, capped `Retry-After`) for transient `rate_limited` (429), `5xx`, timeout (408/timeout), and network errors.
+   - Closed-set `reason_code` values only; never stores raw upstream messages, prompts, responses, or credentials.
+2. **Layer 2 — Metadata and modality pre-filter**
+   - Pure taxonomy: `chat`, `embeddings`, `rerank`, `image`, `audio-stt`, `audio-tts`, `completion`, `other`, `unknown`.
+   - Metadata-first classification using explicit `/models` capability hints (`architecture`, `output_modalities`, `modalities`, `pipeline_tag`, `task`, `type`, `endpoints`, `capabilities`), followed by deterministic ID heuristics (handling `gliner2-pii`, `starcoder2-15b`, `embed`, `rerank`, `whisper`, `tts`, `dall-e`, `flux`, `sdxl`, etc.).
+   - Non-chat models are excluded by default from chat routers while remaining visible and tagged on Models with explicit manual opt-in.
+3. **Layer 3 — Success-history ranking (passive verification)**
+   - Bounded read-only query over existing `gateway_audit_events` HTTP 200 successes (`kind IN ('attempt', 'delegated-attempt') AND details->>'outcome' = 'succeeded'`).
+   - Marks matching targets as `verified` and ranks them ahead of `unverified` models when explicit user priority is equal or unspecified. Explicit user priority always wins.
+4. **Layer 4 — Opt-in rate-limited `max_tokens: 1` probe**
+   - Disabled by default; never auto bulk-probes all 2,218+ models.
+   - Fails closed unless `confirmBillingRisk: true` is explicitly passed.
+   - Enforces per-account concurrency=1, per-account rate limit (min interval), bounded batch size cap (default 20, hard max 100), `AbortSignal` cancellation, and injected origin/SSRF validation.
+   - Optional background scheduler helper defaults to disabled.
+
+## Phased delivery and zero-overlap boundary
+
+### Phase 1 (this branch: `feat/model-health-phase1-core`)
+
+Standalone new files only; **zero edits** to any existing runtime, UI, routing, audit, or migration file:
+
+- In scope:
+  - `docs/plans/model-health-four-layer.md` (this plan)
+  - `contracts/model-health.md` (complete 4-layer contract)
+  - `contracts/sql/model-health.sql` (optional idempotent DDL, NOT registered in runtime migrations)
+  - `src/routing/model-health-policy.ts` (pure classifier, modality helper, ranking comparator, cooldown/badge helpers)
+  - `src/storage/model-health-store.ts` (PostgreSQL store on `PostgresConnection` + bounded read-only `gateway_audit_events` query)
+  - `src/gateway/model-health-prober.ts` (opt-in `max_tokens: 1` probe runner and default-disabled scheduler helper)
+  - Focused TDD tests: `test/model-health-policy.test.ts`, `test/model-health-store.test.ts`, `test/model-health-prober.test.ts`
+- Out of scope (zero-overlap with 5 active parallel PRs: #1206, #1216, #1223, focus-ring CSS, and Jev 422/404 retry/fallback order):
+  - `src/gateway/lxc125-gateway-deployment.ts`
+  - `src/gateway/self-service-models.ts`
+  - `src/gateway/self-service-runtime.ts`
+  - `src/providers/direct-chat.ts`
+  - `src/providers/model-modality.ts`
+  - `src/routing/jev-limits.ts`, `owned-strategy.ts`, `sanhouse-choice.ts`, `routing-trace.ts`, `plan-route.ts`
+  - `src/shared/audit/event-projection.ts`
+  - `src/management/**`
+  - `src/storage/postgres-migrations.ts` and all `migrations/*.sql`
+
+### Phase 2 (after Jev 422/404 retry/fallback PR lands)
+
+Exact planned integration points:
+
+1. `src/gateway/self-service-runtime.ts`:
+   - Wire `createModelHealthStore(connection)` with optional-table probing (`to_regclass('model_health_state')`, mirroring `src/gateway/optional-model-metadata.ts`) so deployments without the optional DDL degrade cleanly.
+   - Feed upstream outcomes through `classifyModelHealthFailure` into `recordHealthResult` after each attempt, keeping `direct-chat.ts` error classification aligned.
+   - Pass active health/cooldown snapshots and Layer 3 `verified` flags into candidate planning while preserving IAM evaluation order (authenticate -> resolve candidates -> evaluate policy -> check limits -> call upstream).
+2. `src/routing/plan-route.ts` and `src/routing/owned-strategy.ts`:
+   - Exclude cooling-down candidates (recording `cooldown` / `unhealthy` in `routing-trace.ts` exclusions).
+   - Apply `compareModelHealthPriority` as the deterministic tie-breaker when explicit user priority is equal or unspecified.
+   - Exclude Layer 2 non-chat candidates from chat routers unless manually opted in.
+3. `src/providers/model-modality.ts` and `src/providers/direct-chat.ts`:
+   - Reconcile any extra ID heuristics (e.g., `gliner2-pii`, `starcoder2-15b`) between `model-health-policy.ts` and `model-modality.ts` into a single canonical source to avoid drift.
+   - Emit safe closed-set modality-mismatch signals for 400/422 responses without exposing raw upstream text.
+4. `src/shared/audit/event-projection.ts`:
+   - Decide whether to add optional `accountId` / `modelId` fields to `attempt` events so Layer 3 does not need secondary joins against `self_service_registered_models`.
+
+### Phase 3 (after #1216, #1223, and focus-ring CSS PRs land)
+
+Exact planned integration points:
+
+1. `src/gateway/self-service-models.ts` and `src/gateway/builtin-management-http.ts`:
+   - Expose read-only health badge projections and `verified` flags on Models endpoints.
+   - Add administrator-authorized endpoints for manual cooldown reset and opt-in `confirmBillingRisk: true` bounded probes, reusing `resolvePublicEndpoint` / `isSafePublicHttpsOrigin` / destination policy for SSRF/origin validation.
+   - Persist manual opt-in overrides for non-chat/unknown models with management audit logging.
+2. `src/management/**`:
+   - **Models UI**: display status badges (`ok`, `not_found`, `unauthorized`, `rate_limited`, `non_chat`, `error`, `unverified`), cooldown expiry, modality tags, manual opt-in toggle, reset button, and explicit billing-risk confirmation modal for bounded probes.
+   - **Routing UI**: show health/verified indicators as read-only strategy context and skip non-chat candidates by default while keeping enablement/reset controls exclusively on Models.
+3. `src/gateway/lxc125-gateway-deployment.ts`:
+   - Add optional grant-check awareness for `model_health_state` if installed (never mandatory for rollback compatibility).
+
+## Open decisions
+
+- **Canonical `account_id` in `gateway_audit_events`**: Today, `gateway_audit_events` stores `modelAlias` and `candidateId` / `upstreamModelId` inside `details` JSONB without `account_id`. Phase 1 uses a caller-supplied `resolveTarget` mapper; Phase 2 must decide between joining against `self_service_registered_models` or extending audit projection.
+- **Modality classifier unification**: Phase 1 duplicates lightweight modality heuristics inside `src/routing/model-health-policy.ts` to keep zero overlap with `src/providers/model-modality.ts`. Phase 2 should unify them behind one canonical module.
+- **Probe cadence & billing limits**: Background probe scheduling remains disabled by default; any default production cadence, max probes/day, or dedicated non-inference probe token budget requires separate owner approval.
+
+## Permission, secret, usage, and audit effects
+
+- Phase 1 makes **no** runtime, authentication, authorization, usage-ledger, or migration changes.
+- All SQL objects in `contracts/sql/model-health.sql` execute `REVOKE ALL ... FROM PUBLIC` and require explicit least-privilege grants.
+- No provider API keys, user tokens, prompts, or raw upstream response bodies are logged, persisted, or returned by any Phase 1 module.
+- Probes send only a minimal `max_tokens: 1` synthetic message and fail closed without explicit `confirmBillingRisk: true`. Because even a `max_tokens: 1` request may incur provider billing or consume quota (e.g., RPD/RPM), callers and Phase 3 UI must disclose that risk explicitly before enabling probes.
+
+## TDD plan
+
+1. **Red phase**: Write focused test files (`test/model-health-policy.test.ts`, `test/model-health-store.test.ts`, `test/model-health-prober.test.ts`) importing the new standalone modules; run `node --experimental-strip-types --test test/model-health-*.test.ts` and record `ERR_MODULE_NOT_FOUND` failures.
+2. **Green phase**: Implement `src/routing/model-health-policy.ts`, `src/storage/model-health-store.ts`, and `src/gateway/model-health-prober.ts` with the smallest strict TypeScript code satisfying all cases.
+3. **Refactor and verify**: Run `npm run format`, focused tests, `npm run typecheck`, `npm run lint`, `python3 scripts/check.py`, `npm run compatibility:check`, and `npm run check`.
+
+## Delivery
+
+- Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.
+- Rollback: Deleting the new standalone Phase 1 files restores baseline behavior completely; no existing tables, migrations, or runtime paths are modified.
+- Contract reference: [contracts/model-health.md](../../contracts/model-health.md) and [contracts/sql/model-health.sql](../../contracts/sql/model-health.sql).

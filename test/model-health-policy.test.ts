@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  classifyModelHealthFailure,
+  classifyModelHealthModality,
+  compareModelHealthPriority,
+  DEFAULT_LONG_COOLDOWN_MS,
+  DEFAULT_MAX_RETRY_AFTER_MS,
+  formatModelHealthBadge,
+  HEALTH_MODEL_MODALITIES,
+  isCooldownActive,
+  isEligibleForChatRouting,
+  isHealthSelectable,
+  MODEL_HEALTH_STATUSES,
+  sortByModelHealthPriority,
+} from '../src/routing/model-health-policy.ts';
+
+test('status and modality enums expose the exact documented closed sets', () => {
+  assert.deepEqual(MODEL_HEALTH_STATUSES, [
+    'ok',
+    'not_found',
+    'unauthorized',
+    'rate_limited',
+    'non_chat',
+    'error',
+    'unverified',
+  ]);
+  assert.deepEqual(HEALTH_MODEL_MODALITIES, [
+    'chat',
+    'embeddings',
+    'rerank',
+    'image',
+    'audio-stt',
+    'audio-tts',
+    'completion',
+    'other',
+    'unknown',
+  ]);
+});
+
+test('Layer 1 classifies HTTP 200 as ok with no cooldown', () => {
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 200 }), {
+    status: 'ok',
+    cooldownKind: 'none',
+    cooldownMs: 0,
+    reasonCode: 'http_200',
+  });
+});
+
+test('Layer 1 assigns long cooldown (24h default) to 404, 403, 401, and 400/422 modality mismatch', () => {
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 404 }), {
+    status: 'not_found',
+    cooldownKind: 'long',
+    cooldownMs: DEFAULT_LONG_COOLDOWN_MS,
+    reasonCode: 'http_404',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 403 }), {
+    status: 'unauthorized',
+    cooldownKind: 'long',
+    cooldownMs: DEFAULT_LONG_COOLDOWN_MS,
+    reasonCode: 'http_403',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 401 }), {
+    status: 'unauthorized',
+    cooldownKind: 'long',
+    cooldownMs: DEFAULT_LONG_COOLDOWN_MS,
+    reasonCode: 'http_401',
+  });
+  assert.deepEqual(
+    classifyModelHealthFailure({
+      httpStatus: 400,
+      errorMessage: 'This is not a chat model. Please use /v1/embeddings instead.',
+    }),
+    {
+      status: 'non_chat',
+      cooldownKind: 'long',
+      cooldownMs: DEFAULT_LONG_COOLDOWN_MS,
+      reasonCode: 'modality_mismatch',
+    },
+  );
+  assert.deepEqual(
+    classifyModelHealthFailure({
+      httpStatus: 422,
+      modalityMismatch: true,
+      errorMessage: 'sk-secret-must-never-leak',
+    }),
+    {
+      status: 'non_chat',
+      cooldownKind: 'long',
+      cooldownMs: DEFAULT_LONG_COOLDOWN_MS,
+      reasonCode: 'modality_mismatch',
+    },
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 404 }, { longCooldownMs: 3_600_000 }).cooldownMs,
+    3_600_000,
+  );
+});
+
+test('Layer 1 never echoes raw upstream error messages into reasonCode', () => {
+  const result = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'This model does not support chat completions; Bearer tok_supersecret',
+  });
+  assert.equal(result.status, 'non_chat');
+  assert.equal(result.reasonCode, 'modality_mismatch');
+  assert.ok(!JSON.stringify(result).includes('tok_supersecret'));
+});
+
+test('Layer 1 assigns short backoff cooldowns to 429, 5xx, timeout, network, and generic 400/422', () => {
+  assert.deepEqual(
+    classifyModelHealthFailure({ httpStatus: 429, consecutiveTransientFailures: 0 }),
+    {
+      status: 'rate_limited',
+      cooldownKind: 'short',
+      cooldownMs: 30_000,
+      reasonCode: 'http_429',
+    },
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 429, consecutiveTransientFailures: 1 }).cooldownMs,
+    60_000,
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 429, consecutiveTransientFailures: 2 }).cooldownMs,
+    120_000,
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 429, consecutiveTransientFailures: 9 }).cooldownMs,
+    300_000,
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 429, retryAfterSeconds: 45 }).cooldownMs,
+    45_000,
+  );
+  assert.equal(
+    classifyModelHealthFailure({ httpStatus: 429, retryAfterSeconds: 9_999 }).cooldownMs,
+    DEFAULT_MAX_RETRY_AFTER_MS,
+  );
+  assert.deepEqual(
+    classifyModelHealthFailure({ httpStatus: 503, consecutiveTransientFailures: 0 }),
+    {
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownMs: 30_000,
+      reasonCode: 'http_5xx',
+    },
+  );
+  assert.deepEqual(classifyModelHealthFailure({ timeout: true, consecutiveTransientFailures: 1 }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 60_000,
+    reasonCode: 'timeout',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ networkError: true }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'network_error',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 400 }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'http_400',
+  });
+  assert.deepEqual(classifyModelHealthFailure({ httpStatus: 422 }), {
+    status: 'error',
+    cooldownKind: 'short',
+    cooldownMs: 30_000,
+    reasonCode: 'http_422',
+  });
+});
+
+test('Layer 2 classifies heuristic model IDs across the complete taxonomy', () => {
+  const cases: readonly [string, string, boolean][] = [
+    ['urchade/gliner2-pii', 'other', false],
+    ['bigcode/starcoder2-15b', 'completion', false],
+    ['gpt-3.5-turbo-instruct', 'completion', false],
+    ['text-davinci-003', 'completion', false],
+    ['text-embedding-3-large', 'embeddings', false],
+    ['BAAI/bge-m3', 'embeddings', false],
+    ['BAAI/bge-reranker-v2-m3', 'rerank', false],
+    ['jina-reranker-v2-base-multilingual', 'rerank', false],
+    ['openai/whisper-large-v3', 'audio-stt', false],
+    ['deepgram/nova-2-asr', 'audio-stt', false],
+    ['openai/tts-1-hd', 'audio-tts', false],
+    ['hexgrad/kokoro-82m', 'audio-tts', false],
+    ['dall-e-3', 'image', false],
+    ['black-forest-labs/FLUX.1-dev', 'image', false],
+    ['stabilityai/sdxl-turbo', 'image', false],
+    ['meta-llama/llama-guard-3-8b', 'other', false],
+    ['openai/gpt-4o-mini', 'chat', true],
+    ['anthropic/claude-3.5-sonnet', 'chat', true],
+    ['Qwen/Qwen2.5-Coder-32B-Instruct', 'chat', true],
+    ['mystery-vendor/opaque-model-x99', 'unknown', true],
+  ];
+  for (const [modelId, expectedModality, expectedChatEligible] of cases) {
+    const result = classifyModelHealthModality(modelId);
+    assert.equal(result.modality, expectedModality, `modality mismatch for ${modelId}`);
+    assert.equal(
+      result.chatEligibleByDefault,
+      expectedChatEligible,
+      `chatEligibleByDefault mismatch for ${modelId}`,
+    );
+  }
+});
+
+test('Layer 2 prefers explicit /models metadata capability hints over ID heuristics', () => {
+  const embedded = classifyModelHealthModality('custom-model-v1', {
+    architecture: { output_modalities: ['embeddings'] },
+  });
+  assert.equal(embedded.modality, 'embeddings');
+  assert.equal(embedded.source, 'metadata');
+  assert.equal(embedded.chatEligibleByDefault, false);
+
+  const stt = classifyModelHealthModality('custom-audio-1', {
+    architecture: { modality: 'audio->text' },
+  });
+  assert.equal(stt.modality, 'audio-stt');
+  assert.equal(stt.source, 'metadata');
+  assert.equal(stt.chatEligibleByDefault, false);
+
+  const tts = classifyModelHealthModality('custom-voice-1', {
+    output_modalities: ['audio'],
+  });
+  assert.equal(tts.modality, 'audio-tts');
+  assert.equal(tts.source, 'metadata');
+
+  const chat = classifyModelHealthModality('acme-flux-assistant', {
+    architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+  });
+  assert.equal(chat.modality, 'chat');
+  assert.equal(chat.source, 'metadata');
+  assert.equal(chat.chatEligibleByDefault, true);
+
+  assert.equal(isEligibleForChatRouting(embedded, false), false);
+  assert.equal(isEligibleForChatRouting(embedded, true), true);
+  assert.equal(isEligibleForChatRouting(chat, false), true);
+});
+
+test('Layer 3 ranks verified ahead of unverified while always preserving explicit priority', () => {
+  const sorted = sortByModelHealthPriority([
+    { id: 'c-unverified-prio-2', priority: 2, verified: false },
+    { id: 'b-verified-prio-2', priority: 2, verified: true },
+    { id: 'd-verified-prio-5', priority: 5, verified: true },
+    { id: 'a-unverified-prio-1', priority: 1, verified: false },
+    { id: 'z-unverified-no-prio' },
+    { id: 'm-verified-no-prio', verified: true },
+  ]);
+  assert.deepEqual(
+    sorted.map((entry) => entry.id),
+    [
+      'a-unverified-prio-1',
+      'b-verified-prio-2',
+      'c-unverified-prio-2',
+      'd-verified-prio-5',
+      'm-verified-no-prio',
+      'z-unverified-no-prio',
+    ],
+  );
+  assert.equal(
+    compareModelHealthPriority({ id: 'b', verified: true }, { id: 'a', verified: false }),
+    -1,
+  );
+  assert.equal(
+    compareModelHealthPriority(
+      { id: 'b', priority: 10, verified: false },
+      { id: 'a', priority: 10, verified: true },
+    ),
+    1,
+  );
+});
+
+test('cooldown evaluation and badge formatting match contract', () => {
+  const now = 1_000_000;
+  assert.equal(isCooldownActive({ cooldownUntilMs: now + 1 }, now), true);
+  assert.equal(isCooldownActive({ cooldownUntilMs: now }, now), false);
+  assert.equal(isCooldownActive({ cooldownUntilMs: null }, now), false);
+  assert.equal(isHealthSelectable({ cooldownUntilMs: now + 1 }, now), false);
+  assert.equal(isHealthSelectable({ cooldownUntilMs: now }, now), true);
+  assert.equal(isHealthSelectable(undefined, now), true);
+
+  assert.deepEqual(formatModelHealthBadge(undefined, now), {
+    status: 'unverified',
+    label: 'Unverified',
+    tone: 'neutral',
+    coolingDown: false,
+  });
+  assert.deepEqual(
+    formatModelHealthBadge({ status: 'not_found', cooldownUntilMs: now + 10_000 }, now),
+    {
+      status: 'not_found',
+      label: 'Not Found',
+      tone: 'danger',
+      coolingDown: true,
+    },
+  );
+  assert.deepEqual(
+    formatModelHealthBadge({ status: 'rate_limited', cooldownUntilMs: now - 1 }, now),
+    {
+      status: 'rate_limited',
+      label: 'Rate Limited',
+      tone: 'warning',
+      coolingDown: false,
+    },
+  );
+  assert.deepEqual(formatModelHealthBadge({ status: 'ok', cooldownUntilMs: null }, now), {
+    status: 'ok',
+    label: 'OK',
+    tone: 'success',
+    coolingDown: false,
+  });
+});
