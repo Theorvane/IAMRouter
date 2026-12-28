@@ -370,7 +370,6 @@ const SAFE_404_ROOT_KEYS = new Set([
   'request_id',
   'requestId',
   'id',
-  'object',
 ]);
 const SAFE_404_ERROR_KEYS = new Set([
   'message',
@@ -387,16 +386,15 @@ const SAFE_404_ERROR_KEYS = new Set([
   'request_id',
   'requestId',
   'id',
-  'metadata',
 ]);
+const STATUS_404_FIELDS = new Set(['status', 'http_status', 'status_code']);
 
-function isJsonPrimitive(value: unknown): boolean {
-  return (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  );
+function isCompatible404Status(value: unknown): boolean {
+  return value === 404 || value === '404' || value === 'NOT_FOUND' || value === 'not_found';
+}
+
+function isStringOrNull(value: unknown): boolean {
+  return value === null || typeof value === 'string';
 }
 
 function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
@@ -444,34 +442,17 @@ function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticRea
   return undefined;
 }
 
-function isAllowed404MetadataObject(value: unknown): boolean {
-  const obj = record(value);
-  if (!obj) return false;
-  for (const [key, val] of Object.entries(obj)) {
-    if (!isJsonPrimitive(val)) return false;
-    const compact = normalize404Compact(key);
-    if (
-      COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact) ||
-      CHOICES_404_KEYS.has(compact) ||
-      CONTENT_404_KEYS.has(compact)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function isAllowed404ErrorObject(value: unknown, depth: number): boolean {
   if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return false;
   const obj = record(value);
   if (!obj) return false;
   for (const [key, val] of Object.entries(obj)) {
     if (!SAFE_404_ERROR_KEYS.has(key)) return false;
-    if (isJsonPrimitive(val)) continue;
-    if (key === 'metadata') {
-      if (!isAllowed404MetadataObject(val)) return false;
+    if (STATUS_404_FIELDS.has(key)) {
+      if (!isCompatible404Status(val)) return false;
       continue;
     }
+    if (isStringOrNull(val)) continue;
     if (key === 'details') {
       if (Array.isArray(val)) {
         if (
@@ -491,14 +472,24 @@ function isAllowed404ErrorObject(value: unknown, depth: number): boolean {
   return true;
 }
 
-function isAllowed404ErrorEnvelope(value: unknown): boolean {
+function isAllowed404ErrorEnvelope(value: unknown, allowEmptyOrProblemDetails: boolean): boolean {
   const root = record(value);
   if (!root) return false;
-  for (const [key, val] of Object.entries(root)) {
+  const entries = Object.entries(root);
+  if (entries.length === 0) return allowEmptyOrProblemDetails;
+  let hasErrorObject = false;
+  let hasCompatible404Status = false;
+  for (const [key, val] of entries) {
     if (!SAFE_404_ROOT_KEYS.has(key)) return false;
-    if (isJsonPrimitive(val)) continue;
+    if (STATUS_404_FIELDS.has(key)) {
+      if (!isCompatible404Status(val)) return false;
+      hasCompatible404Status = true;
+      continue;
+    }
+    if (isStringOrNull(val)) continue;
     if (key === 'error') {
       if (!isAllowed404ErrorObject(val, 1)) return false;
+      hasErrorObject = true;
       continue;
     }
     if (key === 'errors') {
@@ -522,18 +513,23 @@ function isAllowed404ErrorEnvelope(value: unknown): boolean {
     }
     return false;
   }
-  return true;
+  if (hasErrorObject) return true;
+  return allowEmptyOrProblemDetails && hasCompatible404Status;
 }
 
 /**
  * Combines defense-in-depth forbidden field/code scanning with a strict safe error-only
- * envelope allowlist. Any usage/billing/output/quota indicator OR any unknown key/shape
- * fails closed before either verified OpenAI nonbillable or e23045 non-OpenAI 404 retry.
+ * envelope allowlist. Any usage/billing/output/quota indicator, incompatible status value,
+ * arbitrary metadata, or unknown key/shape fails closed before either verified OpenAI
+ * nonbillable or e23045 non-OpenAI 404 retry.
  */
-function detectUsageOrContentInJson(value: unknown): Http404DiagnosticReason | undefined {
+function detectUsageOrContentInJson(
+  value: unknown,
+  allowEmptyOrProblemDetails = true,
+): Http404DiagnosticReason | undefined {
   const forbidden = scanForbidden404Fields(value, 0);
   if (forbidden) return forbidden;
-  if (!isAllowed404ErrorEnvelope(value)) return 'unrecognized-envelope';
+  if (!isAllowed404ErrorEnvelope(value, allowEmptyOrProblemDetails)) return 'unrecognized-envelope';
   return undefined;
 }
 
@@ -633,7 +629,7 @@ async function classifyDirectOpenAi404(
   const root = record(parsed);
   if (!root) return { verified: false, reason: 'invalid-json' };
   if (Object.hasOwn(root, 'usage')) return { verified: false, reason: 'usage-present' };
-  const payloadLeak = detectUsageOrContentInJson(root);
+  const payloadLeak = detectUsageOrContentInJson(root, false);
   if (payloadLeak) return { verified: false, reason: payloadLeak };
   const err = record(root.error);
   if (!err) return { verified: false, reason: 'missing-model-not-found-code' };

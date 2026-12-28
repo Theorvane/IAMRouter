@@ -3633,6 +3633,32 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         error: { type: 'invalid_request_error', code: 'model_not_found' },
         unexpected_receipt: { n: 1 },
       }),
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          status: 'QUOTA_EXCEEDED',
+        },
+      }),
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          metadata: { generated_output: 'partial' },
+        },
+      }),
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          metadata: { unexpected_receipt: 1 },
+        },
+      }),
+      JSON.stringify({
+        status: 200,
+        object: 'chat.completion',
+        message: 'partial',
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3789,6 +3815,16 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [JSON.stringify({ error: { code: 'billing:disabled' } }), 'billing-or-quota-error'],
       [
         JSON.stringify({ error: { message: 'not found' }, unexpected_receipt: { n: 1 } }),
+        'unrecognized-envelope',
+      ],
+      [JSON.stringify({ error: { status: 'QUOTA_EXCEEDED' } }), 'unrecognized-envelope'],
+      [
+        JSON.stringify({ error: { metadata: { generated_output: 'partial' } } }),
+        'unrecognized-envelope',
+      ],
+      [JSON.stringify({ error: { metadata: { unexpected_receipt: 1 } } }), 'unrecognized-envelope'],
+      [
+        JSON.stringify({ status: 200, object: 'chat.completion', message: 'partial' }),
         'unrecognized-envelope',
       ],
       [
