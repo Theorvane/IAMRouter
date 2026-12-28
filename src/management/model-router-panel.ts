@@ -203,7 +203,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let alive = true;
   let loaded = false;
   let issuesChecked = false;
-  let issuesRefreshing = false;
+  let issuesRefreshId = 0;
+  let issuesSettledId = 0;
   let writing = 0;
   /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
@@ -2736,10 +2737,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const list = problems();
     const loading = [...catalogs.values()].some((entry) => entry.state === 'loading');
     if (
+      alive &&
       env.mode === 'models' &&
       env.onAccountIssues &&
       issuesChecked &&
-      !issuesRefreshing &&
+      issuesRefreshId === issuesSettledId &&
       !loading
     )
       env.onAccountIssues(
@@ -3365,7 +3367,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return turn;
   }
   async function loadModels(refresh: boolean) {
-    issuesRefreshing = true;
+    const myRefreshId = ++issuesRefreshId;
+    let current = false;
     try {
       await readInTurn(async () => {
         const [modelData, routerData, accountData] = await Promise.all([
@@ -3411,9 +3414,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         );
       }
     } finally {
-      issuesRefreshing = false;
+      current = myRefreshId === issuesRefreshId;
+      if (current) issuesSettledId = myRefreshId;
     }
-    if (alive) {
+    if (alive && current) {
       issuesChecked = true;
       paintMore();
       paintModels();
@@ -4577,6 +4581,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const embeddingSection = el('section', 'mr-card mr-hidden');
   function dispose() {
     alive = false;
+    issuesRefreshId++;
     lifecycle.abort();
     stopScans();
   }

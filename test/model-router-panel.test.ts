@@ -1078,6 +1078,57 @@ test('refresh retains the settled account issue snapshot until second-pass disco
   p.controller.dispose();
 });
 
+test('overlapping refresh keeps the settled snapshot until the latest load settles', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  const pendingMetadata = held<Reply>();
+  let holdMetadata = false;
+  let metadataCalls = 0;
+  const accounts = [
+    {
+      accountId: 'one',
+      providerKind: 'custom',
+      label: 'First',
+      origin: 'https://provider.example.com',
+      enabled: true,
+    },
+  ];
+  const p = panel('models', {
+    canWrite: false,
+    accounts,
+    eligibility: [{ accountId: 'one', eligible: false, reason: 'account_disabled' }],
+    intercept: (path) => {
+      if (path === 'provider-accounts' && holdMetadata && ++metadataCalls === 2)
+        return pendingMetadata.promise;
+      return undefined;
+    },
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  const settled = [{ accountId: 'one', code: 'account_disabled', title: 'Account is off' }];
+  assert.deepEqual(snapshots.at(-1), settled);
+  const beforeRefresh = snapshots.length;
+
+  p.state.eligibility = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  holdMetadata = true;
+  metadataCalls = 0;
+  const refresh = p.labelled('Refresh');
+  refresh.fire('click');
+  refresh.fire('click');
+  await settle();
+  assert.equal(
+    snapshots.length,
+    beforeRefresh,
+    'stale refresh A must not publish or clear the guard while refresh B awaits metadata',
+  );
+  assert.deepEqual(snapshots.at(-1), settled);
+
+  pendingMetadata.release({ status: 200, body: { data: accounts } });
+  await settle();
+  assert.ok(snapshots.length > beforeRefresh);
+  assert.deepEqual(snapshots.at(-1), []);
+  p.controller.dispose();
+});
+
 test('an unreachable provider names the host to allow, unlike a bad key or unsupported provider', async () => {
   const accounts = ['slow', 'reset', 'key', 'native'].map((accountId) => ({
     accountId,
