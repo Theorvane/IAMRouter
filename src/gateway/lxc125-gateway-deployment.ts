@@ -80,12 +80,16 @@ export function parseLxc125Listener(value: unknown) {
   }
 }
 
+const installedMigrationDigestPattern = /^[a-f0-9]{64}$/u;
+const isInstalledMigrationDigest = (value: unknown): value is string =>
+  typeof value === 'string' && installedMigrationDigestPattern.test(value);
+
 const ttl = z.number().int().min(1).max(2147483647);
 const configSchema = z
   .strictObject({
     listener: listenerSchema,
     databaseBindings: z.unknown().transform(parseLiveGatewayDatabaseConfig),
-    installedMigrationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+    installedMigrationDigest: z.string().regex(installedMigrationDigestPattern),
     principalIds: z.array(z.string().refine(validAuditPrincipalReference)).min(1).max(16384),
     approvalTtlMs: ttl,
     settlementTtlMs: ttl,
@@ -252,6 +256,7 @@ function isDeployment(value: unknown): value is Lxc125DeploymentBootstrapPorts {
       typeof gateway === 'object' &&
       'runtimeModelCatalog' in gateway &&
       'installedMigrationDigest' in gateway &&
+      isInstalledMigrationDigest(gateway.installedMigrationDigest) &&
       isDatabaseOwnedBootstrapPorts(gateway) &&
       management &&
       typeof management === 'object' &&
@@ -306,7 +311,9 @@ export async function startLxc125GatewayDeployment(ports: {
   readonly newRequestId: () => string;
 }) {
   const listener = parseLxc125Listener(ports.gateway.deploymentListener);
+  const { installedMigrationDigest, ...gatewayPorts } = ports.gateway;
   if (
+    !isInstalledMigrationDigest(installedMigrationDigest) ||
     ports.host !== listener.host ||
     ports.port !== listener.port ||
     ports.management.origin !== 'https://llm.sanhouse.kr'
@@ -314,7 +321,8 @@ export async function startLxc125GatewayDeployment(ports: {
     throw unavailable();
   const managementPorts = injectDatabaseOwnedManagementCatalog(ports.management, ports.gateway);
   const gateway = await startPostgresDatabaseOwnedRoutingGateway({
-    ...ports.gateway,
+    ...gatewayPorts,
+    installedMigrationDigest,
     host: ports.host,
     port: ports.port,
     now: ports.now,
