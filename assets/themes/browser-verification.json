@@ -1,0 +1,767 @@
+{
+  "baseline": "4862e4d9dafbff3b6f18de18f5725fda57bd01cf",
+  "scope": "Actual repository documents with synthetic non-admin session and same-origin API responses; no real authentication or upstream access",
+  "viewport": {
+    "width": 1440,
+    "height": 1000,
+    "deviceScaleFactor": 1
+  },
+  "settingsMatrix": [
+    {
+      "surface": "builtin",
+      "palette": "theorvane",
+      "mode": "light",
+      "savedPalette": "theorvane",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "theorvane",
+      "mode": "light",
+      "savedPalette": "theorvane",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "theorvane",
+      "mode": "dark",
+      "savedPalette": "theorvane",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "catppuccin",
+      "mode": "light",
+      "savedPalette": "catppuccin",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "catppuccin",
+      "mode": "light",
+      "savedPalette": "catppuccin",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "catppuccin",
+      "mode": "dark",
+      "savedPalette": "catppuccin",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "tokyo-night",
+      "mode": "light",
+      "savedPalette": "tokyo-night",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "tokyo-night",
+      "mode": "light",
+      "savedPalette": "tokyo-night",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "tokyo-night",
+      "mode": "dark",
+      "savedPalette": "tokyo-night",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "nord",
+      "mode": "light",
+      "savedPalette": "nord",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "nord",
+      "mode": "light",
+      "savedPalette": "nord",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "nord",
+      "mode": "dark",
+      "savedPalette": "nord",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "github",
+      "mode": "light",
+      "savedPalette": "github",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "github",
+      "mode": "light",
+      "savedPalette": "github",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "github",
+      "mode": "dark",
+      "savedPalette": "github",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "gruvbox",
+      "mode": "light",
+      "savedPalette": "gruvbox",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "gruvbox",
+      "mode": "light",
+      "savedPalette": "gruvbox",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "gruvbox",
+      "mode": "dark",
+      "savedPalette": "gruvbox",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "solarized",
+      "mode": "light",
+      "savedPalette": "solarized",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "solarized",
+      "mode": "light",
+      "savedPalette": "solarized",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "builtin",
+      "palette": "solarized",
+      "mode": "dark",
+      "savedPalette": "solarized",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "theorvane",
+      "mode": "light",
+      "savedPalette": "theorvane",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "theorvane",
+      "mode": "light",
+      "savedPalette": "theorvane",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "theorvane",
+      "mode": "dark",
+      "savedPalette": "theorvane",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "catppuccin",
+      "mode": "light",
+      "savedPalette": "catppuccin",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "catppuccin",
+      "mode": "light",
+      "savedPalette": "catppuccin",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "catppuccin",
+      "mode": "dark",
+      "savedPalette": "catppuccin",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "tokyo-night",
+      "mode": "light",
+      "savedPalette": "tokyo-night",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "tokyo-night",
+      "mode": "light",
+      "savedPalette": "tokyo-night",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "tokyo-night",
+      "mode": "dark",
+      "savedPalette": "tokyo-night",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "nord",
+      "mode": "light",
+      "savedPalette": "nord",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "nord",
+      "mode": "light",
+      "savedPalette": "nord",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "nord",
+      "mode": "dark",
+      "savedPalette": "nord",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "github",
+      "mode": "light",
+      "savedPalette": "github",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "github",
+      "mode": "light",
+      "savedPalette": "github",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "github",
+      "mode": "dark",
+      "savedPalette": "github",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "gruvbox",
+      "mode": "light",
+      "savedPalette": "gruvbox",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "gruvbox",
+      "mode": "light",
+      "savedPalette": "gruvbox",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "gruvbox",
+      "mode": "dark",
+      "savedPalette": "gruvbox",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "solarized",
+      "mode": "light",
+      "savedPalette": "solarized",
+      "savedMode": "system",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "solarized",
+      "mode": "light",
+      "savedPalette": "solarized",
+      "savedMode": "light",
+      "systemDark": false,
+      "overflow": false
+    },
+    {
+      "surface": "workspace",
+      "palette": "solarized",
+      "mode": "dark",
+      "savedPalette": "solarized",
+      "savedMode": "dark",
+      "systemDark": false,
+      "overflow": false
+    }
+  ],
+  "captures": [
+    {
+      "file": "builtin-settings-theorvane-light.png",
+      "surface": "builtin",
+      "palette": "theorvane",
+      "mode": "light",
+      "overflow": false,
+      "appearanceControls": 10
+    },
+    {
+      "file": "builtin-settings-theorvane-dark.png",
+      "surface": "builtin",
+      "palette": "theorvane",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 10
+    },
+    {
+      "file": "builtin-settings-catppuccin-dark.png",
+      "surface": "builtin",
+      "palette": "catppuccin",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 10
+    },
+    {
+      "file": "builtin-settings-tokyo-night-dark.png",
+      "surface": "builtin",
+      "palette": "tokyo-night",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 10
+    },
+    {
+      "file": "workspace-settings-theorvane-light.png",
+      "surface": "workspace",
+      "palette": "theorvane",
+      "mode": "light",
+      "overflow": false,
+      "appearanceControls": 4
+    },
+    {
+      "file": "workspace-settings-theorvane-dark.png",
+      "surface": "workspace",
+      "palette": "theorvane",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 4
+    },
+    {
+      "file": "workspace-settings-catppuccin-dark.png",
+      "surface": "workspace",
+      "palette": "catppuccin",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 4
+    },
+    {
+      "file": "workspace-settings-tokyo-night-dark.png",
+      "surface": "workspace",
+      "palette": "tokyo-night",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 4
+    },
+    {
+      "file": "signin-theorvane-light.png",
+      "surface": "signin",
+      "palette": "theorvane",
+      "mode": "light",
+      "overflow": false,
+      "appearanceControls": 0
+    },
+    {
+      "file": "signin-theorvane-dark.png",
+      "surface": "signin",
+      "palette": "theorvane",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 0
+    },
+    {
+      "file": "builtin-playground-catppuccin-dark.png",
+      "surface": "builtin",
+      "palette": "catppuccin",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 0
+    },
+    {
+      "file": "workspace-playground-tokyo-night-dark.png",
+      "surface": "workspace",
+      "palette": "tokyo-night",
+      "mode": "dark",
+      "overflow": false,
+      "appearanceControls": 0
+    }
+  ],
+  "paletteOptions": [
+    "Theorvane",
+    "Catppuccin",
+    "Tokyo Night",
+    "Nord",
+    "GitHub",
+    "Gruvbox",
+    "Solarized"
+  ],
+  "paletteOptionsVerification": "Actual built-in buttons and workspace native select option text matched this list exactly; popup pixels are not included by this browser screenshot engine.",
+  "playgroundSession": {
+    "synthetic": true,
+    "isAdmin": false,
+    "routingWrite": true,
+    "selfServiceModels": true,
+    "livePlayground": true,
+    "noRealAuthorizationClaim": true
+  },
+  "browser": {
+    "builtin": {
+      "console": {
+        "entries": [],
+        "truncated": false
+      },
+      "network": {
+        "loopbackOnly": true,
+        "truncated": false,
+        "entries": [
+          {
+            "path": "/management/v1/registered-models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/router-models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/playground/test",
+            "method": "POST",
+            "status": 200
+          }
+        ]
+      }
+    },
+    "workspace": {
+      "console": {
+        "entries": [],
+        "truncated": false
+      },
+      "network": {
+        "loopbackOnly": true,
+        "truncated": false,
+        "entries": [
+          {
+            "path": "/management",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management-theme.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/app.css",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/app.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/auth/session",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management-theme.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/app.css",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/app.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/auth/session",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/registered-models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/router-models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/models",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/v1/playground/test",
+            "method": "POST",
+            "status": 200
+          }
+        ]
+      }
+    },
+    "signin": {
+      "console": {
+        "entries": [],
+        "truncated": false
+      },
+      "network": {
+        "loopbackOnly": true,
+        "truncated": false,
+        "entries": [
+          {
+            "path": "/management",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management-theme.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management.css",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/auth/session",
+            "method": "GET",
+            "status": 401
+          },
+          {
+            "path": "/management/auth/bootstrap",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management-theme.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management.css",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management.js",
+            "method": "GET",
+            "status": 200
+          },
+          {
+            "path": "/management/auth/session",
+            "method": "GET",
+            "status": 401
+          },
+          {
+            "path": "/management/auth/bootstrap",
+            "method": "GET",
+            "status": 200
+          }
+        ]
+      }
+    }
+  },
+  "syntheticApiRequestsSinceFinalFixtureStart": [
+    {
+      "surface": "workspace",
+      "method": "GET",
+      "path": "/management/auth/session",
+      "status": 200
+    },
+    {
+      "surface": "workspace",
+      "method": "GET",
+      "path": "/management/v1/registered-models",
+      "status": 200
+    },
+    {
+      "surface": "workspace",
+      "method": "GET",
+      "path": "/management/v1/router-models",
+      "status": 200
+    },
+    {
+      "surface": "workspace",
+      "method": "GET",
+      "path": "/management/v1/models",
+      "status": 200
+    },
+    {
+      "surface": "workspace",
+      "method": "POST",
+      "path": "/management/v1/playground/test",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/auth/session",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/v1/me",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/v1/models",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/v1/registered-models",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/v1/router-models",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "GET",
+      "path": "/management/v1/models",
+      "status": 200
+    },
+    {
+      "surface": "builtin",
+      "method": "POST",
+      "path": "/management/v1/playground/test",
+      "status": 200
+    }
+  ]
+}

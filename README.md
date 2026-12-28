@@ -28,7 +28,7 @@ IAMRouter is an LLM access-control gateway for a single organization. It combine
 
 <table>
   <tr>
-    <td width="50%"><a href="assets/readme/signin.png"><img src="assets/readme/signin.png" alt="Standard operator sign-in with the supported SSO tab" /></a><br /><strong>Sign in</strong> · Local accounts and optional OIDC/Keycloak SSO.</td>
+    <td width="50%"><a href="assets/themes/signin-theorvane-light.png"><img src="assets/themes/signin-theorvane-light.png" alt="Current signed-out screen with account and password fields, SSO tab and language buttons; no appearance controls" /></a><br /><strong>Sign in</strong> · Local accounts and optional OIDC/Keycloak SSO. Appearance follows saved browser preferences.</td>
     <td width="50%"><a href="assets/readme/models.png"><img src="assets/readme/models.png" alt="Models with activation toggles, declared modalities and discovery policy" /></a><br /><strong>Models</strong> · Discover, classify and activate approved models.</td>
   </tr>
   <tr>
@@ -44,6 +44,26 @@ IAMRouter is an LLM access-control gateway for a single organization. It combine
 [SSO screen](assets/readme/signin-sso.png) · [Groups](assets/readme/iam-groups.png) · [Roles](assets/readme/iam-roles.png) · [Discovery candidates](assets/readme/models-discovery.png)
 
 The gallery shows implemented components with mock fixtures, not a production-readiness certification. SSO is a single operator-configured OIDC option; provider-specific social sign-in buttons are not implemented. The Jev image shows configuration, not a live decision-service result.
+
+## Make it yours in Settings
+
+After signing in, open **Settings** in either console. Choose one of seven palettes—**Theorvane** (default Magenta/Pink), **Catppuccin**, **Tokyo Night**, **Nord**, **GitHub**, **Gruvbox** or **Solarized**—and independently select **System**, **Light** or **Dark**. System follows the operating system color scheme. Preferences stay in this browser and do not change permissions or authentication. The signed-out screen uses saved appearance and offers no palette or mode controls.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/themes/builtin-settings-theorvane-dark.png" />
+  <img src="assets/themes/builtin-settings-theorvane-light.png" alt="Built-in Settings showing all seven color palettes and independent System, Light and Dark modes" width="100%" />
+</picture>
+
+<table>
+  <tr>
+    <td width="50%"><a href="assets/themes/workspace-settings-catppuccin-dark.png"><img src="assets/themes/workspace-settings-catppuccin-dark.png" alt="Authenticated workspace Settings in Catppuccin Dark, with mode buttons and a Color palette selector" /></a><br /><strong>Catppuccin</strong> · The workspace uses the same browser preference model.</td>
+    <td width="50%"><a href="assets/themes/workspace-playground-tokyo-night-dark.png"><img src="assets/themes/workspace-playground-tokyo-night-dark.png" alt="Non-admin member Playground in Tokyo Night Dark with an explicitly synthetic local conversation" /></a><br /><strong>Tokyo Night</strong> · The selected palette carries into the member Playground.</td>
+  </tr>
+</table>
+
+[Settings and persistence guide](docs/guides/builtin-management.md#appearance-in-authenticated-settings) · [Both consoles, signed-out variants and capture evidence](assets/themes/README.md)
+
+These theme captures use the actual UI after the Settings-only change in PR #1259 with synthetic loopback responses. The earlier overview and feature gallery remains a historical capture documented in its own provenance.
 
 ## Why IAMRouter?
 
