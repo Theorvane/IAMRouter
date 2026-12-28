@@ -319,21 +319,15 @@ function hasUniqueJsonObjectKeys(text: string): boolean {
   return pos === len;
 }
 
-function normalize404Key(key: string): string {
-  return key
-    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1_$2')
-    .toLowerCase();
+/** Strip all non-alphanumerics (including `_`, `-`, `.`, `:`, spaces, Unicode dashes U+2013/U+2014). */
+function normalize404Compact(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/gu, '');
 }
 
-function normalize404CompactKey(key: string): string {
-  return key.replace(/[_-]+/gu, '').toLowerCase();
-}
-
-const TOKEN_OR_BILLING_KEY_PATTERN =
-  /(?:^|[_-])(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)(?:$|[_-])/iu;
-const AMBIGUOUS_BILLING_OR_QUOTA_ERROR_PATTERN =
-  /(?:^|[_-])(?:quota|billing|payment|rate[_-]?limit|limit[_-]?exceeded|token[_-]?limit)(?:$|[_-])|insufficient[_-]?(?:funds|credits?|balance|quota)/iu;
+const COMPACT_TOKEN_OR_BILLING_PATTERN =
+  /(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)/u;
+const COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN =
+  /(?:quota|billing|payment|insufficientfunds|insufficientcredits|insufficientbalance|ratelimit|limitexceeded|tokenlimit)/u;
 const ERROR_CODE_404_FIELDS = new Set(['code', 'type', 'reason', 'errorcode', 'errortype']);
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
@@ -359,13 +353,59 @@ const CONTENT_404_KEYS = new Set([
   'results',
 ]);
 
+const SAFE_404_ROOT_KEYS = new Set([
+  'error',
+  'errors',
+  'message',
+  'type',
+  'code',
+  'status',
+  'title',
+  'param',
+  'detail',
+  'details',
+  'reason',
+  'http_status',
+  'status_code',
+  'request_id',
+  'requestId',
+  'id',
+  'object',
+]);
+const SAFE_404_ERROR_KEYS = new Set([
+  'message',
+  'type',
+  'code',
+  'param',
+  'status',
+  'title',
+  'http_status',
+  'status_code',
+  'detail',
+  'details',
+  'reason',
+  'request_id',
+  'requestId',
+  'id',
+  'metadata',
+]);
+
+function isJsonPrimitive(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
 function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
   for (const key of Object.keys(obj)) {
-    if (!ERROR_CODE_404_FIELDS.has(normalize404CompactKey(key))) continue;
+    if (!ERROR_CODE_404_FIELDS.has(normalize404Compact(key))) continue;
     const val = obj[key];
     if (
       typeof val === 'string' &&
-      AMBIGUOUS_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Key(val))
+      COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Compact(val))
     ) {
       return true;
     }
@@ -373,33 +413,127 @@ function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
   return false;
 }
 
-function detectUsageOrContentInJson(
-  value: unknown,
-  depth = 0,
-): Http404DiagnosticReason | undefined {
+/**
+ * Defense-in-depth recursive scan across ALL keys/objects/arrays (even disallowed ones)
+ * using punctuation- and Unicode-dash-stripped lowercase normalization so diagnostic
+ * reasons accurately report usage/output/billing/quota rejections.
+ */
+function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticReason | undefined {
   if (depth > MAX_DIRECT_ERROR_JSON_DEPTH || value === null || typeof value !== 'object') {
     return undefined;
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = detectUsageOrContentInJson(item, depth + 1);
+      const found = scanForbidden404Fields(item, depth + 1);
       if (found) return found;
     }
     return undefined;
   }
   const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    const normalized = normalize404Key(key);
-    const compact = normalize404CompactKey(key);
-    if (TOKEN_OR_BILLING_KEY_PATTERN.test(normalized)) return 'usage-present';
+    const compact = normalize404Compact(key);
+    if (COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact)) return 'usage-present';
     if (CHOICES_404_KEYS.has(compact)) return 'choices-present';
     if (CONTENT_404_KEYS.has(compact)) return 'content-present';
   }
   if (isBillingOrQuotaErrorEnvelope(obj)) return 'billing-or-quota-error';
   for (const key of Object.keys(obj)) {
-    const found = detectUsageOrContentInJson(obj[key], depth + 1);
+    const found = scanForbidden404Fields(obj[key], depth + 1);
     if (found) return found;
   }
+  return undefined;
+}
+
+function isAllowed404MetadataObject(value: unknown): boolean {
+  const obj = record(value);
+  if (!obj) return false;
+  for (const [key, val] of Object.entries(obj)) {
+    if (!isJsonPrimitive(val)) return false;
+    const compact = normalize404Compact(key);
+    if (
+      COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact) ||
+      CHOICES_404_KEYS.has(compact) ||
+      CONTENT_404_KEYS.has(compact)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isAllowed404ErrorObject(value: unknown, depth: number): boolean {
+  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return false;
+  const obj = record(value);
+  if (!obj) return false;
+  for (const [key, val] of Object.entries(obj)) {
+    if (!SAFE_404_ERROR_KEYS.has(key)) return false;
+    if (isJsonPrimitive(val)) continue;
+    if (key === 'metadata') {
+      if (!isAllowed404MetadataObject(val)) return false;
+      continue;
+    }
+    if (key === 'details') {
+      if (Array.isArray(val)) {
+        if (
+          !val.every(
+            (entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, depth + 1),
+          )
+        ) {
+          return false;
+        }
+        continue;
+      }
+      if (!isAllowed404ErrorObject(val, depth + 1)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isAllowed404ErrorEnvelope(value: unknown): boolean {
+  const root = record(value);
+  if (!root) return false;
+  for (const [key, val] of Object.entries(root)) {
+    if (!SAFE_404_ROOT_KEYS.has(key)) return false;
+    if (isJsonPrimitive(val)) continue;
+    if (key === 'error') {
+      if (!isAllowed404ErrorObject(val, 1)) return false;
+      continue;
+    }
+    if (key === 'errors') {
+      if (
+        !Array.isArray(val) ||
+        !val.every((entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, 1))
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'details') {
+      if (Array.isArray(val)) {
+        if (!val.every((entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, 1))) {
+          return false;
+        }
+        continue;
+      }
+      if (!isAllowed404ErrorObject(val, 1)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Combines defense-in-depth forbidden field/code scanning with a strict safe error-only
+ * envelope allowlist. Any usage/billing/output/quota indicator OR any unknown key/shape
+ * fails closed before either verified OpenAI nonbillable or e23045 non-OpenAI 404 retry.
+ */
+function detectUsageOrContentInJson(value: unknown): Http404DiagnosticReason | undefined {
+  const forbidden = scanForbidden404Fields(value, 0);
+  if (forbidden) return forbidden;
+  if (!isAllowed404ErrorEnvelope(value)) return 'unrecognized-envelope';
   return undefined;
 }
 

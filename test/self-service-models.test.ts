@@ -3625,6 +3625,14 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         error: { type: 'invalid_request_error', code: 'model_not_found' },
         meta: { billedTokens: 12 },
       }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        usagemetadata: { totaltokencount: 42 },
+      }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        unexpected_receipt: { n: 1 },
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3771,9 +3779,18 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [JSON.stringify({ billing: { billed_tokens: 12 } }), 'usage-present'],
       [JSON.stringify({ billedTokens: 12 }), 'usage-present'],
       [JSON.stringify({ totalTokenCount: 42 }), 'usage-present'],
+      [JSON.stringify({ usagemetadata: { totaltokencount: 42 } }), 'usage-present'],
+      [JSON.stringify({ meta: { 'billed\u2013tokens': 12 } }), 'usage-present'],
       [JSON.stringify({ generated_text: 'partial' }), 'content-present'],
       [JSON.stringify({ generatedText: 'partial' }), 'content-present'],
+      [JSON.stringify({ 'generated\u2013text': 'partial' }), 'content-present'],
       [JSON.stringify({ error: { code: 'insufficient_quota' } }), 'billing-or-quota-error'],
+      [JSON.stringify({ error: { code: 'quota.exceeded' } }), 'billing-or-quota-error'],
+      [JSON.stringify({ error: { code: 'billing:disabled' } }), 'billing-or-quota-error'],
+      [
+        JSON.stringify({ error: { message: 'not found' }, unexpected_receipt: { n: 1 } }),
+        'unrecognized-envelope',
+      ],
       [
         JSON.stringify({ error: { details: [{ code: 'insufficient_quota' }] } }),
         'billing-or-quota-error',

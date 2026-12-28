@@ -8,6 +8,7 @@ export type Http404DiagnosticReason =
   | 'unexpected-error-type'
   | 'usage-present'
   | 'billing-or-quota-error'
+  | 'unrecognized-envelope'
   | 'choices-present'
   | 'content-present'
   | 'stream-data-present'
