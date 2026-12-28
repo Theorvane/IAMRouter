@@ -364,6 +364,230 @@ test('large failed router distinguishes Jev bounds, terminal stop and planned ex
   }
 });
 
+test('404 attempt labels separate verified OpenAI, unverified non-OpenAI, terminal and unknown stops in EN/KO', async () => {
+  const failed404 = (extra: Record<string, unknown> = {}) =>
+    attempt('one', {
+      status: 'failed',
+      httpStatus: 404,
+      errorClass: 'model-not-found',
+      contentDelivered: false,
+      ...extra,
+    });
+  const verified = failed404({
+    disposition: 'failover',
+    diagnosticReason: 'openai-model-not-found',
+    billingGuarantee: 'verified-nonbillable',
+    possiblyBilled: false,
+  });
+  const unverified = failed404({
+    disposition: 'failover',
+    diagnosticReason: 'non-openai-no-usage-404',
+    billingGuarantee: 'unverified',
+    possiblyBilled: true,
+  });
+  async function show(
+    locale: 'en' | 'ko',
+    responseStatus: number,
+    attempts: Record<string, unknown>[],
+    traceExtra: Record<string, unknown> = {},
+  ) {
+    const f = fixture({ locale, routers: [router('router/p', ['one', 'two'])] });
+    await flush();
+    f.choose('router/p');
+    const trace = {
+      strategy: 'priority',
+      maxAttempts: 4,
+      totalTimeoutMs: 60000,
+      totalDurationMs: 100,
+      attempts,
+      excluded: [],
+      ...traceExtra,
+    };
+    f.next(
+      responseStatus,
+      responseStatus === 200
+        ? answer('From backup', { selectedModel: 'two', trace })
+        : { error: { code: 'upstream_failed' }, trace },
+    );
+    await f.say('Hi');
+    return f;
+  }
+  for (const locale of ['en', 'ko'] as const) {
+    const dictionary = locale === 'en' ? en : ko;
+    const withStatus = (key: keyof typeof en, status: number) =>
+      dictionary['playground.attempt.withStatus']
+        .replace('{{reason}}', dictionary[key])
+        .replace('{{status}}', String(status));
+
+    const verifiedPage = await show(locale, 200, [verified, attempt('two', { attemptNumber: 2 })]);
+    assert.ok(verifiedPage.text().includes(withStatus('playground.attempt.missing', 404)));
+    assert.ok(
+      !verifiedPage.text().includes(dictionary['playground.attempt.non-openai-no-usage-404']),
+    );
+    assert.ok(!verifiedPage.text().includes(dictionary['playground.maybeBilled']));
+    assert.doesNotMatch(verifiedPage.text(), /Eligible for fallback|Billing is unverified/u);
+
+    const unverifiedPage = await show(locale, 200, [
+      unverified,
+      attempt('two', { attemptNumber: 2 }),
+    ]);
+    assert.ok(
+      unverifiedPage.text().includes(withStatus('playground.attempt.non-openai-no-usage-404', 404)),
+    );
+    assert.ok(unverifiedPage.text().includes(dictionary['playground.maybeBilled']));
+    assert.ok(!unverifiedPage.text().includes(withStatus('playground.attempt.missing', 404)));
+
+    const terminalPage = await show(locale, 502, [
+      failed404({
+        disposition: 'stop',
+        diagnosticReason: 'usage-present',
+        billingGuarantee: 'unverified',
+        possiblyBilled: true,
+      }),
+    ]);
+    assert.ok(terminalPage.text().includes(withStatus('playground.attempt.missing', 404)));
+    assert.ok(terminalPage.text().includes(dictionary['playground.maybeBilled']));
+    assert.ok(terminalPage.text().includes(dictionary['playground.stoppedBeforeBackup']));
+    assert.ok(
+      !terminalPage.text().includes(dictionary['playground.attempt.non-openai-no-usage-404']),
+    );
+
+    const unknownPage = await show(locale, 502, [
+      failed404({ disposition: 'failover', possiblyBilled: true }),
+    ]);
+    assert.ok(unknownPage.text().includes(withStatus('playground.attempt.missing', 404)));
+    assert.ok(unknownPage.text().includes(dictionary['playground.maybeBilled']));
+    assert.ok(
+      !unknownPage.text().includes(dictionary['playground.attempt.non-openai-no-usage-404']),
+    );
+    assert.ok(!unknownPage.text().includes(dictionary['playground.stoppedOnAttemptBudget']));
+    assert.ok(!unknownPage.text().includes(dictionary['playground.stoppedOnDeadline']));
+    assert.deepEqual(verifiedPage.missing, []);
+    assert.deepEqual(unverifiedPage.missing, []);
+    assert.deepEqual(terminalPage.missing, []);
+    assert.deepEqual(unknownPage.missing, []);
+  }
+});
+
+test('budget and deadline banners show for unverified 404 failover without another attempt', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const dictionary = locale === 'en' ? en : ko;
+    const unverified = attempt('one', {
+      status: 'failed',
+      httpStatus: 404,
+      errorClass: 'model-not-found',
+      disposition: 'failover',
+      diagnosticReason: 'non-openai-no-usage-404',
+      billingGuarantee: 'unverified',
+      possiblyBilled: true,
+      contentDelivered: false,
+    });
+    const run = async (
+      attempts: Record<string, unknown>[],
+      traceExtra: Record<string, unknown>,
+    ) => {
+      const f = fixture({ locale, routers: [router('router/p', ['one', 'two'])] });
+      await flush();
+      f.choose('router/p');
+      const trace = {
+        strategy: 'priority',
+        maxAttempts: 1,
+        totalTimeoutMs: 1000,
+        totalDurationMs: 1000,
+        attempts,
+        excluded: [],
+        ...traceExtra,
+      };
+      f.next(502, { error: { code: 'upstream_failed' }, trace });
+      await f.say('Hi');
+      return f;
+    };
+    const budget = await run([unverified], { totalDurationMs: 100 });
+    assert.ok(budget.text().includes(dictionary['playground.attempt.non-openai-no-usage-404']));
+    assert.ok(budget.text().includes(dictionary['playground.maybeBilled']));
+    assert.ok(budget.text().includes(dictionary['playground.stoppedOnAttemptBudget']));
+    const deadline = await run(
+      [{ ...unverified, disposition: 'stop', fallbackReason: 'deadline-exceeded' }],
+      { maxAttempts: 4 },
+    );
+    assert.ok(deadline.text().includes(dictionary['playground.stoppedOnDeadline']));
+    assert.deepEqual(budget.missing, []);
+    assert.deepEqual(deadline.missing, []);
+  }
+});
+
+test('provider 422 and Jev 422 use distinct labels and Jev status is only appended when present in EN/KO', async () => {
+  async function show(locale: 'en' | 'ko', trace: Record<string, unknown>) {
+    const f = fixture({ locale, routers: [router('router/p', ['one', 'two'])] });
+    await flush();
+    f.choose('router/p');
+    f.next(502, {
+      error: { code: 'upstream_failed' },
+      trace: {
+        strategy: 'jev',
+        maxAttempts: 4,
+        totalTimeoutMs: 60000,
+        totalDurationMs: 100,
+        excluded: [],
+        ...trace,
+      },
+    });
+    await f.say('Hi');
+    return f;
+  }
+  const failed422 = attempt('one', {
+    status: 'failed',
+    httpStatus: 422,
+    errorClass: 'client-error',
+    disposition: 'stop',
+    possiblyBilled: true,
+    contentDelivered: false,
+  });
+  const failed503 = attempt('one', {
+    status: 'failed',
+    httpStatus: 503,
+    errorClass: 'server-error',
+    disposition: 'failover',
+    possiblyBilled: true,
+    contentDelivered: false,
+  });
+  for (const locale of ['en', 'ko'] as const) {
+    const dictionary = locale === 'en' ? en : ko;
+    const withStatus = (key: keyof typeof en, status: number) =>
+      dictionary['playground.attempt.withStatus']
+        .replace('{{reason}}', dictionary[key])
+        .replace('{{status}}', String(status));
+
+    const provider = await show(locale, { attempts: [failed422] });
+    assert.ok(provider.text().includes(withStatus('playground.attempt.invalid', 422)));
+    assert.ok(provider.text().includes(dictionary['playground.stoppedBeforeBackup']));
+    assert.ok(!provider.text().includes(dictionary['playground.jevReason.invalid-request']));
+
+    const both = await show(locale, {
+      jev: { outcome: 'error', choice: null, fallbackReason: 'invalid-request', httpStatus: 422 },
+      attempts: [failed422],
+    });
+    assert.ok(both.text().includes(withStatus('playground.jevReason.invalid-request', 422)));
+    assert.ok(both.text().includes(withStatus('playground.attempt.invalid', 422)));
+    assert.equal(both.text().split('(HTTP 422)').length - 1, 2);
+
+    const badRequest = await show(locale, {
+      jev: { outcome: 'error', choice: null, fallbackReason: 'invalid-request', httpStatus: 400 },
+      attempts: [failed503],
+    });
+    assert.ok(badRequest.text().includes(withStatus('playground.jevReason.invalid-request', 400)));
+
+    const missingStatus = await show(locale, {
+      jev: { outcome: 'error', choice: null, fallbackReason: 'invalid-request' },
+      attempts: [failed503],
+    });
+    assert.ok(missingStatus.text().includes(dictionary['playground.jevReason.invalid-request']));
+    assert.doesNotMatch(missingStatus.text(), /HTTP 422|HTTP 400/u);
+    for (const page of [provider, both, badRequest, missingStatus])
+      assert.deepEqual(page.missing, []);
+  }
+});
+
 test('real routing traces distinguish deadline, attempt budget and terminal provider stops in EN/KO', async () => {
   async function run(
     status: number,
@@ -1401,11 +1625,12 @@ test('THE-263: Playground renders bounded EN/KO Jev shortlist counts and reason 
   await f.say('Hello');
   assert.match(
     f.text(),
-    /Jev shortlisted 218 of 2124 eligible candidates \(255-candidate and 32,768-character state caps\)/u,
+    /Jev shortlisted 218 of 2124 eligible candidates \(candidate and state caps\)/u,
   );
+  assert.doesNotMatch(f.text(), /255-candidate|32,768/u);
 
   f.setLocale('ko');
-  assert.match(f.text(), /Jev 후보 2124개 중 218개 선별 \(후보 255개·상태 32,768자 한도\)/u);
+  assert.match(f.text(), /Jev 후보 2124개 중 218개 선별 \(후보 수·상태 한도\)/u);
   assert.deepEqual(f.missing, []);
 
   // Unknown shortlist reason never leaks raw text into DOM
