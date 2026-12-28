@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -82,6 +81,169 @@ async function findChrome(): Promise<string | undefined> {
       return candidate;
   }
   return undefined;
+}
+
+const CDP_COMMAND_TIMEOUT_MS = 10_000;
+const BROWSER_EXIT_TIMEOUT_MS = 5_000;
+
+interface CdpTransport {
+  send(payload: string): void;
+  close(): void;
+  onMessage(listener: (data: string) => void): void;
+  onClose(listener: () => void): void;
+  onError(listener: () => void): void;
+}
+
+interface PendingCdpCall {
+  readonly resolve: (value: Record<string, unknown>) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+function createCdpClient(transport: CdpTransport, timeoutMs: number) {
+  let sequence = 0;
+  let closed = false;
+  const pending = new Map<number, PendingCdpCall>();
+  const failPending = (error: Error) => {
+    for (const call of pending.values()) {
+      clearTimeout(call.timer);
+      call.reject(error);
+    }
+    pending.clear();
+  };
+  transport.onMessage((data) => {
+    let message: { id?: unknown; error?: unknown; result?: unknown };
+    try {
+      message = JSON.parse(data) as { id?: unknown; error?: unknown; result?: unknown };
+    } catch {
+      return;
+    }
+    if (typeof message.id !== 'number') return;
+    const call = pending.get(message.id);
+    if (!call) return;
+    pending.delete(message.id);
+    clearTimeout(call.timer);
+    if (message.error !== undefined) {
+      call.reject(new Error(`CDP error: ${JSON.stringify(message.error)}`));
+      return;
+    }
+    call.resolve(
+      message.result && typeof message.result === 'object'
+        ? (message.result as Record<string, unknown>)
+        : {},
+    );
+  });
+  transport.onClose(() => {
+    closed = true;
+    failPending(new Error('CDP connection closed'));
+  });
+  transport.onError(() => {
+    closed = true;
+    failPending(new Error('CDP WebSocket error'));
+  });
+  return {
+    send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+      if (closed)
+        return Promise.reject(new Error(`CDP command ${method} failed: connection closed`));
+      const id = ++sequence;
+      const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP command ${method} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        try {
+          transport.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(error instanceof Error ? error : new Error(`CDP send failed: ${String(error)}`));
+        }
+      });
+      // Mark the internal promise handled; callers still observe the rejection.
+      void promise.catch(() => undefined);
+      return promise;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      failPending(new Error('CDP connection closed during cleanup'));
+      try {
+        transport.close();
+      } catch {
+        // Socket teardown failures must not block server and profile cleanup.
+      }
+    },
+  };
+}
+
+function webSocketTransport(ws: WebSocket): CdpTransport {
+  return {
+    send: (payload) => ws.send(payload),
+    close: () => ws.close(),
+    onMessage: (listener) =>
+      ws.addEventListener('message', (event) => listener(String(event.data))),
+    onClose: (listener) => ws.addEventListener('close', () => listener()),
+    onError: (listener) => ws.addEventListener('error', () => listener()),
+  };
+}
+
+async function openCdpSocket(url: string, timeoutMs: number): Promise<WebSocket> {
+  const ws = new WebSocket(url);
+  await new Promise<void>((resolve, reject) => {
+    let cleanup = () => undefined;
+    const onOpen = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error('CDP WebSocket failed to open'));
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('CDP WebSocket closed before opening'));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      ws.close();
+      reject(new Error(`CDP WebSocket open timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    cleanup = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('open', onOpen);
+      ws.removeEventListener('error', onError);
+      ws.removeEventListener('close', onClose);
+    };
+    ws.addEventListener('open', onOpen);
+    ws.addEventListener('error', onError);
+    ws.addEventListener('close', onClose);
+  });
+  return ws;
+}
+
+async function waitForExit(browser: ReturnType<typeof spawn>, timeoutMs: number): Promise<boolean> {
+  if (browser.exitCode !== null || browser.signalCode !== null) return true;
+  return new Promise<boolean>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onExit = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(true);
+    };
+    timer = setTimeout(() => {
+      browser.off('exit', onExit);
+      resolve(false);
+    }, timeoutMs);
+    browser.once('exit', onExit);
+  });
+}
+
+async function stopBrowser(browser: ReturnType<typeof spawn>): Promise<void> {
+  if (browser.exitCode !== null || browser.signalCode !== null || browser.pid === undefined) return;
+  browser.kill('SIGTERM');
+  if (await waitForExit(browser, BROWSER_EXIT_TIMEOUT_MS)) return;
+  browser.kill('SIGKILL');
+  await waitForExit(browser, BROWSER_EXIT_TIMEOUT_MS);
 }
 
 function luminance(hex: string): number {
@@ -281,6 +443,87 @@ test('playground composer moves its focus ring from the inner textarea to the ou
   }
 });
 
+test('CDP command client bounds commands and rejects pending work on timeout, close, and error', async () => {
+  const fakeTransport = () => {
+    let message: (data: string) => void = () => undefined;
+    let close: () => void = () => undefined;
+    let error: () => void = () => undefined;
+    const sent: { id: number; method: string; params: Record<string, unknown> }[] = [];
+    let transportClosed = false;
+    const transport: CdpTransport = {
+      send(payload) {
+        sent.push(
+          JSON.parse(payload) as { id: number; method: string; params: Record<string, unknown> },
+        );
+      },
+      close() {
+        transportClosed = true;
+      },
+      onMessage(listener) {
+        message = listener;
+      },
+      onClose(listener) {
+        close = listener;
+      },
+      onError(listener) {
+        error = listener;
+      },
+    };
+    return {
+      transport,
+      sent,
+      emitMessage: (value: unknown) => message(JSON.stringify(value)),
+      emitClose: () => close(),
+      emitError: () => error(),
+      isClosed: () => transportClosed,
+    };
+  };
+
+  const timedTransport = fakeTransport();
+  const timed = createCdpClient(timedTransport.transport, 25);
+  await assert.rejects(
+    timed.send('Runtime.evaluate'),
+    /CDP command Runtime\.evaluate timed out after 25ms/,
+  );
+  assert.equal(timedTransport.sent.length, 1);
+  timed.close();
+
+  const closingTransport = fakeTransport();
+  const closing = createCdpClient(closingTransport.transport, CDP_COMMAND_TIMEOUT_MS);
+  const pendingCloseA = closing.send('Page.enable');
+  const pendingCloseB = closing.send('Runtime.evaluate');
+  closingTransport.emitClose();
+  await assert.rejects(pendingCloseA, /CDP connection closed$/);
+  await assert.rejects(pendingCloseB, /CDP connection closed$/);
+  await assert.rejects(closing.send('Runtime.evaluate'), /connection closed/);
+  closing.close();
+
+  const errorTransport = fakeTransport();
+  const errored = createCdpClient(errorTransport.transport, CDP_COMMAND_TIMEOUT_MS);
+  const pendingError = errored.send('Page.captureScreenshot');
+  errorTransport.emitError();
+  await assert.rejects(pendingError, /CDP WebSocket error$/);
+  errored.close();
+
+  const responseTransport = fakeTransport();
+  const responding = createCdpClient(responseTransport.transport, CDP_COMMAND_TIMEOUT_MS);
+  const response = responding.send('Runtime.evaluate', { expression: '1 + 1' });
+  const request = responseTransport.sent[0];
+  assert.ok(request);
+  responseTransport.emitMessage({ id: request.id, result: { result: { value: 2 } } });
+  assert.deepEqual(await response, { result: { value: 2 } });
+
+  const cleanupTransport = fakeTransport();
+  const cleanup = createCdpClient(cleanupTransport.transport, CDP_COMMAND_TIMEOUT_MS);
+  const pendingCleanup = cleanup.send('Page.navigate');
+  cleanup.close();
+  await assert.rejects(pendingCleanup, /closed during cleanup$/);
+  assert.equal(cleanupTransport.isClosed(), true);
+
+  responding.close();
+  assert.equal(responseTransport.isClosed(), true);
+});
+
 test('playground composer computed focus styles across blur, click, programmatic focus, and Tab', async (t) => {
   const binary = await findChrome();
   if (!binary) {
@@ -302,37 +545,42 @@ test('playground composer computed focus styles across blur, click, programmatic
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(composerFixture.replace('__SURFACE__', surface));
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  const origin = `http://127.0.0.1:${address.port}`;
-  const profile = await mkdtemp(join(tmpdir(), 'iamrouter-focus-browser-'));
-  const browser = spawn(
-    binary,
-    [
-      '--headless=new',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-sync',
-      '--disable-extensions',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--no-proxy-server',
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-      '--remote-debugging-address=127.0.0.1',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      'about:blank',
-    ],
-    { stdio: 'ignore' },
-  );
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  let profile: string | undefined;
+  let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
-  const pending = new Map<
-    number,
-    { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }
-  >();
-  let sequence = 0;
+  let cdp: ReturnType<typeof createCdpClient> | undefined;
   try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const origin = `http://127.0.0.1:${address.port}`;
+    profile = await mkdtemp(join(tmpdir(), 'iamrouter-focus-browser-'));
+    browser = spawn(
+      binary,
+      [
+        '--headless=new',
+        '--disable-background-networking',
+        '--disable-component-update',
+        '--disable-sync',
+        '--disable-extensions',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--no-proxy-server',
+        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        '--remote-debugging-address=127.0.0.1',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        'about:blank',
+      ],
+      { stdio: 'ignore' },
+    );
+    browser.on('error', () => undefined);
     let port = '';
     for (let attempt = 0; attempt < 200; attempt++) {
       const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
@@ -343,33 +591,17 @@ test('playground composer computed focus styles across blur, click, programmatic
       await delay(100);
     }
     assert.ok(port, 'headless Chrome did not publish its DevTools port');
-    const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as {
-      webSocketDebuggerUrl?: string;
-    }[];
+    const targets = (await (
+      await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(CDP_COMMAND_TIMEOUT_MS),
+      })
+    ).json()) as { webSocketDebuggerUrl?: string }[];
     const webSocketUrl = targets[0]?.webSocketDebuggerUrl;
     assert.ok(webSocketUrl, 'headless Chrome did not expose a page target');
-    const ws = new WebSocket(webSocketUrl);
-    socket = ws;
-    await once(ws, 'open');
-    ws.addEventListener('message', (event) => {
-      const message = JSON.parse(String(event.data)) as {
-        id?: number;
-        error?: unknown;
-        result?: Record<string, unknown>;
-      };
-      if (message.id === undefined) return;
-      const callback = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) callback?.reject(new Error(JSON.stringify(message.error)));
-      else callback?.resolve(message.result ?? {});
-    });
-    const send = (method: string, params: Record<string, unknown> = {}) => {
-      const id = ++sequence;
-      return new Promise<Record<string, unknown>>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        ws.send(JSON.stringify({ id, method, params }));
-      });
-    };
+    socket = await openCdpSocket(webSocketUrl, CDP_COMMAND_TIMEOUT_MS);
+    const client = createCdpClient(webSocketTransport(socket), CDP_COMMAND_TIMEOUT_MS);
+    cdp = client;
+    const send = client.send;
     const evaluate = async <T>(expression: string): Promise<T> => {
       const result = await send('Runtime.evaluate', {
         expression,
@@ -512,13 +744,28 @@ test('playground composer computed focus styles across blur, click, programmatic
       }
     }
   } finally {
-    socket?.close();
-    if (browser.exitCode === null) {
-      browser.kill('SIGTERM');
-      await once(browser, 'exit');
+    try {
+      if (cdp) cdp.close();
+      try {
+        socket?.close();
+      } catch {
+        // Socket may already be closed during Chrome teardown.
+      }
+      if (browser) await stopBrowser(browser);
+    } finally {
+      try {
+        await new Promise<void>((resolve) => {
+          if (!server.listening) {
+            resolve();
+            return;
+          }
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      } finally {
+        if (profile)
+          await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
     }
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
