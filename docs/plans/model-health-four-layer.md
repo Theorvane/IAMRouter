@@ -154,6 +154,12 @@ Exact planned integration points:
 - **P2 preserve sentence terminator** (`src/routing/model-health-policy.ts`): Captured the first sentence's terminator (`.`, `!`, `?`, or end-of-string) instead of stripping `?`, so interrogative hints (`"Not a chat model? Check whether you selected the right endpoint."`) stay short-cooldown `error` on 400 and 422 while declarative assertions (`.`, `!`, EOF) remain 24h `non_chat`.
 - **P3 contract alignment** (`contracts/model-health.md`): Removed `use /v1/embeddings` from positive-evidence examples and explicitly documented that standalone endpoint advice and interrogative hints are insufficient for 24h `non_chat`.
 
+### Round 7 review 6526682623
+
+- Test HTTP 400 and 422 with bare modality labels and mixed-capability prose. Require explicit chat rejection or a structured mismatch for a 24-hour exclusion.
+- Test cancellation when transport resolves with a network error or timeout. Skip the cancelled probe without writing health history and preserve completed HTTP 200 results.
+- Correct the billing confirmation entry point in contract §5.
+
 ## Delivery
 
 - Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.

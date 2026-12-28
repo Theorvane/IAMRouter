@@ -112,10 +112,8 @@ export interface ModelHealthBadge {
 const FEATURE_QUALIFICATION_PATTERN =
   /\b(?:(?:for|with|when|using)\s+(?:streaming|images?|vision|tools?|function(?:\s+call(?:ing|s)?)?|structured\s+outputs?|json(?:\s+mode|\s+schema)?|audio|video|files?|attachments?|pdf|reasoning)|(?:image|audio|video|file|vision|multimodal|tool|streaming|structured)\s+(?:input|output|generation|mode))\b/iu;
 
-const MODEL_IDENTITY_PATTERNS: readonly RegExp[] = Object.freeze([
-  /^(?:this (?:is |model is )?)?not a chat model(?:\s*(?:[,;]|and\b)[\s\S]*)?$/iu,
-  /^(?:this (?:is |model is )?)?an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[,;][\s\S]*)?$/iu,
-]);
+const NOT_CHAT_MODEL_PATTERN =
+  /^(?:this (?:is |model is )?)?not a chat model(?:\s*(?:[,;]|and\b)[\s\S]*)?$/iu;
 
 const UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS: readonly RegExp[] = Object.freeze([
   /^(?:this |the )?model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?(?:\s*[.!;][\s\S]*)?$/iu,
@@ -135,7 +133,7 @@ function matchesUnqualifiedChatUnsupported(value: string): boolean {
     terminator !== '?' &&
     firstSentence &&
     !FEATURE_QUALIFICATION_PATTERN.test(firstSentence) &&
-    MODEL_IDENTITY_PATTERNS.some((pattern) => pattern.test(firstSentence))
+    NOT_CHAT_MODEL_PATTERN.test(firstSentence)
   ) {
     return true;
   }

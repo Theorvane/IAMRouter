@@ -195,6 +195,31 @@ test('prober cancels cleanly via AbortSignal without recording false errors', as
   assert.deepEqual(recorded, ['m1']);
 });
 
+test('prober skips resolved transport failures after cancellation without recording them', async () => {
+  for (const failure of [{ networkError: true }, { timeout: true }]) {
+    const controller = new AbortController();
+    const recorded: string[] = [];
+    const prober = createModelHealthProber({
+      transport: async () => {
+        controller.abort();
+        return failure;
+      },
+      recordResult: async (entry) => {
+        recorded.push(entry.modelId);
+      },
+    });
+
+    const result = await prober.runBatch({
+      confirmBillingRisk: true,
+      signal: controller.signal,
+      targets: [{ accountId: 'a', modelId: 'm1', origin: 'https://api.example.test' }],
+    });
+
+    assert.deepEqual(result, { cancelled: true, skipped: 1, results: [] });
+    assert.deepEqual(recorded, []);
+  }
+});
+
 test('optional background scheduler defaults to disabled and fails closed without billing risk ack', () => {
   let runs = 0;
   const disabled = createModelHealthProbeScheduler({

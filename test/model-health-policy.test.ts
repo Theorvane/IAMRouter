@@ -438,6 +438,27 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
   assert.equal(chatUnsupported.reasonCode, 'modality_mismatch');
 });
 
+for (const httpStatus of [400, 422]) {
+  test(`Layer 1 requires chat rejection beyond a modality label on HTTP ${httpStatus}`, () => {
+    for (const errorMessage of [
+      'This is an image model, but it also supports text chat.',
+      'This is an image model that also supports text chat.',
+      'This is an image model.',
+    ]) {
+      const result = classifyModelHealthFailure({ httpStatus, errorMessage });
+      assert.equal(result.status, 'error', errorMessage);
+      assert.equal(result.cooldownMs, 30_000);
+    }
+
+    const rejection = classifyModelHealthFailure({
+      httpStatus,
+      errorMessage: 'This is not a chat model.',
+    });
+    assert.equal(rejection.status, 'non_chat');
+    assert.equal(rejection.cooldownMs, 86_400_000);
+  });
+}
+
 test('Layer 2 respects explicit capabilities.chat:false and order-independent endpoint sets', () => {
   const chatDisabledWithTextOutput = classifyModelHealthModality('vendor/text-only-nonchat', {
     output_modalities: ['text'],

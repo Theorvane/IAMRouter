@@ -319,6 +319,10 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
       transportResult = { networkError: true };
     }
 
+    if (signal.aborted && (transportResult.networkError || transportResult.timeout)) {
+      return 'cancelled';
+    }
+
     const finishedAtMs = now();
     const latencyMs = Math.max(0, finishedAtMs - startedAtMs);
     const classified = classifyModelHealthFailure(transportResult, options.policy);
