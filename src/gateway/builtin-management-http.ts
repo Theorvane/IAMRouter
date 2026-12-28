@@ -1917,14 +1917,14 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             if (
               failure instanceof SelfServiceError &&
               failure.status === 409 &&
-              failure.code === 'model_revision_conflict' &&
-              failure.current !== undefined
+              failure.code === 'model_revision_conflict'
             ) {
+              const canRead = operations.authorizeProviderAccounts(actor, 'list');
               return commit(
                 response(409, {
                   error: 'conflict',
                   reason: 'model_revision_conflict',
-                  current: failure.current,
+                  ...(canRead && failure.current !== undefined ? { current: failure.current } : {}),
                 }),
               );
             }

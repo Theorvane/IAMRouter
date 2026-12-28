@@ -32,15 +32,15 @@
 - Proposed flow and affected components:
   - `src/gateway/self-service-models.ts`:
     - Add `computeModelRevision(model, updatedAtMs)` hashing `[String(updatedAtMs), canonicalModelValue(model)]` with SHA-256.
-    - Advance `updated_at_ms` strictly monotonically (`GREATEST(EXCLUDED.updated_at_ms, self_service_registered_models.updated_at_ms + 1)`) on updates (`putModel` and `update`), preventing ABA collisions even within the same millisecond or under a fixed test clock.
+    - Stamp `updated_at_ms` from the durable transactional audit identity sequence (`MODEL_VERSION_BASE + eventId`, with `GREATEST(..., updated_at_ms + 1)` on updates) across `create`, `update`, `set-enabled`, `activate`, `deactivate`, and `synchronizeModels`, preventing both same-millisecond ABA collisions and delete/bulk-remove + recreate revision reuse with zero schema or grant changes.
     - Project `revision` in `listProjectedModels` and `listModelPage` without adding `revision` to the strict stored `registeredModelSchema`.
     - Add optional `expectedRevision` to `writeSchema`'s `update` branch; inside `durable.transaction` under `lock(tx)` and `SELECT ... FOR UPDATE`, compare `currentRevision` with `expectedRevision` in constant time, and execute an atomic conditional `UPDATE ... WHERE model_id=$1 AND updated_at_ms=$5::bigint AND definition=$6::jsonb RETURNING updated_at_ms::text`. On mismatch, throw `SelfServiceError(409, 'model_revision_conflict', { current })` with the authoritative `ProjectedRegisteredModel`.
   - `src/gateway/builtin-management-http.ts`:
-    - Preserve existing audit handling for `409` (`conflict`) and include the authoritative `current` projected model in the `409` JSON body when `SelfServiceError.current` is present.
+    - Preserve existing audit handling for `409` (`conflict`), evaluate `routing:ReadConfiguration` (`operations.authorizeProviderAccounts(actor, 'list')`) before including `current`, and return a minimal audited `409` `{ error: "conflict", reason: "model_revision_conflict" }` without `current` for write-only or read-denied callers.
   - `src/management/model-router-panel.ts`:
     - Validate optional `revision` on parsed models (`parseModelRow`) and keep it out of `wireModel`.
     - Send `expectedRevision: beforeBase.revision` on `action: "update"` when `revision` is present.
-    - Catch `409` `model_revision_conflict` (and plain `409`), reconcile authoritative `current` state (and read back `registered-models`), record overlapping field conflicts plus non-overlapping external changes (including `enabled`), set `revisionConflict = true`, keep draft edits, disable `Save settings` until explicit `Keep my values` or `Discard edits`, and render clear EN/KO guidance in both desktop and mobile layouts.
+    - Catch `409` `model_revision_conflict` (and plain `409`), reconcile authoritative `current` state (and read back `registered-models`), keep the original pre-conflict baseline (`conflictBase`) while the conflict is active and recompute external differences whenever saved state is accepted (dropping reverted warnings while preserving draft edits and explicit review), disable `Save settings` until explicit `Keep my values` or `Discard edits`, and render clear EN/KO guidance in both desktop and mobile layouts.
   - `src/management/i18n/en.ts` and `src/management/i18n/ko.ts`:
     - Add `error.code.model_revision_conflict` in both dictionaries.
   - `contracts/self-service-models.md` and `docs/acceptance.md`:

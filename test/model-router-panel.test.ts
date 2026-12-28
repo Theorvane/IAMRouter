@@ -2801,3 +2801,66 @@ test('concurrent model removal between preflight GET and POST surfaces removal w
   assert.equal(p.state.models.length, 0);
   p.controller.dispose();
 });
+
+for (const locale of ['en', 'ko'] as const)
+  test(`refresh after a reverted external change drops stale conflict diff while preserving draft in ${locale}`, async () => {
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+    const rev3 = '3'.repeat(64);
+    const rev4 = '4'.repeat(64);
+    let conflicted = false;
+    const p = panel('models', {
+      locale,
+      models: [registered('alpha', true, { revision: rev1 })],
+      intercept: (path, body) => {
+        if (path === 'registered-models/write' && body?.action === 'update') {
+          if (!conflicted) {
+            conflicted = true;
+            const disabled = registered('alpha', false, { revision: rev2 });
+            p.state.models = [disabled];
+            return {
+              status: 409,
+              body: { error: 'conflict', reason: 'model_revision_conflict', current: disabled },
+            };
+          }
+          assert.equal(body.expectedRevision, rev3);
+          const saved = { ...(body.model as Json), revision: rev4 };
+          p.state.models = [saved];
+          return { status: 200, body: { id: 'alpha', revision: rev4 } };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.press(locale === 'ko' ? 'alpha 설정' : 'Settings for alpha');
+    await p.type(locale === 'ko' ? '표시 이름' : 'Display name', 'Keep Draft After Revert');
+    await p.press(locale === 'ko' ? '설정 저장' : 'Save settings');
+
+    // Initial 409 shows concurrent disable.
+    assert.match(p.text(), locale === 'ko' ? /활성화: 저장된 값 꺼짐/u : /Enabled: saved off/u);
+
+    // Another admin re-enables alpha back to enabled=true (rev3); user clicks Refresh.
+    p.state.models = [registered('alpha', true, { revision: rev3 })];
+    await p.press(locale === 'ko' ? '새로고침' : 'Refresh');
+
+    // Row shows on, reverted off-warning is gone, draft edit stays intact, explicit review stays required.
+    assert.match(p.text(), locale === 'ko' ? /활성화: 켜짐/u : /Activation: on/u);
+    assert.doesNotMatch(
+      p.text(),
+      locale === 'ko' ? /활성화: 저장된 값 꺼짐/u : /Enabled: saved off/u,
+    );
+    assert.equal(
+      p.labelled(locale === 'ko' ? '표시 이름' : 'Display name').value,
+      'Keep Draft After Revert',
+    );
+    assert.equal(p.labelled(locale === 'ko' ? '설정 저장' : 'Save settings').disabled, true);
+    assert.match(p.text(), locale === 'ko' ? /다른 사용자가 변경함/u : /Changed by someone else/u);
+
+    // After explicit review, saving succeeds against rev3 with enabled=true and the preserved draft.
+    await p.press(locale === 'ko' ? '내 값 유지' : 'Keep my values');
+    await p.press(locale === 'ko' ? '설정 저장' : 'Save settings');
+    assert.equal(p.state.models[0]?.enabled, true);
+    assert.equal(p.state.models[0]?.displayName, 'Keep Draft After Revert');
+    assert.match(p.text(), locale === 'ko' ? /모델 설정을 저장했습니다/u : /Model settings saved/u);
+    p.controller.dispose();
+  });

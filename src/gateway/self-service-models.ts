@@ -90,6 +90,8 @@ export const routerModelSchema = z.strictObject({
 });
 export type RegisteredModel = z.infer<typeof registeredModelSchema>;
 const modelRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+/** Durable incarnation floor above real Unix epoch ms so delete+recreate never reuses a revision. */
+const MODEL_VERSION_BASE = 1_000_000_000_000_000n;
 const updatedAtMsSchema = z.union([
   z.string().regex(/^[0-9]+$/u),
   z
@@ -680,9 +682,9 @@ export function createSelfServiceModels(
     operation: string,
     resource: string | null,
     outcome: string,
-  ) {
+  ): Promise<bigint> {
     const result = await tx.query(
-      'INSERT INTO self_service_management_audit(occurred_at_ms,request_id,actor_id,policy_versions,operation,resource_id,outcome) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7) RETURNING event_id',
+      'INSERT INTO self_service_management_audit(occurred_at_ms,request_id,actor_id,policy_versions,operation,resource_id,outcome) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7) RETURNING event_id::text AS event_id',
       [
         now(),
         context.requestId,
@@ -694,6 +696,12 @@ export function createSelfServiceModels(
       ],
     );
     if (result.rows.length !== 1) throw new SelfServiceError(503);
+    return BigInt(updatedAtMsSchema.parse(selfServiceRow(result.rows[0]).event_id));
+  }
+  function versionStamp(eventId: bigint): string {
+    const wall = BigInt(Math.max(0, Math.trunc(now())));
+    const seqStamp = MODEL_VERSION_BASE + eventId;
+    return (wall > seqStamp ? wall : seqStamp).toString();
   }
   async function listModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
@@ -933,17 +941,21 @@ export function createSelfServiceModels(
     if ((account.dialect === 'openrouter') !== (model.providerSlug !== undefined))
       throw new SelfServiceError(400, 'final_provider_required');
   }
-  async function putModel(tx: MigrationTransaction, model: RegisteredModel): Promise<string> {
+  async function putModel(
+    tx: MigrationTransaction,
+    model: RegisteredModel,
+    eventId: bigint,
+  ): Promise<string> {
     const stored = registeredModelSchema.parse(model);
     const result = await tx.query(
       `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
-       VALUES($1,$2,$3::jsonb,$4)
+       VALUES($1,$2,$3::jsonb,$4::bigint)
        ON CONFLICT(model_id) DO UPDATE SET
          account_id=EXCLUDED.account_id,
          definition=EXCLUDED.definition,
          updated_at_ms=GREATEST(EXCLUDED.updated_at_ms, self_service_registered_models.updated_at_ms + 1)
        RETURNING updated_at_ms::text AS updated_at_ms`,
-      [stored.id, stored.accountId, JSON.stringify(stored), now()],
+      [stored.id, stored.accountId, JSON.stringify(stored), versionStamp(eventId)],
     );
     if (result.rows.length !== 1) throw new SelfServiceError(503);
     const updatedAtMs = updatedAtMsSchema.parse(selfServiceRow(result.rows[0]).updated_at_ms);
@@ -1057,12 +1069,12 @@ export function createSelfServiceModels(
         throw new SelfServiceError(409);
       await collision(tx, aliases);
       if (added.length) {
+        const eventId = await audit(tx, context, 'models:discover', accountId, 'allowed');
         await tx.query(
           `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
-           SELECT value->>'id',value->>'accountId',value,$2 FROM jsonb_array_elements($1::jsonb)`,
-          [JSON.stringify(added), now()],
+           SELECT value->>'id',value->>'accountId',value,$2::bigint FROM jsonb_array_elements($1::jsonb)`,
+          [JSON.stringify(added), versionStamp(eventId)],
         );
-        await audit(tx, context, 'models:discover', accountId, 'allowed');
       }
       return { added: added.length };
     });
@@ -1114,13 +1126,17 @@ export function createSelfServiceModels(
           next.upstreamModelId,
           allowUnclassified,
         );
-        await putModel(tx, { ...next, basePath: next.basePath ?? account.defaultBasePath });
-        await audit(
+        const eventId = await audit(
           tx,
           context,
           confirmed ? 'model:unclassified:activate' : 'model:activate',
           next.id,
           'allowed',
+        );
+        await putModel(
+          tx,
+          { ...next, basePath: next.basePath ?? account.defaultBasePath },
+          eventId,
         );
       }
       return { ids };
@@ -1134,8 +1150,8 @@ export function createSelfServiceModels(
       for (const modelId of ids) {
         const model = existing.get(modelId);
         if (!model) throw new SelfServiceError(404);
-        await putModel(tx, { ...model, enabled: false });
-        await audit(tx, context, 'model:deactivate', modelId, 'allowed');
+        const eventId = await audit(tx, context, 'model:deactivate', modelId, 'allowed');
+        await putModel(tx, { ...model, enabled: false }, eventId);
       }
       return { ids };
     });
@@ -1305,6 +1321,15 @@ export function createSelfServiceModels(
       if (mutation.action === 'delete') {
         requireUnranked(routers.routers, [modelId]);
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
+        await audit(
+          tx,
+          context,
+          confirmedUnclassified
+            ? `model:unclassified:${mutation.action}`
+            : `model:${mutation.action}`,
+          modelId,
+          'allowed',
+        );
       } else {
         const model =
           written ??
@@ -1326,6 +1351,15 @@ export function createSelfServiceModels(
         } else if (model.enabled && mutation.action !== 'update') {
           requireFinalProvider(model, await requireAccount(model.accountId, tx));
         }
+        const eventId = await audit(
+          tx,
+          context,
+          confirmedUnclassified
+            ? `model:unclassified:${mutation.action}`
+            : `model:${mutation.action}`,
+          modelId,
+          'allowed',
+        );
         if (mutation.action === 'update' && lockedRow) {
           const stored = registeredModelSchema.parse(model);
           const updated = await tx.query(
@@ -1341,7 +1375,7 @@ export function createSelfServiceModels(
               stored.id,
               stored.accountId,
               JSON.stringify(stored),
-              now(),
+              versionStamp(eventId),
               lockedRow.updatedAtMs,
               JSON.stringify(lockedRow.rawDefinition),
             ],
@@ -1370,18 +1404,9 @@ export function createSelfServiceModels(
           );
           nextRevision = computeModelRevision(stored, updatedAtMs);
         } else {
-          nextRevision = await putModel(tx, model);
+          nextRevision = await putModel(tx, model, eventId);
         }
       }
-      await audit(
-        tx,
-        context,
-        confirmedUnclassified
-          ? `model:unclassified:${mutation.action}`
-          : `model:${mutation.action}`,
-        modelId,
-        'allowed',
-      );
       return nextRevision !== undefined ? { id: modelId, revision: nextRevision } : { id: modelId };
     });
   }
@@ -1534,8 +1559,9 @@ export function createSelfServiceModels(
     account,
     requireAccount,
     listAccountEligibility,
-    audit: (context: ProviderAccountAuditContext, operation: string, outcome: string) =>
-      durable.transaction((tx) => audit(tx, context, operation, null, outcome)),
+    audit: async (context: ProviderAccountAuditContext, operation: string, outcome: string) => {
+      await durable.transaction((tx) => audit(tx, context, operation, null, outcome));
+    },
   };
 }
 export type SelfServiceModels = ReturnType<typeof createSelfServiceModels>;

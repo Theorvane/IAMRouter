@@ -5715,33 +5715,40 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
     assert.equal(rejected.reason.status, 409);
     assert.equal(rejected.reason.code, 'model_revision_conflict');
 
-    // 5. HTTP management boundary: auth, CSRF, IAM, 409 structured payload, 400 malformed revision, 404 delete, and durable audit.
+    // 5. HTTP management boundary: auth, CSRF, IAM (admin, read-only, explicit read-denied writer), 409 structured payload, 400 malformed revision, 404 delete, and durable audit.
     const adminId = 'user:cas-admin';
     const viewerId = 'user:cas-viewer';
+    const writeOnlyId = 'user:cas-writeonly';
     await f.db.query(
-      "INSERT INTO iam_principals(principal_id,kind,active) VALUES($1,'human',true),($2,'human',true)",
-      [adminId, viewerId],
+      "INSERT INTO iam_principals(principal_id,kind,active) VALUES($1,'human',true),($2,'human',true),($3,'human',true)",
+      [adminId, viewerId, writeOnlyId],
     );
     await f.db.query(
-      "INSERT INTO iam_policies(policy_id,version,statements) VALUES('cas-admin','v1',$1::jsonb),('cas-viewer','v1',$2::jsonb)",
+      "INSERT INTO iam_policies(policy_id,version,statements) VALUES('cas-admin','v1',$1::jsonb),('cas-viewer','v1',$2::jsonb),('cas-writeonly','v1',$3::jsonb)",
       [
         JSON.stringify([{ effect: 'Allow', actions: ['*'], resources: ['*'] }]),
         JSON.stringify([
           { effect: 'Allow', actions: ['routing:ReadConfiguration'], resources: ['*'] },
         ]),
+        JSON.stringify([
+          { effect: 'Allow', actions: ['routing:WriteConfiguration'], resources: ['*'] },
+          { effect: 'Deny', actions: ['routing:ReadConfiguration'], resources: ['*'] },
+        ]),
       ],
     );
     await f.db.query(
-      "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES($1,'cas-admin'),($2,'cas-viewer')",
-      [adminId, viewerId],
+      "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES($1,'cas-admin'),($2,'cas-viewer'),($3,'cas-writeonly')",
+      [adminId, viewerId, writeOnlyId],
     );
     await f.db.query(
-      "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('cas-admin',$1,$2,'r1',true),('cas-viewer',$3,$4,'r1',true)",
+      "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('cas-admin',$1,$2,'r1',true),('cas-viewer',$3,$4,'r1',true),('cas-writeonly',$5,$6,'r1',true)",
       [
         adminId,
         await hashManagementPassword('StrongPass!2026#CasAdmin'),
         viewerId,
         await hashManagementPassword('StrongPass!2026#CasViewer'),
+        writeOnlyId,
+        await hashManagementPassword('StrongPass!2026#CasWriteOnly'),
       ],
     );
     const runtime = createSelfServiceRuntime({
@@ -5795,6 +5802,7 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
     };
     const adminHeaders = await signIn('cas-admin', 'StrongPass!2026#CasAdmin');
     const viewerHeaders = await signIn('cas-viewer', 'StrongPass!2026#CasViewer');
+    const writeOnlyHeaders = await signIn('cas-writeonly', 'StrongPass!2026#CasWriteOnly');
 
     const listRes = await handler(
       new Request(`${origin}/management/v1/registered-models`, { headers: adminHeaders }),
@@ -5847,6 +5855,51 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
       "SELECT outcome FROM self_service_management_audit WHERE operation='registered-models-write' AND outcome='conflict'",
     );
     assert.ok(conflictAudit.rows.length >= 1);
+
+    // Write-only principal with explicit routing:ReadConfiguration Deny gets minimal audited 409 without current model leakage.
+    const auditCountBeforeWriteOnly = Number(
+      (
+        (
+          await f.db.query(
+            "SELECT count(*)::int AS c FROM self_service_management_audit WHERE operation='registered-models-write' AND outcome='conflict'",
+          )
+        ).rows[0] as { c: number }
+      ).c,
+    );
+    const writeOnlyConflictRes = await handler(
+      new Request(`${origin}/management/v1/registered-models/write`, {
+        method: 'POST',
+        headers: writeOnlyHeaders,
+        body: JSON.stringify({
+          action: 'update',
+          expectedRevision: beforeHttp.revision,
+          model: {
+            id: 'cas-model',
+            accountId: 'cas-account',
+            upstreamModelId: 'gpt-4o-mini',
+            displayName: 'WriteOnly Stale',
+            enabled: beforeHttp.enabled,
+          },
+        }),
+      }),
+    );
+    assert.equal(writeOnlyConflictRes.status, 409);
+    const writeOnlyConflictBody = (await writeOnlyConflictRes.json()) as Record<string, unknown>;
+    assert.deepEqual(writeOnlyConflictBody, {
+      error: 'conflict',
+      reason: 'model_revision_conflict',
+    });
+    assert.equal(Object.hasOwn(writeOnlyConflictBody, 'current'), false);
+    const auditCountAfterWriteOnly = Number(
+      (
+        (
+          await f.db.query(
+            "SELECT count(*)::int AS c FROM self_service_management_audit WHERE operation='registered-models-write' AND outcome='conflict'",
+          )
+        ).rows[0] as { c: number }
+      ).c,
+    );
+    assert.equal(auditCountAfterWriteOnly, auditCountBeforeWriteOnly + 1);
 
     // Malformed expectedRevision fails closed with 400.
     const malformedRes = await handler(
@@ -5933,6 +5986,132 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
     assert.equal(
       (await readModels.listModels()).some((m) => m.id === 'cas-model'),
       false,
+    );
+
+    // 6. Delete/bulk-remove + recreate under the same ID at fixed clock must never reuse an earlier incarnation's revision.
+    const originalDef = {
+      id: 'recreate-model',
+      accountId: 'cas-account',
+      upstreamModelId: 'gpt-4o-mini',
+      enabled: true,
+      maxOutputTokens: 4096,
+    };
+    const inc1 = (await managementModels.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: originalDef,
+    })) as { id: string; revision: string };
+    await managementModels.writeModel(actor, {
+      action: 'set-enabled',
+      id: 'recreate-model',
+      enabled: false,
+    });
+    await managementModels.writeModel(actor, { action: 'delete', id: 'recreate-model' });
+    const inc2 = (await managementModels.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: originalDef,
+    })) as { id: string; revision: string };
+    assert.notEqual(inc2.revision, inc1.revision);
+    await assert.rejects(
+      managementModels.writeModel(actor, {
+        action: 'update',
+        expectedRevision: inc1.revision,
+        model: { ...originalDef, displayName: 'Pre-Delete Overwrite' },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SelfServiceError);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, 'model_revision_conflict');
+        assert.equal(err.current?.revision, inc2.revision);
+        assert.equal(err.current?.displayName, undefined);
+        return true;
+      },
+    );
+    assert.equal(
+      (await readModels.listModels()).find((m) => m.id === 'recreate-model')?.displayName,
+      undefined,
+    );
+
+    // Bulk remove followed by bulk activate recreation at fixed clock must also produce a distinct revision.
+    await managementModels.writeModel(actor, { action: 'remove', ids: ['recreate-model'] });
+    await managementModels.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [originalDef],
+    });
+    const inc3 = (await readModels.listProjectedModels()).find((m) => m.id === 'recreate-model');
+    assert.ok(inc3?.revision);
+    assert.notEqual(inc3.revision, inc1.revision);
+    assert.notEqual(inc3.revision, inc2.revision);
+    await assert.rejects(
+      managementModels.writeModel(actor, {
+        action: 'update',
+        expectedRevision: inc2.revision,
+        model: { ...originalDef, displayName: 'Pre-Remove Overwrite' },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SelfServiceError);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, 'model_revision_conflict');
+        assert.equal(err.current?.revision, inc3.revision);
+        return true;
+      },
+    );
+
+    // Delete followed by synchronizeModels discovery recreation at fixed clock must also advance revision.
+    await providerAccounts.write(actor, {
+      action: 'create',
+      accountId: 'cas-openai',
+      providerKind: 'openai',
+      label: 'CAS OpenAI',
+      origin: 'https://api.openai.com',
+      enabled: true,
+      credential: 'synthetic-cas-openai-secret',
+    });
+    const syncId = 'model/cas-openai/gpt-4o-mini';
+    const sync1 = (await managementModels.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: {
+        id: syncId,
+        accountId: 'cas-openai',
+        upstreamModelId: 'gpt-4o-mini',
+        enabled: false,
+      },
+    })) as { id: string; revision: string };
+    await managementModels.writeModel(actor, { action: 'delete', id: syncId });
+    const synced = await managementModels.synchronizeModels(actor, 'cas-openai', [
+      {
+        id: 'gpt-4o-mini',
+        modality: 'chat',
+        supportedEndpoints: ['/v1/chat/completions'],
+        classificationSource: 'provider',
+      },
+    ]);
+    assert.equal(synced.added, 1);
+    const sync2 = (await readModels.listProjectedModels()).find((m) => m.id === syncId);
+    assert.ok(sync2?.revision);
+    assert.notEqual(sync2.revision, sync1.revision);
+    await assert.rejects(
+      managementModels.writeModel(actor, {
+        action: 'update',
+        expectedRevision: sync1.revision,
+        model: {
+          id: syncId,
+          accountId: 'cas-openai',
+          upstreamModelId: 'gpt-4o-mini',
+          displayName: 'Pre-Sync Overwrite',
+          enabled: false,
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SelfServiceError);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, 'model_revision_conflict');
+        assert.equal(err.current?.revision, sync2.revision);
+        return true;
+      },
     );
   } finally {
     await roles?.close();

@@ -81,6 +81,8 @@ interface SettingsDraft {
   draft: RegisteredModel;
   /** Fields that were changed both here and in the saved record. */
   conflicts: Set<string>;
+  /** Original pre-conflict baseline kept while a server-side CAS conflict is awaiting review. */
+  conflictBase?: RegisteredModel;
   /** Untouched fields changed concurrently before a rejected CAS save (for example enablement). */
   externalChanges: Map<string, { before: unknown; after: unknown }>;
   /** True after a server-side revision conflict (409) until explicitly reviewed or discarded. */
@@ -1149,6 +1151,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     return entry;
   }
+  function recomputeExternalChanges(entry: SettingsDraft) {
+    entry.externalChanges.clear();
+    const origin = entry.conflictBase;
+    if (!origin) return;
+    for (const key of fieldsOf(origin, entry.base)) {
+      if (!same(origin[key], entry.base[key]) && !entry.conflicts.has(key))
+        entry.externalChanges.set(key, {
+          before: structuredClone(origin[key]),
+          after: structuredClone(entry.base[key]),
+        });
+    }
+  }
   /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
   function acceptModels(next: RegisteredModel[]) {
     models = next;
@@ -1165,6 +1179,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           conflicts.delete(key);
           if (found[key] === undefined) Reflect.deleteProperty(draft, key);
           else Reflect.set(draft, key, structuredClone(found[key]));
+        } else if (entry.conflictBase && same(found[key], entry.conflictBase[key])) {
+          conflicts.delete(key);
         } else if (!same(found[key], base[key])) conflicts.add(key);
       }
       if (
@@ -1173,6 +1189,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       )
         expanded.add(`settings:${found.accountId}\n${id}`);
       entry.base = structuredClone(found);
+      if (entry.conflictBase) recomputeExternalChanges(entry);
     }
   }
   function parseLimit(value: unknown): number | undefined {
@@ -1205,10 +1222,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         throw new Error('unverified', { cause: failure });
       });
     return failure;
-  }
-  async function writeModels(bodies: readonly unknown[]) {
-    const failure = await attemptWrites(bodies);
-    if (failure) throw failure;
   }
   /** Each request is atomic, so a later failure still leaves a readable, confirmed state. */
   function inBatches<T>(items: readonly T[], body: (part: T[]) => unknown) {
@@ -1747,14 +1760,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           acceptModels(models.map((model) => (model.id === id ? parsedCurrent : model)));
         const after = drafts.get(id);
         if (!after) throw new Error('model-removed');
-        for (const key of fieldsOf(beforeBase, after.base)) {
-          if (!same(beforeBase[key], after.base[key]) && !after.conflicts.has(key))
-            after.externalChanges.set(key, {
-              before: structuredClone(beforeBase[key]),
-              after: structuredClone(after.base[key]),
-            });
-        }
+        after.conflictBase ??= beforeBase;
         after.revisionConflict = true;
+        recomputeExternalChanges(after);
         throw new Error('reason:model_revision_conflict');
       }
       if (code === 'not-found') {
@@ -2031,6 +2039,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           () => {
             conflicts.clear();
             externalChanges.clear();
+            delete entry.conflictBase;
             entry.revisionConflict = false;
             nextFocus = `save:${row.key}`;
             repaint();
