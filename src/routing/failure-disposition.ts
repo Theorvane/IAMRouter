@@ -1,5 +1,25 @@
 import { validRetryAfterSeconds } from '../providers/retry-after.ts';
 
+export type Http404DiagnosticReason =
+  | 'openai-model-not-found'
+  | 'non-openai-no-usage-404'
+  | 'non-openai-host'
+  | 'missing-model-not-found-code'
+  | 'unexpected-error-type'
+  | 'usage-present'
+  | 'choices-present'
+  | 'content-present'
+  | 'stream-data-present'
+  | 'non-json'
+  | 'oversized-body'
+  | 'empty-body'
+  | 'invalid-json'
+  | 'duplicate-json-key'
+  | 'aborted'
+  | 'read-error';
+
+export type BillingGuarantee = 'verified-nonbillable' | 'unverified';
+
 export type FailureCause =
   | 'rate-limit'
   | 'server-error'
@@ -24,6 +44,9 @@ export interface ClassifyRoutingFailureInput {
   readonly possiblyBilled?: boolean | undefined;
   /** True only when an authoritative provider contract verified a nonbillable model-missing 404. */
   readonly verifiedNonbillableModelMissing?: boolean | undefined;
+  /** True only for a non-OpenAI HTTP 404 proven free of usage and generated content/stream data (owner e23045). */
+  readonly nonUsageHttp404Fallback?: boolean | undefined;
+  readonly diagnosticReason?: Http404DiagnosticReason | undefined;
 }
 
 export interface ClassifiedRoutingFailure {
@@ -32,6 +55,8 @@ export interface ClassifiedRoutingFailure {
   readonly healthSignal: FailureHealthSignal;
   readonly retryAfterSeconds?: number;
   readonly httpStatus?: number;
+  readonly billingGuarantee?: BillingGuarantee;
+  readonly diagnosticReason?: Http404DiagnosticReason;
 }
 
 const NON_RETRYABLE_CLIENT_STATUSES = new Set([
@@ -47,11 +72,12 @@ function safeHttpStatus(value: unknown): number | undefined {
 /**
  * Classifies an upstream failure into an automatic failover or stop disposition.
  * Retryable upstream failures (HTTP 429, 5xx, 408, network/timeout) fail over when
- * no response content has been delivered to the caller. HTTP 404 fails over ONLY when
- * an authoritative provider-specific contract explicitly proved a nonbillable
- * model-missing rejection (`verifiedNonbillableModelMissing === true && possiblyBilled === false`).
- * Unverified/ambiguous 404s, non-retryable client errors (400/401/403/422), post-content
- * failures, caller aborts, and unclassified errors stop immediately.
+ * no response content has been delivered to the caller. HTTP 404 fails over when:
+ * 1. An authoritative provider contract verified a nonbillable model-missing rejection
+ *    (`verifiedNonbillableModelMissing === true && possiblyBilled === false`), OR
+ * 2. Owner-approved cross-provider fallback (`nonUsageHttp404Fallback === true`) proved
+ *    no usage and no generated content/stream data; billing remains honestly `unverified`.
+ * Aborted, post-content, usage/content-bearing 404s, other 4xx, and unclassified errors stop.
  */
 export function classifyRoutingFailure(
   input: ClassifyRoutingFailureInput,
@@ -67,6 +93,7 @@ export function classifyRoutingFailure(
       cause: 'aborted',
       healthSignal: 'none',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...(httpStatus === 404 ? { diagnosticReason: 'aborted' as const } : {}),
     };
   }
 
@@ -80,6 +107,7 @@ export function classifyRoutingFailure(
       cause: 'content-delivered',
       healthSignal: serverOrTimeout ? 'circuit-failure' : 'none',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...(input.diagnosticReason === undefined ? {} : { diagnosticReason: input.diagnosticReason }),
     };
   }
 
@@ -93,6 +121,19 @@ export function classifyRoutingFailure(
       cause: 'model-not-found',
       healthSignal: 'circuit-failure',
       httpStatus: 404,
+      billingGuarantee: 'verified-nonbillable',
+      diagnosticReason: input.diagnosticReason ?? 'openai-model-not-found',
+    };
+  }
+
+  if (httpStatus === 404 && input.nonUsageHttp404Fallback === true) {
+    return {
+      disposition: 'failover',
+      cause: 'model-not-found',
+      healthSignal: 'circuit-failure',
+      httpStatus: 404,
+      billingGuarantee: 'unverified',
+      diagnosticReason: input.diagnosticReason ?? 'non-openai-no-usage-404',
     };
   }
 
@@ -108,6 +149,7 @@ export function classifyRoutingFailure(
       cause: NON_RETRYABLE_CLIENT_STATUSES.has(httpStatus) ? 'client-error' : 'client-error',
       healthSignal: 'none',
       httpStatus,
+      ...(input.diagnosticReason === undefined ? {} : { diagnosticReason: input.diagnosticReason }),
     };
   }
 

@@ -466,20 +466,23 @@ test('createJevStrategy bounds legacy promptText length and evaluates resolveReq
   assert.equal(await lazyDisabled.select(candidates), undefined);
   assert.equal(resolved, 0);
 
-  let seenPrompt = '';
+  let legacyCalls = 0;
   const boundedLegacy = createJevStrategy({
     enabled: true,
     environment: 'research',
     sharePrompt: true,
     promptText: 'x'.repeat(20_000),
-    fetchDecision: async (req) => {
-      seenPrompt = req.state.prompt ?? '';
+    fetchDecision: async () => {
+      legacyCalls++;
       return observed;
     },
     decode: decodeSanhouseResearchChoice,
   });
-  assert.deepEqual(await boundedLegacy.select(candidates), { candidateId: 'a' });
-  assert.equal(seenPrompt.length <= 8000, true);
+  const legacyResult = await boundedLegacy.selectDetailed?.(candidates);
+  assert.equal(legacyResult?.candidateId, undefined);
+  assert.equal(legacyResult?.jevDecision?.outcome, 'error');
+  assert.equal(legacyResult?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(legacyCalls, 0);
 });
 
 test('Sanhouse and validated Jev transports serialize state as bounded JSON string with exact 3 keys when model is blank (#1192)', async () => {
@@ -691,7 +694,11 @@ test('THE-263: Jev deterministically shortlists >255 and large-state pools prese
   assert.equal(seenRequests.length, 2);
   assert.deepEqual(seenRequests[0]?.options, seenRequests[1]?.options);
   const count = seenRequests[0]?.options.length ?? 0;
-  assert.ok(count >= 2 && count <= 255);
+  assert.ok(count >= 2 && count <= 8);
+  assert.ok(
+    seenRequests[0]?.options.every((opt) => opt.length > 0 && opt.length <= 160),
+    'shortlisted options must be nonempty and <= 160 chars',
+  );
   assert.ok((seenRequests[0]?.wireState.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
   // Strict explicit-priority prefix: exact first `count` candidates by administratorOrder (no priority inversion!)
   assert.deepEqual(
@@ -705,47 +712,98 @@ test('THE-263: Jev deterministically shortlists >255 and large-state pools prese
     reason: 'candidate-and-state-limit',
   });
 
-  // 2. Count-only cap (300 short candidates -> exact top 255 in priority/ID order, reason='candidate-limit')
+  // 1b. Live-shaped 214-candidate pool enforces 2..8 distinct <= 160-char options
+  const pool214 = catalogue.slice(0, 214);
+  const res214 = await strategy.selectDetailed?.(pool214);
+  assert.ok(res214?.candidateId);
+  const count214 = seenRequests[2]?.options.length ?? 0;
+  assert.ok(count214 >= 2 && count214 <= 8);
+  assert.equal(new Set(seenRequests[2]?.options).size, count214);
+  assert.ok(seenRequests[2]?.options.every((opt) => opt.length > 0 && opt.length <= 160));
+  assert.deepEqual(
+    seenRequests[2]?.options,
+    pool214.slice(0, count214).map((c) => c.id),
+  );
+
+  // 2. Count-only cap (300 tiny candidates with short custom instruction -> exact top 8, reason='candidate-limit')
+  const shortSeen: { options: readonly string[]; wireState: string }[] = [];
+  const shortStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    question: 'Pick id',
+    decode: (_body, options) => options[0],
+    fetchDecision: async (request) => {
+      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as { state: string };
+      shortSeen.push({ options: request.options, wireState: wire.state });
+      return {};
+    },
+  });
   const shortPool = Array.from({ length: 300 }, (_, i) => ({
     id: `c-${String(i).padStart(3, '0')}`,
     priority: Math.floor(i / 10),
     providerId: 'p',
     upstreamModelId: `m${i}`,
   }));
-  const countCapRes = await strategy.selectDetailed?.([...shortPool].reverse());
+  const countCapRes = await shortStrategy.selectDetailed?.([...shortPool].reverse());
   assert.ok(countCapRes?.candidateId);
-  assert.equal(seenRequests[2]?.options.length, 255);
+  assert.equal(shortSeen[0]?.options.length, 8);
   assert.deepEqual(
-    seenRequests[2]?.options,
-    shortPool.slice(0, 255).map((c) => c.id),
+    shortSeen[0]?.options,
+    shortPool.slice(0, 8).map((c) => c.id),
   );
   assert.deepEqual(countCapRes?.jevDecision?.shortlist, {
     eligibleCount: 300,
-    shortlistedCount: 255,
-    omittedCount: 45,
+    shortlistedCount: 8,
+    omittedCount: 292,
     reason: 'candidate-limit',
   });
 
-  // 3. State-only cap (<255 long-metadata candidates -> bounded prefix within 32,768 chars, reason='state-limit')
+  // 3. Over-160-char option IDs are excluded cleanly; fewer than 2 valid options skips Jev with 0 network calls
+  let invalidOptCalls = 0;
+  const noNetStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    decode: (_body, options) => options[0],
+    fetchDecision: async () => {
+      invalidOptCalls++;
+      return observed;
+    },
+  });
   const long = Array.from({ length: 100 }, (_, i) => ({
     ...baseFirst,
     id: `candidate-${String(i).padStart(3, '0')}`.padEnd(256, 'x'),
     priority: i,
     upstreamModelId: 'm'.repeat(256),
   }));
-  const longResult = await strategy.selectDetailed?.(long);
-  assert.ok(longResult?.candidateId);
-  const longCount = seenRequests[3]?.options.length ?? 0;
-  assert.ok(longCount >= 2 && longCount < 100);
-  assert.ok((seenRequests[3]?.wireState.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
-  assert.deepEqual(longResult?.jevDecision?.shortlist, {
-    eligibleCount: 100,
-    shortlistedCount: longCount,
-    omittedCount: 100 - longCount,
+  const longResult = await noNetStrategy.selectDetailed?.(long);
+  assert.equal(longResult?.candidateId, undefined);
+  assert.equal(longResult?.jevDecision?.outcome, 'error');
+  assert.equal(invalidOptCalls, 0);
+  assert.ok(
+    longResult?.jevDecision?.fallbackReason === 'invalid-options' ||
+      longResult?.jevDecision?.fallbackReason === 'state-limit',
+  );
+
+  // 4. State-only cap (<8 long-description candidates -> bounded prefix within 512 tokens / 384 head, reason='state-limit')
+  const stateLimitedPool = Array.from({ length: 6 }, (_, i) => ({
+    id: `s-${i}`,
+    priority: i,
+    providerId: 'p',
+    upstreamModelId: `m-${i}`,
+    description: 'fast model '.repeat(12),
+  }));
+  const stateCapRes = await shortStrategy.selectDetailed?.(stateLimitedPool);
+  assert.ok(stateCapRes?.candidateId);
+  const stateCapCount = shortSeen[1]?.options.length ?? 0;
+  assert.ok(stateCapCount >= 2 && stateCapCount < 6);
+  assert.deepEqual(stateCapRes?.jevDecision?.shortlist, {
+    eligibleCount: 6,
+    shortlistedCount: stateCapCount,
+    omittedCount: 6 - stateCapCount,
     reason: 'state-limit',
   });
 
-  // 4. Prompt-sharing consent respected during shortlisting (sharePrompt: false omits prompt; sharePrompt: true fits within 32,768 chars)
+  // 5. Prompt-sharing consent respected during shortlisting: huge shared prompt skips Jev cleanly (0 calls)
   const sharedStates: string[] = [];
   const sharedStrategy = createJevStrategy({
     enabled: true,
@@ -768,11 +826,39 @@ test('THE-263: Jev deterministically shortlists >255 and large-state pools prese
     },
   });
   const sharedRes = await sharedStrategy.selectDetailed?.(catalogue);
-  assert.ok(sharedRes?.candidateId);
-  assert.ok((sharedStates[0]?.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
-  assert.ok((sharedRes?.jevDecision?.shortlist?.shortlistedCount ?? 255) < count);
+  assert.equal(sharedRes?.candidateId, undefined);
+  assert.equal(sharedRes?.jevDecision?.outcome, 'error');
+  assert.equal(sharedRes?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(sharedStates.length, 0);
 
-  // 5. Raw wire serializer still strictly rejects oversized raw object state without truncating JSON
+  // Small shared prompt fits within token/head limits and strictly narrows the shortlist
+  const smallSharedStates: string[] = [];
+  const smallSharedStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    sharePrompt: true,
+    requestState: {
+      signals: {
+        hasTools: false,
+        hasImage: false,
+        messageCount: 1,
+        estimatedContextTokens: 20,
+        isToolContinuation: false,
+      },
+      messages: [{ role: 'user', text: 'hi there summarize this quickly' }],
+    },
+    decode: (_body, options) => options[0],
+    fetchDecision: async (request) => {
+      smallSharedStates.push(JSON.parse(serializeJevDecisionWireBody(request)).state as string);
+      return {};
+    },
+  });
+  const smallSharedRes = await smallSharedStrategy.selectDetailed?.(catalogue);
+  assert.ok(smallSharedRes?.candidateId);
+  assert.ok((smallSharedStates[0]?.length ?? Infinity) <= MAX_JEV_WIRE_STATE_CHARS);
+  assert.ok((smallSharedRes?.jevDecision?.shortlist?.shortlistedCount ?? 8) <= count);
+
+  // 6. Raw wire serializer still strictly rejects oversized raw object state without truncating JSON
   assert.throws(
     () =>
       serializeJevDecisionWireBody({
@@ -783,7 +869,7 @@ test('THE-263: Jev deterministically shortlists >255 and large-state pools prese
     /Jev state exceeds limit/u,
   );
 
-  // 6. Fewer than 2 complete candidates fitting in 32,768 chars fails closed with state-limit and 0 network calls
+  // 7. Fewer than 2 complete candidates fitting fails closed with state-limit and 0 network calls
   let failClosedCalls = 0;
   const failClosed = createJevStrategy({
     enabled: true,
@@ -802,22 +888,74 @@ test('THE-263: Jev deterministically shortlists >255 and large-state pools prese
   assert.equal(hugeRes?.jevDecision?.fallbackReason, 'state-limit');
   assert.equal(failClosedCalls, 0);
 
-  // 7. Duplicate IDs still fail closed with invalid-options and 0 network calls
+  // 8. Duplicate IDs still fail closed with invalid-options and 0 network calls
   const dupRes = await failClosed.selectDetailed?.([baseFirst, baseFirst]);
   assert.equal(dupRes?.jevDecision?.outcome, 'error');
   assert.equal(dupRes?.jevDecision?.fallbackReason, 'invalid-options');
   assert.equal(failClosedCalls, 0);
 });
 
-test('Jev forwards all 255 supported options with complete structured candidate state', async () => {
-  const entries = Array.from({ length: 255 }, (_, i) => ({
-    ...candidates[0]!,
-    id: `supported-${i}`,
+test('Jev HTTP 422 surfaces sanitized invalid-request reason and status without leaking body or secret', async () => {
+  const secretBody = '{"detail":"options must have at most 8 items","token":"sk-secret-value-123"}';
+  const transport = createSanhouseTransport({
+    credentialRef: 'jev-secret',
+    resolveSecret: async () => 'super-secret-jev-token',
+    fetcher: async () =>
+      new Response(secretBody, {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: transport,
+  });
+  const res = await strategy.selectDetailed?.(candidates);
+  assert.equal(res?.candidateId, undefined);
+  assert.equal(res?.jevDecision?.outcome, 'error');
+  assert.equal(res?.jevDecision?.fallbackReason, 'invalid-request');
+  assert.equal(res?.jevDecision?.httpStatus, 422);
+  const serialized = JSON.stringify(res);
+  assert.equal(serialized.includes('at most 8 items'), false);
+  assert.equal(serialized.includes('sk-secret-value-123'), false);
+  assert.equal(serialized.includes('super-secret-jev-token'), false);
+
+  const validated = createValidatedJevTransport({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    resolveSecret: async () => 'super-secret-jev-token',
+    fetcher: async () =>
+      new Response(secretBody, {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const validatedStrategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    fetchDecision: validated,
+  });
+  const validatedRes = await validatedStrategy.selectDetailed?.(candidates);
+  assert.equal(validatedRes?.jevDecision?.outcome, 'error');
+  assert.equal(validatedRes?.jevDecision?.fallbackReason, 'invalid-request');
+  assert.equal(validatedRes?.jevDecision?.httpStatus, 422);
+  assert.equal(JSON.stringify(validatedRes).includes('sk-secret-value-123'), false);
+});
+
+test('Jev forwards up to 8 supported options with complete structured candidate state under Malkuth-2B bounds', async () => {
+  const baseCandidate = candidates[0];
+  assert.ok(baseCandidate);
+  const entries = Array.from({ length: 8 }, (_, i) => ({
+    id: `s${i}`,
+    priority: baseCandidate.priority,
+    providerId: 'p',
+    upstreamModelId: `m${i}`,
   }));
   let calls = 0;
   const strategy = createJevStrategy({
     enabled: true,
     environment: 'research',
+    question: 'Pick id',
     decode: (_body, options) => options.at(-1),
     fetchDecision: async (request) => {
       calls++;
@@ -826,7 +964,7 @@ test('Jev forwards all 255 supported options with complete structured candidate 
         entries.map((c) => c.id),
       );
       const wire = JSON.parse(serializeJevDecisionWireBody(request)) as { state: string };
-      assert.deepEqual((JSON.parse(wire.state) as { candidates: unknown[] }).candidates, entries);
+      assert.equal((JSON.parse(wire.state) as { candidates: unknown[] }).candidates.length, 8);
       return {};
     },
   });

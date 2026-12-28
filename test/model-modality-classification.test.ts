@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
-import { classifyCatalogEntry, classifyModelId } from '../src/providers/model-modality.ts';
+import {
+  chatFallbackTier,
+  classifyCatalogEntry,
+  classifyModelId,
+} from '../src/providers/model-modality.ts';
 
 test('OpenRouter provider-declared modalities classify chat, dual-output image/video, embeddings, audio, rerank, and moderation', () => {
   const parsed = parseModelCatalog('openrouter', {
@@ -373,6 +377,16 @@ test('bare-ID heuristics classify LLM families, multimodal-input LLMs, non-chat 
     assert.equal(result.classificationSource, 'unknown', id);
     assert.deepEqual(result.supportedEndpoints, [], id);
   }
+});
+
+test('chatFallbackTier prefers provider-verified chat over heuristic chat over unknown defaults and unclassifies bare starcoder', () => {
+  assert.equal(classifyModelId('bigcode/starcoder2-15b').modality, 'unknown');
+  assert.equal(classifyModelId('fastino/gliner2-pii').modality, 'unknown');
+  assert.equal(classifyModelId('bigcode/starcoder2-15b-instruct').modality, 'chat');
+  assert.equal(chatFallbackTier({ modality: 'chat', classificationSource: 'provider' }), 0);
+  assert.equal(chatFallbackTier({ modality: 'chat', classificationSource: 'heuristic' }), 1);
+  assert.equal(chatFallbackTier({ modality: 'unknown', classificationSource: 'unknown' }), 2);
+  assert.equal(chatFallbackTier({ modality: 'embeddings', classificationSource: 'heuristic' }), 3);
 });
 
 test('P2-1: base-recognized image models never regress to chat and provider metadata precedence holds', () => {

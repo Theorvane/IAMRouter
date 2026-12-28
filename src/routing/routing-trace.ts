@@ -1,3 +1,5 @@
+import { MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
+
 export type ExcludeReason =
   | 'iam-denied'
   | 'disabled'
@@ -42,6 +44,7 @@ export interface JevDecisionSummary {
   readonly latencyMs?: number;
   readonly fallbackStrategy: StageFallbackStrategy;
   readonly fallbackReason?: string;
+  readonly httpStatus?: number;
   readonly probabilities_calibrated?: boolean;
   readonly mode?: 'live' | 'simulated';
   /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
@@ -71,6 +74,8 @@ export interface RoutingAttemptTrace {
   readonly fallbackReason?: string;
   readonly latencyMs: number;
   readonly possiblyBilled: boolean;
+  readonly billingGuarantee?: 'verified-nonbillable' | 'unverified';
+  readonly diagnosticReason?: string;
   readonly contentDelivered: boolean;
 }
 
@@ -161,6 +166,12 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
         ...(trace.jev.fallbackReason === undefined
           ? {}
           : { fallbackReason: safeId(trace.jev.fallbackReason) }),
+        ...(typeof trace.jev.httpStatus === 'number' &&
+        Number.isSafeInteger(trace.jev.httpStatus) &&
+        trace.jev.httpStatus >= 100 &&
+        trace.jev.httpStatus <= 599
+          ? { httpStatus: trace.jev.httpStatus }
+          : {}),
         ...(typeof trace.jev.probabilities_calibrated === 'boolean'
           ? { probabilities_calibrated: trace.jev.probabilities_calibrated }
           : {}),
@@ -173,6 +184,14 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           trace.jev.shortlist.reason === 'candidate-and-state-limit')
           ? (() => {
               const { eligibleCount, shortlistedCount, omittedCount, reason } = trace.jev.shortlist;
+              const isValidForCap = (cap: number) =>
+                (reason === 'candidate-limit' && eligibleCount > cap && shortlistedCount === cap) ||
+                (reason === 'state-limit' &&
+                  eligibleCount <= cap &&
+                  shortlistedCount < eligibleCount) ||
+                (reason === 'candidate-and-state-limit' &&
+                  eligibleCount > cap &&
+                  shortlistedCount < cap);
               const valid =
                 Number.isSafeInteger(eligibleCount) &&
                 Number.isSafeInteger(shortlistedCount) &&
@@ -180,19 +199,11 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
                 eligibleCount >= 2 &&
                 eligibleCount <= 8192 &&
                 shortlistedCount >= 0 &&
-                shortlistedCount <= 255 &&
+                shortlistedCount <= MAX_LEGACY_JEV_OPTIONS &&
                 shortlistedCount <= eligibleCount &&
                 omittedCount >= 1 &&
                 shortlistedCount + omittedCount === eligibleCount &&
-                ((reason === 'candidate-limit' &&
-                  eligibleCount > 255 &&
-                  shortlistedCount === 255) ||
-                  (reason === 'state-limit' &&
-                    eligibleCount <= 255 &&
-                    shortlistedCount < eligibleCount) ||
-                  (reason === 'candidate-and-state-limit' &&
-                    eligibleCount > 255 &&
-                    shortlistedCount < 255));
+                (isValidForCap(MAX_JEV_OPTIONS) || isValidForCap(MAX_LEGACY_JEV_OPTIONS));
               return valid
                 ? {
                     shortlist: Object.freeze({
@@ -263,6 +274,12 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           ...(a.fallbackReason === undefined ? {} : { fallbackReason: safeId(a.fallbackReason) }),
           latencyMs: safeInt(a.latencyMs),
           possiblyBilled: Boolean(a.possiblyBilled),
+          ...(a.billingGuarantee === 'verified-nonbillable' || a.billingGuarantee === 'unverified'
+            ? { billingGuarantee: a.billingGuarantee }
+            : {}),
+          ...(a.diagnosticReason === undefined
+            ? {}
+            : { diagnosticReason: safeId(a.diagnosticReason) }),
           contentDelivered: Boolean(a.contentDelivered),
         }),
       ),

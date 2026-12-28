@@ -7,7 +7,11 @@ import {
   type CandidateAuthorizationInput,
   type RouteCandidate,
 } from './authorize-candidates.ts';
-import { type ClassifiedRoutingFailure, classifyRoutingFailure } from './failure-disposition.ts';
+import {
+  type ClassifiedRoutingFailure,
+  classifyRoutingFailure,
+  type Http404DiagnosticReason,
+} from './failure-disposition.ts';
 import {
   type JevConfig,
   type JevDecision,
@@ -33,6 +37,8 @@ export class DirectProviderFailure extends Error {
   readonly networkError: boolean;
   readonly possiblyBilled: boolean;
   readonly verifiedNonbillableModelMissing: boolean;
+  readonly nonUsageHttp404Fallback: boolean;
+  readonly diagnosticReason?: Http404DiagnosticReason;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
   readonly httpStatus?: number;
@@ -46,6 +52,8 @@ export class DirectProviderFailure extends Error {
     contentDelivered?: boolean,
     networkError = false,
     verifiedNonbillableModelMissing = false,
+    nonUsageHttp404Fallback = false,
+    diagnosticReason?: Http404DiagnosticReason,
   ) {
     super('Direct provider attempt failed');
     this.name = 'DirectProviderFailure';
@@ -71,6 +79,12 @@ export class DirectProviderFailure extends Error {
       rawHttpStatus === 404 &&
       possiblyBilled === false &&
       !this.contentDelivered;
+    this.nonUsageHttp404Fallback =
+      nonUsageHttp404Fallback === true &&
+      rawHttpStatus === 404 &&
+      !this.contentDelivered &&
+      !this.verifiedNonbillableModelMissing;
+    if (diagnosticReason !== undefined) this.diagnosticReason = diagnosticReason;
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
       capturedStatus !== 408 &&
@@ -366,6 +380,10 @@ export async function invokeManagedRoute<T>(
             networkError: failure.networkError,
             possiblyBilled: failure.possiblyBilled,
             verifiedNonbillableModelMissing: failure.verifiedNonbillableModelMissing,
+            nonUsageHttp404Fallback: failure.nonUsageHttp404Fallback,
+            ...(failure.diagnosticReason === undefined
+              ? {}
+              : { diagnosticReason: failure.diagnosticReason }),
           })
         : { disposition: 'stop', cause: 'other', healthSignal: 'none' };
       const budgetExceeded = input.deadlineAtMs !== undefined && finishedAt >= input.deadlineAtMs;

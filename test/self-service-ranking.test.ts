@@ -817,8 +817,8 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
     assert.equal(secrets, 1);
     assert.equal(network, 1);
     const shortlistedLen = seenPayloads[0]?.options.length ?? 0;
-    assert.ok(shortlistedLen >= 2 && shortlistedLen <= 255);
-    assert.ok((seenPayloads[0]?.stateLen ?? Infinity) <= 32768);
+    assert.ok(shortlistedLen >= 2 && shortlistedLen <= 8);
+    assert.ok((seenPayloads[0]?.stateLen ?? Infinity) <= 1200);
     assert.deepEqual(seenPayloads[0]?.options, ids.slice(0, shortlistedLen));
     for (let start = 0; start < ids.length - 1; start += 256)
       await f.service.writeModel(actor, {

@@ -401,6 +401,59 @@ test('THE-263: owned-selection accepts bounded shortlist metadata and rejects ma
         { name: 'InvalidGatewayAuditEvent' },
       );
     }
+
+    // Current Malkuth-2B cap=8 shortlist + sanitized HTTP 422 Jev fallback metadata are accepted
+    await store.append({
+      ...selection,
+      requestId: 'req-jev-422',
+      selection: 'deterministic-fallback',
+      strategy: 'jev-research',
+      shortlist: {
+        eligibleCount: 214,
+        shortlistedCount: 4,
+        omittedCount: 210,
+        reason: 'candidate-and-state-limit',
+      },
+      jevFallbackReason: 'invalid-request',
+      jevHttpStatus: 422,
+    } as GatewayAuditInput);
+    const jev422Page = await createPostgresAuditHistoryReader(client)({
+      principalId: 'person-1',
+      limit: 5,
+    });
+    const jev422Event = jev422Page.events.find((e) => e.requestId === 'req-jev-422');
+    assert.deepEqual(jev422Event?.details, {
+      routeVersion: 'route-v1',
+      modelAlias: 'chat',
+      candidateId: 'candidate-1',
+      selection: 'deterministic-fallback',
+      strategy: 'jev-research',
+      shortlist: {
+        eligibleCount: 214,
+        shortlistedCount: 4,
+        omittedCount: 210,
+        reason: 'candidate-and-state-limit',
+      },
+      jevFallbackReason: 'invalid-request',
+      jevHttpStatus: 422,
+    });
+
+    // Reject non-enum jevFallbackReason and invalid jevHttpStatus
+    for (const badFields of [
+      { jevFallbackReason: 'raw upstream error body' },
+      { jevHttpStatus: 99 },
+      { jevHttpStatus: 600 },
+      { jevHttpStatus: '422' },
+    ]) {
+      await assert.rejects(
+        store.append({
+          ...selection,
+          requestId: 'req-bad-jev',
+          ...badFields,
+        } as unknown as GatewayAuditInput),
+        { name: 'InvalidGatewayAuditEvent' },
+      );
+    }
   } finally {
     await db.close();
   }

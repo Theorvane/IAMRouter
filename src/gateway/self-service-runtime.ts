@@ -14,7 +14,7 @@ import {
   parseModelCatalog,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
-import { modelExecutionEligibility } from '../providers/model-modality.ts';
+import { chatFallbackTier, modelExecutionEligibility } from '../providers/model-modality.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
   bindAdapterRequest,
@@ -491,6 +491,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       let stored: string | undefined;
       let key: string | undefined;
       let observed404OnErrorRead = false;
+      let errorBody404Incomplete = false;
       const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
       try {
         const completion = await send(model, account, {
@@ -514,10 +515,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           fetch: async (_url, init) => {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
-            const verifyOpenAi404 =
-              account.providerKind === 'openai' &&
-              account.origin === 'https://api.openai.com' &&
-              account.dialect === 'openai';
             const response = await sendPinnedJson(
               pin,
               Buffer.from(init.body),
@@ -525,18 +522,29 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               AbortSignal.any([attemptSignal, ...(init.signal ? [init.signal] : [])]),
               {
                 maxResponseBytes: 1048576,
-                ...(verifyOpenAi404
-                  ? {
-                      maxErrorBodyBytes: 16384,
-                      onHttpStatus: (status) => {
-                        if (status === 404) observed404OnErrorRead = true;
-                      },
-                    }
-                  : {}),
+                maxErrorBodyBytes: 16384,
+                onHttpStatus: (status) => {
+                  if (status === 404) observed404OnErrorRead = true;
+                },
                 onResponseStarted: () => {},
                 ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
               },
             );
+            if (response.status === 404 && response.errorBodyComplete === false) {
+              errorBody404Incomplete = true;
+              throw new DirectProviderFailure(
+                'other',
+                true,
+                true,
+                undefined,
+                404,
+                false,
+                false,
+                false,
+                false,
+                attemptSignal.aborted ? 'aborted' : 'read-error',
+              );
+            }
             return new Response(
               [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
               {
@@ -564,10 +572,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         return completion;
       } catch (error) {
         const effectiveError =
-          observed404OnErrorRead &&
+          (observed404OnErrorRead || errorBody404Incomplete) &&
           error instanceof DirectProviderFailure &&
           (error.httpStatus ?? error.upstreamStatus) !== 404
-            ? new DirectProviderFailure('other', true, true, undefined, 404, false)
+            ? new DirectProviderFailure(
+                'other',
+                true,
+                true,
+                undefined,
+                404,
+                false,
+                false,
+                false,
+                false,
+                attemptSignal.aborted ? 'aborted' : 'read-error',
+              )
             : error;
         if (
           effectiveError instanceof DirectProviderFailure ||
@@ -583,6 +602,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             effectiveError instanceof DirectProviderFailure &&
             effectiveError.verifiedNonbillableModelMissing === true &&
             effectiveError.possiblyBilled === false;
+          const nonUsageHttp404Fallback =
+            effectiveError instanceof DirectProviderFailure &&
+            effectiveError.nonUsageHttp404Fallback === true &&
+            !errorBody404Incomplete;
           state.retryable =
             classifyRoutingFailure({
               category,
@@ -593,6 +616,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               clientAborted: signal.aborted,
               possiblyBilled: effectiveError.possiblyBilled,
               verifiedNonbillableModelMissing,
+              nonUsageHttp404Fallback,
+              ...(effectiveError instanceof DirectProviderFailure &&
+              effectiveError.diagnosticReason !== undefined
+                ? { diagnosticReason: effectiveError.diagnosticReason }
+                : {}),
             }).disposition === 'failover';
           state.uncertain = effectiveError.possiblyBilled;
         }
@@ -726,6 +754,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           ...(m.providerSlug === undefined ? {} : { providerSlug: m.providerSlug }),
           upstreamModelId: m.upstreamModelId,
           priority: rankingByModelId.get(m.id)?.priority ?? 0,
+          fallbackTier: chatFallbackTier(models.classifyModel(m.accountId, m.upstreamModelId)),
           weight: rankingByModelId.get(m.id)?.weight ?? 1,
           capabilityEligible: true,
           healthy: true,
@@ -881,6 +910,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   },
                 ],
                 timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
+                allowNonOpenAi404Fallback: !(
+                  account.providerKind === 'openai' &&
+                  account.origin === 'https://api.openai.com' &&
+                  account.dialect === 'openai'
+                ),
                 resolveSecret: transport.resolveSecret,
                 fetcher: transport.fetch,
               })(candidate, bounded),

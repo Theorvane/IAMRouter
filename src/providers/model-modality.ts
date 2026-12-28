@@ -109,6 +109,23 @@ export function isModelSubModality(value: unknown): value is ModelSubModality {
   return typeof value === 'string' && KNOWN_SUB_MODALITIES.has(value);
 }
 
+/**
+ * Deterministic tie-break rank for chat fallback ordering when explicit user priority is equal:
+ * - `0`: provider-verified chat (`classificationSource === 'provider' && modality === 'chat'`)
+ * - `1`: heuristic chat LLM (`classificationSource === 'heuristic' && modality === 'chat'`)
+ * - `2`: unclassified / unknown (`modality === 'unknown'`)
+ * - `3`: heuristic non-chat (`classificationSource === 'heuristic' && modality !== 'chat'`)
+ */
+export function chatFallbackTier(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+): 0 | 1 | 2 | 3 {
+  if (classification.modality === 'chat') {
+    return classification.classificationSource === 'provider' ? 0 : 1;
+  }
+  if (classification.modality === 'unknown') return 2;
+  return 3;
+}
+
 /** True when a model is positively identified as a non-chat modality. */
 export function isNonChatModality(modality: ModelModality): boolean {
   return modality !== 'chat' && modality !== 'unknown';
@@ -752,7 +769,7 @@ const REALTIME_AUDIO_ID = /(?:^|[^a-z])(?:realtime|audio)(?:[^a-z]|$)/iu;
 
 // Positive LLM / chat model family heuristics (for providers that return bare { id } without metadata)
 const CHAT_LLM_FAMILY =
-  /(?:^|[/:_-])(?:gpt-(?:3\.5|35|[4-9]o?|oss)|chatgpt-4o|o[1345](?=$|[-.])|codex|claude|gemini|gemma|codegemma|learnlm|llama|codellama|mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|mathstral|qwen|qwq|qvq|deepseek|command|aya|phi-?[1-9]|wizardlm|yi(?=-)|glm|chatglm|kimi|moonshot|minimax(?=$|[-/])|abab|doubao|ernie|hunyuan|internlm|internvl|baichuan|grok|sonar|jamba|nemotron|granite|falcon|nova-(?:pro|lite|micro|premier)|titan-text|olmo|solar|hermes|dolphin|vicuna|starling|zephyr|starcoder|smollm|tinyllama|dbrx|arctic|palmyra|sealion|sea-lion|typhoon|longcat|aion|step-[1-9]|skywork|telechat|bailing|ling(?=-)|seed(?=-)|llava|molmo|smolvlm|mercury|inflection|reka|lfm|exaone|hyperclova|kanana|trinity|sarvam|bielik|eurollm|teuken|apertus|tulu|cogito|arcee|virtuoso|maestro|supernova|morph|relace|kat(?=-)|mimo|compound|allam|r1(?=$|[-_])|mai-ds|openchat|intellect-[1-9]|chat|instruct|coder|reasoner|thinking|llm|vlm)(?=$|[/:_.-]|[0-9])|(?:^|[-_/])(?:it|vl)(?=$|[-_/])/iu;
+  /(?:^|[/:_-])(?:gpt-(?:3\.5|35|[4-9]o?|oss)|chatgpt-4o|o[1345](?=$|[-.])|codex|claude|gemini|gemma|codegemma|learnlm|llama|codellama|mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|mathstral|qwen|qwq|qvq|deepseek|command|aya|phi-?[1-9]|wizardlm|yi(?=-)|glm|chatglm|kimi|moonshot|minimax(?=$|[-/])|abab|doubao|ernie|hunyuan|internlm|internvl|baichuan|grok|sonar|jamba|nemotron|granite|falcon|nova-(?:pro|lite|micro|premier)|titan-text|olmo|solar|hermes|dolphin|vicuna|starling|zephyr|smollm|tinyllama|dbrx|arctic|palmyra|sealion|sea-lion|typhoon|longcat|aion|step-[1-9]|skywork|telechat|bailing|ling(?=-)|seed(?=-)|llava|molmo|smolvlm|mercury|inflection|reka|lfm|exaone|hyperclova|kanana|trinity|sarvam|bielik|eurollm|teuken|apertus|tulu|cogito|arcee|virtuoso|maestro|supernova|morph|relace|kat(?=-)|mimo|compound|allam|r1(?=$|[-_])|mai-ds|openchat|intellect-[1-9]|chat|instruct|coder|reasoner|thinking|llm|vlm)(?=$|[/:_.-]|[0-9])|(?:^|[-_/])(?:it|vl)(?=$|[-_/])/iu;
 
 function classifyNonChatModelId(value: string): ModelClassification | undefined {
   if (MODERATION_ID.test(value)) {

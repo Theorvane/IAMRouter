@@ -22,6 +22,40 @@ export const DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES = 65536;
 export const DEFAULT_SANHOUSE_MIN_PROBABILITY = 0.7;
 export const DEFAULT_SANHOUSE_MIN_MARGIN = 0.2;
 
+export type JevTransportFailureReason =
+  | 'invalid-request'
+  | 'unauthorized'
+  | 'rate-limited'
+  | 'upstream-error'
+  | 'unavailable';
+
+/** Sanitized HTTP transport error carrying only closed enum reason and integer status code. */
+export class JevTransportError extends Error {
+  readonly reason: JevTransportFailureReason;
+  readonly httpStatus?: number;
+  constructor(reason: JevTransportFailureReason, httpStatus?: number) {
+    super('Jev decision unavailable');
+    this.name = 'JevTransportError';
+    this.reason = reason;
+    if (
+      typeof httpStatus === 'number' &&
+      Number.isSafeInteger(httpStatus) &&
+      httpStatus >= 100 &&
+      httpStatus <= 599
+    ) {
+      this.httpStatus = httpStatus;
+    }
+  }
+}
+
+function classifyJevHttpStatus(status: number): JevTransportFailureReason {
+  if (status === 400 || status === 422) return 'invalid-request';
+  if (status === 401 || status === 403) return 'unauthorized';
+  if (status === 429) return 'rate-limited';
+  if (status >= 500) return 'upstream-error';
+  return 'unavailable';
+}
+
 function boundJevWireState(value: string): string {
   if (value.length <= MAX_JEV_WIRE_STATE_CHARS) return value;
   const last = value.charCodeAt(MAX_JEV_WIRE_STATE_CHARS - 1);
@@ -297,10 +331,11 @@ export function createSanhouseTransport(ports: {
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        throw new Error('Unavailable');
+        throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);
       }
       return await readBoundedJson(response, maxResponseBytes, signal);
-    } catch {
+    } catch (error) {
+      if (error instanceof JevTransportError) throw error;
       // No raw error, body, credential, or decision state escapes this boundary.
       throw new Error('Jev decision unavailable');
     }
@@ -627,7 +662,9 @@ export function createValidatedJevTransport(ports: {
           signal,
           ports.httpsRequest ?? nativeHttpsRequest,
         );
-        if (res.status < 200 || res.status >= 300) throw new Error('Unavailable');
+        if (res.status < 200 || res.status >= 300) {
+          throw new JevTransportError(classifyJevHttpStatus(res.status), res.status);
+        }
         return JSON.parse(res.text) as unknown;
       }
       const response = await ports.fetcher(endpoint, {
@@ -643,10 +680,11 @@ export function createValidatedJevTransport(ports: {
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        throw new Error('Unavailable');
+        throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);
       }
       return await readBoundedJson(response, maxResponseBytes, signal);
-    } catch {
+    } catch (error) {
+      if (error instanceof JevTransportError) throw error;
       // No raw error, body, credential, or decision state escapes this boundary.
       throw new Error('Jev decision unavailable');
     }

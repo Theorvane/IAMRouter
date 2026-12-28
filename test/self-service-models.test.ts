@@ -3496,7 +3496,7 @@ test('429, 5xx, timeout and Jev errors fall back through the shared real executi
   }
 });
 
-test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails over; ambiguous OpenAI and NVIDIA 404 remain terminal', async () => {
+test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 404 without usage/content retries unverified; usage/content/faults stop', async () => {
   const f = await executionFixture();
   try {
     await f.accounts.write(actor, {
@@ -3580,6 +3580,8 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
           httpStatus?: number;
           errorClass?: string;
           possiblyBilled?: boolean;
+          billingGuarantee?: string;
+          diagnosticReason?: string;
           disposition?: string;
         }[];
       };
@@ -3589,6 +3591,8 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
     assert.equal(okBody.trace.attempts[0]?.httpStatus, 404);
     assert.equal(okBody.trace.attempts[0]?.errorClass, 'model-not-found');
     assert.equal(okBody.trace.attempts[0]?.possiblyBilled, false);
+    assert.equal(okBody.trace.attempts[0]?.billingGuarantee, 'verified-nonbillable');
+    assert.equal(okBody.trace.attempts[0]?.diagnosticReason, 'openai-model-not-found');
     assert.equal(okBody.trace.attempts[0]?.disposition, 'failover');
     assert.equal(okBody.trace.attempts[1]?.status, 'succeeded');
 
@@ -3703,18 +3707,150 @@ test('THE-263: only verified OpenAI direct nonbillable model_not_found 404 fails
       assert.equal(faultTrace.attempts[0]?.disposition, 'stop');
     }
 
-    // 3. NVIDIA NIM 404 MUST STOP even if body mimics OpenAI's structured model_not_found JSON
-    const nvidiaCalls: string[] = [];
-    const nvidiaRuntime = f.runtime({
-      httpsRequest: syntheticHttps((wire) => {
-        const model = (JSON.parse(wire) as { model: string }).model;
-        nvidiaCalls.push(model);
-        return { status: 404, body: openaiModelNotFound };
-      }),
-    });
-    const nvidiaRes = await f.invoke(nvidiaRuntime, 'router/nvidia-404');
-    assert.equal(nvidiaRes.status, 502);
-    assert.deepEqual(nvidiaCalls, ['bigcode/starcoder2-15b']);
+    // 3. Owner decision e23045: NVIDIA NIM / non-OpenAI 404 WITHOUT usage or generated content retries next candidate
+    // with honest non-guaranteed billing provenance (possiblyBilled=true, billingGuarantee='unverified') and enum reason.
+    for (const retryableBody of [
+      JSON.stringify({ status: 404, title: 'Not Found', detail: 'Function not found for account' }),
+      openaiModelNotFound,
+      '',
+    ]) {
+      const nvidiaCalls: string[] = [];
+      const nvidiaRuntime = f.runtime({
+        httpsRequest: syntheticHttps((wire) => {
+          const model = (JSON.parse(wire) as { model: string }).model;
+          nvidiaCalls.push(model);
+          if (model === 'bigcode/starcoder2-15b') return { status: 404, body: retryableBody };
+          return { status: 200, body: f.completion(model) };
+        }),
+      });
+      const nvidiaRes = await f.invoke(nvidiaRuntime, 'router/nvidia-404');
+      assert.equal(nvidiaRes.status, 200, JSON.stringify(nvidiaRes.body));
+      assert.deepEqual(nvidiaCalls, ['bigcode/starcoder2-15b', 'gpt-4o-mini']);
+      const nvBody = nvidiaRes.body as {
+        selectedModel: string;
+        trace: {
+          attempts: readonly {
+            httpStatus?: number;
+            possiblyBilled?: boolean;
+            billingGuarantee?: string;
+            diagnosticReason?: string;
+            disposition?: string;
+          }[];
+        };
+      };
+      assert.equal(nvBody.selectedModel, 'oa-backup');
+      assert.equal(nvBody.trace.attempts[0]?.httpStatus, 404);
+      assert.equal(nvBody.trace.attempts[0]?.possiblyBilled, true);
+      assert.equal(nvBody.trace.attempts[0]?.billingGuarantee, 'unverified');
+      assert.equal(nvBody.trace.attempts[0]?.diagnosticReason, 'non-openai-no-usage-404');
+      assert.equal(nvBody.trace.attempts[0]?.disposition, 'failover');
+      assert.equal(
+        JSON.stringify(nvBody.trace).includes('Function not found'),
+        false,
+        'raw upstream 404 body must never appear in trace',
+      );
+    }
+
+    // 4. Non-OpenAI 404 WITH usage, choices, content, output, candidates, or SSE stream data MUST ABORT and never retry
+    for (const [body, expectedReason] of [
+      [
+        JSON.stringify({
+          error: { message: 'not found' },
+          usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+        }),
+        'usage-present',
+      ],
+      [
+        JSON.stringify({
+          error: { message: 'not found' },
+          choices: [{ index: 0, message: { role: 'assistant', content: 'hi' } }],
+        }),
+        'choices-present',
+      ],
+      [JSON.stringify({ error: { message: 'not found' }, content: 'partial' }), 'content-present'],
+      [JSON.stringify({ error: { message: 'not found' }, output: 'partial' }), 'content-present'],
+      ['data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', 'stream-data-present'],
+      ['404 page not found', 'non-json'],
+      [
+        '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
+        'duplicate-json-key',
+      ],
+    ] as const) {
+      const blockedCalls: string[] = [];
+      const blockedRuntime = f.runtime({
+        httpsRequest: syntheticHttps((wire) => {
+          const model = (JSON.parse(wire) as { model: string }).model;
+          blockedCalls.push(model);
+          return { status: 404, body };
+        }),
+      });
+      const blockedRes = await f.invoke(blockedRuntime, 'router/nvidia-404');
+      assert.equal(blockedRes.status, 502);
+      assert.deepEqual(blockedCalls, ['bigcode/starcoder2-15b']);
+      const blockedTrace = (
+        blockedRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              diagnosticReason?: string;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(blockedTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(blockedTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(blockedTrace.attempts[0]?.diagnosticReason, expectedReason);
+      assert.equal(blockedTrace.attempts[0]?.disposition, 'stop');
+    }
+
+    // 5. Non-OpenAI 404 body read error and stall MUST preserve HTTP 404, possiblyBilled=true, and NEVER retry
+    for (const faultMode of ['read-error', 'body-stall'] as const) {
+      const faultCalls: string[] = [];
+      const faultHttps: HttpsRequestPort = (_options, receive) => {
+        const req = new EventEmitter() as ClientRequest;
+        req.destroy = () => req;
+        req.end = ((chunk: Uint8Array) => {
+          const model = (JSON.parse(Buffer.from(chunk).toString('utf8')) as { model: string })
+            .model;
+          faultCalls.push(model);
+          const res = new EventEmitter() as IncomingMessage;
+          res.statusCode = 404;
+          res.headers = { 'content-type': 'application/json' };
+          res.destroy = () => res;
+          queueMicrotask(() => {
+            receive(res);
+            res.emit('data', Buffer.from('{"detail":'));
+            if (faultMode === 'read-error') {
+              queueMicrotask(() => {
+                res.emit('error', new Error('ECONNRESET'));
+              });
+            }
+          });
+          return req;
+        }) as ClientRequest['end'];
+        return req;
+      };
+      const faultRuntime = f.runtime({ httpsRequest: faultHttps });
+      const faultRes = await f.invoke(faultRuntime, 'router/nvidia-404');
+      assert.equal(faultRes.status, 502);
+      assert.deepEqual(faultCalls, ['bigcode/starcoder2-15b']);
+      const faultTrace = (
+        faultRes.body as {
+          trace: {
+            attempts: readonly {
+              httpStatus?: number;
+              possiblyBilled?: boolean;
+              disposition?: string;
+            }[];
+          };
+        }
+      ).trace;
+      assert.equal(faultTrace.attempts[0]?.httpStatus, 404);
+      assert.equal(faultTrace.attempts[0]?.possiblyBilled, true);
+      assert.equal(faultTrace.attempts[0]?.disposition, 'stop');
+    }
   } finally {
     await f.close();
   }

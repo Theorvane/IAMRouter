@@ -213,6 +213,8 @@ export interface PinnedJsonResponse {
   readonly body: Uint8Array;
   readonly retryAfter?: string;
   readonly contentType?: string;
+  /** Present on HTTP 404 responses read with `maxErrorBodyBytes > 0`; false means read interrupted/truncated. */
+  readonly errorBodyComplete?: boolean;
 }
 
 /** Public catalogues exceed the chat bound: Requesty returned 1.3 MB on 2026-12-23. */
@@ -345,29 +347,29 @@ export async function sendPinnedJson(
             // Once HTTP 404 headers are observed, any body read error, abort, close,
             // timeout, or overflow must preserve status 404 with an empty body so callers
             // fail closed instead of converting 404 into a retryable network/timeout error.
-            const finish404 = (errBody: Uint8Array) => {
+            const finish404 = (errBody: Uint8Array, complete: boolean) => {
               if (settled) return;
               settled = true;
               signal.removeEventListener('abort', abort);
               response.destroy();
               outgoing?.destroy();
-              resolve({ status: 404, body: errBody, ...metadata });
+              resolve({ status: 404, body: errBody, errorBodyComplete: complete, ...metadata });
             };
-            fallback404 = () => finish404(new Uint8Array());
+            fallback404 = () => finish404(new Uint8Array(), false);
             const errChunks: Buffer[] = [];
             let errSize = 0;
             response.on('data', (chunk: unknown) => {
               if (settled) return;
               if (!Buffer.isBuffer(chunk) || errSize + chunk.length > errorLimit) {
-                finish404(new Uint8Array());
+                finish404(new Uint8Array(), false);
                 return;
               }
               errSize += chunk.length;
               errChunks.push(Buffer.from(chunk));
             });
-            response.on('aborted', () => finish404(new Uint8Array()));
-            response.on('close', () => finish404(new Uint8Array()));
-            response.on('end', () => finish404(Buffer.concat(errChunks, errSize)));
+            response.on('aborted', () => finish404(new Uint8Array(), false));
+            response.on('close', () => finish404(new Uint8Array(), false));
+            response.on('end', () => finish404(Buffer.concat(errChunks, errSize), true));
             return;
           }
           const chunks: Buffer[] = [];
