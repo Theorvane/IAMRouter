@@ -116,6 +116,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly writeUsage: (record: UsageRecord) => Promise<void>;
     readonly writeAudit: (event: OwnedAuditEvent) => Promise<void>;
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
+    /** True only while runtime durably records health outcomes; false falls back to local breaker. */
+    readonly durableHealth?: () => boolean;
     readonly invokeOpenRouter?: (
       credentialRef: string,
       attempt: OpenRouterChatAttempt,
@@ -493,11 +495,15 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             if (activeProbeStateKey === stateKey) {
               activeProbeStateKey = undefined;
             }
+            const durable = input.ports.durableHealth?.() === true;
             if (outcome.status === 'succeeded') {
+              if (durable) input.targetStateStore?.reset(stateKey, stamp);
               input.targetStateStore?.recordSuccess(stateKey, outcome.latencyMs, stamp);
             } else if (outcome.classification) {
               const { cause, healthSignal, retryAfterSeconds } = outcome.classification;
-              if (healthSignal === 'cooldown' || healthSignal === 'circuit-failure') {
+              if (durable) {
+                input.targetStateStore?.releaseProbe(stateKey, stamp);
+              } else if (healthSignal === 'cooldown' || healthSignal === 'circuit-failure') {
                 const blockCause =
                   cause === 'rate-limit' ||
                   cause === 'server-error' ||

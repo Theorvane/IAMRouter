@@ -779,7 +779,7 @@ test('monetary admission indexes 8192 models while preserving every liability an
       await f.service.writeModel(actor, {
         action: 'activate',
         allowUnclassified: true,
-        models: all.slice(n, n + 256),
+        models: all.slice(n, n + 256).map(({ chatOptIn: _serverDerived, ...written }) => written),
       });
     const current = await f.service.listRouters();
     await f.service.saveRouters(actor, {
@@ -3903,11 +3903,18 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
 
     // 3. Owner decision e23045: NVIDIA NIM / non-OpenAI 404 WITHOUT usage or generated content retries next candidate
     // with honest non-guaranteed billing provenance (possiblyBilled=true, billingGuarantee='unverified') and enum reason.
+    f.advance(60_001);
     for (const retryableBody of [
       JSON.stringify({ status: 404, title: 'Not Found', detail: 'Function not found for account' }),
       JSON.stringify({ error: { status: 'NOT_FOUND', code: 404, message: 'model not found' } }),
       openaiModelNotFound,
       '',
+      'Not Found',
+      '404 page not found',
+      JSON.stringify({ detail: 'Not Found' }),
+      JSON.stringify({ message: 'Not Found' }),
+      JSON.stringify({ code: 404, message: 'Not Found' }),
+      JSON.stringify({ error: 'Not Found' }),
     ]) {
       const nvidiaCalls: string[] = [];
       const nvidiaRuntime = f.runtime({
@@ -3947,6 +3954,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
     }
 
     // 4. Non-OpenAI 404 WITH usage, choices, content, output, candidates, or SSE stream data MUST ABORT and never retry
+    f.advance(60_001);
     for (const [body, expectedReason] of [
       [
         JSON.stringify({
@@ -4045,7 +4053,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [JSON.stringify({ error: { message: 'not found' }, content: 'partial' }), 'content-present'],
       [JSON.stringify({ error: { message: 'not found' }, output: 'partial' }), 'content-present'],
       ['data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', 'stream-data-present'],
-      ['404 page not found', 'non-json'],
+      ['Not Found.', 'non-json'],
       [
         '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
         'duplicate-json-key',
@@ -4061,7 +4069,11 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       });
       const blockedRes = await f.invoke(blockedRuntime, 'router/nvidia-404');
       assert.equal(blockedRes.status, 502);
-      assert.deepEqual(blockedCalls, ['bigcode/starcoder2-15b']);
+      assert.deepEqual(
+        blockedCalls,
+        ['bigcode/starcoder2-15b'],
+        `${body} ${JSON.stringify(blockedRes.body)}`,
+      );
       const blockedTrace = (
         blockedRes.body as {
           trace: {
@@ -5060,7 +5072,8 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
       textIds.length,
     );
 
-    // 7. saveRouters rejects brand-new non-chat candidates, while allowing rename/copy/move/cleanup of pre-existing mixed-router candidates.
+    // 7. saveRouters validates additions and purpose changes per router; same-purpose legacy
+    //    mismatches remain saveable/removable while copying them to a new router is rejected.
     const currentRouters = await f.service.listRouters();
     const addNewNonChat = await session.post('/management/v1/router-models/save', {
       expectedGeneration: currentRouters.generation,
@@ -5078,8 +5091,7 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
       ((await addNewNonChat.json()) as { reason: string }).reason,
       'model_modality_unsupported',
     );
-    // P3: renaming/copying an existing mixed router and moving legacy-img to another router succeeds.
-    const renamed = await session.post('/management/v1/router-models/save', {
+    const copied = await session.post('/management/v1/router-models/save', {
       expectedGeneration: currentRouters.generation,
       routers: [
         {
@@ -5090,20 +5102,29 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
             { modelId: 'a', priority: 1, weight: 1 },
           ],
         },
+      ],
+    });
+    assert.equal(copied.status, 400);
+    const preserved = await session.post('/management/v1/router-models/save', {
+      expectedGeneration: currentRouters.generation,
+      routers: [
         {
-          id: 'router/legacy-mixed-copy',
+          id: 'router/legacy-mixed',
           strategy: 'priority',
-          candidates: [{ modelId: 'legacy-img', priority: 0, weight: 1 }],
+          candidates: [
+            { modelId: 'legacy-img', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 1, weight: 1 },
+          ],
         },
       ],
     });
-    assert.equal(renamed.status, 200, await renamed.text());
-    const afterRename = await f.service.listRouters();
+    assert.equal(preserved.status, 200, await preserved.text());
+    const afterPreserved = await f.service.listRouters();
     const cleaned = await session.post('/management/v1/router-models/save', {
-      expectedGeneration: afterRename.generation,
+      expectedGeneration: afterPreserved.generation,
       routers: [
         {
-          id: 'router/legacy-mixed-renamed',
+          id: 'router/legacy-mixed',
           strategy: 'priority',
           candidates: [{ modelId: 'a', priority: 0, weight: 1 }],
         },
@@ -5583,7 +5604,8 @@ test('Blockers 1-3: deduplicated missing-table notice, heuristic non-chat upgrad
     assert.ok(savedAfterSync.has('gpt-4o-mini'));
     for (const id of heuristicIds) assert.equal(savedAfterSync.has(id), false, id);
 
-    // Pre-existing enabled heuristic non-chat rows keep returning 200 on /v1/chat/completions and inside routers
+    // Pre-existing heuristic non-chat rows without chatOptIn are removable legacy mismatches,
+    // skipped at runtime instead of being called as chat.
     for (const [idx, upstreamModelId] of heuristicIds.entries()) {
       const modelId = `heur-${idx}`;
       await f.db.query(
@@ -5607,26 +5629,29 @@ test('Blockers 1-3: deduplicated missing-table notice, heuristic non-chat upgrad
         ],
       );
       const res = await f.invoke(runtime, modelId);
-      assert.equal(res.status, 200, `${upstreamModelId}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.status, 400, `${upstreamModelId}: ${JSON.stringify(res.body)}`);
+      assert.equal(
+        (res.body as { error?: { code?: string } }).error?.code,
+        'model_modality_unsupported',
+      );
     }
     const curRouters = await modelsWithLog.listRouters();
+    const newHeuristicRouter = await session.post('/management/v1/router-models/save', {
+      expectedGeneration: curRouters.generation,
+      routers: [
+        ...curRouters.routers,
+        {
+          id: 'router/heuristic-ok',
+          strategy: 'priority',
+          candidates: [{ modelId: 'heur-0', priority: 0, weight: 1 }],
+        },
+      ],
+    });
+    assert.equal(newHeuristicRouter.status, 400);
     assert.equal(
-      (
-        await session.post('/management/v1/router-models/save', {
-          expectedGeneration: curRouters.generation,
-          routers: [
-            ...curRouters.routers,
-            {
-              id: 'router/heuristic-ok',
-              strategy: 'priority',
-              candidates: [{ modelId: 'heur-0', priority: 0, weight: 1 }],
-            },
-          ],
-        })
-      ).status,
-      200,
+      ((await newHeuristicRouter.json()) as { reason: string }).reason,
+      'model_modality_unsupported',
     );
-    assert.equal((await f.invoke(runtime, 'router/heuristic-ok')).status, 200);
 
     // Provider-declared non-chat is unconditionally refused for EVERY allowUnclassified value
     for (const declaredId of ['vendor/provider-image', 'mistral-disabled']) {

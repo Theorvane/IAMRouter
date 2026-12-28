@@ -1,3 +1,7 @@
+import {
+  classifyModelHealthModality,
+  type HealthModelModality,
+} from '../routing/model-health-policy.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
 
 export const MODEL_MODALITIES = [
@@ -44,6 +48,57 @@ export interface ModelClassification {
   readonly outputModalities?: readonly CanonicalIoModality[];
   readonly supportedEndpoints: readonly InvocationEndpoint[];
   readonly classificationSource: ClassificationSource;
+}
+
+export const ROUTER_PURPOSES = [
+  'chat',
+  'embeddings',
+  'rerank',
+  'image',
+  'audio-stt',
+  'audio-tts',
+  'completion',
+  'other',
+] as const;
+
+export type RouterPurpose = (typeof ROUTER_PURPOSES)[number];
+
+/** Maps the Phase 1 health taxonomy onto the legacy provider modality vocabulary. */
+export function projectHealthModality(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
+  modelId: string,
+): HealthModelModality {
+  if (classification.modality === 'chat') return 'chat';
+  if (classification.modality === 'embeddings') return 'embeddings';
+  if (classification.modality === 'rerank') return 'rerank';
+  if (classification.modality === 'image') return 'image';
+  if (classification.modality === 'audio') {
+    if (classification.subModality === 'transcription') return 'audio-stt';
+    if (classification.subModality === 'speech') return 'audio-tts';
+    return 'other';
+  }
+  if (classification.modality === 'video' || classification.modality === 'moderation') {
+    return 'other';
+  }
+  if (classification.classificationSource === 'provider') return 'other';
+  const fine = classifyModelHealthModality(modelId).modality;
+  return fine === 'other' || fine === 'completion' ? fine : 'unknown';
+}
+
+export function routerPurposeFor(healthModality: HealthModelModality): RouterPurpose {
+  return healthModality === 'unknown' ? 'chat' : healthModality;
+}
+
+/** Provider-declared hard blocks always win; non-chat fine labels require explicit opt-in. */
+export function isModelChatEligible(
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
+  modelId: string,
+  chatOptIn = false,
+): boolean {
+  if (isHardBlockedModality(classification)) return false;
+  const health = projectHealthModality(classification, modelId);
+  if (health === 'chat' || health === 'unknown') return true;
+  return chatOptIn === true;
 }
 
 /** Model-level compatibility only: account, IAM and runtime admission remain separate. */
@@ -824,6 +879,15 @@ export function classifyModelId(id: string): ModelClassification {
   const value = id.trim();
   if (!value) return buildClassification('unknown', 'unknown');
 
+  // Phase 1 specialized other/completion heuristics precede legacy chat guesses.
+  // IDs representable in the legacy taxonomy keep that modality; the fine health
+  // label is recomputed from the ID when projected.
+  const specialized = classifyModelHealthModality(value);
+  if (specialized.modality === 'other' || specialized.modality === 'completion') {
+    const legacyNonChat = classifyNonChatModelId(value);
+    if (legacyNonChat) return legacyNonChat;
+    return buildClassification('unknown', 'heuristic');
+  }
   if (MULTIMODAL_CHAT_LLM.test(value)) {
     return buildClassification('chat', 'heuristic', {
       inputModalities: Object.freeze(['text', 'audio'] as const),

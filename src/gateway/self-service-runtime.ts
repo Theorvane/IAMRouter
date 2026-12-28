@@ -14,7 +14,7 @@ import {
   parseModelCatalog,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
-import { chatFallbackTier, modelExecutionEligibility } from '../providers/model-modality.ts';
+import { chatFallbackTier, isModelChatEligible } from '../providers/model-modality.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
   bindAdapterRequest,
@@ -29,6 +29,7 @@ import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
 import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
+import { classifyModelHealthFailure, isHealthSelectable } from '../routing/model-health-policy.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
 import type {
   RoutingStrategy,
@@ -40,6 +41,13 @@ import {
   createRoutingTargetStateStore,
   type RoutingTargetStateStore,
 } from '../routing/target-state.ts';
+import {
+  type AUDIT_HTTP404_BODY_SHAPES,
+  type AUDIT_HTTP404_CONTENT_TYPE_CLASSES,
+  AUDIT_HTTP404_DIAGNOSTIC_REASONS,
+  type AUDIT_HTTP404_RETRY_BLOCKED_BY,
+} from '../shared/audit/event-projection.ts';
+import { createModelHealthStore, modelHealthKey } from '../storage/model-health-store.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import {
@@ -153,6 +161,117 @@ const permitted = (principal: Principal, action: string, resource: string) =>
     resource,
   }).effect === 'Allow';
 
+type HealthMode = 'unavailable' | 'read-only' | 'read-write';
+type DiagnosticReason = (typeof AUDIT_HTTP404_DIAGNOSTIC_REASONS)[number];
+type DiagnosticBodyShape = (typeof AUDIT_HTTP404_BODY_SHAPES)[number];
+type DiagnosticContentTypeClass = (typeof AUDIT_HTTP404_CONTENT_TYPE_CLASSES)[number];
+type DiagnosticRetryBlockedBy = (typeof AUDIT_HTTP404_RETRY_BLOCKED_BY)[number];
+interface Attempt404Diagnostics {
+  readonly diagnosticReason: DiagnosticReason;
+  readonly bodyShape: DiagnosticBodyShape;
+  readonly contentTypeClass: DiagnosticContentTypeClass;
+  readonly retryBlockedBy: DiagnosticRetryBlockedBy;
+}
+
+function contentTypeClassOf(contentType: string | undefined): DiagnosticContentTypeClass {
+  const value = contentType?.split(';', 1)[0]?.trim().toLowerCase();
+  if (!value) return 'missing';
+  if (value === 'application/json' || value.endsWith('+json')) return 'json';
+  if (value === 'text/event-stream') return 'event_stream';
+  if (value.startsWith('text/')) return 'text';
+  return 'other';
+}
+
+function bodyShapeOf(
+  body: Uint8Array | undefined,
+  complete: boolean,
+  contentType: string | undefined,
+  diagnosticReason: DiagnosticReason,
+): DiagnosticBodyShape {
+  if (!complete) return 'incomplete';
+  if (diagnosticReason === 'oversized-body') return 'oversized';
+  if (
+    diagnosticReason === 'stream-data-present' ||
+    contentTypeClassOf(contentType) === 'event_stream'
+  )
+    return 'event_stream';
+  if (!body || body.byteLength === 0) return 'empty';
+  if (diagnosticReason === 'duplicate-json-key') return 'duplicate_json_key';
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+  } catch {
+    return 'other';
+  }
+  const trimmed = text.trim();
+  if (!trimmed) return 'empty';
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return 'json_array';
+    if (parsed !== null && typeof parsed === 'object') return 'json_object';
+    return 'json_scalar';
+  } catch {
+    return trimmed.startsWith('{') || trimmed.startsWith('[') ? 'invalid_json' : 'plain_text';
+  }
+}
+
+function retryBlockedByOf(
+  retryable: boolean,
+  diagnosticReason: DiagnosticReason,
+): DiagnosticRetryBlockedBy {
+  if (retryable) return 'none';
+  if (diagnosticReason === 'usage-present' || diagnosticReason === 'billing-or-quota-error')
+    return 'usage';
+  if (
+    diagnosticReason === 'content-present' ||
+    diagnosticReason === 'choices-present' ||
+    diagnosticReason === 'stream-data-present'
+  )
+    return 'content';
+  if (
+    diagnosticReason === 'unrecognized-envelope' ||
+    diagnosticReason === 'non-json' ||
+    diagnosticReason === 'invalid-json' ||
+    diagnosticReason === 'duplicate-json-key' ||
+    diagnosticReason === 'empty-body'
+  )
+    return 'envelope';
+  if (
+    diagnosticReason === 'aborted' ||
+    diagnosticReason === 'read-error' ||
+    diagnosticReason === 'oversized-body'
+  )
+    return 'read_fault';
+  if (
+    diagnosticReason === 'non-openai-host' ||
+    diagnosticReason === 'missing-model-not-found-code' ||
+    diagnosticReason === 'unexpected-error-type'
+  )
+    return 'host';
+  if (
+    diagnosticReason === 'openai-model-not-found' ||
+    diagnosticReason === 'non-openai-no-usage-404'
+  )
+    return 'provider_contract';
+  return 'other';
+}
+
+function extractBounded400ErrorMessage(body: Uint8Array): string | undefined {
+  if (body.byteLength === 0 || body.byteLength > 16384) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const error = (parsed as Record<string, unknown>).error;
+    if (error === null || typeof error !== 'object' || Array.isArray(error)) return undefined;
+    const message = (error as Record<string, unknown>).message;
+    return typeof message === 'string' && message.length > 0 && message.length <= 4096
+      ? message
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Shared executor for external HTTP and session-authenticated Playground; no legacy downgrade. */
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
@@ -165,6 +284,89 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   });
   const ledger = createPostgresUsageLedger(connection);
   const audit = createPostgresGatewayAuditStore(connection, now);
+  const healthStore = createModelHealthStore(connection);
+  async function probeHealthMode(): Promise<HealthMode> {
+    try {
+      const result = await connection.query(
+        `SELECT
+           to_regclass('model_health_state') IS NOT NULL AS present,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN has_table_privilege(current_user, 'model_health_state', 'SELECT')
+             ELSE false END AS can_select,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN has_table_privilege(current_user, 'model_health_state', 'INSERT')
+             ELSE false END AS can_insert,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN has_table_privilege(current_user, 'model_health_state', 'UPDATE')
+             ELSE false END AS can_update,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN (
+               SELECT (NOT c.relrowsecurity)
+                 OR (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
+                 OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+               FROM pg_class c WHERE c.oid = to_regclass('model_health_state')
+             )
+             ELSE false END AS rls_usable,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN (
+               SELECT count(*)::int = 2
+                 AND bool_and(a.attname IN ('account_id', 'model_id'))
+               FROM pg_index i
+               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+               WHERE i.indrelid = to_regclass('model_health_state')
+                 AND i.indisprimary
+                 AND i.indisvalid
+             )
+             ELSE false END AS pk_usable,
+           CASE WHEN to_regclass('model_health_state') IS NOT NULL
+             THEN (
+               SELECT count(*)::int FROM pg_attribute
+               WHERE attrelid = to_regclass('model_health_state')
+                 AND attnum > 0 AND NOT attisdropped
+                 AND (attname, atttypid) IN (
+                   ('account_id','text'::regtype), ('model_id','text'::regtype),
+                   ('status','text'::regtype), ('cooldown_kind','text'::regtype),
+                   ('cooldown_until_ms','bigint'::regtype), ('http_status','integer'::regtype),
+                   ('reason_code','text'::regtype), ('consecutive_failures','integer'::regtype),
+                   ('last_checked_at_ms','bigint'::regtype), ('last_ok_at_ms','bigint'::regtype),
+                   ('last_source','text'::regtype), ('manual_override','boolean'::regtype),
+                   ('latency_ms','integer'::regtype), ('updated_at_ms','bigint'::regtype)
+                 )
+             )
+             ELSE 0 END AS col_count`,
+        [],
+      );
+      const row = (result.rows[0] ?? {}) as Record<string, unknown>;
+      if (
+        row.present !== true ||
+        Number(row.col_count) !== 14 ||
+        row.pk_usable !== true ||
+        row.rls_usable !== true ||
+        row.can_select !== true
+      )
+        return 'unavailable';
+      return row.can_insert === true && row.can_update === true ? 'read-write' : 'read-only';
+    } catch {
+      return 'unavailable';
+    }
+  }
+  async function auditVerificationAvailable(): Promise<boolean> {
+    try {
+      const result = await connection.query(
+        `SELECT
+           to_regclass('gateway_audit_events') IS NOT NULL AS present,
+           to_regclass('gateway_audit_succeeded_time_idx') IS NOT NULL AS indexed,
+           CASE WHEN to_regclass('gateway_audit_events') IS NOT NULL
+             THEN has_table_privilege(current_user, 'gateway_audit_events', 'SELECT')
+             ELSE false END AS can_select`,
+        [],
+      );
+      const row = (result.rows[0] ?? {}) as Record<string, unknown>;
+      return row.present === true && row.indexed === true && row.can_select === true;
+    } catch {
+      return false;
+    }
+  }
   const reservations = createDurableReservations({
     connection,
     now,
@@ -275,6 +477,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ? {
             id: alias,
             enabled: direct.enabled,
+            purpose: 'chat' as const,
             strategy: 'priority' as const,
             candidates: [{ modelId: direct.id, priority: 0, weight: 1 }],
             maxAttempts: 1,
@@ -290,6 +493,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const accounts = [];
     let skippedNonChat = 0;
     if (router.enabled && permitted(principal, 'llm:InvokeModel', `model:${alias}`)) {
+      if (router.purpose !== 'chat' && router.candidates.length > 0) skippedNonChat++;
       if (!definitions?.metadataLoaded) {
         const routeModels: RegisteredModel[] = [];
         for (const candidate of router.candidates) {
@@ -315,10 +519,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           model.providerSlug === undefined
         ) {
           if (
-            modelExecutionEligibility(
+            router.purpose !== 'chat' ||
+            !isModelChatEligible(
               models.classifyModel(model.accountId, model.upstreamModelId),
-              model.enabled,
-            ).routingEligibility === 'unsupported_modality'
+              model.upstreamModelId,
+              model.chatOptIn === true,
+            )
           ) {
             skippedNonChat++;
             continue;
@@ -461,13 +667,43 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
     const completions = new Map<string, ChatCompletion>();
+    const observedHttpStatus = new Map<string, number>();
+    const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     let attemptNumber = 0;
+    let healthMode: HealthMode = 'unavailable';
+    let healthMap: Awaited<ReturnType<typeof healthStore.getHealthMap>> | undefined;
+    let durableHealth = false;
+    const verifiedModelKeys = new Set<string>();
     async function fresh() {
       if (signal.aborted) throw new SelfServiceError(503);
       await assertPrincipal(principal);
       if ((await resolve(router.id, principal))?.fingerprint !== scope?.resolved.fingerprint)
         throw new SelfServiceError(503);
       if (handle) await reservations.assertCurrent(handle);
+    }
+    async function persistHealth(
+      model: RegisteredModel,
+      stamp: number,
+      classification: ReturnType<typeof classifyModelHealthFailure>,
+      httpStatus: number | null,
+    ): Promise<void> {
+      if (healthMode !== 'read-write') return;
+      try {
+        await healthStore.recordHealthResult({
+          accountId: model.accountId,
+          modelId: model.upstreamModelId,
+          status: classification.status,
+          cooldownKind: classification.cooldownKind,
+          cooldownUntilMs:
+            classification.cooldownKind === 'none' ? null : stamp + classification.cooldownMs,
+          httpStatus,
+          reasonCode: classification.reasonCode,
+          checkedAtMs: stamp,
+          source: 'runtime',
+        });
+      } catch {
+        durableHealth = false;
+      }
     }
     /** One pinned upstream exchange, shared by every adapter so custody and classification agree. */
     async function invokeModel(
@@ -492,6 +728,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       let key: string | undefined;
       let observed404OnErrorRead = false;
       let errorBody404Incomplete = false;
+      let observedStatus: number | undefined;
+      let observedContentType: string | undefined;
+      let observedBody: Uint8Array | undefined;
+      let observedBodyComplete = true;
+      let captured400Message: string | undefined;
+      let started = false;
       const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
       try {
         const completion = await send(model, account, {
@@ -515,6 +757,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           fetch: async (_url, init) => {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
+            started = true;
             const response = await sendPinnedJson(
               pin,
               Buffer.from(init.body),
@@ -524,12 +767,23 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 maxResponseBytes: 1048576,
                 maxErrorBodyBytes: 16384,
                 onHttpStatus: (status) => {
+                  observedStatus = status;
                   if (status === 404) observed404OnErrorRead = true;
                 },
                 onResponseStarted: () => {},
                 ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
               },
             );
+            observedStatus = response.status;
+            observedContentType = response.contentType;
+            observedBody = response.body;
+            observedBodyComplete = response.errorBodyComplete !== false;
+            if (
+              (response.status === 400 || response.status === 422) &&
+              response.errorBodyComplete !== false &&
+              response.body.byteLength > 0
+            )
+              captured400Message = extractBounded400ErrorMessage(response.body);
             if (response.status === 404 && response.errorBodyComplete === false) {
               errorBody404Incomplete = true;
               throw new DirectProviderFailure(
@@ -568,6 +822,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         )
           throw new DirectProviderFailure('other', true, true);
         await fresh();
+        const successStatus = observedStatus ?? 200;
+        if (observedStatus !== undefined) observedHttpStatus.set(model.id, observedStatus);
+        const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
+        if (completionHealth.status === 'ok')
+          await persistHealth(model, now(), completionHealth, 200);
         completions.set(model.id, completion);
         return completion;
       } catch (error) {
@@ -623,6 +882,49 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 : {}),
             }).disposition === 'failover';
           state.uncertain = effectiveError.possiblyBilled;
+          if (observedStatus === 404 && effectiveError instanceof DirectProviderFailure) {
+            const rawReason = effectiveError.diagnosticReason ?? 'read-error';
+            const diagnosticReason = (
+              AUDIT_HTTP404_DIAGNOSTIC_REASONS as readonly string[]
+            ).includes(rawReason)
+              ? (rawReason as DiagnosticReason)
+              : 'read-error';
+            attempt404Diagnostics.set(model.id, {
+              diagnosticReason,
+              bodyShape: bodyShapeOf(
+                observedBody,
+                observedBodyComplete,
+                observedContentType,
+                diagnosticReason,
+              ),
+              contentTypeClass: contentTypeClassOf(observedContentType),
+              retryBlockedBy: retryBlockedByOf(state.retryable === true, diagnosticReason),
+            });
+          }
+          const successlikeErrorStatus =
+            observedStatus !== undefined && observedStatus >= 200 && observedStatus < 300;
+          if (started && !signal.aborted && !input.signal.aborted && !successlikeErrorStatus) {
+            const observedErrorStatus =
+              observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
+            const prior = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
+            const priorStreak = prior?.cooldownKind === 'short' ? prior.consecutiveFailures : 0;
+            const failureHealth = classifyModelHealthFailure({
+              ...(observedErrorStatus !== undefined ? { httpStatus: observedErrorStatus } : {}),
+              ...(effectiveError.category === 'timeout' ? { timeout: true } : {}),
+              ...(effectiveError.networkError ? { networkError: true } : {}),
+              ...(effectiveError.retryAfterSeconds !== undefined
+                ? { retryAfterSeconds: effectiveError.retryAfterSeconds }
+                : {}),
+              ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
+              consecutiveTransientFailures: priorStreak,
+            });
+            await persistHealth(
+              model,
+              now(),
+              failureHealth,
+              observedErrorStatus !== undefined ? observedErrorStatus : null,
+            );
+          }
         }
         throw effectiveError;
       } finally {
@@ -632,6 +934,67 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     try {
       await fresh();
+      healthMode = await probeHealthMode();
+      durableHealth = healthMode === 'read-write';
+      if (healthMode !== 'unavailable') {
+        try {
+          healthMap = await healthStore.getHealthMap([...new Set(capable.map((m) => m.accountId))]);
+        } catch {
+          healthMap = undefined;
+        }
+        if (durableHealth) {
+          for (const model of capable) {
+            const record = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
+            if (record && (record.status === 'ok' || record.lastSource === 'manual_reset')) {
+              targets.reset(
+                `self-service/${digest([model.id, scope.resolved.fingerprint])}`,
+                now(),
+              );
+            }
+          }
+        }
+        if (capable.length >= 2 && (await auditVerificationAvailable())) {
+          const candidateTargets = new Map<
+            string,
+            { readonly accountId: string; readonly modelId: string }
+          >();
+          const upstreamCandidates = new Map<string, RegisteredModel[]>();
+          for (const model of capable) {
+            candidateTargets.set(model.id, {
+              accountId: model.accountId,
+              modelId: model.upstreamModelId,
+            });
+            const matches = upstreamCandidates.get(model.upstreamModelId) ?? [];
+            matches.push(model);
+            upstreamCandidates.set(model.upstreamModelId, matches);
+          }
+          try {
+            const verified = await healthStore.loadVerifiedModelsFromAudit({
+              nowMs: now(),
+              routeVersion: input.route.version,
+              modelAlias: router.id,
+              resolveTarget: (row) => {
+                if (row.modelAlias !== router.id) return undefined;
+                if (row.candidateId !== null) return candidateTargets.get(row.candidateId);
+                if (row.upstreamModelId !== null) {
+                  const matches = upstreamCandidates.get(row.upstreamModelId);
+                  const match = matches?.length === 1 ? matches[0] : undefined;
+                  return match
+                    ? { accountId: match.accountId, modelId: match.upstreamModelId }
+                    : undefined;
+                }
+                return undefined;
+              },
+            });
+            for (const row of verified) {
+              if (row.accountId !== null && row.modelId !== null)
+                verifiedModelKeys.add(modelHealthKey(row.accountId, row.modelId));
+            }
+          } catch {
+            // Unreadable audit verification remains unverified.
+          }
+        }
+      }
       const strategy: RoutingStrategy | undefined =
         router.strategy === 'jev'
           ? {
@@ -747,20 +1110,27 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         traceStore: traces,
         targetStateStore: targets,
         ...(ports.random ? { random: ports.random } : {}),
-        candidates: capable.map((m) => ({
-          id: m.id,
-          registrationId: m.accountId,
-          providerId: m.providerSlug ?? m.accountId,
-          ...(m.providerSlug === undefined ? {} : { providerSlug: m.providerSlug }),
-          upstreamModelId: m.upstreamModelId,
-          priority: rankingByModelId.get(m.id)?.priority ?? 0,
-          fallbackTier: chatFallbackTier(models.classifyModel(m.accountId, m.upstreamModelId)),
-          weight: rankingByModelId.get(m.id)?.weight ?? 1,
-          capabilityEligible: true,
-          healthy: true,
-          quotaEligible: true,
-          stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
-        })),
+        candidates: capable.map((m) => {
+          const healthKey = modelHealthKey(m.accountId, m.upstreamModelId);
+          const healthy = isHealthSelectable(healthMap?.get(healthKey), now());
+          const verified = verifiedModelKeys.has(healthKey);
+          return {
+            id: m.id,
+            registrationId: m.accountId,
+            providerId: m.providerSlug ?? m.accountId,
+            ...(m.providerSlug === undefined ? {} : { providerSlug: m.providerSlug }),
+            upstreamModelId: m.upstreamModelId,
+            priority: rankingByModelId.get(m.id)?.priority ?? 0,
+            fallbackTier:
+              chatFallbackTier(models.classifyModel(m.accountId, m.upstreamModelId)) +
+              (verified ? 0 : 4),
+            weight: rankingByModelId.get(m.id)?.weight ?? 1,
+            capabilityEligible: true,
+            healthy,
+            quotaEligible: true,
+            stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
+          };
+        }),
         registrations: [...new Map(capable.map((m) => [m.accountId, m])).values()].map((m) => ({
           id: m.accountId,
           providerId: m.accountId,
@@ -768,7 +1138,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         })),
         ports: {
           now,
-          writeAudit: audit.append,
+          writeAudit: async (event) => {
+            if (event.kind === 'attempt') {
+              if (
+                event.outcome === 'succeeded' &&
+                observedHttpStatus.get(event.candidateId) === 200
+              )
+                return audit.append({ ...event, httpStatus: 200 });
+              if (event.outcome === 'failed') {
+                const diagnostics = attempt404Diagnostics.get(event.candidateId);
+                if (diagnostics) return audit.append({ ...event, ...diagnostics });
+              }
+            }
+            return audit.append(event);
+          },
+          durableHealth: () => durableHealth,
           reserve: async ({ candidates }) => {
             await fresh();
             const policy = await connection.query(
@@ -814,6 +1198,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!model) throw new SelfServiceError(503);
             const account = await models.account(model.accountId);
             if (!account) throw new SelfServiceError(503);
+            if (healthMode !== 'unavailable') {
+              try {
+                const latest = await healthStore.getHealthMap([model.accountId]);
+                if (
+                  !isHealthSelectable(
+                    latest.get(modelHealthKey(model.accountId, model.upstreamModelId)),
+                    now(),
+                  )
+                )
+                  return { allowed: false as const, reason: 'cooldown' as const };
+              } catch {
+                // Unreadable health storage falls back to legacy routing.
+              }
+            }
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.
             const admitted = await connection.transaction(async (tx) => {
               // Serialize quota admission across all instances without allowing inference to edit accounts.
