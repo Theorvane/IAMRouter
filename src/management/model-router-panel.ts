@@ -1,5 +1,12 @@
 import type { DashboardNode } from './builtin-management-dashboard.ts';
 
+/** Sanitized account problem shared with the surrounding console, never raw provider payloads. */
+export interface AccountIssue {
+  readonly accountId: string;
+  readonly code: string;
+  readonly title: string;
+}
+
 /** Browser DTOs for the self-service contract; keep server modules out of browser builds. */
 type ModelModality =
   | 'chat'
@@ -171,6 +178,8 @@ export interface ModelRouterPanelEnv {
   readonly unauthorized: () => void;
   /** Opens Routing & Fallback; left out when the principal cannot open that page. */
   readonly openRouting?: () => void;
+  /** Receives the sanitized Models account issue snapshot after discovery settles. */
+  readonly onAccountIssues?: (issues: readonly AccountIssue[]) => void;
   readonly copy?: (text: string) => Promise<void>;
   readonly request: (
     path: string,
@@ -193,6 +202,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const lifecycle = new AbortController();
   let alive = true;
   let loaded = false;
+  let issuesChecked = false;
+  let issuesRefreshId = 0;
+  let issuesSettledId = 0;
   let writing = 0;
   /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
@@ -210,6 +222,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let oldServer = false;
   const catalogs = new Map<string, Catalog>();
   const expanded = new Set<string>();
+  let activeIssueCode: string | undefined;
   const selected = new Map<string, ModelRow>();
   const pinned = new Set<string>();
   let outcome: Outcome | undefined;
@@ -2722,19 +2735,35 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function paintIssues() {
     const list = problems();
+    const loading = [...catalogs.values()].some((entry) => entry.state === 'loading');
+    if (
+      alive &&
+      env.mode === 'models' &&
+      env.onAccountIssues &&
+      issuesChecked &&
+      issuesRefreshId === issuesSettledId &&
+      !loading
+    )
+      env.onAccountIssues(
+        list.map(({ account, code }) => ({
+          accountId: account.id,
+          code,
+          title: reasonText(code, account.host).title,
+        })),
+      );
+    if (activeIssueCode && !list.some((entry) => entry.code === activeIssueCode))
+      activeIssueCode = undefined;
     const attention = list.filter((entry) => entry.kind === 'attention');
     const unsupported = list.filter((entry) => entry.kind === 'unsupported').length;
     const off = list.filter((entry) => entry.kind === 'off').length;
     const failed = list.filter((entry) => catalogs.get(entry.account.id)?.state === 'error');
     if (!list.length) {
+      activeIssueCode = undefined;
       paint(regions.issues);
       regions.issues.setAttribute('class', 'mr-hidden');
       return;
     }
     regions.issues.setAttribute('class', `mr-issues${attention.length ? ' mr-issues-warn' : ''}`);
-    const counts = new Map<string, number>();
-    for (const { code } of attention)
-      counts.set(reasonText(code).title, (counts.get(reasonText(code).title) ?? 0) + 1);
     const parts = [
       ...(attention.length
         ? [
@@ -2747,20 +2776,66 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ...(unsupported ? [tr(`${unsupported} not supported`, `${unsupported}개 미지원`)] : []),
       ...(off ? [tr(`${off} off`, `${off}개 꺼짐`)] : []),
     ];
+    const groups = new Map<string, typeof list>();
+    for (const entry of list) {
+      const entries = groups.get(entry.code);
+      if (entries) entries.push(entry);
+      else groups.set(entry.code, [entry]);
+    }
+    const baseName = (account: Account) =>
+      account.provider === account.label ? account.label : `${account.provider} · ${account.label}`;
+    const nameCounts = new Map<string, number>();
+    for (const account of accounts) {
+      const name = baseName(account);
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    }
+    const displayName = (account: Account) => {
+      const name = baseName(account);
+      return (nameCounts.get(name) ?? 0) > 1 ? `${name} (${account.id})` : name;
+    };
+    const reasons = el('div', 'mr-issues-reasons');
+    reasons.setAttribute('role', 'group');
+    reasons.setAttribute('aria-label', tr('Affected accounts', '영향받는 계정'));
+    reasons.append(el('span', 'mr-meta', tr('Affected accounts', '영향받는 계정')));
+    const all = button(
+      'issues:all',
+      tr('All affected accounts', '문제가 있는 모든 계정'),
+      () => {
+        activeIssueCode = undefined;
+        paintIssues();
+      },
+      { className: 'mr-btn mr-btn-small mr-issue-all' },
+    );
+    all.setAttribute('aria-pressed', String(activeIssueCode === undefined));
+    reasons.append(all);
+    for (const [code, entries] of groups) {
+      const { title } = reasonText(code, entries[0]?.account.host);
+      const names: string[] = [];
+      for (const entry of entries) {
+        if (names.length >= 2) break;
+        const name = displayName(entry.account);
+        if (!names.includes(name)) names.push(name);
+      }
+      const more = entries.length - names.length;
+      const label = `${title} ${entries.length}${names.length ? ` · ${names.join(', ')}` : ''}${
+        more > 0 ? ` ${tr(`+${more} more`, `외 ${more}개`)}` : ''
+      }`;
+      const reason = button(
+        `issues:code:${code}`,
+        label,
+        () => {
+          activeIssueCode = activeIssueCode === code ? undefined : code;
+          if (activeIssueCode) expanded.add('issues');
+          paintIssues();
+        },
+        { className: 'mr-btn mr-btn-small mr-issue-reason' },
+      );
+      reason.setAttribute('aria-pressed', String(activeIssueCode === code));
+      reasons.append(reason);
+    }
     const head = el('div', 'mr-issues-head');
     const text = el('div', 'mr-main');
-    text.append(
-      el('strong', '', parts.join(' · ')),
-      ...(counts.size
-        ? [
-            el(
-              'span',
-              'mr-meta',
-              [...counts].map(([title, count]) => `${title} ${count}`).join(' · '),
-            ),
-          ]
-        : []),
-    );
+    text.append(el('strong', '', parts.join(' · ')), reasons);
     const open = expanded.has('issues');
     const details = button(
       'issues:open',
@@ -2789,21 +2864,20 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
     head.append(text, actions);
     const body = el('ul', 'mr-list');
+    const shown = activeIssueCode ? list.filter((entry) => entry.code === activeIssueCode) : list;
     if (open)
-      for (const { account, code } of list) {
+      for (const { account, code } of shown) {
         const { title, fix } = reasonText(code, account.host);
         const item = el('li', 'mr-item');
         const row = el('div', 'mr-row');
         const main = el('div', 'mr-main');
+        const chips = el('div', 'mr-chips');
+        chips.append(el('span', 'mr-chip mr-chip-warn', title));
         main.append(
-          el(
-            'span',
-            'mr-name',
-            account.provider === account.label
-              ? account.label
-              : `${account.provider} · ${account.label}`,
-          ),
-          el('span', 'mr-meta', `${title}. ${fix}`),
+          el('span', 'mr-name', displayName(account)),
+          chips,
+          el('span', 'mr-meta', fix),
+          el('span', 'mr-meta mr-account-id', account.id),
         );
         row.append(main);
         if (catalogs.get(account.id)?.state === 'error')
@@ -3293,51 +3367,60 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return turn;
   }
   async function loadModels(refresh: boolean) {
-    await readInTurn(async () => {
-      const [modelData, routerData, accountData] = await Promise.all([
-        request('registered-models'),
-        request('router-models'),
-        request('provider-accounts'),
-      ]);
-      // Validate everything first; one malformed part leaves the previous state in place.
-      const nextModels = parseModels(modelData);
-      const nextLimit = parseLimit(modelData);
-      const nextRouters = parseRouters(routerData);
-      accounts = parseAccounts(modelData, accountData);
-      limit = nextLimit;
-      sharedMetadata = parseSharedMetadata(modelData);
-      acceptModels(nextModels);
-      acceptRouters(nextRouters);
-      pinned.clear();
-      for (const model of models)
-        if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
-      loaded = true;
-      stopScans();
-      // Earlier lists stay until their replacement arrives, so a refresh keeps the selection.
-      for (const id of [...catalogs.keys()])
-        if (!accounts.some((account) => account.id === id && !account.blocked)) catalogs.delete(id);
-      buildToolbar();
-      paintMore();
-      paintModels();
-    });
-    if (env.canWrite) {
-      await loadCatalogs(
-        accounts.filter((account) => !account.blocked),
-        refresh,
-      );
-      // Cooldown blocks discovery, not preference management. Read only metadata here;
-      // saving that account's policy also stays on this provider-free path.
-      await pool(
-        accounts.filter((account) => account.blocked === 'account_cooldown'),
-        6,
-        async (account) => {
-          await readPreference(account).catch(() => undefined);
-        },
-      );
-      if (alive) {
+    const myRefreshId = ++issuesRefreshId;
+    let current = false;
+    try {
+      await readInTurn(async () => {
+        const [modelData, routerData, accountData] = await Promise.all([
+          request('registered-models'),
+          request('router-models'),
+          request('provider-accounts'),
+        ]);
+        // Validate everything first; one malformed part leaves the previous state in place.
+        const nextModels = parseModels(modelData);
+        const nextLimit = parseLimit(modelData);
+        const nextRouters = parseRouters(routerData);
+        accounts = parseAccounts(modelData, accountData);
+        limit = nextLimit;
+        sharedMetadata = parseSharedMetadata(modelData);
+        acceptModels(nextModels);
+        acceptRouters(nextRouters);
+        pinned.clear();
+        for (const model of models)
+          if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
+        loaded = true;
+        stopScans();
+        // Earlier lists stay until their replacement arrives, so a refresh keeps the selection.
+        for (const id of [...catalogs.keys()])
+          if (!accounts.some((account) => account.id === id && !account.blocked))
+            catalogs.delete(id);
+        buildToolbar();
         paintMore();
         paintModels();
+      });
+      if (env.canWrite) {
+        await loadCatalogs(
+          accounts.filter((account) => !account.blocked),
+          refresh,
+        );
+        // Cooldown blocks discovery, not preference management. Read only metadata here;
+        // saving that account's policy also stays on this provider-free path.
+        await pool(
+          accounts.filter((account) => account.blocked === 'account_cooldown'),
+          6,
+          async (account) => {
+            await readPreference(account).catch(() => undefined);
+          },
+        );
       }
+    } finally {
+      current = myRefreshId === issuesRefreshId;
+      if (current) issuesSettledId = myRefreshId;
+    }
+    if (alive && current) {
+      issuesChecked = true;
+      paintMore();
+      paintModels();
     }
   }
   function buildToolbar() {
@@ -4498,12 +4581,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const embeddingSection = el('section', 'mr-card mr-hidden');
   function dispose() {
     alive = false;
+    issuesRefreshId++;
     lifecycle.abort();
     stopScans();
   }
   async function start(refresh: boolean) {
     notify('');
     asking = false;
+    if (env.mode === 'models') activeIssueCode = undefined;
     if (!writing) outcome = undefined;
     const waiting = env.mode === 'models' ? regions.empty : regions.card;
     if (!loaded) waiting.replaceChildren(el('p', 'mr-empty', tr('Loading…', '불러오는 중…')));

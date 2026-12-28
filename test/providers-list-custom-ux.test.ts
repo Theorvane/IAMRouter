@@ -535,6 +535,313 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
   assert.equal(matched[0]?.attributes['data-action'], 'pa-catalog-connect:cerebras');
 });
 
+test('built-in Providers joins Models account issues, filters with search/tabs, and clears on session events', async () => {
+  const root = new FakeNode('div');
+  const i18n = createI18n({ navigator: { language: 'en-US' } });
+  let accounts: Record<string, unknown>[] = [
+    {
+      accountId: 'groq-main',
+      providerKind: 'groq',
+      label: 'Groq',
+      origin: 'https://api.groq.com',
+      enabled: true,
+      authMechanism: 'api_key',
+      billingTier: 'free',
+      quotaUnit: 'RPD',
+      quotaLimit: 1000,
+      quotaResetPolicy: 'rolling_24h',
+      cooldownUntilMs: null,
+      credentialConfigured: true,
+      credentialKeyVersion: 'wk-1',
+      credentialUpdatedAtMs: NOW,
+      updatedAtMs: NOW,
+    },
+    {
+      accountId: 'google-main',
+      providerKind: 'google',
+      label: 'Google',
+      origin: 'https://generativelanguage.googleapis.com',
+      enabled: true,
+      authMechanism: 'api_key',
+      billingTier: 'free',
+      quotaUnit: 'RPD',
+      quotaLimit: 1500,
+      quotaResetPolicy: 'midnight_pt',
+      cooldownUntilMs: null,
+      credentialConfigured: true,
+      credentialKeyVersion: 'wk-1',
+      credentialUpdatedAtMs: NOW,
+      updatedAtMs: NOW,
+    },
+    {
+      accountId: 'off-main',
+      providerKind: 'custom',
+      label: 'Off One',
+      origin: 'https://off.example.com',
+      enabled: false,
+      authMechanism: 'api_key',
+      billingTier: 'payg',
+      quotaUnit: null,
+      quotaLimit: null,
+      quotaResetPolicy: null,
+      cooldownUntilMs: null,
+      credentialConfigured: true,
+      credentialKeyVersion: 'wk-1',
+      credentialUpdatedAtMs: NOW,
+      updatedAtMs: NOW,
+    },
+    {
+      accountId: 'custom-vllm',
+      providerKind: 'custom',
+      label: 'Private vLLM',
+      origin: 'https://vllm.example.com',
+      enabled: true,
+      authMechanism: 'api_key',
+      billingTier: 'payg',
+      quotaUnit: null,
+      quotaLimit: null,
+      quotaResetPolicy: null,
+      cooldownUntilMs: null,
+      credentialConfigured: true,
+      credentialKeyVersion: 'wk-1',
+      credentialUpdatedAtMs: NOW,
+      updatedAtMs: NOW,
+    },
+  ];
+  const callbacks: ((issues: readonly Record<string, unknown>[]) => void)[] = [];
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    },
+    root,
+    now: () => NOW,
+    initialView: 'models',
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    mountSelfService: (node, _mode, _canWrite, options) => {
+      if (options.onAccountIssues) callbacks.push(options.onAccountIssues as never);
+      node.textContent = 'models-panel';
+      return { dispose: () => {} };
+    },
+    i18n: {
+      getLocale: () => i18n.getLocale(),
+      setLocale: (loc) => i18n.setLocale(loc),
+      t: (key, fallback, vars) => i18n.translateDynamic(key, fallback, vars),
+      translateErrorCode: (code) => i18n.translateErrorCode(code),
+      subscribe: (fn) => i18n.subscribe(fn),
+    },
+    async request(path, init) {
+      if (path === '/management/v1/providers/catalog')
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ object: 'list', data: PROVIDER_CATALOG }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      if (path === '/management/v1/provider-accounts')
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ object: 'list', data: accounts }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      if (path === '/management/v1/provider-accounts/write') {
+        const body = (init?.body ?? {}) as Record<string, unknown>;
+        if (body.action === 'set-enabled') {
+          accounts = accounts.map((acct) =>
+            acct.accountId === body.accountId ? { ...acct, enabled: body.enabled === true } : acct,
+          );
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ account: { accountId: body.accountId } }),
+          text: async () => '',
+          headers: { get: () => null },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [] }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session = {
+    principalId: 'human:owner',
+    authMethod: 'standard' as const,
+    capabilities: {
+      usage: false,
+      audit: false,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: true,
+      providerAccounts: true,
+      selfServiceModels: true,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      auditRead: false,
+    },
+  };
+  const nav = (view: string) => {
+    const button = all(root).find((node) => node.attributes['data-view'] === view);
+    assert.ok(button, `missing nav ${view}`);
+    button.fire('click');
+  };
+  const accountRows = () => all(root).filter((node) => 'data-account-row' in node.attributes);
+  const issuePill = (key: string) =>
+    all(root).find((node) => node.attributes['data-provider-issue'] === key);
+  const triggerModelsIssues = (issues: readonly Record<string, unknown>[]) => {
+    nav('models');
+    const callbacksBefore = callbacks.length;
+    assert.ok(callbacks.at(-1));
+    assert.ok(callbacks.length >= callbacksBefore);
+    callbacks.at(-1)?.(issues);
+    nav('providers');
+  };
+
+  dashboard.open(session);
+  await flush();
+  assert.equal(callbacks.length, 1);
+  nav('providers');
+  await flush();
+  assert.equal(accountRows().length, 4);
+  assert.ok(textOf(root).includes('Open Models to check account issues'));
+  assert.ok(!textOf(root).includes('Last checked in Models'));
+
+  const issues = [
+    { accountId: 'groq-main', code: 'discovery_unauthorized', title: 'Key rejected' },
+    { accountId: 'google-main', code: 'discovery_rate_limited', title: 'Rate limited' },
+    { accountId: 'ghost', code: 'discovery_unauthorized', title: 'Ghost issue' },
+  ];
+  triggerModelsIssues(issues);
+  await flush();
+  assert.ok(textOf(root).includes('Last checked in Models'));
+  assert.ok(textOf(root).includes('All issues'));
+  assert.ok(textOf(root).includes('Key rejected 1'));
+  assert.ok(textOf(root).includes('Rate limited 1'));
+  assert.ok(!textOf(root).includes('Ghost issue'));
+  assert.ok(textOf(root).includes('Key rejected'));
+  assert.equal(
+    all(root)
+      .find((node) => node.attributes['data-account-row'] === 'groq-main')
+      ?.children.flatMap((child) => (typeof child === 'string' ? [] : all(child as FakeNode)))
+      .some((node) => node.textContent === 'Key rejected'),
+    true,
+  );
+  assert.equal(
+    all(root)
+      .find((node) => node.attributes['data-account-row'] === 'custom-vllm')
+      ?.children.flatMap((child) => (typeof child === 'string' ? [] : all(child as FakeNode)))
+      .some((node) => node.textContent === 'Key rejected' || node.textContent === 'Rate limited'),
+    false,
+  );
+
+  issuePill('discovery_unauthorized')?.fire('click');
+  await flush();
+  assert.deepEqual(
+    accountRows().map((node) => node.attributes['data-account-row']),
+    ['groq-main'],
+  );
+  const search = () => all(root).find((node) => node.attributes['data-field'] === 'pa-list-search');
+  search()!.value = 'Google';
+  search()!.fire('input');
+  assert.equal(accountRows().length, 0);
+  search()!.value = '';
+  search()!.fire('input');
+  assert.deepEqual(
+    accountRows().map((node) => node.attributes['data-account-row']),
+    ['groq-main'],
+  );
+  all(root)
+    .find((node) => node.attributes['data-provider-tab'] === 'disabled')
+    ?.fire('click');
+  await flush();
+  assert.equal(accountRows().length, 0);
+  issuePill('all')?.fire('click');
+  await flush();
+  assert.deepEqual(
+    accountRows().map((node) => node.attributes['data-account-row']),
+    ['off-main'],
+  );
+  all(root)
+    .find((node) => node.attributes['data-provider-tab'] === 'all')
+    ?.fire('click');
+  await flush();
+  issuePill('discovery_rate_limited')?.fire('click');
+  await flush();
+  assert.deepEqual(
+    accountRows().map((node) => node.attributes['data-account-row']),
+    ['google-main'],
+  );
+  search()!.value = 'groq';
+  search()!.fire('input');
+  assert.equal(accountRows().length, 0);
+  issuePill('all')?.fire('click');
+  await flush();
+  search()!.value = '';
+  search()!.fire('input');
+  assert.equal(accountRows().length, 4);
+
+  // Provider account mutation clears the Models snapshot and selected issue filter.
+  all(root)
+    .find((node) => node.attributes['data-action'] === 'pa-toggle:google-main')
+    ?.fire('click');
+  await flush();
+  assert.ok(textOf(root).includes('Open Models to check account issues'));
+  assert.ok(!textOf(root).includes('Last checked in Models'));
+  assert.ok(!textOf(root).includes('Key rejected 1'));
+
+  triggerModelsIssues(issues);
+  await flush();
+  assert.ok(textOf(root).includes('Key rejected 1'));
+  issuePill('discovery_unauthorized')?.fire('click');
+  await flush();
+  assert.equal(accountRows().length, 1);
+  i18n.setLocale('ko');
+  await flush();
+  assert.ok(textOf(root).includes('계정 문제를 확인하려면 모델을 여세요'));
+  assert.ok(!textOf(root).includes('모델에서 마지막으로 확인한 결과'));
+  assert.equal(accountRows().length, 4);
+  i18n.setLocale('en');
+  await flush();
+
+  // A new session or a permission change starts cold and never claims healthy accounts.
+  dashboard.open({
+    ...session,
+    capabilities: { ...session.capabilities, selfServiceModels: false },
+  });
+  nav('providers');
+  await flush();
+  assert.ok(!textOf(root).includes('Open Models to check account issues'));
+  assert.ok(!textOf(root).includes('Last checked in Models'));
+  assert.ok(!/healthy|all good|no issues/iu.test(textOf(root)));
+  dashboard.close();
+  dashboard.open(session);
+  nav('providers');
+  await flush();
+  assert.ok(textOf(root).includes('Open Models to check account issues'));
+  dashboard.close();
+});
+
 test('shadcn ProvidersView SSR renders list view cleanly in en and ko with zero inline style attributes', async () => {
   const ssrBuild = await esbuild({
     stdin: {
@@ -643,4 +950,143 @@ test('shadcn ProvidersView SSR renders list view cleanly in en and ko with zero 
   assert.match(koHtml, /키 불필요/u);
   assert.match(koHtml, /설정/u);
   assert.match(koHtml, /삭제/u);
+});
+
+test('shadcn ProvidersView SSR renders joined account issues, cold-start hint gating, and no healthy claims', async () => {
+  const ssrBuild = await esbuild({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { renderToStaticMarkup } from 'react-dom/server';
+        import { PreferencesProvider } from './src/management/shadcn/lib/preferences.tsx';
+        import { ProvidersView } from './src/management/shadcn/views/ProvidersView.tsx';
+
+        const accounts = [
+          {
+            accountId: 'groq-main',
+            providerKind: 'groq',
+            label: 'Groq Main',
+            origin: 'https://api.groq.com',
+            enabled: true,
+            authMechanism: 'api_key',
+            billingTier: 'free',
+            quotaUnit: 'RPD',
+            quotaLimit: 1000,
+            quotaResetPolicy: 'rolling_24h',
+            cooldownUntilMs: null,
+            credentialConfigured: true,
+            credentialKeyVersion: 'wk-1',
+            credentialUpdatedAtMs: 1700000000000,
+            updatedAtMs: 1700000000000,
+          },
+          {
+            accountId: 'google-main',
+            providerKind: 'google',
+            label: 'Google Main',
+            origin: 'https://generativelanguage.googleapis.com',
+            enabled: true,
+            authMechanism: 'api_key',
+            billingTier: 'free',
+            quotaUnit: 'RPD',
+            quotaLimit: 1500,
+            quotaResetPolicy: 'midnight_pt',
+            cooldownUntilMs: null,
+            credentialConfigured: true,
+            credentialKeyVersion: 'wk-1',
+            credentialUpdatedAtMs: 1700000000000,
+            updatedAtMs: 1700000000000,
+          },
+        ];
+
+        export function renderIssues(
+          locale: 'en' | 'ko',
+          accountIssues: readonly { accountId: string; code: string; title: string }[] | undefined,
+          canOpenModels: boolean,
+        ) {
+          const noop = async () => new Response('{}', { status: 200 });
+          return renderToStaticMarkup(
+            React.createElement(
+              PreferencesProvider,
+              { initialLocale: locale, initialTheme: 'dark' },
+              React.createElement(ProvidersView, {
+                request: noop,
+                providerAccountsEnabled: true,
+                onUnauthenticated: () => {},
+                initialAccounts: accounts,
+                ...(accountIssues === undefined ? {} : { accountIssues }),
+                canOpenModels,
+              }),
+            ),
+          );
+        }
+      `,
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+  });
+  const code = ssrBuild.outputFiles[0]?.text ?? '';
+  const modObj: {
+    exports: {
+      renderIssues?: (
+        locale: 'en' | 'ko',
+        issues: readonly { accountId: string; code: string; title: string }[] | undefined,
+        canOpenModels: boolean,
+      ) => string;
+    };
+  } = { exports: {} };
+  new Function('exports', 'module', 'require', 'process', 'Buffer', code)(
+    modObj.exports,
+    modObj,
+    createRequire(import.meta.url),
+    process,
+    Buffer,
+  );
+  const renderIssues = modObj.exports.renderIssues;
+  assert.ok(renderIssues);
+  const issues = [
+    { accountId: 'groq-main', code: 'discovery_unauthorized', title: 'Key rejected' },
+    { accountId: 'google-main', code: 'discovery_rate_limited', title: 'Rate limited' },
+    { accountId: 'ghost', code: 'discovery_timeout', title: 'Ghost issue' },
+  ];
+  const withIssues = renderIssues('en', issues, true);
+  assert.doesNotMatch(withIssues, /\bstyle=/iu);
+  assert.match(withIssues, /Last checked in Models/u);
+  assert.match(withIssues, /All issues/u);
+  assert.match(withIssues, /Key rejected 1/u);
+  assert.match(withIssues, /Rate limited 1/u);
+  assert.ok(withIssues.includes('Key rejected</span>') || withIssues.includes('Key rejected'));
+  assert.equal(withIssues.includes('Ghost issue'), false);
+  assert.ok((withIssues.match(/Key rejected/gu) ?? []).length >= 2);
+  assert.equal(withIssues.includes('Open Models to check account issues'), false);
+
+  const emptySnapshot = renderIssues('en', [], true);
+  assert.match(emptySnapshot, /Last checked in Models/u);
+  assert.match(emptySnapshot, /All issues/u);
+  assert.doesNotMatch(emptySnapshot, /Open Models to check account issues|healthy|all good/iu);
+
+  const coldHint = renderIssues('en', undefined, true);
+  assert.match(coldHint, /Open Models to check account issues/u);
+  assert.doesNotMatch(coldHint, /Last checked in Models/u);
+
+  const coldNoModels = renderIssues('en', undefined, false);
+  assert.doesNotMatch(coldNoModels, /Open Models to check account issues|Last checked in Models/u);
+  assert.doesNotMatch(coldNoModels, /healthy|all good|no issues/iu);
+
+  const koHtml = renderIssues(
+    'ko',
+    [
+      { accountId: 'groq-main', code: 'discovery_unauthorized', title: '키 거부됨' },
+      { accountId: 'google-main', code: 'discovery_rate_limited', title: '요청 한도 초과' },
+    ],
+    true,
+  );
+  assert.match(koHtml, /모델에서 마지막으로 확인한 결과/u);
+  assert.match(koHtml, /모든 문제/u);
+  assert.match(koHtml, /키 거부됨 1/u);
+  assert.match(koHtml, /요청 한도 초과 1/u);
 });

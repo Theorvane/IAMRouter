@@ -379,10 +379,17 @@ test('bare-ID heuristics classify LLM families, multimodal-input LLMs, non-chat 
   }
 });
 
-test('chatFallbackTier prefers provider-verified chat over heuristic chat over unknown defaults and unclassifies bare starcoder', () => {
+test('chatFallbackTier prefers provider-verified chat over heuristic chat over unknown defaults and unclassifies specialized completion/other IDs', () => {
   assert.equal(classifyModelId('bigcode/starcoder2-15b').modality, 'unknown');
+  assert.equal(classifyModelId('bigcode/starcoder2-15b').classificationSource, 'heuristic');
   assert.equal(classifyModelId('fastino/gliner2-pii').modality, 'unknown');
-  assert.equal(classifyModelId('bigcode/starcoder2-15b-instruct').modality, 'chat');
+  assert.equal(classifyModelId('fastino/gliner2-pii').classificationSource, 'heuristic');
+  assert.equal(classifyModelId('bigcode/starcoder2-15b-instruct').modality, 'unknown');
+  assert.equal(
+    classifyModelId('bigcode/starcoder2-15b-instruct').classificationSource,
+    'heuristic',
+  );
+  assert.equal(classifyModelId('gpt-3.5-turbo-instruct').modality, 'unknown');
   assert.equal(chatFallbackTier({ modality: 'chat', classificationSource: 'provider' }), 0);
   assert.equal(chatFallbackTier({ modality: 'chat', classificationSource: 'heuristic' }), 1);
   assert.equal(chatFallbackTier({ modality: 'unknown', classificationSource: 'unknown' }), 2);

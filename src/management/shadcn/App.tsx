@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogRequest } from '../catalog-client.ts';
 import type { I18nController, Locale, TranslationKey } from '../i18n/index.ts';
+import type { AccountIssue } from '../model-router-panel.ts';
 import { createPlaygroundSession } from '../playground-panel.ts';
 import type { ThemeController, ThemePreference } from '../theme/index.ts';
 import { IamRouterIcon } from './components/IamRouterIcon.tsx';
@@ -112,10 +113,13 @@ function ManagementShadcnShell({
   initialView = 'overview',
   preview,
 }: Pick<ManagementShadcnAppProps, 'request' | 'initialView' | 'preview'>) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
+  const [accountIssues, setAccountIssues] = useState<readonly AccountIssue[] | undefined>(
+    undefined,
+  );
   // Default fail-closed until /management/auth/session confirms permissions.
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [iamRead, setIamRead] = useState<boolean>(false);
@@ -140,6 +144,17 @@ function ManagementShadcnShell({
   const [jevConfigWritesEnabled, setJevConfigWritesEnabled] = useState<boolean>(false);
   const [jevChoiceOrigin, setJevChoiceOrigin] = useState<string | undefined>(undefined);
   const csrfRef = useRef<string>('');
+  const handleAccountIssues = useCallback((issues: readonly AccountIssue[]) => {
+    setAccountIssues(issues);
+  }, []);
+  const clearAccountIssues = useCallback(() => {
+    setAccountIssues(undefined);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: locale, principal, and permission changes discard the scoped snapshot.
+  useEffect(() => {
+    setAccountIssues(undefined);
+  }, [locale, routingRead, routingWrite, selfServiceEnabled, currentPrincipalId]);
 
   const handleSessionRotated = useCallback((nextCsrf: string) => {
     if (nextCsrf) csrfRef.current = nextCsrf;
@@ -267,6 +282,7 @@ function ManagementShadcnShell({
     setJevConfigWritesEnabled(false);
     setJevChoiceOrigin(undefined);
     setScopedPrincipal('');
+    setAccountIssues(undefined);
   }, [playgroundSession]);
 
   if (unauthenticated) {
@@ -399,6 +415,7 @@ function ManagementShadcnShell({
                   request={sessionRequest}
                   canWrite={routingWrite}
                   onNavigate={isVisible('routing') ? setView : undefined}
+                  onAccountIssues={handleAccountIssues}
                   onUnauthenticated={handleUnauthenticated}
                 />
               ) : null}
@@ -472,6 +489,11 @@ function ManagementShadcnShell({
                   request={sessionRequest}
                   providerAccountsEnabled={providerAccountsEnabled}
                   onUnauthenticated={handleUnauthenticated}
+                  accountIssues={accountIssues}
+                  canOpenModels={
+                    sessionResolved && selfServiceEnabled && routingRead && isVisible('models')
+                  }
+                  onAccountMutation={clearAccountIssues}
                 />
               ) : view === 'tokens' ? (
                 <TokensView

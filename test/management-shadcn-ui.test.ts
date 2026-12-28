@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import test from 'node:test';
+import { build as esbuild } from 'esbuild';
 import { buildManagementShadcnAssets } from '../scripts/build-management-shadcn.ts';
 import {
   parseShadcnPreviewCliOptions,
@@ -17,6 +20,7 @@ import {
 import { loadRoutingViewState } from '../src/management/shadcn/lib/routing-loader.ts';
 import { createSingleFlightGuard } from '../src/management/shadcn/lib/single-flight.ts';
 import { issueManagementToken } from '../src/management/token-issue-client.ts';
+import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
 import type { UsageRecord } from '../src/usage/record-usage.ts';
 
 const EXPECTED_CSP =
@@ -633,4 +637,132 @@ test('both built-in and shadcn management console bundles ship model revision CA
   const body = (await res.json()) as { reason: string; current: { revision: string } };
   assert.equal(body.reason, 'model_revision_conflict');
   assert.equal(body.current.revision, rev2);
+});
+
+test('shadcn Providers issue list joins authorized accounts, intersects search/tab filters, and exposes session issue wiring', async () => {
+  const built = await esbuild({
+    stdin: {
+      resolveDir: process.cwd(),
+      loader: 'ts',
+      contents: `
+        export { resolveProviderAccountList } from './src/management/shadcn/views/ProvidersView.tsx';
+      `,
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+  });
+  const code = built.outputFiles[0]?.text ?? '';
+  const modObj: {
+    exports: {
+      resolveProviderAccountList?: (
+        accounts: readonly Record<string, unknown>[],
+        filters: Record<string, unknown>,
+      ) => {
+        accounts: readonly Record<string, unknown>[];
+        issuesByAccount: ReadonlyMap<string, { code: string; title: string }>;
+        reasons: readonly { code: string; title: string; count: number }[];
+        activeIssue: string;
+      };
+    };
+  } = { exports: {} };
+  new Function('exports', 'module', 'require', 'process', 'Buffer', code)(
+    modObj.exports,
+    modObj,
+    createRequire(import.meta.url),
+    process,
+    Buffer,
+  );
+  const resolveProviderAccountList = modObj.exports.resolveProviderAccountList;
+  assert.ok(resolveProviderAccountList);
+  const accounts = [
+    {
+      accountId: 'groq-main',
+      providerKind: 'groq',
+      label: 'Groq Main',
+      origin: 'https://api.groq.com',
+      enabled: true,
+    },
+    {
+      accountId: 'google-main',
+      providerKind: 'google',
+      label: 'Google Main',
+      origin: 'https://generativelanguage.googleapis.com',
+      enabled: true,
+    },
+    {
+      accountId: 'off-main',
+      providerKind: 'custom',
+      label: 'Off Main',
+      origin: 'https://off.example.com',
+      enabled: false,
+    },
+  ];
+  const catalogByKind = new Map(PROVIDER_CATALOG.map((entry) => [entry.kind, entry] as const));
+  const issues = [
+    { accountId: 'groq-main', code: 'discovery_unauthorized', title: 'Key rejected' },
+    { accountId: 'google-main', code: 'discovery_rate_limited', title: 'Rate limited' },
+    { accountId: 'ghost', code: 'discovery_unauthorized', title: 'Ghost issue' },
+  ];
+  const resolve = (filters: Partial<Record<string, unknown>> = {}) =>
+    resolveProviderAccountList(accounts, {
+      query: '',
+      tab: 'all',
+      issue: 'all',
+      catalogByKind,
+      issues,
+      ...filters,
+    });
+
+  const all = resolve();
+  assert.deepEqual(
+    all.reasons.map((reason) => ({
+      code: reason.code,
+      title: reason.title,
+      count: reason.count,
+    })),
+    [
+      { code: 'discovery_unauthorized', title: 'Key rejected', count: 1 },
+      { code: 'discovery_rate_limited', title: 'Rate limited', count: 1 },
+    ],
+  );
+  assert.equal(all.issuesByAccount.has('ghost'), false);
+  assert.equal(all.activeIssue, 'all');
+  assert.equal(all.accounts.length, 3);
+
+  const unauthorized = resolve({ issue: 'discovery_unauthorized' });
+  assert.equal(unauthorized.activeIssue, 'discovery_unauthorized');
+  assert.deepEqual(
+    unauthorized.accounts.map((account) => account.accountId),
+    ['groq-main'],
+  );
+
+  const searched = resolve({ issue: 'discovery_unauthorized', query: 'Google' });
+  assert.deepEqual(searched.accounts, []);
+  const disabled = resolve({ issue: 'discovery_unauthorized', tab: 'disabled' });
+  assert.deepEqual(disabled.accounts, []);
+  const disabledAll = resolve({ tab: 'disabled' });
+  assert.deepEqual(
+    disabledAll.accounts.map((account) => account.accountId),
+    ['off-main'],
+  );
+  const stale = resolve({ issue: 'discovery_timeout' });
+  assert.equal(stale.activeIssue, 'all');
+  assert.equal(stale.accounts.length, 3);
+
+  const cleared = resolve({ issues: undefined });
+  assert.equal(cleared.issuesByAccount.size, 0);
+  assert.deepEqual(cleared.reasons, []);
+  assert.equal(cleared.activeIssue, 'all');
+  assert.equal(cleared.accounts.length, 3);
+
+  const appSource = await readFile('src/management/shadcn/App.tsx', 'utf8');
+  assert.match(appSource, /setAccountIssues\(undefined\)/u);
+  assert.match(appSource, /onAccountIssues=\{handleAccountIssues\}/u);
+  assert.match(appSource, /onAccountMutation=\{clearAccountIssues\}/u);
+  assert.match(appSource, /canOpenModels=/u);
+  const panelSource = await readFile('src/management/shadcn/views/SelfServicePanel.tsx', 'utf8');
+  assert.match(panelSource, /onAccountIssues/u);
 });

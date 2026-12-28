@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { PROVIDER_CATALOG } from '../../../providers/provider-catalog.ts';
 import type { DashboardDocument, DashboardNode } from '../../builtin-management-dashboard.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import { mountModelRouterPanel } from '../../model-router-panel.ts';
+import { type AccountIssue, mountModelRouterPanel } from '../../model-router-panel.ts';
 import { createSelfServicePanelRequest } from '../../self-service-request.ts';
 import { useI18n } from '../lib/preferences.tsx';
 
@@ -11,6 +11,7 @@ export function SelfServicePanel({
   request,
   canWrite,
   onNavigate,
+  onAccountIssues,
   onUnauthenticated,
 }: {
   readonly mode: 'models' | 'routing';
@@ -18,6 +19,8 @@ export function SelfServicePanel({
   readonly canWrite: boolean;
   /** Must be stable between renders; left out when Routing is not open to the principal. */
   readonly onNavigate?: ((view: 'routing') => void) | undefined;
+  /** Must be stable between renders; receives sanitized Models account issues. */
+  readonly onAccountIssues?: ((issues: readonly AccountIssue[]) => void) | undefined;
   readonly onUnauthenticated: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -34,6 +37,7 @@ export function SelfServicePanel({
       providerCatalog: PROVIDER_CATALOG,
       unauthorized: onUnauthenticated,
       ...(onNavigate ? { openRouting: () => onNavigate('routing') } : {}),
+      ...(onAccountIssues ? { onAccountIssues } : {}),
       copy: (text: string) => navigator.clipboard.writeText(text),
       request: createSelfServicePanelRequest(request, abort.signal),
     });
@@ -41,6 +45,6 @@ export function SelfServicePanel({
       abort.abort();
       controller.dispose();
     };
-  }, [mode, request, canWrite, locale, onNavigate, onUnauthenticated]);
+  }, [mode, request, canWrite, locale, onNavigate, onAccountIssues, onUnauthenticated]);
   return <div ref={root} className="flex flex-col gap-4 mb-6" />;
 }

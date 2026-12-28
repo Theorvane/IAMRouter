@@ -145,7 +145,33 @@ export const modelRouterPanelStylesheet = `
 .mr-empty { padding: 20px 16px; color: var(--ds-ink-muted); text-align: center; }
 
 .mr-issues-head { padding: 10px 16px; }
+.mr-issues-head > .mr-main { min-width: 0; }
+.mr-issues-head .mr-actions { flex: 0 0 auto; }
 .mr-issues-warn { border-color: var(--ds-warning); }
+.mr-issues-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+}
+.mr-issue-reason, .mr-issue-all {
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mr-issue-reason[aria-pressed="true"], .mr-issue-all[aria-pressed="true"] {
+  background: var(--tv-accent-soft);
+  border-color: var(--tv-accent);
+  color: var(--tv-accent-soft-fg);
+  font-weight: 600;
+}
+.mr-issues .mr-chip { margin-top: 0; }
+.mr-account-id { overflow-wrap: anywhere; }
 .mr-issues .mr-list { border-top: 1px solid var(--ds-line-soft); }
 .mr-notice { padding: 10px 16px; border-radius: 8px; background: var(--ds-surface-track); }
 .mr-notice-ok { background: var(--ds-success-soft); color: var(--ds-success); }

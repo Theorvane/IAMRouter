@@ -335,6 +335,9 @@ function panel(
       path: string,
       body: Json | undefined,
     ) => Reply | Promise<Reply> | undefined;
+    readonly onAccountIssues?: (
+      issues: readonly { accountId: string; code: string; title: string }[],
+    ) => void;
   } = {},
 ) {
   const doc = {
@@ -398,6 +401,7 @@ function panel(
     openRouting: () => {
       openedRouting++;
     },
+    ...(options.onAccountIssues ? { onAccountIssues: options.onAccountIssues } : {}),
     request: async (url, init) => {
       const parsed = new URL(url, 'https://fixture.example');
       const path = parsed.pathname.replace('/management/v1/', '');
@@ -774,6 +778,357 @@ test('34 accounts list once each, and problems collapse into one short summary',
   assert.match(p.text(), /1 account needs attention/u);
 });
 
+test('Models banner names affected accounts per issue, filters details, and clears stale filters on recovery', async () => {
+  let recovered = false;
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'dup-1', providerKind: 'groq', label: 'Team A', enabled: true },
+      { accountId: 'dup-2', providerKind: 'groq', label: 'Team A', enabled: true },
+      { accountId: 'third', providerKind: 'groq', label: 'Team B', enabled: true },
+      { accountId: 'rate', providerKind: 'groq', label: 'Team C', enabled: true },
+      { accountId: 'off', providerKind: 'custom', label: 'Off One', enabled: false },
+      { accountId: 'ok', providerKind: 'custom', label: 'Healthy', enabled: true },
+    ],
+    models: [registered('alpha', true, { accountId: 'ok' })],
+    discover: ({ accountId }) => {
+      if (accountId === 'ok' || recovered)
+        return { status: 200, body: { data: [{ id: 'alpha' }, { id: 'beta' }] } };
+      if (accountId === 'rate')
+        return {
+          status: 429,
+          body: { reason: 'discovery_rate_limited', message: 'private upstream detail' },
+        };
+      return {
+        status: 503,
+        body: { reason: 'discovery_unauthorized', message: 'private upstream detail' },
+      };
+    },
+  });
+  await settle();
+  assert.match(p.text(), /4 accounts need attention · 1 off/u);
+  const reasonButtons = () =>
+    all(p.root).filter(
+      (node) => node.tag === 'button' && (node.attributes.class ?? '').includes('mr-issue-reason'),
+    );
+  assert.deepEqual(
+    reasonButtons().map((node) => node.textContent),
+    [
+      'Key rejected 3 · Groq · Team A (dup-1), Groq · Team A (dup-2) +1 more',
+      'Rate limited 1 · Groq · Team C',
+      'Account is off 1 · Off One',
+    ],
+  );
+  assert.ok(p.text().includes('Affected accounts'));
+  assert.ok(p.text().includes('All affected accounts'));
+  assert.ok(p.text().includes('+1 more'));
+  assert.ok(!p.text().includes('private upstream detail'));
+  assert.ok(!p.text().includes('Replace the key'));
+  const discoverCalls = p.writes('provider-accounts/discover-models').length;
+  const tableNames = () =>
+    all(all(p.root).find((node) => node.tag === 'table')!)
+      .filter((node) => node.attributes.class === 'mr-name')
+      .map((node) => node.textContent);
+  assert.deepEqual(tableNames(), ['alpha', 'beta']);
+
+  const rejected = reasonButtons()[0]!;
+  rejected.focus();
+  rejected.fire('click');
+  await settle();
+  assert.equal(
+    reasonButtons().find((node) => node.textContent?.startsWith('Key rejected 3'))?.attributes[
+      'aria-pressed'
+    ],
+    'true',
+  );
+  assert.equal(
+    all(p.root).find(
+      (node) => node.tag === 'button' && node.textContent === 'All affected accounts',
+    )?.attributes['aria-pressed'],
+    'false',
+  );
+  assert.equal(p.doc.activeElement?.attributes['aria-pressed'], 'true');
+  assert.equal(p.text().split('Replace the key in Providers & Keys.').length - 1, 3);
+  assert.ok(!p.text().includes('The provider asked us to slow down'));
+  assert.ok(!p.text().includes('Turn it on in Providers & Keys.'));
+  assert.deepEqual(
+    all(p.root)
+      .filter((node) => (node.attributes.class ?? '').includes('mr-account-id'))
+      .map((node) => node.textContent),
+    ['dup-1', 'dup-2', 'third'],
+  );
+  assert.equal(
+    all(p.root).filter((node) => (node.attributes.class ?? '').includes('mr-chip-warn')).length,
+    3,
+  );
+  assert.deepEqual(tableNames(), ['alpha', 'beta']);
+  assert.equal(p.writes('provider-accounts/discover-models').length, discoverCalls);
+
+  await p.press('All affected accounts');
+  assert.equal(
+    all(p.root).find(
+      (node) => node.tag === 'button' && node.textContent === 'All affected accounts',
+    )?.attributes['aria-pressed'],
+    'true',
+  );
+  assert.equal(p.text().split('Replace the key in Providers & Keys.').length - 1, 3);
+  assert.equal(p.text().split('The provider asked us to slow down').length - 1, 1);
+  assert.equal(p.text().split('Turn it on in Providers & Keys.').length - 1, 1);
+
+  const limited = reasonButtons().find((node) => node.textContent?.startsWith('Rate limited 1'))!;
+  limited.focus();
+  limited.fire('click');
+  await settle();
+  assert.equal(p.text().split('The provider asked us to slow down').length - 1, 1);
+  assert.ok(!p.text().includes('Replace the key in Providers & Keys.'));
+  assert.deepEqual(
+    all(p.root)
+      .filter((node) => (node.attributes.class ?? '').includes('mr-account-id'))
+      .map((node) => node.textContent),
+    ['rate'],
+  );
+
+  recovered = true;
+  await p.press('Retry all');
+  for (let i = 0; i < 25; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.match(p.text(), /1 off/u);
+  assert.ok(!p.text().includes('Rate limited 1'));
+  assert.ok(!p.text().includes('Key rejected'));
+  assert.equal(
+    all(p.root).find(
+      (node) => node.tag === 'button' && node.textContent === 'All affected accounts',
+    )?.attributes['aria-pressed'],
+    'true',
+  );
+  assert.deepEqual(
+    all(p.root)
+      .filter((node) => (node.attributes.class ?? '').includes('mr-account-id'))
+      .map((node) => node.textContent),
+    ['off'],
+  );
+});
+
+for (const locale of ['en', 'ko'] as const)
+  test(`Models summary keeps 6 attention / 2 unsupported / 2 off counts with named reasons in ${locale}`, async () => {
+    const accounts = Array.from({ length: 10 }, (_, index) => ({
+      accountId: `acct-${index}`,
+      providerKind: 'custom',
+      label: `Account ${index}`,
+      enabled: index < 8,
+    }));
+    const p = panel('models', {
+      locale,
+      accounts,
+      eligibility: accounts.map((account, index) => ({
+        accountId: account.accountId,
+        eligible: index >= 2 && index < 8,
+        ...(index >= 8
+          ? { reason: 'account_disabled' }
+          : index < 2
+            ? { reason: 'account_protocol_unsupported' }
+            : {}),
+      })),
+      discover: ({ accountId }) => {
+        const index = Number(String(accountId).slice(5));
+        if (index < 5) return { status: 503, body: { reason: 'discovery_rate_limited' } };
+        return { status: 503, body: { reason: 'discovery_not_found' } };
+      },
+    });
+    await settle();
+    if (locale === 'en') {
+      assert.match(p.text(), /6 accounts need attention · 2 not supported · 2 off/u);
+      assert.ok(p.text().includes('Rate limited 3 · Account 2, Account 3 +1 more'));
+      assert.ok(p.text().includes('No model list 3 · Account 5, Account 6 +1 more'));
+      assert.ok(p.text().includes('Not supported in routers yet 2 · Account 0, Account 1'));
+      assert.ok(p.text().includes('Account is off 2 · Account 8, Account 9'));
+    } else {
+      assert.match(p.text(), /계정 6개 확인 필요 · 2개 미지원 · 2개 꺼짐/u);
+      assert.ok(p.text().includes('요청 한도 초과 3 · Account 2, Account 3 외 1개'));
+      assert.ok(p.text().includes('모델 목록 없음 3 · Account 5, Account 6 외 1개'));
+      assert.ok(p.text().includes('라우터에서 아직 지원하지 않음 2 · Account 0, Account 1'));
+      assert.ok(p.text().includes('계정 꺼짐 2 · Account 8, Account 9'));
+      assert.ok(p.text().includes('문제가 있는 모든 계정'));
+      assert.ok(p.text().includes('영향받는 계정'));
+    }
+  });
+
+test('read-only Models issue filters work in Korean and emit only sanitized account issues', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  const p = panel('models', {
+    canWrite: false,
+    locale: 'ko',
+    accounts: [
+      { accountId: 'a', providerKind: 'custom', label: 'Alpha', enabled: true },
+      { accountId: 'b', providerKind: 'custom', label: 'Beta', enabled: false },
+    ],
+    eligibility: [
+      { accountId: 'a', eligible: false, reason: 'account_protocol_unsupported' },
+      { accountId: 'b', eligible: false, reason: 'account_disabled' },
+    ],
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  assert.equal(p.writes('provider-accounts/discover-models').length, 0);
+  assert.match(p.text(), /1개 미지원 · 1개 꺼짐/u);
+  const unsupported = all(p.root).find(
+    (node) =>
+      node.tag === 'button' &&
+      (node.attributes.class ?? '').includes('mr-issue-reason') &&
+      (node.textContent ?? '').includes('라우터에서 아직 지원하지 않음 1'),
+  );
+  assert.ok(unsupported);
+  assert.equal(unsupported.textContent, '라우터에서 아직 지원하지 않음 1 · Alpha');
+  unsupported.focus();
+  unsupported.fire('click');
+  await settle();
+  assert.equal(p.doc.activeElement?.attributes['aria-pressed'], 'true');
+  assert.ok(p.text().includes('영향받는 계정'));
+  assert.ok(p.text().includes('문제가 있는 모든 계정'));
+  assert.ok(p.text().includes('이 공급자에 필요한 어댑터가 라우터에 없습니다.'));
+  assert.ok(!p.text().includes('공급자 및 키에서 켜세요.'));
+  const snapshot = snapshots.at(-1);
+  assert.deepEqual(snapshot, [
+    {
+      accountId: 'a',
+      code: 'account_protocol_unsupported',
+      title: '라우터에서 아직 지원하지 않음',
+    },
+    { accountId: 'b', code: 'account_disabled', title: '계정 꺼짐' },
+  ]);
+  for (const issue of snapshot ?? [])
+    assert.deepEqual(Object.keys(issue).sort(), ['accountId', 'code', 'title']);
+  await p.press('문제가 있는 모든 계정');
+  assert.equal(p.writes('provider-accounts/discover-models').length, 0);
+  assert.equal(p.writes('registered-models/write').length, 0);
+});
+
+test('Models emits a sanitized account issue snapshot only after discovery settles', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  let release: (() => void) | undefined;
+  const p = panel('models', {
+    accounts: [
+      { accountId: 'slow', providerKind: 'custom', label: 'Slow', enabled: true },
+      { accountId: 'bad', providerKind: 'custom', label: 'Bad', enabled: true },
+    ],
+    discover: async ({ accountId, policyOnly }) => {
+      if (policyOnly === true) return { status: 200, body: {} };
+      if (accountId === 'slow')
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return { status: 503, body: { reason: 'discovery_unauthorized', message: 'secret payload' } };
+    },
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  assert.equal(snapshots.length, 0, 'partial or loading discovery state must not be published');
+  release?.();
+  await settle();
+  const snapshot = snapshots.at(-1) ?? [];
+  assert.deepEqual(snapshot, [
+    { accountId: 'slow', code: 'discovery_unauthorized', title: 'Key rejected' },
+    { accountId: 'bad', code: 'discovery_unauthorized', title: 'Key rejected' },
+  ]);
+  for (const issue of snapshot) {
+    assert.deepEqual(Object.keys(issue).sort(), ['accountId', 'code', 'title']);
+    assert.ok(!JSON.stringify(issue).includes('secret payload'));
+    assert.ok(!JSON.stringify(issue).includes('provider.example.com'));
+  }
+  p.controller.dispose();
+});
+
+test('refresh retains the settled account issue snapshot until second-pass discovery settles', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  const pending = held<Reply>();
+  let holdDiscovery = false;
+  const p = panel('models', {
+    accounts: [{ accountId: 'one', providerKind: 'custom', label: 'First', enabled: true }],
+    eligibility: [{ accountId: 'one', eligible: false, reason: 'account_disabled' }],
+    discover: ({ policyOnly }) => {
+      if (policyOnly === true) return { status: 200, body: {} };
+      if (holdDiscovery) return pending.promise;
+      return { status: 200, body: { data: [{ id: 'alpha' }] } };
+    },
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  const settled = [{ accountId: 'one', code: 'account_disabled', title: 'Account is off' }];
+  assert.deepEqual(snapshots.at(-1), settled);
+  const beforeRefresh = snapshots.length;
+
+  p.state.eligibility = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  holdDiscovery = true;
+  await p.press('Refresh');
+  assert.equal(
+    snapshots.length,
+    beforeRefresh,
+    'refresh must not publish an intermediate empty snapshot while discovery is pending',
+  );
+  assert.deepEqual(snapshots.at(-1), settled);
+
+  pending.release({
+    status: 503,
+    body: { reason: 'discovery_unauthorized', message: 'private refresh detail' },
+  });
+  await settle();
+  assert.ok(snapshots.length > beforeRefresh);
+  assert.deepEqual(snapshots.at(-1), [
+    { accountId: 'one', code: 'discovery_unauthorized', title: 'Key rejected' },
+  ]);
+  assert.ok(!JSON.stringify(snapshots).includes('private refresh detail'));
+  p.controller.dispose();
+});
+
+test('overlapping refresh keeps the settled snapshot until the latest load settles', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  const pendingMetadata = held<Reply>();
+  let holdMetadata = false;
+  let metadataCalls = 0;
+  const accounts = [
+    {
+      accountId: 'one',
+      providerKind: 'custom',
+      label: 'First',
+      origin: 'https://provider.example.com',
+      enabled: true,
+    },
+  ];
+  const p = panel('models', {
+    canWrite: false,
+    accounts,
+    eligibility: [{ accountId: 'one', eligible: false, reason: 'account_disabled' }],
+    intercept: (path) => {
+      if (path === 'provider-accounts' && holdMetadata && ++metadataCalls === 2)
+        return pendingMetadata.promise;
+      return undefined;
+    },
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  const settled = [{ accountId: 'one', code: 'account_disabled', title: 'Account is off' }];
+  assert.deepEqual(snapshots.at(-1), settled);
+  const beforeRefresh = snapshots.length;
+
+  p.state.eligibility = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  holdMetadata = true;
+  metadataCalls = 0;
+  const refresh = p.labelled('Refresh');
+  refresh.fire('click');
+  refresh.fire('click');
+  await settle();
+  assert.equal(
+    snapshots.length,
+    beforeRefresh,
+    'stale refresh A must not publish or clear the guard while refresh B awaits metadata',
+  );
+  assert.deepEqual(snapshots.at(-1), settled);
+
+  pendingMetadata.release({ status: 200, body: { data: accounts } });
+  await settle();
+  assert.ok(snapshots.length > beforeRefresh);
+  assert.deepEqual(snapshots.at(-1), []);
+  p.controller.dispose();
+});
+
 test('an unreachable provider names the host to allow, unlike a bad key or unsupported provider', async () => {
   const accounts = ['slow', 'reset', 'key', 'native'].map((accountId) => ({
     accountId,
@@ -805,7 +1160,8 @@ test('an unreachable provider names the host to allow, unlike a bad key or unsup
   assert.ok(p.text().includes(line('slow.example.com')));
   assert.ok(p.text().includes(line('reset.example.com')));
   assert.equal(p.text().split('Outbound access').length - 1, 2);
-  assert.match(p.text(), /Key rejected\. Replace the key/u);
+  assert.match(p.text(), /Key rejected/u);
+  assert.match(p.text(), /Replace the key in Providers & Keys\./u);
   assert.match(p.text(), /Not supported in routers yet/u);
 });
 
@@ -1435,7 +1791,7 @@ test('Korean has its own wording for every visible sentence', async () => {
   await r.press('고급 설정');
   const plain = (value: string) =>
     value.replace(
-      /provider\.example\.com|IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|model/gu,
+      /provider\.example\.com|IAMRouter|Jev|HTTPS|API|ID|ms|OpenRouter|alpha|beta|gamma|router\/a|First|one|model/gu,
       '',
     );
   assert.match(p.text(), /시간 초과/u);
@@ -1642,7 +1998,8 @@ test('a malformed reload keeps the last valid state and exclusions', async () =>
       p.names().filter((name) => name !== 'First'),
       ['alpha'],
     );
-    assert.match(p.text(), /Sign-in account\. Routers need an API key/u);
+    assert.match(p.text(), /Sign-in account/u);
+    assert.match(p.text(), /Routers need an API key\./u);
     assert.match(p.text(), /Something went wrong/u);
   }
   let broken = false;
