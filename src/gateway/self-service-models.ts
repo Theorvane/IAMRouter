@@ -15,16 +15,22 @@ import {
   classifyModelId,
   type InvocationEndpoint,
   isHardBlockedModality,
+  isModelChatEligible,
   isModelModality,
   isModelSubModality,
   type ModelClassification,
   type ModelExecutionEligibility,
   modelExecutionEligibility,
+  projectHealthModality,
+  ROUTER_PURPOSES,
+  type RouterPurpose,
   requiresOperatorConfirmation,
+  routerPurposeFor,
   sanitizeIoModalityList,
 } from '../providers/model-modality.ts';
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
+import type { HealthModelModality } from '../routing/model-health-policy.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
@@ -59,6 +65,8 @@ export const registeredModelSchema = z.strictObject({
     .regex(/^(?:\/[A-Za-z0-9_-]+)*$/u)
     .default('/v1'),
   enabled: z.boolean().default(true),
+  /** Derived only from audited `allowUnclassified` confirmation; never client-supplied. */
+  chatOptIn: z.literal(true).optional(),
   capabilities: z
     .array(z.enum(['text', 'tools']))
     .min(1)
@@ -82,6 +90,7 @@ export const routerModelSchema = z.strictObject({
   id,
   displayName: displayName.optional(),
   enabled: z.boolean().default(true),
+  purpose: z.enum(ROUTER_PURPOSES).default('chat'),
   strategy: z.enum(['priority', 'weighted', 'latency', 'jev']),
   candidates: z.array(routerCandidateSchema).min(1).max(8192),
   maxAttempts: z.number().int().min(1).max(32).default(4),
@@ -109,6 +118,7 @@ function canonicalModelValue(model: RegisteredModel) {
     ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
     basePath: model.basePath,
     enabled: model.enabled,
+    ...(model.chatOptIn === true ? { chatOptIn: true } : {}),
     capabilities: [...model.capabilities].sort(),
     maxInputTokens: model.maxInputTokens,
     maxOutputTokens: model.maxOutputTokens,
@@ -130,6 +140,8 @@ function sameModelRevision(left: string, right: string): boolean {
 /** API response projection: classification and revision are never persisted inside the strict definition JSONB. */
 export type ProjectedRegisteredModel = RegisteredModel &
   ModelClassification & {
+    readonly healthModality: HealthModelModality;
+    readonly purpose: RouterPurpose;
     readonly execution: ModelExecutionEligibility;
     readonly revision?: string;
   };
@@ -191,6 +203,7 @@ function readStoredRouters(value: unknown, modelIds: readonly string[]): RouterM
       id: closedId,
       ...(name.success ? { displayName: name.data } : {}),
       enabled: false,
+      purpose: 'chat',
       strategy: 'priority',
       candidates: [],
       maxAttempts: 4,
@@ -253,8 +266,11 @@ export class SelfServiceError extends Error {
 const rowSchema = z.record(z.string(), z.unknown());
 export const selfServiceRow = (value: unknown) => rowSchema.parse(value);
 /** A write may omit the path; the account then supplies the one its provider uses. */
-const writtenModelSchema = registeredModelSchema.extend({
+const writtenModelSchema = registeredModelSchema.omit({ chatOptIn: true }).extend({
   basePath: registeredModelSchema.shape.basePath.removeDefault().optional(),
+});
+const savedRouterSchema = routerModelSchema.extend({
+  purpose: z.enum(ROUTER_PURPOSES).optional(),
 });
 type WrittenModel = z.infer<typeof writtenModelSchema>;
 const writeSchema = z.discriminatedUnion('action', [
@@ -296,7 +312,7 @@ const saveSchema = z.strictObject({
     .int()
     .min(0)
     .max(Number.MAX_SAFE_INTEGER - 1),
-  routers: z.array(routerModelSchema).max(128),
+  routers: z.array(savedRouterSchema).max(128),
 });
 export type SharedMetadataStatus = 'available' | 'missing' | 'unavailable';
 export interface SelfServiceModelLogEntry {
@@ -649,9 +665,12 @@ export function createSelfServiceModels(
   }
   function projectModel(model: RegisteredModel, revision?: string): ProjectedRegisteredModel {
     const classification = classifyModel(model.accountId, model.upstreamModelId);
+    const healthModality = projectHealthModality(classification, model.upstreamModelId);
     return {
       ...model,
       ...classification,
+      healthModality,
+      purpose: routerPurposeFor(healthModality),
       execution: modelExecutionEligibility(classification, model.enabled),
       ...(revision !== undefined ? { revision } : {}),
     };
@@ -1126,6 +1145,7 @@ export function createSelfServiceModels(
           next.upstreamModelId,
           allowUnclassified,
         );
+        const chatOptIn = confirmed ? true : saved?.chatOptIn === true ? true : undefined;
         const eventId = await audit(
           tx,
           context,
@@ -1135,7 +1155,11 @@ export function createSelfServiceModels(
         );
         await putModel(
           tx,
-          { ...next, basePath: next.basePath ?? account.defaultBasePath },
+          {
+            ...next,
+            basePath: next.basePath ?? account.defaultBasePath,
+            ...(chatOptIn ? { chatOptIn: true as const } : {}),
+          },
           eventId,
         );
       }
@@ -1151,7 +1175,8 @@ export function createSelfServiceModels(
         const model = existing.get(modelId);
         if (!model) throw new SelfServiceError(404);
         const eventId = await audit(tx, context, 'model:deactivate', modelId, 'allowed');
-        await putModel(tx, { ...model, enabled: false }, eventId);
+        const { chatOptIn: _chatOptIn, ...withoutOptIn } = model;
+        await putModel(tx, { ...withoutOptIn, enabled: false }, eventId);
       }
       return { ids };
     });
@@ -1285,7 +1310,13 @@ export function createSelfServiceModels(
           if (!sameBinding || !sameCapabilities || (!existing.enabled && mutation.model.enabled))
             throw new SelfServiceError(400, 'account_provider_retired');
           // Stored settings are not runtime authority; execution still uses requireAccount.
-          written = { ...mutation.model, basePath };
+          written = {
+            ...mutation.model,
+            basePath,
+            ...(mutation.model.enabled && existing.chatOptIn === true
+              ? { chatOptIn: true as const }
+              : {}),
+          };
         } else {
           const account = await requireAccount(mutation.model.accountId, tx);
           requireFinalProvider(mutation.model, account);
@@ -1293,6 +1324,8 @@ export function createSelfServiceModels(
             mutation.action === 'update' &&
             (mutation.model.accountId !== existing?.accountId ||
               mutation.model.upstreamModelId !== existing?.upstreamModelId);
+          const sameBindingUpdate =
+            mutation.action === 'update' && existing !== undefined && !rebinding;
           const enablingTransition =
             mutation.action === 'update' && existing?.enabled === false && mutation.model.enabled;
           if (mutation.action === 'create' || rebinding || enablingTransition) {
@@ -1311,9 +1344,13 @@ export function createSelfServiceModels(
             )
               throw new SelfServiceError(400, 'model_modality_unsupported');
           }
+          const chatOptIn =
+            mutation.model.enabled &&
+            (confirmedUnclassified || (sameBindingUpdate && existing.chatOptIn === true));
           written = {
             ...mutation.model,
             basePath: mutation.model.basePath ?? account.defaultBasePath,
+            ...(chatOptIn ? { chatOptIn: true as const } : {}),
           };
         }
       }
@@ -1331,22 +1368,34 @@ export function createSelfServiceModels(
           'allowed',
         );
       } else {
-        const model =
+        let model =
           written ??
           registeredModelSchema.parse({
             ...existing,
             ...('enabled' in mutation ? { enabled: mutation.enabled } : {}),
           });
-        if (mutation.action === 'set-enabled' && mutation.enabled) {
-          const unchangedRetired =
-            existing?.enabled === true && (await isRetiredStoredAccount(existing.accountId, tx));
-          if (!unchangedRetired) {
-            requireFinalProvider(model, await requireAccount(model.accountId, tx));
-            confirmedUnclassified = requireWriteModality(
-              model.accountId,
-              model.upstreamModelId,
-              mutation.allowUnclassified,
-            );
+        if (mutation.action === 'set-enabled') {
+          const { chatOptIn: _existingOptIn, ...withoutOptIn } = model;
+          if (!mutation.enabled) {
+            model = { ...withoutOptIn, enabled: false };
+          } else {
+            const unchangedRetired =
+              existing?.enabled === true && (await isRetiredStoredAccount(existing.accountId, tx));
+            let chatOptIn = existing?.chatOptIn === true;
+            if (!unchangedRetired) {
+              requireFinalProvider(model, await requireAccount(model.accountId, tx));
+              confirmedUnclassified = requireWriteModality(
+                model.accountId,
+                model.upstreamModelId,
+                mutation.allowUnclassified,
+              );
+              chatOptIn = confirmedUnclassified || chatOptIn;
+            }
+            model = {
+              ...withoutOptIn,
+              enabled: true,
+              ...(chatOptIn ? { chatOptIn: true as const } : {}),
+            };
           }
         } else if (model.enabled && mutation.action !== 'update') {
           requireFinalProvider(model, await requireAccount(model.accountId, tx));
@@ -1413,27 +1462,31 @@ export function createSelfServiceModels(
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
-    const { expectedGeneration, routers } = parsed.data;
-    // Editors include defaults and regenerate ranked priorities. Reserve their widest legal
-    // priority and generation spellings so every accepted set remains editable on reread.
-    const editable = {
-      expectedGeneration: Number.MAX_SAFE_INTEGER,
-      routers: routers.map((router) => ({
-        ...router,
-        candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 8191 })),
-      })),
-    };
-    if (Buffer.byteLength(JSON.stringify(editable)) > ROUTER_MODELS_MAX_BYTES)
-      throw new SelfServiceError(400, 'router_payload_too_large');
+    const { expectedGeneration } = parsed.data;
     return durable.transaction(async (tx) => {
       await lock(tx);
       const current = await listRouters(tx);
       if (current.generation !== expectedGeneration) throw new SelfServiceError(409);
-      const existingRouterCandidates = new Set(
-        current.routers.flatMap((router) =>
-          router.candidates.map((candidate) => candidate.modelId),
-        ),
+      const previousById = new Map(current.routers.map((router) => [router.id, router]));
+      // Old editors omit purpose: preserve a stored non-chat router purpose rather than
+      // silently rewriting it to chat. New routers default to chat.
+      const routers = parsed.data.routers.map((router) =>
+        routerModelSchema.parse({
+          ...router,
+          purpose: router.purpose ?? previousById.get(router.id)?.purpose ?? 'chat',
+        }),
       );
+      // Editors include defaults and regenerate ranked priorities. Reserve their widest legal
+      // priority and generation spellings so every accepted set remains editable on reread.
+      const editable = {
+        expectedGeneration: Number.MAX_SAFE_INTEGER,
+        routers: routers.map((router) => ({
+          ...router,
+          candidates: router.candidates.map((candidate) => ({ ...candidate, priority: 8191 })),
+        })),
+      };
+      if (Buffer.byteLength(JSON.stringify(editable)) > ROUTER_MODELS_MAX_BYTES)
+        throw new SelfServiceError(400, 'router_payload_too_large');
       const models = await listModels(tx);
       const modelById = new Map<string, RegisteredModel>();
       for (const model of models) if (!modelById.has(model.id)) modelById.set(model.id, model);
@@ -1447,18 +1500,24 @@ export function createSelfServiceModels(
         )
       )
         throw new SelfServiceError(400);
-      const newCandidateTargets: RegisteredModel[] = [];
+      const validations: { readonly router: RouterModel; readonly target: RegisteredModel }[] = [];
       for (const router of routers) {
+        const previous = previousById.get(router.id);
+        const purposeChanged = previous?.purpose !== router.purpose;
+        const previousCandidates = new Set(previous?.candidates.map((c) => c.modelId) ?? []);
         for (const candidate of router.candidates) {
-          if (existingRouterCandidates.has(candidate.modelId)) continue;
+          if (!purposeChanged && previousCandidates.has(candidate.modelId)) continue;
           const target = modelById.get(candidate.modelId);
-          if (target) newCandidateTargets.push(target);
+          if (target) validations.push({ router, target });
         }
       }
-      if (newCandidateTargets.length) {
+      const validationTargets = [
+        ...new Map(validations.map((entry) => [entry.target.id, entry.target])).values(),
+      ];
+      if (validationTargets.length) {
         const accounts = await tx.query(
           'SELECT provider_kind,origin FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
-          [[...new Set(newCandidateTargets.map((target) => target.accountId))]],
+          [[...new Set(validationTargets.map((target) => target.accountId))]],
         );
         if (
           accounts.rows.some((value) => {
@@ -1471,21 +1530,36 @@ export function createSelfServiceModels(
         )
           throw new SelfServiceError(400, 'account_provider_retired');
       }
-      await loadClassifications(newCandidateTargets, tx, true);
-      // Reject newly added provider-declared non-chat models while allowing existing
-      // mixed-router candidates to be renamed, copied, reordered, moved, or removed cleanly.
-      for (const target of newCandidateTargets) {
-        if (isHardBlockedModality(classifyModel(target.accountId, target.upstreamModelId)))
-          throw new SelfServiceError(400, 'model_modality_unsupported');
+      await loadClassifications(validationTargets, tx, true);
+      // Validate additions and purpose changes per router. Existing same-purpose legacy
+      // mismatches remain saveable/removable and are skipped at runtime.
+      for (const { router, target } of validations) {
+        const classification = classifyModel(target.accountId, target.upstreamModelId);
+        if (router.purpose === 'chat') {
+          if (
+            !isModelChatEligible(classification, target.upstreamModelId, target.chatOptIn === true)
+          )
+            throw new SelfServiceError(400, 'model_modality_unsupported');
+        } else {
+          const purpose = routerPurposeFor(
+            projectHealthModality(classification, target.upstreamModelId),
+          );
+          if (purpose !== router.purpose)
+            throw new SelfServiceError(400, 'model_modality_unsupported');
+        }
       }
       await collision(
         tx,
         routers.map((r) => r.id),
       );
-      await tx.query(
-        'UPDATE self_service_router_configuration SET generation=generation+1,routers=$1::jsonb WHERE singleton=true',
-        [JSON.stringify(routers)],
+      const updated = await tx.query(
+        `UPDATE self_service_router_configuration
+         SET generation=generation+1,routers=$1::jsonb
+         WHERE singleton=true AND generation=$2::bigint
+         RETURNING generation`,
+        [JSON.stringify(routers), expectedGeneration],
       );
+      if (updated.rows.length !== 1) throw new SelfServiceError(409);
       await audit(tx, context, 'routers:save', null, 'allowed');
       return { generation: expectedGeneration + 1, routers };
     });
@@ -1500,7 +1574,14 @@ export function createSelfServiceModels(
     const mappings = [];
     for (const model of models) {
       if (!model.enabled) continue;
-      if (isHardBlockedModality(classifyModel(model.accountId, model.upstreamModelId))) continue;
+      if (
+        !isModelChatEligible(
+          classifyModel(model.accountId, model.upstreamModelId),
+          model.upstreamModelId,
+          model.chatOptIn === true,
+        )
+      )
+        continue;
       const provider = await account(model.accountId, client);
       // Attested route editing understands direct OpenAI-compatible destinations only.
       if (provider?.dialect !== 'openai') continue;

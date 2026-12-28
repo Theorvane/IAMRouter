@@ -641,10 +641,27 @@ async function classifyDirectOpenAi404(
   return { verified: true, reason: 'openai-model-not-found' };
 }
 
+function isCanonicalNotFoundJson(value: unknown): boolean {
+  const obj = record(value);
+  if (!obj) return false;
+  const keys = Object.keys(obj);
+  if (keys.length === 1 && keys[0] === 'detail' && obj.detail === 'Not Found') return true;
+  if (keys.length === 1 && keys[0] === 'message' && obj.message === 'Not Found') return true;
+  if (keys.length === 1 && keys[0] === 'error' && obj.error === 'Not Found') return true;
+  return (
+    keys.length === 2 &&
+    keys.includes('code') &&
+    keys.includes('message') &&
+    obj.code === 404 &&
+    obj.message === 'Not Found'
+  );
+}
+
 /**
  * Classifies a non-OpenAI HTTP 404 response for owner-approved (e23045) fallback retry.
  * Retries ONLY when NOT aborted, NOT truncated/errored, NOT SSE/stream data, and either
- * a genuinely completed empty body OR unique-key JSON with NO usage/choices/content/output.
+ * a genuinely completed empty body, an exact canonical non-usage plain-text/JSON 404 shape,
+ * OR unique-key JSON with NO usage/choices/content/output.
  * Always keeps `possiblyBilled: true` so billing provenance remains honestly unverified.
  */
 export async function failNonOpenAi404(response: Response, signal: AbortSignal): Promise<never> {
@@ -658,6 +675,9 @@ export async function failNonOpenAi404(response: Response, signal: AbortSignal):
   }
   if (/(?:^|\r?\n)\s*(?:data|event):/u.test(read.text)) {
     fail('other', true, true, undefined, 404, false, false, false, false, 'stream-data-present');
+  }
+  if (trimmed === 'Not Found' || trimmed === '404 page not found') {
+    fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
   }
   const isJsonContentType =
     !read.contentType ||
@@ -674,6 +694,13 @@ export async function failNonOpenAi404(response: Response, signal: AbortSignal):
   }
   if (!hasUniqueJsonObjectKeys(read.text)) {
     fail('other', true, true, undefined, 404, false, false, false, false, 'duplicate-json-key');
+  }
+  const forbidden = scanForbidden404Fields(parsed, 0);
+  if (forbidden) {
+    fail('other', true, true, undefined, 404, false, false, false, false, forbidden);
+  }
+  if (isCanonicalNotFoundJson(parsed)) {
+    fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
   }
   const payloadLeak = detectUsageOrContentInJson(parsed);
   if (payloadLeak) {

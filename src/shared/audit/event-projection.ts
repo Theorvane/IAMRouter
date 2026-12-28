@@ -2,6 +2,58 @@
 const MAX_JEV_OPTIONS = 8;
 const MAX_LEGACY_JEV_OPTIONS = 255;
 
+/** Closed-set enum-only HTTP 404 diagnostics permitted on failed attempt events. */
+export const AUDIT_HTTP404_DIAGNOSTIC_REASONS = [
+  'openai-model-not-found',
+  'non-openai-no-usage-404',
+  'non-openai-host',
+  'missing-model-not-found-code',
+  'unexpected-error-type',
+  'usage-present',
+  'billing-or-quota-error',
+  'unrecognized-envelope',
+  'choices-present',
+  'content-present',
+  'stream-data-present',
+  'non-json',
+  'oversized-body',
+  'empty-body',
+  'invalid-json',
+  'duplicate-json-key',
+  'aborted',
+  'read-error',
+] as const;
+export const AUDIT_HTTP404_BODY_SHAPES = [
+  'empty',
+  'json_object',
+  'json_array',
+  'json_scalar',
+  'plain_text',
+  'event_stream',
+  'invalid_json',
+  'duplicate_json_key',
+  'oversized',
+  'incomplete',
+  'other',
+] as const;
+export const AUDIT_HTTP404_CONTENT_TYPE_CLASSES = [
+  'json',
+  'text',
+  'event_stream',
+  'other',
+  'missing',
+] as const;
+export const AUDIT_HTTP404_RETRY_BLOCKED_BY = [
+  'none',
+  'usage',
+  'content',
+  'envelope',
+  'read_fault',
+  'host',
+  'provider_contract',
+  'other',
+] as const;
+
 /** Exact nonsecret principal references; never normalized or interpreted as patterns. */
 export function validAuditPrincipalReference(value: unknown): value is string {
   return (
@@ -414,13 +466,46 @@ function details(event: RecordValue): RecordValue {
               'other',
             ] as const);
       const possiblyBilled = optionalBoolean(event.possiblyBilled);
+      const outcome = oneOf(event.outcome, ['succeeded', 'failed'] as const);
+      const httpStatus = event.httpStatus;
+      if (httpStatus !== undefined && (outcome !== 'succeeded' || httpStatus !== 200))
+        throw new InvalidGatewayAuditEvent();
+      const diagnosticReason =
+        event.diagnosticReason === undefined
+          ? undefined
+          : oneOf(event.diagnosticReason, AUDIT_HTTP404_DIAGNOSTIC_REASONS);
+      const bodyShape =
+        event.bodyShape === undefined
+          ? undefined
+          : oneOf(event.bodyShape, AUDIT_HTTP404_BODY_SHAPES);
+      const contentTypeClass =
+        event.contentTypeClass === undefined
+          ? undefined
+          : oneOf(event.contentTypeClass, AUDIT_HTTP404_CONTENT_TYPE_CLASSES);
+      const retryBlockedBy =
+        event.retryBlockedBy === undefined
+          ? undefined
+          : oneOf(event.retryBlockedBy, AUDIT_HTTP404_RETRY_BLOCKED_BY);
+      if (
+        (diagnosticReason !== undefined ||
+          bodyShape !== undefined ||
+          contentTypeClass !== undefined ||
+          retryBlockedBy !== undefined) &&
+        outcome !== 'failed'
+      )
+        throw new InvalidGatewayAuditEvent();
       return {
         routeVersion: identifier(event.routeVersion),
         modelAlias: identifier(event.modelAlias),
         candidateId: identifier(event.candidateId),
-        outcome: oneOf(event.outcome, ['succeeded', 'failed'] as const),
+        outcome,
         ...(failureCategory === undefined ? {} : { failureCategory }),
         ...(possiblyBilled === undefined ? {} : { possiblyBilled }),
+        ...(httpStatus === undefined ? {} : { httpStatus: 200 as const }),
+        ...(diagnosticReason === undefined ? {} : { diagnosticReason }),
+        ...(bodyShape === undefined ? {} : { bodyShape }),
+        ...(contentTypeClass === undefined ? {} : { contentTypeClass }),
+        ...(retryBlockedBy === undefined ? {} : { retryBlockedBy }),
       };
     }
     case 'delegated-denied':
@@ -455,15 +540,48 @@ function details(event: RecordValue): RecordValue {
               'upstream',
             ] as const);
       const possiblyBilled = optionalBoolean(event.possiblyBilled);
+      const outcome = oneOf(event.outcome, ['succeeded', 'failed'] as const);
+      const httpStatus = event.httpStatus;
+      if (httpStatus !== undefined && (outcome !== 'succeeded' || httpStatus !== 200))
+        throw new InvalidGatewayAuditEvent();
+      const diagnosticReason =
+        event.diagnosticReason === undefined
+          ? undefined
+          : oneOf(event.diagnosticReason, AUDIT_HTTP404_DIAGNOSTIC_REASONS);
+      const bodyShape =
+        event.bodyShape === undefined
+          ? undefined
+          : oneOf(event.bodyShape, AUDIT_HTTP404_BODY_SHAPES);
+      const contentTypeClass =
+        event.contentTypeClass === undefined
+          ? undefined
+          : oneOf(event.contentTypeClass, AUDIT_HTTP404_CONTENT_TYPE_CLASSES);
+      const retryBlockedBy =
+        event.retryBlockedBy === undefined
+          ? undefined
+          : oneOf(event.retryBlockedBy, AUDIT_HTTP404_RETRY_BLOCKED_BY);
+      if (
+        (diagnosticReason !== undefined ||
+          bodyShape !== undefined ||
+          contentTypeClass !== undefined ||
+          retryBlockedBy !== undefined) &&
+        outcome !== 'failed'
+      )
+        throw new InvalidGatewayAuditEvent();
       return {
         routeVersion: identifier(event.routeVersion),
         modelAlias: identifier(event.modelAlias),
         upstreamModelId: identifier(event.upstreamModelId),
         candidateIds: identifiers(event.candidateIds),
         authorizedProviderSlugs: identifiers(event.authorizedProviderSlugs),
-        outcome: oneOf(event.outcome, ['succeeded', 'failed'] as const),
+        outcome,
         ...(failureCategory === undefined ? {} : { failureCategory }),
         ...(possiblyBilled === undefined ? {} : { possiblyBilled }),
+        ...(httpStatus === undefined ? {} : { httpStatus: 200 as const }),
+        ...(diagnosticReason === undefined ? {} : { diagnosticReason }),
+        ...(bodyShape === undefined ? {} : { bodyShape }),
+        ...(contentTypeClass === undefined ? {} : { contentTypeClass }),
+        ...(retryBlockedBy === undefined ? {} : { retryBlockedBy }),
       };
     }
     case 'usage-handoff-failed': {
