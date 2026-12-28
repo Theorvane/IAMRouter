@@ -342,6 +342,8 @@ export const ko: LocaleDictionary = {
   'error.code.invalid_request': '요청이 올바르지 않습니다. 입력값을 확인하고 다시 시도하세요.',
   'error.code.not_found': '요청한 리소스를 찾을 수 없습니다.',
   'error.code.conflict': '충돌: 리소스가 변경되었거나 보호 규칙에 의해 차단되었습니다.',
+  'error.code.model_revision_conflict':
+    '저장이 완료되기 전에 다른 관리자가 이 모델을 변경했습니다. 최신 저장 값을 확인한 뒤 다시 저장하세요.',
   'error.code.try_later': '요청이 너무 많습니다. 잠시 후 다시 시도하세요.',
   'error.code.unavailable': '관리 서비스를 일시적으로 사용할 수 없습니다.',
   'error.code.method_not_allowed': '읽기 전용 모드에서는 이 작업이 비활성화되어 있습니다.',

@@ -1914,6 +1914,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               }
               return commit(error(503, 'management_audit_unavailable'));
             }
+            if (
+              failure instanceof SelfServiceError &&
+              failure.status === 409 &&
+              failure.code === 'model_revision_conflict' &&
+              failure.current !== undefined
+            ) {
+              return commit(
+                response(409, {
+                  error: 'conflict',
+                  reason: 'model_revision_conflict',
+                  current: failure.current,
+                }),
+              );
+            }
             return commit(
               error(
                 status,

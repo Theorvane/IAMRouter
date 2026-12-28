@@ -342,6 +342,8 @@ export const en = {
   'error.code.invalid_request': 'The request was invalid. Verify the entered values and try again.',
   'error.code.not_found': 'The requested resource was not found.',
   'error.code.conflict': 'Conflict: the resource changed or is protected against this operation.',
+  'error.code.model_revision_conflict':
+    'Another administrator changed this model before your save completed. Review the latest saved values and save again.',
   'error.code.try_later': 'Too many requests. Wait briefly and try again.',
   'error.code.unavailable': 'The management service is temporarily unavailable.',
   'error.code.method_not_allowed': 'This action is disabled in read-only mode.',

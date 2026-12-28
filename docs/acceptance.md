@@ -1,3 +1,9 @@
+## Atomic self-service model revision CAS (#1216)
+
+- `GET /management/v1/registered-models` (unpaged and paged) projects a deterministic read-only `revision` on each registered model without altering stored `definition` JSONB, migrations, or PostgreSQL grants. Every mutation (`update`, `set-enabled`, `activate` on an existing row, `deactivate`) advances `updated_at_ms` strictly monotonically so concurrent edits and same-millisecond ABA transitions always change `revision`.
+- `POST /management/v1/registered-models/write` (`action: "update"`) atomically compares a supplied `expectedRevision` against the stored row inside the PostgreSQL transaction lock and guarded `UPDATE ... WHERE` predicate. Stale revisions (including concurrent enable/disable changes between read and save) leave the newer row untouched, record a durable `conflict` audit event, and return HTTP `409` with `{ error: "conflict", reason: "model_revision_conflict", current }` containing the authoritative projected model without secrets. Malformed revisions return `400`, concurrent deletion returns `404`, and existing auth, CSRF, IAM, and restricted-role boundaries remain enforced.
+- Both management consoles (built-in and shadcn, EN/KO, desktop/mobile) send `expectedRevision` when saving model settings, reconcile the authoritative saved model on `409`, retain unsaved draft edits, display conflicting and externally changed fields (including `Enabled`), block saving until explicit review (`Keep my values` or `Discard edits`), and succeed on re-save against the refreshed revision. See [contract](../contracts/self-service-models.md) and [plan](plans/1216-model-revision-cas.md).
+
 ## Account discovery policy (#1239 / THE-250)
 
 - Official OpenAI/Google/Mistral list every valid compatible candidate without added pricing/curated caps. Other kinds use deterministic reviewed selection; missing/mixed price and name-only free claims stay unknown.

@@ -2666,3 +2666,138 @@ for (const locale of ['en', 'ko'] as const)
       assert.doesNotMatch(p.text(), /Retired provider destination|Saved records are preserved/u);
     assert.equal(requests, 0);
   });
+
+for (const locale of ['en', 'ko'] as const)
+  test(`server-side model revision CAS conflict preserves draft edits and blocks overwrite in ${locale}`, async () => {
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+    const rev3 = '3'.repeat(64);
+    let interceptedFirstSave = false;
+    const p = panel('models', {
+      locale,
+      models: [registered('alpha', true, { revision: rev1 })],
+      intercept: (path, body) => {
+        if (path === 'registered-models/write' && body?.action === 'update') {
+          if (!interceptedFirstSave) {
+            interceptedFirstSave = true;
+            // Simulate another administrator disabling alpha right between preflight GET and POST.
+            const latest = registered('alpha', false, { revision: rev2 });
+            p.state.models = [latest];
+            return {
+              status: 409,
+              body: { error: 'conflict', reason: 'model_revision_conflict', current: latest },
+            };
+          }
+          if (body.expectedRevision !== rev2) {
+            return {
+              status: 409,
+              body: {
+                error: 'conflict',
+                reason: 'model_revision_conflict',
+                current: p.state.models[0],
+              },
+            };
+          }
+          const saved = { ...(body.model as Json), revision: rev3 };
+          p.state.models = [saved];
+          return { status: 200, body: { id: 'alpha', revision: rev3 } };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.press(locale === 'ko' ? 'alpha 설정' : 'Settings for alpha');
+    await p.type(locale === 'ko' ? '표시 이름' : 'Display name', 'My Draft Name');
+    await p.press(locale === 'ko' ? '설정 저장' : 'Save settings');
+
+    // First write sent expectedRevision=rev1 without leaking revision inside model payload.
+    const firstWrite = p.writes('registered-models/write')[0] as {
+      action: string;
+      expectedRevision?: string;
+      model: Json;
+    };
+    assert.equal(firstWrite.action, 'update');
+    assert.equal(firstWrite.expectedRevision, rev1);
+    assert.equal(Object.hasOwn(firstWrite.model, 'revision'), false);
+
+    // Concurrent disable was NOT overwritten, draft edit is preserved, Save is blocked, and conflict is surfaced.
+    assert.equal(p.state.models[0]?.enabled, false);
+    assert.equal(p.labelled(locale === 'ko' ? '표시 이름' : 'Display name').value, 'My Draft Name');
+    assert.equal(p.labelled(locale === 'ko' ? '설정 저장' : 'Save settings').disabled, true);
+    assert.match(p.text(), locale === 'ko' ? /다른 사용자가 변경함/u : /Changed by someone else/u);
+    assert.match(p.text(), locale === 'ko' ? /활성화: 저장된 값 꺼짐/u : /Enabled: saved off/u);
+
+    // Explicit review re-enables Save and submits with refreshed expectedRevision=rev2 while keeping enabled=false.
+    await p.press(locale === 'ko' ? '내 값 유지' : 'Keep my values');
+    assert.equal(p.labelled(locale === 'ko' ? '표시 이름' : 'Display name').value, 'My Draft Name');
+    assert.equal(p.labelled(locale === 'ko' ? '설정 저장' : 'Save settings').disabled, false);
+    await p.press(locale === 'ko' ? '설정 저장' : 'Save settings');
+
+    const secondWrite = p.writes('registered-models/write')[1] as {
+      action: string;
+      expectedRevision?: string;
+      model: Json;
+    };
+    assert.equal(secondWrite.expectedRevision, rev2);
+    assert.equal(secondWrite.model.enabled, false);
+    assert.equal(secondWrite.model.displayName, 'My Draft Name');
+    assert.equal(p.state.models[0]?.enabled, false);
+    assert.equal(p.state.models[0]?.displayName, 'My Draft Name');
+    assert.match(p.text(), locale === 'ko' ? /모델 설정을 저장했습니다/u : /Model settings saved/u);
+    p.controller.dispose();
+  });
+
+test('server-side 409 conflict with same-field edit and failed follow-up read still reconciles authoritative current state', async () => {
+  const rev1 = 'a'.repeat(64);
+  const rev2 = 'b'.repeat(64);
+  let conflicted = false;
+  const p = panel('models', {
+    models: [registered('alpha', true, { maxOutputTokens: 4096, revision: rev1 })],
+    intercept: (path, body) => {
+      if (path === 'registered-models/write' && body?.action === 'update' && !conflicted) {
+        conflicted = true;
+        const latest = registered('alpha', true, { maxOutputTokens: 123, revision: rev2 });
+        p.state.models = [latest];
+        return {
+          status: 409,
+          body: { error: 'conflict', reason: 'model_revision_conflict', current: latest },
+        };
+      }
+      if (conflicted && path === 'registered-models') {
+        return { status: 503, body: {} };
+      }
+      return undefined;
+    },
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Most output tokens', '200');
+  await p.press('Save settings');
+  assert.equal(p.labelled('Most output tokens').value, '200');
+  assert.equal(p.labelled('Save settings').disabled, true);
+  assert.match(p.text(), /Most output tokens: saved 123, yours 200/u);
+  await p.press('Discard edits');
+  assert.equal(p.labelled('Most output tokens').value, '123');
+  p.controller.dispose();
+});
+
+test('concurrent model removal between preflight GET and POST surfaces removal without recreating', async () => {
+  const rev1 = 'c'.repeat(64);
+  const p = panel('models', {
+    models: [registered('alpha', true, { revision: rev1 })],
+    intercept: (path, body) => {
+      if (path === 'registered-models/write' && body?.action === 'update') {
+        p.state.models = [];
+        return { status: 404, body: { error: 'not_found' } };
+      }
+      return undefined;
+    },
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await p.type('Display name', 'Removed Model Edit');
+  await p.press('Save settings');
+  assert.match(p.text(), /was removed/u);
+  assert.equal(p.state.models.length, 0);
+  p.controller.dispose();
+});
