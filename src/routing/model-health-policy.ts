@@ -112,20 +112,31 @@ export interface ModelHealthBadge {
 const FEATURE_QUALIFICATION_PATTERN =
   /\b(?:(?:for|with|when|using)\s+(?:streaming|images?|vision|tools?|function(?:\s+call(?:ing|s)?)?|structured\s+outputs?|json(?:\s+mode|\s+schema)?|audio|video|files?|attachments?|pdf|reasoning)|(?:image|audio|video|file|vision|multimodal|tool|streaming|structured)\s+(?:input|output|generation|mode))\b/iu;
 
+const MODEL_IDENTITY_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^(?:this (?:is |model is )?)?not a chat model(?:\s*(?:[,;]|and\b)[\s\S]*)?$/iu,
+  /^(?:this (?:is |model is )?)?an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[,;][\s\S]*)?$/iu,
+]);
+
 const UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS: readonly RegExp[] = Object.freeze([
   /^(?:this |the )?model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?(?:\s*[.!;][\s\S]*)?$/iu,
   /^chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;][\s\S]*)?$/iu,
   /^chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;][\s\S]*)?$/iu,
   /^model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat(?:\s*[.!;][\s\S]*)?$/iu,
   /^(?:this |the )?model only supports (?:the )?(?:legacy )?completions endpoint(?:\s*[.!;][\s\S]*)?$/iu,
-  /^(?:this (?:is |model is )?)?not a chat model(?:\s*(?:[.!;,]|and\b)[\s\S]*)?$/iu,
-  /^(?:this (?:is |model is )?)?an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[.!;,][\s\S]*)?$/iu,
-  /^(?:please )?use \/v1\/(?:embeddings|completions|audio|images|rerank)\b[\s\S]*$/iu,
 ]);
 
 function matchesUnqualifiedChatUnsupported(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || FEATURE_QUALIFICATION_PATTERN.test(trimmed)) return false;
+  if (!trimmed) return false;
+  const firstSentence = trimmed.split(/[.!?]/u, 1)[0]?.trim() ?? '';
+  if (
+    firstSentence &&
+    !FEATURE_QUALIFICATION_PATTERN.test(firstSentence) &&
+    MODEL_IDENTITY_PATTERNS.some((pattern) => pattern.test(firstSentence))
+  ) {
+    return true;
+  }
+  if (FEATURE_QUALIFICATION_PATTERN.test(trimmed)) return false;
   return UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 

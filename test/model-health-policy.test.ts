@@ -399,6 +399,26 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
     );
   }
 
+  // Endpoint advice alone does not rule out text chat on either 400 or 422.
+  for (const httpStatus of [400, 422] as const) {
+    for (const adviceMessage of [
+      'Please use /v1/images/edits to edit images. Plain text chat is supported.',
+      'Please use /v1/audio/transcriptions to transcribe audio.',
+    ]) {
+      const res = classifyModelHealthFailure({ httpStatus, errorMessage: adviceMessage });
+      assert.equal(res.status, 'error', `expected error for ${httpStatus}: ${adviceMessage}`);
+      assert.equal(res.cooldownKind, 'short');
+      assert.equal(res.reasonCode, httpStatus === 400 ? 'http_400' : 'http_422');
+    }
+    const identityWithExplanation = classifyModelHealthFailure({
+      httpStatus,
+      errorMessage: 'This is not a chat model. It is designed for image generation.',
+    });
+    assert.equal(identityWithExplanation.status, 'non_chat');
+    assert.equal(identityWithExplanation.cooldownKind, 'long');
+    assert.equal(identityWithExplanation.reasonCode, 'modality_mismatch');
+  }
+
   // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
   const chatUnsupported = classifyModelHealthFailure({
     httpStatus: 422,
