@@ -8,6 +8,8 @@ import {
   startShadcnManagementPreview,
 } from '../scripts/preview-management-shadcn.ts';
 import { createManagementBrowserHandler } from '../src/management/browser-http.ts';
+import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
+import { createSelfServicePanelRequest } from '../src/management/self-service-request.ts';
 import {
   buildProviderUsageSummary,
   STACKED_BAR_VIEWBOX_WIDTH,
@@ -577,4 +579,58 @@ test('summarizeUsageAnalytics computes measured outcomes, latency, tokens, and m
   assert.equal(empty.reportedCost, 'Unknown');
   assert.deepEqual(empty.byModel, []);
   assert.deepEqual(empty.byProvider, []);
+});
+
+test('both built-in and shadcn management console bundles ship model revision CAS conflict handling', async () => {
+  const shadcn = await buildManagementShadcnAssets(process.cwd());
+  const builtinRes = managementBrowserResponse(
+    new Request('https://management.example.com/management.js', {
+      headers: {
+        host: 'management.example.com',
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    }),
+    'https://management.example.com',
+  );
+  assert.ok(builtinRes);
+  assert.equal(builtinRes.status, 200);
+  const builtin = await builtinRes.text();
+  for (const [label, bundle] of [
+    ['shadcn', shadcn.javascript],
+    ['builtin', builtin],
+  ] as const) {
+    assert.match(bundle, /expectedRevision/u, `${label} bundle must send expectedRevision`);
+    assert.match(
+      bundle,
+      /model_revision_conflict/u,
+      `${label} bundle must handle model_revision_conflict`,
+    );
+  }
+  const rev1 = '1'.repeat(64);
+  const rev2 = '2'.repeat(64);
+  let sentBody = '';
+  const panelReq = createSelfServicePanelRequest(async (path, init) => {
+    assert.equal(path, '/management/v1/registered-models/write');
+    sentBody = String(init?.body ?? '');
+    return new Response(
+      JSON.stringify({
+        error: 'conflict',
+        reason: 'model_revision_conflict',
+        current: { id: 'alpha', enabled: false, revision: rev2 },
+      }),
+      { status: 409, headers: { 'content-type': 'application/json' } },
+    );
+  }, new AbortController().signal);
+  const res = await panelReq('/management/v1/registered-models/write', {
+    method: 'POST',
+    body: { action: 'update', expectedRevision: rev1, model: { id: 'alpha', enabled: true } },
+  });
+  assert.equal(JSON.parse(sentBody).expectedRevision, rev1);
+  assert.equal(res.status, 409);
+  assert.equal(res.ok, false);
+  const body = (await res.json()) as { reason: string; current: { revision: string } };
+  assert.equal(body.reason, 'model_revision_conflict');
+  assert.equal(body.current.revision, rev2);
 });
