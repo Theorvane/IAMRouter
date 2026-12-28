@@ -128,8 +128,11 @@ const UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS: readonly RegExp[] = Object.freeze([
 function matchesUnqualifiedChatUnsupported(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  const firstSentence = trimmed.split(/[.!?]/u, 1)[0]?.trim() ?? '';
+  const match = /^([^.!?]+)([.!?])?/u.exec(trimmed);
+  const firstSentence = match?.[1]?.trim() ?? '';
+  const terminator = match?.[2];
   if (
+    terminator !== '?' &&
     firstSentence &&
     !FEATURE_QUALIFICATION_PATTERN.test(firstSentence) &&
     MODEL_IDENTITY_PATTERNS.some((pattern) => pattern.test(firstSentence))

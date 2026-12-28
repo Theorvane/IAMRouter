@@ -149,6 +149,11 @@ Exact planned integration points:
 - **P2 endpoint advice alone** (`src/routing/model-health-policy.ts`): Removed the standalone `"Please use /v1/..."` branch so endpoint advice alone (`"Please use /v1/images/edits to edit images. Plain text chat is supported."`, `"Please use /v1/audio/transcriptions to transcribe audio."`) stays short-cooldown `error` on 400 and 422.
 - **P3 first-sentence model identity before explanation filter** (`src/routing/model-health-policy.ts`): Checked the trimmed first sentence against unequivocal `MODEL_IDENTITY_PATTERNS` before running `FEATURE_QUALIFICATION_PATTERN` on later sentences, so `"This is not a chat model. It is designed for image generation."` returns 24h `non_chat` while feature-qualified rejections remain short `error`.
 
+## Review 6526463476 Round 6 remediation notes
+
+- **P2 preserve sentence terminator** (`src/routing/model-health-policy.ts`): Captured the first sentence's terminator (`.`, `!`, `?`, or end-of-string) instead of stripping `?`, so interrogative hints (`"Not a chat model? Check whether you selected the right endpoint."`) stay short-cooldown `error` on 400 and 422 while declarative assertions (`.`, `!`, EOF) remain 24h `non_chat`.
+- **P3 contract alignment** (`contracts/model-health.md`): Removed `use /v1/embeddings` from positive-evidence examples and explicitly documented that standalone endpoint advice and interrogative hints are insufficient for 24h `non_chat`.
+
 ## Delivery
 
 - Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.

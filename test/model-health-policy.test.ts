@@ -417,6 +417,15 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
     assert.equal(identityWithExplanation.status, 'non_chat');
     assert.equal(identityWithExplanation.cooldownKind, 'long');
     assert.equal(identityWithExplanation.reasonCode, 'modality_mismatch');
+
+    // Interrogative troubleshooting hints ending in '?' must stay short errors.
+    const questionHint = classifyModelHealthFailure({
+      httpStatus,
+      errorMessage: 'Not a chat model? Check whether you selected the right endpoint.',
+    });
+    assert.equal(questionHint.status, 'error');
+    assert.equal(questionHint.cooldownKind, 'short');
+    assert.equal(questionHint.reasonCode, httpStatus === 400 ? 'http_400' : 'http_422');
   }
 
   // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
