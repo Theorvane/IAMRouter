@@ -297,6 +297,8 @@ textarea.pg-field { resize: vertical; }
   field-sizing: content;
   resize: none;
 }
+.pg-box > textarea.pg-input:focus-visible { outline: none; }
+.pg-box:has(> textarea.pg-input:focus-visible) { outline: 2px solid var(--tv-ring); outline-offset: 1px; }
 .pg-box-row { position: relative; }
 .pg-actions { display: flex; align-items: center; justify-content: space-between; }
 .pg-files { display: flex; flex-wrap: wrap; gap: 6px; }
