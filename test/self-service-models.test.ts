@@ -2376,6 +2376,242 @@ function syntheticHttps(
   };
 }
 
+test('THE-276 authenticated router ID calls preserve alternate-account and fallback bounds', async (t) => {
+  for (const scenario of [
+    'quota',
+    'cooldown',
+    'disabled',
+    '429',
+    'verified-404',
+    'ambiguous-404',
+    'deny-alternate',
+    'attempt-cap',
+    'deadline',
+    'reservation-denied',
+  ] as const) {
+    await t.test(scenario, async () => {
+      const f = await executionFixture();
+      try {
+        await f.accounts.write(actor, {
+          action: 'create',
+          accountId: 'alternate',
+          providerKind: 'custom',
+          origin: 'https://alternate.example.com',
+          label: 'Alternate',
+          enabled: true,
+          credential: 'synthetic-alternate-secret',
+        });
+        await f.service.writeModel(actor, {
+          action: 'update',
+          allowUnclassified: true,
+          model: { id: 'b', accountId: 'alternate', upstreamModelId: 'b', timeoutMs: 30000 },
+        });
+        await f.service.writeModel(actor, {
+          action: 'update',
+          allowUnclassified: true,
+          model: { id: 'a', accountId: 'synthetic', upstreamModelId: 'a', timeoutMs: 30000 },
+        });
+        if (scenario === 'verified-404') {
+          await f.accounts.write(actor, {
+            action: 'create',
+            accountId: 'direct-openai',
+            providerKind: 'openai',
+            origin: 'https://api.openai.com',
+            label: 'Direct OpenAI synthetic',
+            enabled: true,
+            credential: 'synthetic-openai-secret',
+          });
+          await f.service.writeModel(actor, {
+            action: 'update',
+            allowUnclassified: true,
+            model: { id: 'a', accountId: 'direct-openai', upstreamModelId: 'a', timeoutMs: 30000 },
+          });
+        }
+        await f.service.saveRouters(actor, {
+          expectedGeneration: 1,
+          routers: [
+            {
+              id: 'router/custom-1',
+              strategy: 'priority',
+              candidates: [
+                { modelId: 'a', priority: 0 },
+                { modelId: 'b', priority: 1 },
+              ],
+              maxAttempts: scenario === 'attempt-cap' ? 1 : 2,
+              totalTimeoutMs: scenario === 'deadline' ? 10000 : 60000,
+            },
+          ],
+        });
+        const saved = await f.service.listRouters();
+        if (scenario === 'quota') {
+          await f.accounts.write(actor, {
+            action: 'update',
+            accountId: 'synthetic',
+            label: 'Limited',
+            enabled: true,
+            quotaUnit: 'RPD',
+            quotaLimit: 1,
+          });
+          await f.db.query(
+            "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:admin','a','synthetic',1,1000)",
+          );
+        }
+        if (scenario === 'cooldown')
+          await f.accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId: 'synthetic',
+            cooldownUntilMs: 90000,
+          });
+        if (scenario === 'disabled')
+          await f.accounts.write(actor, {
+            action: 'set-enabled',
+            accountId: 'synthetic',
+            enabled: false,
+          });
+        if (scenario === 'deny-alternate')
+          await f.db.query('UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id=$2', [
+            JSON.stringify([
+              ...f.principal.statements,
+              { effect: 'Deny', actions: ['llm:UseProvider'], resources: ['provider:alternate'] },
+            ]),
+            'admin',
+          ]);
+        await f.db.query(
+          "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','limits','USD',100000,100,100,100000,$1)",
+          [scenario === 'reservation-denied'],
+        );
+        const contacts: string[] = [];
+        const makeRuntime = () =>
+          f.runtime({
+            httpsRequest: syntheticHttps((wire) => {
+              const { model } = JSON.parse(wire) as { model: string };
+              contacts.push(model);
+              if (model === 'b') return { status: 200, body: f.completion(model) };
+              if (scenario === 'deadline') f.advance(11000);
+              return {
+                status: scenario.endsWith('404') ? 404 : 429,
+                body:
+                  scenario === 'verified-404'
+                    ? JSON.stringify({
+                        error: { type: 'invalid_request_error', code: 'model_not_found' },
+                      })
+                    : 'private synthetic error',
+              };
+            }),
+          });
+        const session = await managementFixture(f, { runtime: makeRuntime(), socket: true });
+        try {
+          // Independent runtime per API request isolates each boundary's first-failure case;
+          // persistent cooldown behavior is exercised by the existing strategy tests.
+          const gateway = (request: Request) =>
+            createPostgresOwnedChatHandler({
+              connection: f.connection,
+              now: () => 1000,
+              newRequestId: randomUUID,
+              bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+              resolveSecret: async () => {
+                throw new Error('legacy secret used');
+              },
+              loadRuntimeApproval: async () => {
+                throw new Error('legacy approval used');
+              },
+              readHealth: () => {
+                throw new Error('legacy health used');
+              },
+              resolveEvidence: async () => undefined,
+              selfServiceRuntime: makeRuntime(),
+            })(request);
+          const tokens = createProxyTokenService({
+            store: createPostgresProxyCredentialStore(f.connection),
+            now: () => 1000,
+          });
+          const issued = await tokens.issue({
+            principalId: f.principal.id,
+            actorId: f.principal.id,
+            requestId: 'issue',
+            expiresAt: 100000,
+          });
+          const socket = createNodeRequestServer(gateway);
+          await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
+          try {
+            const address = socket.address();
+            assert.ok(address && typeof address === 'object');
+            const request = {
+              model: 'router/custom-1',
+              messages: [{ role: 'user', content: 'Hello' }],
+            };
+            for (const path of ['playground', '/v1/chat/completions', '/api/v1/chat/completions']) {
+              contacts.length = 0;
+              const answer: Response =
+                path === 'playground'
+                  ? await session.post('/management/v1/playground/test', request)
+                  : await fetch(`http://127.0.0.1:${address.port}${path}`, {
+                      method: 'POST',
+                      headers: {
+                        authorization: `Bearer ${issued.token}`,
+                        'content-type': 'application/json',
+                      },
+                      body: JSON.stringify(request),
+                    });
+              const body = await answer.text();
+              // Keep the next independent request aligned with the authentication clock.
+              if (scenario === 'deadline' && contacts.includes('a')) f.advance(-11000);
+              const success = ['quota', 'cooldown', 'disabled', '429', 'verified-404'].includes(
+                scenario,
+              );
+              assert.equal(answer.status === 200, success, `${path}: ${body}`);
+              assert.deepEqual(
+                contacts,
+                scenario === 'reservation-denied'
+                  ? []
+                  : ['quota', 'cooldown', 'disabled'].includes(scenario)
+                    ? ['b']
+                    : success
+                      ? ['a', 'b']
+                      : ['a'],
+                `${path}: ${body}`,
+              );
+              assert.doesNotMatch(
+                body,
+                /private synthetic error|synthetic-(?:alternate|openai|provider)-secret/u,
+              );
+              if (success) assert.match(body, /Answer b/u);
+            }
+          } finally {
+            await new Promise<void>((resolve, reject) =>
+              socket.close((e) => (e ? reject(e) : resolve())),
+            );
+          }
+        } finally {
+          await session.close();
+        }
+        assert.deepEqual(
+          await f.service.listRouters(),
+          saved,
+          'execution preserves saved order and budgets',
+        );
+        if (scenario === 'quota') {
+          const slots = await f.db.query(
+            "SELECT attempt_id,debit::text FROM routing_reservation_attempts WHERE candidate_id='a'",
+          );
+          assert.equal(slots.rows.length, 3);
+          assert.deepEqual(
+            slots.rows,
+            Array.from({ length: 3 }, () => ({ attempt_id: null, debit: '0' })),
+          );
+        }
+        if (scenario === 'reservation-denied')
+          assert.equal(
+            (await f.db.query('SELECT * FROM self_service_attempt_liabilities')).rows.length,
+            0,
+          );
+      } finally {
+        await f.close();
+      }
+    });
+  }
+});
+
 async function executionFixture() {
   const f = await fixture();
   let time = 1000;

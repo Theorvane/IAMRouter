@@ -138,13 +138,6 @@ for (const [accountId, providerKind, label, origin, credential] of [
     'synthetic-google-credential',
   ],
   [
-    'openrouter-main',
-    'openrouter',
-    'OpenRouter',
-    'https://openrouter.ai',
-    'synthetic-openrouter-credential',
-  ],
-  [
     'workers-main',
     'cloudflare',
     'Workers AI',
@@ -193,12 +186,6 @@ const catalogues: Record<string, unknown> = {
       supportedGenerationMethods: ['generateContent'],
     })),
   },
-  'openrouter.ai': {
-    data: ['meta-llama/llama-3.3-70b', 'qwen/qwen3-32b'].map((id) => ({
-      id,
-      architecture: { output_modalities: ['text'] },
-    })),
-  },
   'api.cloudflare.com': {
     result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { name: 'Text Generation' } }],
   },
@@ -214,7 +201,6 @@ if (discoveryPolicyFixture)
 /** Chat answers only at the path each provider really uses, so a wrong saved path is visible. */
 const chatPaths: Record<string, string> = {
   'api.groq.com': '/openai/v1/chat/completions',
-  'openrouter.ai': '/api/v1/chat/completions',
   'api.cloudflare.com': '/client/v4/accounts/cf-account-0001/ai/v1/chat/completions',
 };
 const models = createSelfServiceModels({ connection, wrappingKeyFile: keyFile, now: Date.now });
@@ -736,9 +722,10 @@ const server = createServer(async (req, res) => {
       headers: incoming,
       ...(body ? { body } : {}),
     });
-    const response = url.pathname.startsWith('/v1/')
-      ? await gateway(request)
-      : await management(request);
+    const response =
+      url.pathname.startsWith('/v1/') || url.pathname.startsWith('/api/v1/')
+        ? await gateway(request)
+        : await management(request);
     if (
       url.pathname === '/management/v1/provider-accounts/discover-models' &&
       catalogMode === 'hold-response' &&
