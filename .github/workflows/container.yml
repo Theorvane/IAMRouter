@@ -1,9 +1,14 @@
 name: Container
 on:
   push:
+    branches: [main]
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
 permissions:
   contents: read
+concurrency:
+  group: container-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   container:
     runs-on: ubuntu-latest
