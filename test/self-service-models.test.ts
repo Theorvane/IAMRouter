@@ -3677,6 +3677,20 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       JSON.stringify({
         error: { status: 'NOT_FOUND', code: '200', message: 'model not found' },
       }),
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          reason: 'charge_applied',
+        },
+      }),
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          reason: 'cost: USD 0.02',
+        },
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3862,6 +3876,26 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [
         JSON.stringify({ error: { status: 'NOT_FOUND', code: '200', message: 'model not found' } }),
         'unrecognized-envelope',
+      ],
+      [
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            code: 'model_not_found',
+            reason: 'charge_applied',
+          },
+        }),
+        'billing-or-quota-error',
+      ],
+      [
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            code: 'model_not_found',
+            reason: 'cost: USD 0.02',
+          },
+        }),
+        'billing-or-quota-error',
       ],
       [
         JSON.stringify({ error: { details: [{ code: 'insufficient_quota' }] } }),

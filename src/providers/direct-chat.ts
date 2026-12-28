@@ -327,7 +327,7 @@ function normalize404Compact(value: string): string {
 const COMPACT_TOKEN_OR_BILLING_PATTERN =
   /(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)/u;
 const COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN =
-  /(?:quota|billing|billed|payment|credit|overage|charged|usage|token|insufficientfunds|insufficientcredits|insufficientbalance|ratelimit|limitexceeded)/u;
+  /(?:charge|cost|bill|quota|payment|credit|overage|debit|deduct|fee|invoice|usage|token|insufficient|ratelimit|limitexceeded|usd)/u;
 const ERROR_CODE_404_FIELDS = new Set([
   'code',
   'type',
