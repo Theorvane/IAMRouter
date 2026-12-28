@@ -1,0 +1,126 @@
+{
+  "optimization": "Lossless IDAT zlib level 9; decompressed scanlines unchanged; ancillary chunks preserved",
+  "totalBytes": 1383213,
+  "images": [
+    {
+      "file": "builtin-playground-catppuccin-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 139076,
+      "originalBytes": 165746,
+      "sha256": "76dee83ce3cfa66ce156b551fc6da576dcf4f7cc9c0c104ca217cf61560adea3",
+      "scanlinesSha256": "8e3590b4d851ff406127e24c32d5fb7ebd6a8e53b454963bbd288e2742854244",
+      "lossless": true
+    },
+    {
+      "file": "builtin-settings-catppuccin-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 117579,
+      "originalBytes": 145683,
+      "sha256": "9d4da4c90443ef4f530fc3eed1c07e1e20aa9be7d1bf0a23eb73045e0f184b1c",
+      "scanlinesSha256": "f914cc7f270e2379659188f35ba073467d2372698fff9ac9907d63e4e04339fa",
+      "lossless": true
+    },
+    {
+      "file": "builtin-settings-theorvane-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 115972,
+      "originalBytes": 144045,
+      "sha256": "86ac7d2ee90f1e517b8ee26cb324cc48c84aa19457910500ba2f17cc28ad0a45",
+      "scanlinesSha256": "22c30974f40cd6fb7ee43d18f4ede003da6c3b15682046b9625f8b2f3ba81d7c",
+      "lossless": true
+    },
+    {
+      "file": "builtin-settings-theorvane-light.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 115968,
+      "originalBytes": 143640,
+      "sha256": "b2de8159ad2ed5cc9fab8e3346325c545b9fb0feb1cabab267f4512d0650e29c",
+      "scanlinesSha256": "0e33c7ee849d11b17441b82fd5b921845ab95e4b993422b308e069f1e0064a29",
+      "lossless": true
+    },
+    {
+      "file": "builtin-settings-tokyo-night-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 116220,
+      "originalBytes": 144761,
+      "sha256": "75840eff509989e590e1d7cefa5f2e9db2417da2fe7e0ca522a2273a7fc8eb64",
+      "scanlinesSha256": "f8c3309c56a43b6e29e33d19658691dda06857508f01d476b9bc5f72c6ab3446",
+      "lossless": true
+    },
+    {
+      "file": "signin-theorvane-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 59107,
+      "originalBytes": 84069,
+      "sha256": "37153dc4d235b4bea772608a5c81b986f0df9a103791bf7cfb1f15432d599472",
+      "scanlinesSha256": "82d5a44f2adc8096bb8cbdbb24f5a1524e4f0d034d86cecbe3678d6174875525",
+      "lossless": true
+    },
+    {
+      "file": "signin-theorvane-light.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 59017,
+      "originalBytes": 83435,
+      "sha256": "44398f8551b3f0fe976d70479f3db48d91a6d2cca0a5c8433480b416e9d61ac7",
+      "scanlinesSha256": "2f4e751548d7d753e8be7b9f16db61bace6a39a3ba8dab4575bf5b3aff5b0501",
+      "lossless": true
+    },
+    {
+      "file": "workspace-playground-tokyo-night-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 127566,
+      "originalBytes": 157227,
+      "sha256": "baaa0d6a9fc31ce7d6aa0ff1b4b8b30fab1575fd1843134292fe84b2ed5529f6",
+      "scanlinesSha256": "e67044caa4865c59366642ceda7fb2ca4b1fc455f20c7d96da2cd868a0285c8c",
+      "lossless": true
+    },
+    {
+      "file": "workspace-settings-catppuccin-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 134033,
+      "originalBytes": 165589,
+      "sha256": "22777b8673912f1f0f085ab043c8f700638f2ddcc3760b152f74e10ef2d528bf",
+      "scanlinesSha256": "1b73bc2914df2123a2adeed6f5ac572a3cc4eb90c53695f6746d7a3f90e5426d",
+      "lossless": true
+    },
+    {
+      "file": "workspace-settings-theorvane-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 131921,
+      "originalBytes": 163598,
+      "sha256": "a60d27ef8cf4c07456404d3911b619058b3054abbc175c5a53bd764e01deb224",
+      "scanlinesSha256": "fc088979a0d404449dfdbf30fc65d76df5e6e38c8c1a4476f1eca1dfdd9038c3",
+      "lossless": true
+    },
+    {
+      "file": "workspace-settings-theorvane-light.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 133363,
+      "originalBytes": 164915,
+      "sha256": "5cc2b70b802f02df8bf965eaafdb507111e17abae71da90cbdd3b0936c9c6750",
+      "scanlinesSha256": "796f673613617d84df459367feabc01464e6c28364a71447fa2a8e1f1dee5667",
+      "lossless": true
+    },
+    {
+      "file": "workspace-settings-tokyo-night-dark.png",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 133391,
+      "originalBytes": 165102,
+      "sha256": "d631c3e0cb56c221f748340088efc35b022ec8cf5e6a1b2f3ed7bdfdca7c6202",
+      "scanlinesSha256": "9c4d90847b7cd8cfc557e0a4fe59bf24ae9756a900a4af95bfe3c83c96c1a665",
+      "lossless": true
+    }
+  ]
+}

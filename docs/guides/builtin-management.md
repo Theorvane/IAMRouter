@@ -1,5 +1,34 @@
 # Private built-in management launcher
 
+## Appearance in authenticated Settings
+
+Sign in and open **Settings** from the sidebar to change presentation in either the built-in console or the React workspace. Settings is available to signed-in members as well as administrators; a theme choice grants no access to administrative pages or APIs.
+
+Choose a **Color palette** independently from the display mode:
+
+| Palette | Selection |
+| --- | --- |
+| Theorvane | Default Magenta/Pink |
+| Catppuccin | Optional palette |
+| Tokyo Night | Optional palette |
+| Nord | Optional palette |
+| GitHub | Optional palette |
+| Gruvbox | Optional palette |
+| Solarized | Optional palette |
+
+**System** follows the operating system light/dark preference; **Light** and **Dark** pin that mode. Changing palette preserves the mode, and changing mode preserves the palette. The choice applies to the current console and Playground and survives reload in the same browser origin when local storage is available. The two console documents share preferences only when served from the same origin; another browser profile, device or origin has its own preferences.
+
+Palette and mode are non-secret local preferences (`iamrouter.palette` and `iamrouter.theme`), separate from credentials, sessions and authorization. Missing or invalid palette values fall back to Theorvane; missing or invalid mode follows System. Unavailable browser storage is harmless but cannot guarantee persistence.
+
+The signed-out `/management` screen reads validated saved appearance before paint. It has language and authentication controls, with **no palette selector or System/Light/Dark controls**, and loading it does not write theme preferences. Sign in to change appearance through Settings. Clearing browser site storage removes saved preferences and may also affect other site state; it is not necessary for ordinary theme changes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/themes/builtin-settings-theorvane-dark.png" />
+  <img src="../../assets/themes/builtin-settings-theorvane-light.png" alt="Built-in Settings with seven palette buttons and separate System, Light and Dark controls" width="100%" />
+</picture>
+
+The workspace offers the same seven choices in its **Color palette** dropdown, with three mode buttons. See the [workspace Settings capture](../../assets/themes/workspace-settings-theorvane-light.png), [signed-out light](../../assets/themes/signin-theorvane-light.png) and [dark](../../assets/themes/signin-theorvane-dark.png) variants, and the [complete synthetic capture inventory and verification](../../assets/themes/README.md). Captures illustrate presentation with synthetic member/API fixtures, not real sign-in or provider execution.
+
 ## Disposable native-browser regression
 
 Run `CHROMIUM_PATH="/absolute/path/to/chromium" node --experimental-strip-types scripts/check-builtin-management-browser.ts` where native Chromium and OpenSSL are available. This explicit test creates only a synthetic PGlite account, two loopback listeners, a disposable self-signed TLS certificate and a fresh temporary browser profile. It uses the unchanged application browser assets, native Fetch Metadata and real browser cookie transport through the local TLS fixture. Certificate-error bypass is scoped to that isolated test browser; it changes no system trust or real deployment. The harness logs only endpoint/status/destination/origin-match metadata and removes its test material/profile after shutdown. It requires no real credentials, issuer, Keycloak, provider or service access. Passing this fixture is not acceptance of intended private ingress or native PostgreSQL durability.
