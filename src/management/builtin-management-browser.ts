@@ -196,23 +196,6 @@ const script = `(function () {
     },
   };
 
-  const paletteSelect = document.getElementById('appearance-palette');
-  const modeSelect = document.getElementById('appearance-mode');
-  if (paletteSelect) {
-    for (const p of PALETTES) {
-      const option = document.createElement('option');
-      option.value = p.id;
-      option.textContent = p.label;
-      paletteSelect.appendChild(option);
-    }
-    paletteSelect.value = palette;
-    paletteSelect.addEventListener('change', function () { theme.setPalette(paletteSelect.value); });
-  }
-  if (modeSelect) {
-    modeSelect.value = themePreference;
-    modeSelect.addEventListener('change', function () { theme.setPreference(modeSelect.value); });
-  }
-
   function tr(key, fallback, vars) {
     return i18n.t(key, fallback, vars);
   }
@@ -1134,12 +1117,6 @@ const document = `<!DOCTYPE html>
         </div>
       </header>
 
-      <div class="appearance-controls">
-        <label for="appearance-palette">Color palette / 색상 팔레트</label>
-        <select id="appearance-palette" aria-label="Color palette / 색상 팔레트"></select>
-        <label for="appearance-mode">Appearance / 화면 모드</label>
-        <select id="appearance-mode"><option value="system">System / 시스템</option><option value="light">Light / 라이트</option><option value="dark">Dark / 다크</option></select>
-      </div>
       <div class="header-copy">
         <h1 class="title" id="login-title"><span id="login-title-line1">Unified Built-in</span><br><span id="login-title-line2">Management Login Screen</span></h1>
         <p class="description" id="login-description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
