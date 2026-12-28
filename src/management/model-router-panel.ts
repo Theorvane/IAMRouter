@@ -203,6 +203,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let alive = true;
   let loaded = false;
   let issuesChecked = false;
+  let issuesRefreshing = false;
   let writing = 0;
   /** A ranking save covers every router, so nothing on that screen may change until it ends. */
   const locked = () => !env.canWrite || (env.mode === 'routing' && writing > 0);
@@ -2734,7 +2735,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   function paintIssues() {
     const list = problems();
     const loading = [...catalogs.values()].some((entry) => entry.state === 'loading');
-    if (env.mode === 'models' && env.onAccountIssues && issuesChecked && !loading)
+    if (
+      env.mode === 'models' &&
+      env.onAccountIssues &&
+      issuesChecked &&
+      !issuesRefreshing &&
+      !loading
+    )
       env.onAccountIssues(
         list.map(({ account, code }) => ({
           accountId: account.id,
@@ -3358,47 +3365,53 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     return turn;
   }
   async function loadModels(refresh: boolean) {
-    await readInTurn(async () => {
-      const [modelData, routerData, accountData] = await Promise.all([
-        request('registered-models'),
-        request('router-models'),
-        request('provider-accounts'),
-      ]);
-      // Validate everything first; one malformed part leaves the previous state in place.
-      const nextModels = parseModels(modelData);
-      const nextLimit = parseLimit(modelData);
-      const nextRouters = parseRouters(routerData);
-      accounts = parseAccounts(modelData, accountData);
-      limit = nextLimit;
-      sharedMetadata = parseSharedMetadata(modelData);
-      acceptModels(nextModels);
-      acceptRouters(nextRouters);
-      pinned.clear();
-      for (const model of models)
-        if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
-      loaded = true;
-      stopScans();
-      // Earlier lists stay until their replacement arrives, so a refresh keeps the selection.
-      for (const id of [...catalogs.keys()])
-        if (!accounts.some((account) => account.id === id && !account.blocked)) catalogs.delete(id);
-      buildToolbar();
-      paintMore();
-      paintModels();
-    });
-    if (env.canWrite) {
-      await loadCatalogs(
-        accounts.filter((account) => !account.blocked),
-        refresh,
-      );
-      // Cooldown blocks discovery, not preference management. Read only metadata here;
-      // saving that account's policy also stays on this provider-free path.
-      await pool(
-        accounts.filter((account) => account.blocked === 'account_cooldown'),
-        6,
-        async (account) => {
-          await readPreference(account).catch(() => undefined);
-        },
-      );
+    issuesRefreshing = true;
+    try {
+      await readInTurn(async () => {
+        const [modelData, routerData, accountData] = await Promise.all([
+          request('registered-models'),
+          request('router-models'),
+          request('provider-accounts'),
+        ]);
+        // Validate everything first; one malformed part leaves the previous state in place.
+        const nextModels = parseModels(modelData);
+        const nextLimit = parseLimit(modelData);
+        const nextRouters = parseRouters(routerData);
+        accounts = parseAccounts(modelData, accountData);
+        limit = nextLimit;
+        sharedMetadata = parseSharedMetadata(modelData);
+        acceptModels(nextModels);
+        acceptRouters(nextRouters);
+        pinned.clear();
+        for (const model of models)
+          if (model.enabled) pinned.add(`${model.accountId}\n${model.upstreamModelId}`);
+        loaded = true;
+        stopScans();
+        // Earlier lists stay until their replacement arrives, so a refresh keeps the selection.
+        for (const id of [...catalogs.keys()])
+          if (!accounts.some((account) => account.id === id && !account.blocked))
+            catalogs.delete(id);
+        buildToolbar();
+        paintMore();
+        paintModels();
+      });
+      if (env.canWrite) {
+        await loadCatalogs(
+          accounts.filter((account) => !account.blocked),
+          refresh,
+        );
+        // Cooldown blocks discovery, not preference management. Read only metadata here;
+        // saving that account's policy also stays on this provider-free path.
+        await pool(
+          accounts.filter((account) => account.blocked === 'account_cooldown'),
+          6,
+          async (account) => {
+            await readPreference(account).catch(() => undefined);
+          },
+        );
+      }
+    } finally {
+      issuesRefreshing = false;
     }
     if (alive) {
       issuesChecked = true;

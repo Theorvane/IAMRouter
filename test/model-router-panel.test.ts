@@ -1036,6 +1036,48 @@ test('Models emits a sanitized account issue snapshot only after discovery settl
   p.controller.dispose();
 });
 
+test('refresh retains the settled account issue snapshot until second-pass discovery settles', async () => {
+  const snapshots: { accountId: string; code: string; title: string }[][] = [];
+  const pending = held<Reply>();
+  let holdDiscovery = false;
+  const p = panel('models', {
+    accounts: [{ accountId: 'one', providerKind: 'custom', label: 'First', enabled: true }],
+    eligibility: [{ accountId: 'one', eligible: false, reason: 'account_disabled' }],
+    discover: ({ policyOnly }) => {
+      if (policyOnly === true) return { status: 200, body: {} };
+      if (holdDiscovery) return pending.promise;
+      return { status: 200, body: { data: [{ id: 'alpha' }] } };
+    },
+    onAccountIssues: (issues) => snapshots.push([...issues]),
+  });
+  await settle();
+  const settled = [{ accountId: 'one', code: 'account_disabled', title: 'Account is off' }];
+  assert.deepEqual(snapshots.at(-1), settled);
+  const beforeRefresh = snapshots.length;
+
+  p.state.eligibility = [{ accountId: 'one', eligible: true, basePath: '/v1' }];
+  holdDiscovery = true;
+  await p.press('Refresh');
+  assert.equal(
+    snapshots.length,
+    beforeRefresh,
+    'refresh must not publish an intermediate empty snapshot while discovery is pending',
+  );
+  assert.deepEqual(snapshots.at(-1), settled);
+
+  pending.release({
+    status: 503,
+    body: { reason: 'discovery_unauthorized', message: 'private refresh detail' },
+  });
+  await settle();
+  assert.ok(snapshots.length > beforeRefresh);
+  assert.deepEqual(snapshots.at(-1), [
+    { accountId: 'one', code: 'discovery_unauthorized', title: 'Key rejected' },
+  ]);
+  assert.ok(!JSON.stringify(snapshots).includes('private refresh detail'));
+  p.controller.dispose();
+});
+
 test('an unreachable provider names the host to allow, unlike a bad key or unsupported provider', async () => {
   const accounts = ['slow', 'reset', 'key', 'native'].map((accountId) => ({
     accountId,
