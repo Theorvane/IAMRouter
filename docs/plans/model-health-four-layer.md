@@ -139,6 +139,11 @@ Exact planned integration points:
 - **P2 unqualified model-level chat rejection** (`src/routing/model-health-policy.ts`): Anchored `CHAT_UNSUPPORTED_MODEL_PATTERN` to require sentence/clause termination (`[.!;]` or EOF) so qualified feature restrictions (`"This model doesn't support chat completions with images."`, `"This model does not support chat completions with tools enabled."`) remain short-cooldown `error` (`http_422`), while unqualified `"This model does not support chat completions."` remains 24h `non_chat`.
 - **P3 endpoint size bound & specific non-chat priority** (`src/routing/model-health-policy.ts`): Checked endpoint-list size bounds (`> 256`) before returning generic `output_modalities: ['text']` chat inference, and preferred specific non-chat label/endpoint declarations (e.g., `/v1/completions` -> `'completion'`) over generic `text` output when `capabilities.chat === false`.
 
+## Review 6525995751 Round 4 remediation notes
+
+- **P2 complete-message rejection evaluation** (`src/routing/model-health-policy.ts`): Replaced substring matching with `^...$` anchored complete-statement matching after `.trim()` plus a feature/input qualification guard (`FEATURE_QUALIFICATION_PATTERN`), so leading qualifications (`"For streaming, this model does not support chat completions."`) and feature-qualified messages containing endpoint hints (`"This model does not support chat completions with images. Please use /v1/images for image generation."`) stay short-cooldown `error` (`http_422`).
+- **P3 trimmed unpunctuated & model-identity explanations** (`src/routing/model-health-policy.ts`): Trimmed before matching so unpunctuated `"This model does not support chat completions   "` and model-identity explanations (`"This is not a chat model and thus not supported in the v1/chat/completions endpoint. Did you mean to use v1/completions?"`) remain 24h `non_chat`.
+
 ## Delivery
 
 - Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.

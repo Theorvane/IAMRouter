@@ -368,30 +368,36 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
   assert.equal(inputErrorOnChat.reasonCode, 'http_422');
 
   // Qualified feature-restriction 422s must stay short errors (plain text chat may still work).
-  const qualifiedImages = classifyModelHealthFailure({
-    httpStatus: 422,
-    errorMessage: "This model doesn't support chat completions with images.",
-  });
-  assert.equal(qualifiedImages.status, 'error');
-  assert.equal(qualifiedImages.cooldownKind, 'short');
-  assert.equal(qualifiedImages.reasonCode, 'http_422');
+  for (const qualifiedMessage of [
+    "This model doesn't support chat completions with images.",
+    'This model does not support chat completions with tools enabled.',
+    'This model does not support chat completions for streaming.',
+    'This model does not support chat completions for structured outputs.',
+    'This model does not support chat completions for audio.',
+    'For streaming, this model does not support chat completions.',
+    'This model does not support chat completions with images. Please use /v1/images for image generation.',
+  ]) {
+    const res = classifyModelHealthFailure({ httpStatus: 422, errorMessage: qualifiedMessage });
+    assert.equal(res.status, 'error', `expected error for: ${qualifiedMessage}`);
+    assert.equal(res.cooldownKind, 'short', `expected short cooldown for: ${qualifiedMessage}`);
+    assert.equal(res.reasonCode, 'http_422', `expected http_422 for: ${qualifiedMessage}`);
+  }
 
-  const qualifiedTools = classifyModelHealthFailure({
-    httpStatus: 422,
-    errorMessage: 'This model does not support chat completions with tools enabled.',
-  });
-  assert.equal(qualifiedTools.status, 'error');
-  assert.equal(qualifiedTools.cooldownKind, 'short');
-  assert.equal(qualifiedTools.reasonCode, 'http_422');
-
-  // Unqualified model-level chat rejection still produces 24h non_chat exclusion.
-  const unqualifiedChat = classifyModelHealthFailure({
-    httpStatus: 422,
-    errorMessage: 'This model does not support chat completions.',
-  });
-  assert.equal(unqualifiedChat.status, 'non_chat');
-  assert.equal(unqualifiedChat.cooldownKind, 'long');
-  assert.equal(unqualifiedChat.reasonCode, 'modality_mismatch');
+  // Unqualified model-level rejections (including trailing whitespace or explanation) stay 24h non_chat.
+  for (const unqualifiedMessage of [
+    'This model does not support chat completions.',
+    'This model does not support chat completions   ',
+    'This is not a chat model and thus not supported in the v1/chat/completions endpoint. Did you mean to use v1/completions?',
+  ]) {
+    const res = classifyModelHealthFailure({ httpStatus: 422, errorMessage: unqualifiedMessage });
+    assert.equal(res.status, 'non_chat', `expected non_chat for: ${unqualifiedMessage}`);
+    assert.equal(res.cooldownKind, 'long', `expected long cooldown for: ${unqualifiedMessage}`);
+    assert.equal(
+      res.reasonCode,
+      'modality_mismatch',
+      `expected modality_mismatch for: ${unqualifiedMessage}`,
+    );
+  }
 
   // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
   const chatUnsupported = classifyModelHealthFailure({

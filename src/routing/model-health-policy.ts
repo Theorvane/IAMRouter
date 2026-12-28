@@ -106,11 +106,28 @@ export interface ModelHealthBadge {
   readonly coolingDown: boolean;
 }
 
-// Require positive, unqualified model-level evidence that chat itself is unsupported for this
-// model. Qualified feature/input restrictions (e.g. "This model doesn't support chat completions
-// with images." or "... with tools enabled.") must remain short-cooldown errors.
-const CHAT_UNSUPPORTED_MODEL_PATTERN =
-  /(?:not a chat model(?:\s*[.!;,]|$)|model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?(?:\s*[.!;]|$)|chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;]|$)|chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;]|$)|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat(?:\s*[.!;]|$)|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[.!;,]|$)|use \/v1\/(?:embeddings|completions|audio|images|rerank)(?:\b|$)|only supports (?:the )?(?:legacy )?completions endpoint(?:\s*[.!;]|$))/iu;
+// Evaluate the complete trimmed rejection statement before applying a 24h model-wide exclusion.
+// Qualified feature/input restrictions (leading or trailing, with or without endpoint hints)
+// must remain short-cooldown errors so plain text chat is never suppressed.
+const FEATURE_QUALIFICATION_PATTERN =
+  /\b(?:(?:for|with|when|using)\s+(?:streaming|images?|vision|tools?|function(?:\s+call(?:ing|s)?)?|structured\s+outputs?|json(?:\s+mode|\s+schema)?|audio|video|files?|attachments?|pdf|reasoning)|(?:image|audio|video|file|vision|multimodal|tool|streaming|structured)\s+(?:input|output|generation|mode))\b/iu;
+
+const UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^(?:this |the )?model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?(?:\s*[.!;][\s\S]*)?$/iu,
+  /^chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;][\s\S]*)?$/iu,
+  /^chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;][\s\S]*)?$/iu,
+  /^model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat(?:\s*[.!;][\s\S]*)?$/iu,
+  /^(?:this |the )?model only supports (?:the )?(?:legacy )?completions endpoint(?:\s*[.!;][\s\S]*)?$/iu,
+  /^(?:this (?:is |model is )?)?not a chat model(?:\s*(?:[.!;,]|and\b)[\s\S]*)?$/iu,
+  /^(?:this (?:is |model is )?)?an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[.!;,][\s\S]*)?$/iu,
+  /^(?:please )?use \/v1\/(?:embeddings|completions|audio|images|rerank)\b[\s\S]*$/iu,
+]);
+
+function matchesUnqualifiedChatUnsupported(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || FEATURE_QUALIFICATION_PATTERN.test(trimmed)) return false;
+  return UNQUALIFIED_CHAT_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
 
 const BADGE_META: Readonly<
   Record<ModelHealthStatus, { readonly label: string; readonly tone: ModelHealthBadge['tone'] }>
@@ -158,12 +175,12 @@ function computeShortCooldownMs(options: {
 
 function detectsModalityMismatch(input: ModelHealthFailureInput): boolean {
   if (input.modalityMismatch === true) return true;
-  if (typeof input.errorCode === 'string' && CHAT_UNSUPPORTED_MODEL_PATTERN.test(input.errorCode)) {
+  if (typeof input.errorCode === 'string' && matchesUnqualifiedChatUnsupported(input.errorCode)) {
     return true;
   }
   if (
     typeof input.errorMessage === 'string' &&
-    CHAT_UNSUPPORTED_MODEL_PATTERN.test(input.errorMessage)
+    matchesUnqualifiedChatUnsupported(input.errorMessage)
   ) {
     return true;
   }
