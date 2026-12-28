@@ -702,9 +702,8 @@ export async function failNonOpenAi404(response: Response, signal: AbortSignal):
   if (isCanonicalNotFoundJson(parsed)) {
     fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
   }
-  const payloadLeak = detectUsageOrContentInJson(parsed);
-  if (payloadLeak) {
-    fail('other', true, true, undefined, 404, false, false, false, false, payloadLeak);
+  if (!isAllowed404ErrorEnvelope(parsed, true)) {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'unrecognized-envelope');
   }
   fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
 }

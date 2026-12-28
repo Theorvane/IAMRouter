@@ -1228,3 +1228,190 @@ test('failed 404 attempts persist enum-only diagnostics and canonical non-usage 
     await f.close();
   }
 });
+
+test('runtime 400/422 bounded complete error messages classify modality mismatch as 24h non_chat without persisting raw text', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha')],
+    });
+    await installHealth(f);
+    const principal = await f.principal('user:400-422', ALLOW_ALL);
+    const clock = 1_750_000_000_000;
+    let reply: UpstreamReply = { status: 400, body: '{}' };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return reply;
+      },
+      { now: () => clock },
+    );
+    const healthStore = createModelHealthStore(f.connection);
+    const healthKey = modelHealthKey('one', 'alpha');
+    const rawMessages: string[] = [];
+    const bodies: string[] = [];
+    const cases = [
+      {
+        status: 400,
+        message: 'This model does not support chat completions. PRIVATE_MARKER_400',
+        statusCode: 'non_chat',
+        cooldownKind: 'long',
+        cooldownMs: 86_400_000,
+        reasonCode: 'modality_mismatch',
+      },
+      {
+        status: 422,
+        message: 'This model does not support chat completions. PRIVATE_MARKER_422',
+        statusCode: 'non_chat',
+        cooldownKind: 'long',
+        cooldownMs: 86_400_000,
+        reasonCode: 'modality_mismatch',
+      },
+      {
+        status: 400,
+        message: 'This model does not support chat completions with images. PRIVATE_FEATURE_400',
+        statusCode: 'error',
+        cooldownKind: 'short',
+        cooldownMs: 30_000,
+        reasonCode: 'http_400',
+      },
+      {
+        status: 422,
+        message:
+          'This model does not support chat completions with tools enabled. PRIVATE_FEATURE_422',
+        statusCode: 'error',
+        cooldownKind: 'short',
+        cooldownMs: 30_000,
+        reasonCode: 'http_422',
+      },
+      {
+        status: 400,
+        message: 'invalid parameter PRIVATE_ORDINARY_400',
+        statusCode: 'error',
+        cooldownKind: 'short',
+        cooldownMs: 30_000,
+        reasonCode: 'http_400',
+      },
+      {
+        status: 422,
+        message: 'invalid parameter PRIVATE_ORDINARY_422',
+        statusCode: 'error',
+        cooldownKind: 'short',
+        cooldownMs: 30_000,
+        reasonCode: 'http_422',
+      },
+    ] as const;
+    for (const item of cases) {
+      await f.connection.query('DELETE FROM model_health_state', []);
+      rawMessages.push(item.message);
+      reply = { status: item.status, body: JSON.stringify({ error: { message: item.message } }) };
+      const response = await chat(runtime, principal, 'alpha');
+      bodies.push(JSON.stringify(response.body));
+      const row = (await healthStore.getHealthMap(['one'])).get(healthKey);
+      assert.equal(row?.status, item.statusCode, `${item.status} ${item.message}`);
+      assert.equal(row?.cooldownKind, item.cooldownKind, `${item.status} ${item.message}`);
+      assert.equal(row?.reasonCode, item.reasonCode, `${item.status} ${item.message}`);
+      assert.equal(row?.httpStatus, item.status, `${item.status} ${item.message}`);
+      assert.equal(row?.cooldownUntilMs, clock + item.cooldownMs, `${item.status} ${item.message}`);
+    }
+    // Incomplete bounded 400 body must not reach modality classification: short cooldown only.
+    await f.connection.query('DELETE FROM model_health_state', []);
+    const incompleteMessage = `This model does not support chat completions. PRIVATE_INCOMPLETE_${'x'.repeat(17000)}`;
+    rawMessages.push(incompleteMessage);
+    reply = { status: 400, body: JSON.stringify({ error: { message: incompleteMessage } }) };
+    await chat(runtime, principal, 'alpha');
+    const incomplete = (await healthStore.getHealthMap(['one'])).get(healthKey);
+    assert.equal(incomplete?.status, 'error');
+    assert.equal(incomplete?.cooldownKind, 'short');
+    assert.equal(incomplete?.cooldownUntilMs, clock + 30_000);
+    assert.equal(incomplete?.reasonCode, 'http_400');
+
+    const persisted = JSON.stringify({
+      health: (await f.connection.query('SELECT * FROM model_health_state', [])).rows,
+      audit: (await f.connection.query('SELECT * FROM gateway_audit_events', [])).rows,
+      liabilities: (await f.connection.query('SELECT * FROM self_service_attempt_liabilities', []))
+        .rows,
+      management: (await f.connection.query('SELECT * FROM self_service_management_audit', []))
+        .rows,
+      responses: bodies,
+    });
+    for (const raw of rawMessages) {
+      assert.equal(persisted.includes(raw), false);
+    }
+    assert.equal(persisted.includes('PRIVATE_'), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('local HTTP 200 response-size and malformed-body rejections write no health cooldown while validated completion keeps httpStatus 200', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha')],
+    });
+    await installHealth(f);
+    const principal = await f.principal('user:200-local', ALLOW_ALL);
+    const clock = 1_750_000_000_000;
+    let reply: UpstreamReply = { status: 200, body: '{}' };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return reply;
+      },
+      { now: () => clock },
+    );
+    const healthStore = createModelHealthStore(f.connection);
+    const healthKey = modelHealthKey('one', 'alpha');
+    const readAudit = async () =>
+      (await f.connection.query('SELECT details FROM gateway_audit_events ORDER BY event_id', []))
+        .rows as { details: Record<string, unknown> }[];
+
+    // >1 MiB HTTP 200 response rejected locally at the size cap: no durable cooldown.
+    reply = { status: 200, body: 'x'.repeat(1_048_577) };
+    const oversized = await chat(runtime, principal, 'alpha');
+    assert.notEqual(oversized.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal((await healthStore.getHealthMap(['one'])).get(healthKey), undefined);
+    const oversizedAudit = await readAudit();
+    assert.ok(!oversizedAudit.some((row) => row.details.outcome === 'succeeded'));
+    assert.ok(!oversizedAudit.some((row) => row.details.httpStatus !== undefined));
+
+    // Small malformed HTTP 200 response rejected locally during validation: no durable cooldown.
+    await f.connection.query('DELETE FROM gateway_audit_events', []);
+    calls.length = 0;
+    reply = { status: 200, body: '{"id":' };
+    const malformed = await chat(runtime, principal, 'alpha');
+    assert.notEqual(malformed.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal((await healthStore.getHealthMap(['one'])).get(healthKey), undefined);
+    const malformedAudit = await readAudit();
+    assert.ok(!malformedAudit.some((row) => row.details.outcome === 'succeeded'));
+    assert.ok(!malformedAudit.some((row) => row.details.httpStatus !== undefined));
+
+    // A validated completion still records ok health and the successful attempt marker.
+    await f.connection.query('DELETE FROM gateway_audit_events', []);
+    reply = { status: 200, body: okCompletion('alpha') };
+    const answered = await chat(runtime, principal, 'alpha');
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    const okRow = (await healthStore.getHealthMap(['one'])).get(healthKey);
+    assert.equal(okRow?.status, 'ok');
+    assert.equal(okRow?.httpStatus, 200);
+    const successAudit = await readAudit();
+    const succeeded = successAudit.filter((row) => row.details.outcome === 'succeeded');
+    assert.equal(succeeded.length, 1);
+    assert.equal(succeeded[0]?.details.httpStatus, 200);
+  } finally {
+    await f.close();
+  }
+});

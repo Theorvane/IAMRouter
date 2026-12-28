@@ -767,6 +767,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 maxResponseBytes: 1048576,
                 maxErrorBodyBytes: 16384,
                 onHttpStatus: (status) => {
+                  observedStatus = status;
                   if (status === 404) observed404OnErrorRead = true;
                 },
                 onResponseStarted: () => {},
@@ -779,6 +780,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             observedBodyComplete = response.errorBodyComplete !== false;
             if (
               (response.status === 400 || response.status === 422) &&
+              response.errorBodyComplete !== false &&
               response.body.byteLength > 0
             )
               captured400Message = extractBounded400ErrorMessage(response.body);
