@@ -7,6 +7,7 @@ export type Http404DiagnosticReason =
   | 'missing-model-not-found-code'
   | 'unexpected-error-type'
   | 'usage-present'
+  | 'billing-or-quota-error'
   | 'choices-present'
   | 'content-present'
   | 'stream-data-present'

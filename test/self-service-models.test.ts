@@ -3617,6 +3617,10 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         error: { type: 'invalid_request_error', code: 'model_not_found' },
         usage: null,
       }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        meta: { billed_tokens: 3 },
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3757,6 +3761,16 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         JSON.stringify({
           error: { message: 'not found' },
           usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+        }),
+        'usage-present',
+      ],
+      [JSON.stringify({ billing: { billed_tokens: 12 } }), 'usage-present'],
+      [JSON.stringify({ generated_text: 'partial' }), 'content-present'],
+      [JSON.stringify({ error: { code: 'insufficient_quota' } }), 'billing-or-quota-error'],
+      [
+        JSON.stringify({
+          error: { type: 'invalid_request_error', code: 'model_not_found' },
+          meta: { billed_tokens: 3 },
         }),
         'usage-present',
       ],

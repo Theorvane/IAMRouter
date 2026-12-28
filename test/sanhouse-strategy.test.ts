@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import { createJevStrategy, selectJevShortlist } from '../src/routing/owned-strategy.ts';
 import {
   createSanhouseTransport,
   createValidatedJevTransport,
@@ -970,4 +970,71 @@ test('Jev forwards up to 8 supported options with complete structured candidate 
   });
   assert.equal((await strategy.selectDetailed?.(entries))?.candidateId, entries.at(-1)?.id);
   assert.equal(calls, 1);
+});
+
+test('review 6525512379 P3: selectJevShortlist and transports reject invalid caps and option counts before secret resolution', async () => {
+  const tiny = Array.from({ length: 9 }, (_, i) => ({
+    id: `t${i}`,
+    priority: i,
+    providerId: 'p',
+    upstreamModelId: `m${i}`,
+  }));
+  for (const badMax of [0, 1, 9, Number.NaN, Number.POSITIVE_INFINITY, '9' as unknown as number]) {
+    assert.throws(() => selectJevShortlist(tiny, {}, badMax), RangeError);
+  }
+  for (const badStateCap of [0, -1, 1201, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => selectJevShortlist(tiny, {}, 8, badStateCap), RangeError);
+  }
+
+  let secretCalls = 0;
+  let fetchCalls = 0;
+  const transport = createSanhouseTransport({
+    credentialRef: 'jev-secret',
+    resolveSecret: async () => {
+      secretCalls++;
+      return 'synthetic-token';
+    },
+    fetcher: async () => {
+      fetchCalls++;
+      return new Response('{}');
+    },
+  });
+  const validatedTransport = createValidatedJevTransport({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    resolveSecret: async () => {
+      secretCalls++;
+      return 'synthetic-token';
+    },
+    fetcher: async () => {
+      fetchCalls++;
+      return new Response('{}');
+    },
+  });
+  for (const badOptions of [
+    [],
+    ['only-one'],
+    Array.from({ length: 9 }, (_, i) => `o${i}`),
+    ['dup', 'dup'],
+    ['', 'valid'],
+    ['x'.repeat(161), 'valid'],
+  ]) {
+    for (const fn of [transport, validatedTransport]) {
+      await assert.rejects(
+        fn(
+          {
+            state: { candidates: [] },
+            instruction: 'Pick',
+            options: badOptions,
+          },
+          new AbortController().signal,
+        ),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.name === 'JevTransportError' &&
+          (err as { reason?: string }).reason === 'invalid-request',
+      );
+    }
+  }
+  assert.equal(secretCalls, 0);
+  assert.equal(fetchCalls, 0);
 });

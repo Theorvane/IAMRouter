@@ -155,7 +155,7 @@ function orderLatency<T extends PlannedCandidate>(
   exploreRate: number,
   random: () => number,
 ): T[] {
-  const base = [...candidates].sort((a, b) => compareId(a.id, b.id));
+  const base = [...candidates].sort(compareCandidate);
   if (base.length <= 1) return base;
 
   const measured: number[] = [];
@@ -175,7 +175,7 @@ function orderLatency<T extends PlannedCandidate>(
       hasEnough && state?.latencyEmaMs !== null ? (state?.latencyEmaMs ?? median) : median;
     return { cand, score, underSampled: !hasEnough };
   });
-  scored.sort((a, b) => a.score - b.score || compareId(a.cand.id, b.cand.id));
+  scored.sort((a, b) => a.score - b.score || compareCandidate(a.cand, b.cand));
   const ordered = scored.map((entry) => entry.cand);
 
   // Bounded exploration so cold-start or recovering candidates still gather latency samples.

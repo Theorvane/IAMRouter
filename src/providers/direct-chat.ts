@@ -319,25 +319,42 @@ function hasUniqueJsonObjectKeys(text: string): boolean {
   return pos === len;
 }
 
-const USAGE_404_KEYS = new Set([
-  'usage',
-  'usageMetadata',
-  'prompt_tokens',
-  'completion_tokens',
-  'total_tokens',
-  'input_tokens',
-  'output_tokens',
-  'tokens',
-]);
+const TOKEN_OR_BILLING_KEY_PATTERN =
+  /(?:^|[_-])(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)(?:$|[_-])|usagemetadata/iu;
+const AMBIGUOUS_BILLING_OR_QUOTA_ERROR_PATTERN =
+  /(?:quota|billing|payment|insufficient[_-]?(?:funds|credits?|balance|quota)|rate[_-]?limit|limit[_-]?exceeded|token[_-]?limit)/iu;
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
   'content',
   'output',
   'output_text',
+  'generated_text',
+  'generation',
+  'generations',
   'completion',
+  'completions',
+  'text',
   'delta',
   'tool_calls',
+  'function_call',
+  'reasoning',
+  'reasoning_content',
+  'thinking',
+  'response',
+  'answer',
+  'result',
+  'results',
 ]);
+
+function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
+  for (const field of ['code', 'type'] as const) {
+    const val = obj[field];
+    if (typeof val === 'string' && AMBIGUOUS_BILLING_OR_QUOTA_ERROR_PATTERN.test(val)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function detectUsageOrContentInJson(
   value: unknown,
@@ -355,9 +372,20 @@ function detectUsageOrContentInJson(
   }
   const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (USAGE_404_KEYS.has(key)) return 'usage-present';
+    if (TOKEN_OR_BILLING_KEY_PATTERN.test(key)) return 'usage-present';
     if (CHOICES_404_KEYS.has(key)) return 'choices-present';
     if (CONTENT_404_KEYS.has(key)) return 'content-present';
+  }
+  if (depth === 0 && isBillingOrQuotaErrorEnvelope(obj)) return 'billing-or-quota-error';
+  if (
+    depth === 0 &&
+    obj.error !== null &&
+    typeof obj.error === 'object' &&
+    !Array.isArray(obj.error)
+  ) {
+    if (isBillingOrQuotaErrorEnvelope(obj.error as Record<string, unknown>)) {
+      return 'billing-or-quota-error';
+    }
   }
   for (const key of Object.keys(obj)) {
     const found = detectUsageOrContentInJson(obj[key], depth + 1);

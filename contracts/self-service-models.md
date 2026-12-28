@@ -143,7 +143,7 @@ Routing & Fallback edits one ranking per router. Below it, "On, not ranked in th
 | Jev | Backup order after Jev's choice, or when Jev is unavailable | `priority` = position |
 | Split by weight, Fastest | No effect; ranks and reordering are hidden | existing group, `0` for new routers |
 
-Routers saved through the API with several groups in the last two modes show the groups and can still be reordered. Loading sorts by the order the planner uses (`priority`, then model ID). Fallback happens only after 408, 429, 5xx, timeout or network failure; 401, 403 and 404 stop the request, and the screen says so. Opening Models never turns a model on.
+Routers saved through the API with several groups in the last two modes show the groups and can still be reordered. Loading sorts by the order the planner uses (`priority`, `chatFallbackTier`, then model ID). Automatic fallback happens after 408, 429, 5xx, timeout, network failure, verified direct-OpenAI nonbillable `model_not_found` HTTP 404, or (per owner decision `e23045`) non-OpenAI self-service HTTP 404 proven free of usage/billing/token keys, generated output/choices/stream data, quota/billing error codes, and read faults (keeping `possiblyBilled: true` and `billingGuarantee: 'unverified'`). HTTP 401, 403, ambiguous/usage/output/quota/aborted/faulted 404s, and other non-retryable 4xx stop the request. (Management UI copy updates remain deferred until after `#1216`/`#1223` merge.) Opening Models never turns a model on.
 
 Saved state and drafts on these screens:
 

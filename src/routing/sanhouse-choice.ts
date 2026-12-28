@@ -1,5 +1,5 @@
 import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
-import { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
+import { isValidJevOptionList, MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
 
 export { MAX_JEV_WIRE_STATE_CHARS } from './jev-limits.ts';
 
@@ -316,6 +316,9 @@ export function createSanhouseTransport(ports: {
         maxResponseBytes > DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES
       )
         throw new Error('Unavailable');
+      if (!isValidJevOptionList(request?.options)) {
+        throw new JevTransportError('invalid-request');
+      }
       const key = await resolveSecret(credentialRef);
       if (!key || /[\p{Cc}]/u.test(key) || signal.aborted) throw new Error('Unavailable');
       const response = await fetcher(endpoint, {
@@ -647,6 +650,9 @@ export function createValidatedJevTransport(ports: {
         maxResponseBytes > DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES
       ) {
         throw new Error('Unavailable');
+      }
+      if (!isValidJevOptionList(request?.options)) {
+        throw new JevTransportError('invalid-request');
       }
       const pinned = await resolvePinnedJevTarget(endpoint, signal, resolveHost);
       const key = await ports.resolveSecret();

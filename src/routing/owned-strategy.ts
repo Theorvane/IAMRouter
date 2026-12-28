@@ -4,6 +4,8 @@ import {
   MAX_JEV_OPTIONS,
   MAX_JEV_WIRE_STATE_CHARS,
   MIN_JEV_OPTIONS,
+  validateJevMaxOptions,
+  validateJevMaxWireStateChars,
 } from './jev-limits.ts';
 import {
   type JevRequestMessage,
@@ -133,6 +135,8 @@ export function selectJevShortlist(
   maxWireStateChars = MAX_JEV_WIRE_STATE_CHARS,
   instruction = JEV_CHOICE_INSTRUCTION,
 ): JevShortlistResult {
+  const validatedMaxOptions = validateJevMaxOptions(maxOptions);
+  const validatedMaxWireStateChars = validateJevMaxWireStateChars(maxWireStateChars);
   const seen = new Set<string>();
   const validCandidates: StrategyCandidate[] = [];
   const allOptions: string[] = [];
@@ -151,12 +155,12 @@ export function selectJevShortlist(
   if (
     invalidOptionCount === 0 &&
     candidates.length >= MIN_JEV_OPTIONS &&
-    candidates.length <= maxOptions &&
+    candidates.length <= validatedMaxOptions &&
     fitsJevPromptBudget({
       stateJson: fullStateJson,
       instruction,
       options: allOptions,
-      maxWireStateChars,
+      maxWireStateChars: validatedMaxWireStateChars,
     })
   ) {
     return { ok: true, candidates, options: allOptions };
@@ -165,9 +169,8 @@ export function selectJevShortlist(
   const ordered = administratorOrder(validCandidates);
   const picked: StrategyCandidate[] = [];
   const pickedOptions: string[] = [];
-  let stateLimited = false;
   for (const candidate of ordered) {
-    if (picked.length >= maxOptions) break;
+    if (picked.length >= validatedMaxOptions) break;
     const trialCandidates = [...picked, candidate];
     const trialOptions = [...pickedOptions, candidate.id];
     const trialStateJson = JSON.stringify({ candidates: trialCandidates, ...baseState });
@@ -176,19 +179,18 @@ export function selectJevShortlist(
         stateJson: trialStateJson,
         instruction,
         options: trialOptions,
-        maxWireStateChars,
+        maxWireStateChars: validatedMaxWireStateChars,
       })
     ) {
-      stateLimited = true;
       break;
     }
     picked.push(candidate);
     pickedOptions.push(candidate.id);
   }
 
-  const countExceeded = candidates.length > maxOptions;
+  const countExceeded = candidates.length > validatedMaxOptions;
   const reason: JevShortlistReason =
-    countExceeded && (stateLimited || invalidOptionCount > 0)
+    countExceeded && picked.length < validatedMaxOptions
       ? 'candidate-and-state-limit'
       : countExceeded
         ? 'candidate-limit'

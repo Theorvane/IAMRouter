@@ -70,6 +70,51 @@ export function isValidJevOption(option: string): boolean {
   return option.trim().length > 0 && option.length <= MAX_JEV_OPTION_CHARS;
 }
 
+/** True when an option list satisfies `2..8` distinct nonempty `<=160`-char string entries. */
+export function isValidJevOptionList(options: unknown): options is readonly string[] {
+  if (
+    !Array.isArray(options) ||
+    options.length < MIN_JEV_OPTIONS ||
+    options.length > MAX_JEV_OPTIONS
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const option of options) {
+    if (typeof option !== 'string' || !isValidJevOption(option) || seen.has(option)) {
+      return false;
+    }
+    seen.add(option);
+  }
+  return true;
+}
+
+/** Validates a caller-supplied Jev option cap (`2..8` finite safe integer). */
+export function validateJevMaxOptions(maxOptions: unknown): number {
+  if (
+    typeof maxOptions !== 'number' ||
+    !Number.isSafeInteger(maxOptions) ||
+    maxOptions < MIN_JEV_OPTIONS ||
+    maxOptions > MAX_JEV_OPTIONS
+  ) {
+    throw new RangeError('Invalid Jev maxOptions');
+  }
+  return maxOptions;
+}
+
+/** Validates a caller-supplied Jev wire-state character cap (`1..MAX_JEV_WIRE_STATE_CHARS`). */
+export function validateJevMaxWireStateChars(maxWireStateChars: unknown): number {
+  if (
+    typeof maxWireStateChars !== 'number' ||
+    !Number.isSafeInteger(maxWireStateChars) ||
+    maxWireStateChars < 1 ||
+    maxWireStateChars > MAX_JEV_WIRE_STATE_CHARS
+  ) {
+    throw new RangeError('Invalid Jev maxWireStateChars');
+  }
+  return maxWireStateChars;
+}
+
 /** Checks conservative head-token (`384`) and total rendered-token (`512`) limits for a Jev call. */
 export function fitsJevPromptBudget(input: {
   readonly stateJson: string;
