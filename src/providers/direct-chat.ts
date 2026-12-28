@@ -327,8 +327,20 @@ function normalize404Compact(value: string): string {
 const COMPACT_TOKEN_OR_BILLING_PATTERN =
   /(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)/u;
 const COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN =
-  /(?:quota|billing|payment|insufficientfunds|insufficientcredits|insufficientbalance|ratelimit|limitexceeded|tokenlimit)/u;
-const ERROR_CODE_404_FIELDS = new Set(['code', 'type', 'reason', 'errorcode', 'errortype']);
+  /(?:quota|billing|billed|payment|credit|overage|charged|usage|token|insufficientfunds|insufficientcredits|insufficientbalance|ratelimit|limitexceeded)/u;
+const ERROR_CODE_404_FIELDS = new Set([
+  'code',
+  'type',
+  'reason',
+  'errorcode',
+  'errortype',
+  'error',
+  'errors',
+  'detail',
+  'details',
+  'message',
+  'title',
+]);
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
   'content',
@@ -393,6 +405,17 @@ function isCompatible404Status(value: unknown): boolean {
   return value === 404 || value === '404' || value === 'NOT_FOUND' || value === 'not_found';
 }
 
+function isCompatible404Code(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value === 'number') return value === 404;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^[+-]?\d+(?:\.\d+)?$/u.test(trimmed)) return trimmed === '404';
+    return true;
+  }
+  return false;
+}
+
 function isStringOrNull(value: unknown): boolean {
   return value === null || typeof value === 'string';
 }
@@ -406,6 +429,16 @@ function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
       COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Compact(val))
     ) {
       return true;
+    }
+    if (Array.isArray(val)) {
+      for (const entry of val) {
+        if (
+          typeof entry === 'string' &&
+          COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Compact(entry))
+        ) {
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -452,21 +485,19 @@ function isAllowed404ErrorObject(value: unknown, depth: number): boolean {
       if (!isCompatible404Status(val)) return false;
       continue;
     }
-    if (isStringOrNull(val)) continue;
+    if (key === 'code') {
+      if (!isCompatible404Code(val)) return false;
+      continue;
+    }
     if (key === 'details') {
       if (Array.isArray(val)) {
-        if (
-          !val.every(
-            (entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, depth + 1),
-          )
-        ) {
-          return false;
-        }
+        if (!val.every((entry) => isAllowed404ErrorObject(entry, depth + 1))) return false;
         continue;
       }
       if (!isAllowed404ErrorObject(val, depth + 1)) return false;
       continue;
     }
+    if (isStringOrNull(val)) continue;
     return false;
   }
   return true;
@@ -477,6 +508,7 @@ function isAllowed404ErrorEnvelope(value: unknown, allowEmptyOrProblemDetails: b
   if (!root) return false;
   const entries = Object.entries(root);
   if (entries.length === 0) return allowEmptyOrProblemDetails;
+  if (Object.hasOwn(root, 'error') && Object.hasOwn(root, 'errors')) return false;
   let hasErrorObject = false;
   let hasCompatible404Status = false;
   for (const [key, val] of entries) {
@@ -486,31 +518,30 @@ function isAllowed404ErrorEnvelope(value: unknown, allowEmptyOrProblemDetails: b
       hasCompatible404Status = true;
       continue;
     }
-    if (isStringOrNull(val)) continue;
+    if (key === 'code') {
+      if (!isCompatible404Code(val)) return false;
+      continue;
+    }
     if (key === 'error') {
       if (!isAllowed404ErrorObject(val, 1)) return false;
       hasErrorObject = true;
       continue;
     }
     if (key === 'errors') {
-      if (
-        !Array.isArray(val) ||
-        !val.every((entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, 1))
-      ) {
+      if (!Array.isArray(val) || !val.every((entry) => isAllowed404ErrorObject(entry, 1))) {
         return false;
       }
       continue;
     }
     if (key === 'details') {
       if (Array.isArray(val)) {
-        if (!val.every((entry) => typeof entry === 'string' || isAllowed404ErrorObject(entry, 1))) {
-          return false;
-        }
+        if (!val.every((entry) => isAllowed404ErrorObject(entry, 1))) return false;
         continue;
       }
       if (!isAllowed404ErrorObject(val, 1)) return false;
       continue;
     }
+    if (isStringOrNull(val)) continue;
     return false;
   }
   if (hasErrorObject) return true;

@@ -3659,6 +3659,24 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         object: 'chat.completion',
         message: 'partial',
       }),
+      JSON.stringify({
+        status: 404,
+        error: 'insufficient_quota',
+      }),
+      JSON.stringify({
+        status: 404,
+        errors: ['billing:disabled'],
+      }),
+      JSON.stringify({
+        error: { status: 404, details: ['insufficient_quota'] },
+      }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        errors: ['billing:disabled'],
+      }),
+      JSON.stringify({
+        error: { status: 'NOT_FOUND', code: '200', message: 'model not found' },
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3753,6 +3771,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
     // with honest non-guaranteed billing provenance (possiblyBilled=true, billingGuarantee='unverified') and enum reason.
     for (const retryableBody of [
       JSON.stringify({ status: 404, title: 'Not Found', detail: 'Function not found for account' }),
+      JSON.stringify({ error: { status: 'NOT_FOUND', code: 404, message: 'model not found' } }),
       openaiModelNotFound,
       '',
     ]) {
@@ -3825,6 +3844,23 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [JSON.stringify({ error: { metadata: { unexpected_receipt: 1 } } }), 'unrecognized-envelope'],
       [
         JSON.stringify({ status: 200, object: 'chat.completion', message: 'partial' }),
+        'unrecognized-envelope',
+      ],
+      [JSON.stringify({ status: 404, error: 'insufficient_quota' }), 'billing-or-quota-error'],
+      [JSON.stringify({ status: 404, errors: ['billing:disabled'] }), 'billing-or-quota-error'],
+      [
+        JSON.stringify({ error: { status: 404, details: ['insufficient_quota'] } }),
+        'billing-or-quota-error',
+      ],
+      [
+        JSON.stringify({
+          error: { type: 'invalid_request_error', code: 'model_not_found' },
+          errors: ['billing:disabled'],
+        }),
+        'billing-or-quota-error',
+      ],
+      [
+        JSON.stringify({ error: { status: 'NOT_FOUND', code: '200', message: 'model not found' } }),
         'unrecognized-envelope',
       ],
       [
