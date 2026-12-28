@@ -3621,6 +3621,10 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         error: { type: 'invalid_request_error', code: 'model_not_found' },
         meta: { billed_tokens: 3 },
       }),
+      JSON.stringify({
+        error: { type: 'invalid_request_error', code: 'model_not_found' },
+        meta: { billedTokens: 12 },
+      }),
       '{"error":{"type":"invalid_request_error","code":"server_error","code":"model_not_found"}}',
       '{"error":{"type":"invalid_request_error","code":"model_not_found","code":"model_not_found"}}',
       '{"error":{"type":"server_error","type":"invalid_request_error","code":"model_not_found"}}',
@@ -3765,12 +3769,26 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         'usage-present',
       ],
       [JSON.stringify({ billing: { billed_tokens: 12 } }), 'usage-present'],
+      [JSON.stringify({ billedTokens: 12 }), 'usage-present'],
+      [JSON.stringify({ totalTokenCount: 42 }), 'usage-present'],
       [JSON.stringify({ generated_text: 'partial' }), 'content-present'],
+      [JSON.stringify({ generatedText: 'partial' }), 'content-present'],
       [JSON.stringify({ error: { code: 'insufficient_quota' } }), 'billing-or-quota-error'],
+      [
+        JSON.stringify({ error: { details: [{ code: 'insufficient_quota' }] } }),
+        'billing-or-quota-error',
+      ],
       [
         JSON.stringify({
           error: { type: 'invalid_request_error', code: 'model_not_found' },
           meta: { billed_tokens: 3 },
+        }),
+        'usage-present',
+      ],
+      [
+        JSON.stringify({
+          error: { type: 'invalid_request_error', code: 'model_not_found' },
+          meta: { billedTokens: 12 },
         }),
         'usage-present',
       ],
