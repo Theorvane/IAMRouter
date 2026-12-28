@@ -1018,31 +1018,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             weight: Number(entry.weight),
           })),
         } as unknown as Router;
-        // Show the order the server really uses: stage first, then model ID within one stage.
-        const position = new Map(router.candidates.map((entry, index) => [entry, index]));
-        router.candidates.sort(
-          (a, b) =>
-            a.priority - b.priority ||
-            (isRanked(router.strategy)
-              ? a.modelId < b.modelId
-                ? -1
-                : 1
-              : (position.get(a) ?? 0) - (position.get(b) ?? 0)),
-        );
+        // Show the order the server uses: numeric priority, keeping stored order within a tie.
+        router.candidates.sort((a, b) => a.priority - b.priority);
         return router;
       }),
     };
   }
-  /** Rank becomes the stage in ranked modes; other modes keep their groups. */
+  /** Ties and group gaps are deliberate: save each candidate's priority unchanged. */
   function wire(list: readonly Router[]) {
     return list.map((router) => ({
       id: router.id,
       ...(router.displayName?.trim() ? { displayName: router.displayName.trim() } : {}),
       enabled: router.enabled,
       strategy: router.strategy,
-      candidates: router.candidates.map((entry, index) => ({
+      candidates: router.candidates.map((entry) => ({
         modelId: entry.modelId,
-        priority: isRanked(router.strategy) ? index : entry.priority,
+        priority: entry.priority,
         weight: entry.weight,
       })),
       maxAttempts: router.maxAttempts,
@@ -1293,9 +1284,23 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function addEntry(router: Router, modelId: string) {
     if (router.candidates.length >= 8192 || rankOf(router, modelId)) return;
+    if (isRanked(router.strategy)) {
+      let priority =
+        router.candidates.reduce((max, entry) => Math.max(max, entry.priority), -1) + 1;
+      if (priority > 8191) {
+        const groups = [...new Set(router.candidates.map((entry) => entry.priority))].sort(
+          (a, b) => a - b,
+        );
+        const compact = new Map(groups.map((value, index): [number, number] => [value, index]));
+        for (const entry of router.candidates) entry.priority = compact.get(entry.priority) ?? 0;
+        priority = groups.length;
+      }
+      router.candidates.push({ modelId, priority, weight: 1 });
+      return;
+    }
     router.candidates.push({
       modelId,
-      // One shared group keeps weights and speed meaningful; ranked modes overwrite this.
+      // One shared group keeps weights and speed meaningful in unranked modes.
       priority: Math.max(0, ...router.candidates.map((entry) => entry.priority)),
       weight: 1,
     });
@@ -3421,8 +3426,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev picks a model for each request, within a local limit of 255 eligible models and 32,768 characters of complete decision state. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set available. Your ranking is the backup order when Jev is unavailable.',
-        'Jev는 사용 가능한 모델 최대 255개와 완전한 판단 상태 32,768자 이내에서 모델을 고릅니다. 더 큰 목록은 우선순위 순으로 결정론적 후보군을 Jev에 보내며, 사용 가능한 전체 모델은 그대로 유지됩니다. Jev를 사용할 수 없으면 기존 순위가 대체 순서로 사용됩니다.',
+        'Jev Choice accepts 2–8 eligible targets with IDs up to 160 characters, within 1,200 characters of decision state, a 384-token head limit, and 512 rendered tokens. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set available. Your ranking is the backup order when Jev is unavailable.',
+        'Jev Choice는 사용 가능한 대상 2–8개(ID당 최대 160자)를 판단 상태 1,200자, 헤드 토큰 384개, 렌더링 토큰 512개 한도 안에서 선택합니다. 더 큰 목록은 우선순위 순으로 결정론적 후보군을 Jev에 보내며, 사용 가능한 전체 모델은 그대로 유지됩니다. Jev를 사용할 수 없으면 기존 순위가 대체 순서로 사용됩니다.',
       ),
     },
     {
@@ -3454,10 +3459,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const target = router.candidates[to];
     const [entry] = router.candidates.slice(from, from + 1);
     if (!target || !entry || from === to || locked()) return;
-    // Groups stay contiguous in modes that do not rank.
-    entry.priority = target.priority;
+    // Groups stay contiguous in modes that do not rank; a ranked move reindexes only this router.
+    if (!isRanked(router.strategy)) entry.priority = target.priority;
     router.candidates.splice(from, 1);
     router.candidates.splice(to, 0, entry);
+    if (isRanked(router.strategy))
+      router.candidates.forEach((row, index) => {
+        row.priority = index;
+      });
     live.textContent = tr(
       `${modelName(entry.modelId)} is now ${to + 1} of ${router.candidates.length}`,
       `${modelName(entry.modelId)}: ${router.candidates.length}개 중 ${to + 1}순위`,

@@ -951,27 +951,274 @@ test('each router keeps its own ranking; buttons, keys and drag write priority b
     { modelId: 'alpha', priority: 1, weight: 1 },
     { modelId: 'beta', priority: 2, weight: 1 },
   ]);
-  assert.deepEqual(candidatesOf(saved[0], 1), ['beta', 'gamma', 'alpha']);
+  assert.deepEqual(item(saved[0], 'routers', 1).candidates, [
+    { modelId: 'beta', priority: 0, weight: 1 },
+    { modelId: 'gamma', priority: 1, weight: 1 },
+    { modelId: 'alpha', priority: 2, weight: 1 },
+  ]);
   assert.match(p.text(), /Saved\. New requests use this order/u);
   assert.ok(!p.has('Save'));
 });
 
-test('loading shows the order the server executes, not the stored array order', async () => {
+test('ranked ties keep stored order and priorities across edits in priority and jev modes', async () => {
+  for (const strategy of ['priority', 'jev'] as const) {
+    const p = panel('routing', {
+      models: [registered('a'), registered('c'), registered('d'), registered('e')],
+      routers: [
+        {
+          ...router('router/tied', []),
+          strategy,
+          displayName: 'Tied',
+          candidates: [
+            { modelId: 'c', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 0, weight: 1 },
+            { modelId: 'e', priority: 5, weight: 1 },
+            { modelId: 'd', priority: 5, weight: 1 },
+          ],
+        },
+        {
+          ...router('router/other', []),
+          strategy,
+          displayName: 'Other',
+          candidates: [
+            { modelId: 'c', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 0, weight: 1 },
+          ],
+        },
+      ],
+    });
+    await settle();
+    // Stable numeric priority order: stored order wins within a tie, not model ID.
+    assert.deepEqual(p.names(), ['c', 'a', 'e', 'd']);
+    await p.press('Other');
+    await p.type('Router name', 'Other renamed');
+    await p.press('Tied');
+    await p.type('Router name', 'Tied renamed');
+    await p.press('Save');
+    const saved = p.writes('router-models/save')[0];
+    assert.deepEqual(item(saved, 'routers').candidates, [
+      { modelId: 'c', priority: 0, weight: 1 },
+      { modelId: 'a', priority: 0, weight: 1 },
+      { modelId: 'e', priority: 5, weight: 1 },
+      { modelId: 'd', priority: 5, weight: 1 },
+    ]);
+    assert.deepEqual(item(saved, 'routers', 1).candidates, [
+      { modelId: 'c', priority: 0, weight: 1 },
+      { modelId: 'a', priority: 0, weight: 1 },
+    ]);
+    assert.ok(!p.has('Save'));
+    assert.deepEqual(p.names(), ['c', 'a', 'e', 'd']);
+  }
+});
+
+test('removal and reload preserve sparse tied priorities without inventing new ranks', async () => {
   const p = panel('routing', {
-    models: three,
+    models: [registered('a'), registered('c'), registered('d'), registered('e')],
     routers: [
       {
         ...router('router/a', []),
+        strategy: 'priority',
         candidates: [
-          { modelId: 'gamma', priority: 5, weight: 1 },
-          { modelId: 'beta', priority: 0, weight: 1 },
-          { modelId: 'alpha', priority: 0, weight: 1 },
+          { modelId: 'c', priority: 0, weight: 1 },
+          { modelId: 'a', priority: 0, weight: 1 },
+          { modelId: 'e', priority: 5, weight: 1 },
+          { modelId: 'd', priority: 5, weight: 1 },
         ],
       },
     ],
   });
   await settle();
-  assert.deepEqual(p.names(), ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(p.names(), ['c', 'a', 'e', 'd']);
+  await p.press('Remove e from this router');
+  await p.press('Save');
+  assert.deepEqual(item(p.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'd', priority: 5, weight: 1 },
+  ]);
+  const reloaded = panel('routing', { models: p.state.models, routers: p.state.routers });
+  await settle();
+  assert.deepEqual(reloaded.names(), ['c', 'a', 'd']);
+  await reloaded.type('Router name', 'Reloaded');
+  await reloaded.press('Save');
+  assert.deepEqual(item(reloaded.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'd', priority: 5, weight: 1 },
+  ]);
+});
+
+test('explicit drag reorder in ranked modes reindexes only the moved router', async () => {
+  for (const strategy of ['priority', 'jev'] as const) {
+    const p = panel('routing', {
+      models: [registered('a'), registered('c'), registered('d')],
+      routers: [
+        {
+          ...router('router/one', []),
+          strategy,
+          displayName: 'One',
+          candidates: [
+            { modelId: 'c', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 0, weight: 1 },
+            { modelId: 'd', priority: 0, weight: 1 },
+          ],
+        },
+        {
+          ...router('router/two', []),
+          strategy,
+          displayName: 'Two',
+          candidates: [
+            { modelId: 'c', priority: 0, weight: 1 },
+            { modelId: 'a', priority: 0, weight: 1 },
+          ],
+        },
+      ],
+    });
+    await settle();
+    all(p.root)
+      .filter((node) => node.tag === 'li' && node.attributes.class === 'mr-item')
+      .forEach((node, index) => {
+        (node as FakeNode & { top: number }).top = index * 50;
+      });
+    const handle = 'Move a, rank 2. Drag, or press the up and down arrow keys.';
+    await p.event(handle, 'pointerdown', { pointerId: 1, button: 0, clientY: 125 });
+    await p.event(handle, 'pointermove', { pointerId: 1, clientY: 10 });
+    await p.event(handle, 'pointerup', { pointerId: 1 });
+    assert.deepEqual(p.names(), ['a', 'c', 'd']);
+    await p.press('Save');
+    const saved = p.writes('router-models/save')[0];
+    assert.deepEqual(item(saved, 'routers').candidates, [
+      { modelId: 'a', priority: 0, weight: 1 },
+      { modelId: 'c', priority: 1, weight: 1 },
+      { modelId: 'd', priority: 2, weight: 1 },
+    ]);
+    assert.deepEqual(item(saved, 'routers', 1).candidates, [
+      { modelId: 'c', priority: 0, weight: 1 },
+      { modelId: 'a', priority: 0, weight: 1 },
+    ]);
+  }
+});
+
+test('ranked additions append after the last group and compact distinct groups on overflow', async () => {
+  const models = [registered('a'), registered('b'), registered('c'), registered('d')];
+  const empty = panel('routing', {
+    models,
+    routers: [{ ...router('router/empty', []), strategy: 'jev', candidates: [] }],
+  });
+  await settle();
+  await empty.press('Add a');
+  await empty.press('Save');
+  assert.deepEqual(item(empty.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'a', priority: 0, weight: 1 },
+  ]);
+
+  const sparse = panel('routing', {
+    models,
+    routers: [
+      {
+        ...router('router/sparse', []),
+        strategy: 'priority',
+        candidates: [
+          { modelId: 'c', priority: 0, weight: 1 },
+          { modelId: 'a', priority: 0, weight: 1 },
+          { modelId: 'b', priority: 5, weight: 1 },
+        ],
+      },
+    ],
+  });
+  await settle();
+  await sparse.press('Add d');
+  await sparse.press('Save');
+  assert.deepEqual(item(sparse.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'b', priority: 5, weight: 1 },
+    { modelId: 'd', priority: 6, weight: 1 },
+  ]);
+
+  const overflow = panel('routing', {
+    models,
+    routers: [
+      {
+        ...router('router/overflow', []),
+        strategy: 'jev',
+        candidates: [
+          { modelId: 'c', priority: 0, weight: 1 },
+          { modelId: 'a', priority: 0, weight: 1 },
+          { modelId: 'b', priority: 8191, weight: 1 },
+        ],
+      },
+    ],
+  });
+  await settle();
+  await overflow.press('Add d');
+  await overflow.press('Save');
+  assert.deepEqual(item(overflow.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'b', priority: 1, weight: 1 },
+    { modelId: 'd', priority: 2, weight: 1 },
+  ]);
+});
+
+test('unranked grouping stays intact on addition and reorder', async () => {
+  const p = panel('routing', {
+    models: [registered('a'), registered('b'), registered('c')],
+    routers: [
+      {
+        ...router('router/grouped', []),
+        strategy: 'weighted',
+        candidates: [
+          { modelId: 'a', priority: 0, weight: 1 },
+          { modelId: 'b', priority: 1, weight: 1 },
+        ],
+      },
+    ],
+  });
+  await settle();
+  await p.press('Add c');
+  await p.press('Move c up');
+  await p.press('Save');
+  assert.deepEqual(item(p.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'c', priority: 1, weight: 1 },
+    { modelId: 'b', priority: 1, weight: 1 },
+  ]);
+});
+
+test('switching between ranked modes keeps ties and ranked-to-unranked still flattens', async () => {
+  const p = panel('routing', {
+    models: [registered('a'), registered('c'), registered('d')],
+    routers: [
+      {
+        ...router('router/a', []),
+        strategy: 'priority',
+        candidates: [
+          { modelId: 'c', priority: 0, weight: 1 },
+          { modelId: 'a', priority: 0, weight: 1 },
+          { modelId: 'd', priority: 4, weight: 1 },
+        ],
+      },
+    ],
+  });
+  await settle();
+  await p.press('Jev');
+  await p.press('Priority');
+  await p.press('Jev');
+  await p.press('Save');
+  assert.deepEqual(item(p.writes('router-models/save')[0], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'd', priority: 4, weight: 1 },
+  ]);
+  await p.press('Split by weight');
+  await p.press('Jev');
+  await p.press('Save');
+  assert.deepEqual(item(p.writes('router-models/save')[1], 'routers').candidates, [
+    { modelId: 'c', priority: 0, weight: 1 },
+    { modelId: 'a', priority: 0, weight: 1 },
+    { modelId: 'd', priority: 0, weight: 1 },
+  ]);
 });
 
 test('modes that ignore ranking show no rank and never become strict priority', async () => {
@@ -2340,9 +2587,13 @@ test('Jev displays its full-set decision boundary without reducing saved router 
   });
   await settle();
   await p.press('Jev');
-  assert.match(p.text(), /255 eligible models/u);
-  assert.match(p.text(), /32,768 characters/u);
+  assert.match(p.text(), /2–8 eligible targets/u);
+  assert.match(p.text(), /160 characters/u);
+  assert.match(p.text(), /1,200 characters/u);
+  assert.match(p.text(), /384-token head/u);
+  assert.match(p.text(), /512 rendered tokens/u);
   assert.match(p.text(), /complete eligible set/u);
+  assert.doesNotMatch(p.text(), /255 eligible|32,768/u);
   await p.press('Save');
   const saved = item(p.writes('router-models/save')[0], 'routers');
   assert.equal((saved.candidates as Json[]).length, 1024);
