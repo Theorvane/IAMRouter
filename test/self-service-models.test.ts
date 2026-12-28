@@ -3618,6 +3618,20 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         { error: { ...missing, message: 'amount_paid: EUR 0.02' } },
         { error: missing, detail: 'balance reduced by GBP 0.02' },
         { error: missing, title: 'unexpected_receipt' },
+        { error: { ...missing, message: 'The request was invoiced.' } },
+        { error: { ...missing, message: 'Surcharge applied' } },
+        { error: { ...missing, message: 'APIUsage: 42' } },
+        { error: { ...missing, message: 'Tariff settled' } },
+        { error: { ...missing, message: 'Tariff applied' } },
+        { error: missing, title: 'Not Found: 42' },
+        { error: missing, detail: 'No such model. Wallet adjusted.' },
+        { error: { ...missing, details: [{ message: 'Model not found. Extra sentence.' }] } },
+        { error: missing, message: 'The model org/name does not exist.\n42' },
+        { error: missing, message: 'The model org/name extra does not exist.' },
+        { error: missing, message: 'Model `org/name not found' },
+        { error: missing, message: 'Model org/APIUsage-chat not found' },
+        { error: missing, message: 'Model org/invoiced-chat not found' },
+        { error: missing, message: 'Model org/surcharge-chat not found' },
         { error: missing, message: 'settlement' },
         { error: missing, message: 'billed—tokens' },
         { error: missing, message: 'usageMetadata' },
@@ -3630,6 +3644,8 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         { error: missing, reason: 'amount_paid: EUR 0.02' },
         { error: missing, details: { type: 'conflict' } },
       ]) {
+        // Isolate each 404 from the preceding cases' provider capacity window.
+        f.advance(60_001);
         const body = JSON.stringify(envelope);
         await t.test(`${route} stops on ${body}`, async () => {
           const calls: string[] = [];
@@ -3651,6 +3667,11 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         });
       }
       for (const error of [
+        { ...missing, message: '', detail: null },
+        { ...missing, message: 'No such model.' },
+        { ...missing, message: 'Model org/v1.2-chat:free@beta not found' },
+        { ...missing, title: 'Not Found', detail: 'Function not found for account' },
+        { ...missing, message: 'missing', details: [{ message: 'Model not found.' }] },
         ...['feedback', 'billboard', 'coffee'].map((word) => ({
           ...missing,
           message: `The model ${prefix}${word}-chat does not exist.`,

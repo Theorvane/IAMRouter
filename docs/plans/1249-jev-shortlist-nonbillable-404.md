@@ -89,3 +89,7 @@ UI copy and panel tie-preservation updates in `src/management/model-router-panel
 ### Round 7 verification for #1263
 
 Exercise both routes with payment and unknown reasons at the root and inside errors, conflicting structured fields, and clean model names containing `feedback`, `billboard` or `coffee`. Require one possibly billed contact on ambiguity. Apply the same closed field rules at every depth. Non-null `reason` accepts only `model_not_found`, `MODEL_NOT_FOUND`, `not_found` or `NOT_FOUND`. Check prose for whole billing terms separately from compact object keys.
+
+### Round 8 verification for #1263
+
+Require every nonempty `message`, `detail` and `title` to match a complete known 404 form at every depth. Preserve the existing structured checks and the clean streaming and NVIDIA fixtures. Test both routes with invoicing, surcharges, acronym-prefixed usage, unfamiliar prose and appended clauses. Check that billing terms inside the model ID still stop fallback while `feedback-chat` retries.

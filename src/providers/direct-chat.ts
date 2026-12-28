@@ -325,10 +325,10 @@ function normalize404Compact(value: string): string {
 }
 
 const COMPACT_TOKEN_OR_BILLING_PATTERN =
-  /(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)/u;
+  /(?:usage|tokens?|billed|billing|cost|price|pricing|invoice|charges?|charged|credits?|metered|quota|payment)/u;
 // Only keys are compacted. Prose is tokenized so "feedback" is not "fee".
 const PAYMENT_404_TEXT =
-  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoices?|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
+  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|(?:sur)?charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoice[ds]?|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
 const USAGE_OR_QUOTA_404_TEXT =
   /\b(?:metered|usage(?:metadata)?|(?:total|input|output|prompt|completion|billed)?tokens?(?:count)?|quota|insufficient|rate ?limit(?:ed)?|limit ?exceeded|quotaexceeded|insufficientquota)\b/u;
 const ERROR_CODE_404_FIELDS = new Set([
@@ -404,6 +404,7 @@ function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticRea
     for (const entry of Array.isArray(val) ? val : [val]) {
       if (typeof entry !== 'string') continue;
       const words = entry
+        .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
         .replace(/([a-z])([A-Z])/gu, '$1 $2')
         .toLowerCase()
         .replace(/[^a-z]+/gu, ' ');
@@ -493,7 +494,22 @@ function isAllowed404ErrorEnvelope(
       case 'message':
       case 'detail':
       case 'title':
-        if (val !== null && typeof val !== 'string') return false;
+        if (val === null || val === '') break;
+        if (typeof val !== 'string') return false;
+        // Match the entire field. Only the model ID varies, with paired quotes
+        // and no whitespace. Prose alone cannot verify an OpenAI rejection.
+        if (
+          /^(?:missing|(?:model )?not found|no such model|function not found for account)\.?$/i.test(
+            val,
+          )
+        )
+          break;
+        if (
+          !/^(?:the )?model ([`'"]?)[a-z0-9](?:[a-z0-9._:/@-]*[a-z0-9])?\1 (?:not found|does not exist(?: or you do not have access to it)?)\.?$/i.test(
+            val,
+          )
+        )
+          return false;
         break;
       default:
         return false;
@@ -579,7 +595,7 @@ async function readBounded404Body(
 /**
  * Verifies the authoritative OpenAI direct `model_not_found` HTTP 404 contract:
  * bounded UTF-8 JSON (<= 16 KiB), abort-safe, never logs/retains error text,
- * zero phrase matching, rejects any duplicate JSON keys at any depth, and requires
+ * rejects unrecognized prose and duplicate JSON keys at any depth, and requires
  * `error.type === 'invalid_request_error'`, `error.code === 'model_not_found'`,
  * and absent `usage`/choice/content properties.
  */
