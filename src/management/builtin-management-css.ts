@@ -4783,11 +4783,6 @@ export const managementStylesheet =
   modelRouterPanelStylesheet +
   paletteStylesheet +
   `
-.appearance-controls { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; margin:16px 0; }
-.appearance-controls label { color:var(--tv-fg-muted); font-size:12px; }
-.appearance-controls label:nth-of-type(2) { grid-column:2; grid-row:1; }
-.appearance-controls select { min-width:0; min-height:44px; padding:8px; color:var(--tv-fg); background:var(--tv-surface); border:1px solid var(--tv-fg-muted); border-radius:6px; }
-.appearance-controls :focus-visible { outline:2px solid var(--tv-accent); outline-offset:3px; }
 .canvas-glows { display:none; }
 .card, .dash-card { box-shadow:none; animation:none; }
 .settings-option-card { min-height:44px; }
