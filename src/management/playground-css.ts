@@ -319,6 +319,22 @@ textarea.pg-field { resize: vertical; }
 .pg-setting-row { display: flex; align-items: center; gap: 8px; }
 .pg-setting-row .pg-label { flex: 1; }
 .pg-label { font-size: 13px; font-weight: 600; }
+.pg-api { padding-top: 12px; border-top: 1px solid var(--ds-line); }
+.pg-api-pre {
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ds-line);
+  border-radius: 6px;
+  background-color: var(--ds-surface-sunken);
+  color: var(--ds-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .pg-picker { position: relative; }
 .pg-popover {
   position: absolute;

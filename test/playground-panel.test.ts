@@ -85,6 +85,7 @@ function fixture(
     storage?: Map<string, string>;
     session?: ReturnType<typeof createPlaygroundSession>;
     canOpen?: (view: string) => boolean;
+    copy?: (text: string) => Promise<void>;
     mount?: typeof mountPlaygroundPanel;
     parseMarkdown?: typeof parsePlaygroundMarkdown;
   } = {},
@@ -129,9 +130,11 @@ function fixture(
       get: (key) => storage.get(key) ?? null,
       set: (key, value) => storage.set(key, value),
     },
-    copy: async (text) => {
-      copied.push(text);
-    },
+    copy:
+      options.copy ??
+      (async (text) => {
+        copied.push(text);
+      }),
     navigate: (view) => visited.push(view),
     canOpen: options.canOpen ?? (() => true),
     unauthorized: () => {
@@ -1430,4 +1433,121 @@ test('THE-263: Playground renders bounded EN/KO Jev shortlist counts and reason 
   await f.say('Check');
   f.click('details:3');
   assert.doesNotMatch(f.text(), /raw-secret-reason-xyz/u);
+});
+
+test('#1223: Playground shows a copyable external curl example that follows selection, supports EN/KO, and uses placeholder-only auth', async () => {
+  const alone = <T>(source: T): T => new Function(`'use strict'; return (${source});`)() as T;
+  const f = fixture({
+    mount: alone(mountPlaygroundPanel),
+    parseMarkdown: alone(parsePlaygroundMarkdown),
+    session: alone(createPlaygroundSession)(),
+    models: [model('one', { displayName: 'Model One' }), model('two')],
+    routers: [router('router/priority', ['one', 'two'], { displayName: 'Priority Router' })],
+  });
+  await flush();
+
+  const expectedRouterCurl = `curl 'https://llm.sanhouse.kr/v1/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${JSON.stringify({ model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }], stream: false })}'`;
+  const pre = f.get('api-example');
+  assert.equal(pre.tag, 'pre');
+  const initialPreText = pre.textContent ?? '';
+  assert.ok(initialPreText.includes('Base URL: https://llm.sanhouse.kr/v1'));
+  assert.ok(initialPreText.includes('Authorization: Bearer <proxy-token>'));
+  assert.ok(initialPreText.includes(expectedRouterCurl));
+  assert.doesNotMatch(initialPreText, /Priority Router/u);
+  assert.doesNotMatch(initialPreText, /\bogp_[A-Za-z0-9_-]+/u);
+
+  const enPage = f.text();
+  assert.match(enPage, /External API access/u);
+  assert.match(enPage, /llm:InvokeModel/u);
+  assert.match(enPage, /llm:UseProvider/u);
+  assert.match(enPage, /Proxy Tokens/u);
+  assert.match(enPage, /Administrator status does not bypass inference IAM/u);
+  assert.match(enPage, /\/v1/u);
+  assert.match(enPage, /\/api\/v1/u);
+  assert.match(enPage, /Authelia/u);
+
+  f.click('copy-api-example');
+  await flush();
+  assert.deepEqual(f.copied, [expectedRouterCurl]);
+  assert.match(f.text(), /API example copied\./u);
+
+  f.choose('two');
+  const expectedModelCurl = `curl 'https://llm.sanhouse.kr/v1/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${JSON.stringify({ model: 'two', messages: [{ role: 'user', content: 'Hello' }], stream: false })}'`;
+  const updatedPreText = f.get('api-example').textContent ?? '';
+  assert.ok(updatedPreText.includes(expectedModelCurl));
+  assert.doesNotMatch(updatedPreText, /router\/priority/u);
+
+  f.click('copy-api-example');
+  await flush();
+  assert.deepEqual(f.copied, [expectedRouterCurl, expectedModelCurl]);
+
+  f.setLocale('ko');
+  const koPage = f.text();
+  assert.match(koPage, /외부 API 접근/u);
+  assert.match(koPage, /llm:InvokeModel/u);
+  assert.match(koPage, /llm:UseProvider/u);
+  assert.match(koPage, /프록시 토큰/u);
+  assert.match(koPage, /관리자도 추론 IAM을 우회할 수 없습니다/u);
+  assert.match(koPage, /API 예제 복사/u);
+  assert.ok((f.get('api-example').textContent ?? '').includes(expectedModelCurl));
+  assert.deepEqual(f.missing, []);
+});
+
+test('#1223: external curl example safely escapes untrusted target IDs and handles copy failure and non-ready states', async () => {
+  const hostileId = `bad'"><img src=x onerror=alert(1)>$(whoami)\nline2`;
+  const f = fixture({
+    models: [model(hostileId)],
+    copy: async () => {
+      throw new Error('clipboard denied');
+    },
+  });
+  await flush();
+
+  assert.equal(
+    f.nodes().some((node) => node.tag === 'img' || node.tag === 'script'),
+    false,
+  );
+  const preText = f.get('api-example').textContent ?? '';
+  const escapedPayload = JSON.stringify({
+    model: hostileId,
+    messages: [{ role: 'user', content: 'Hello' }],
+    stream: false,
+  }).replaceAll("'", "'\\''");
+  const expectedCurl = `curl 'https://llm.sanhouse.kr/v1/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${escapedPayload}'`;
+  assert.ok(preText.includes(expectedCurl));
+  // The curl line itself remains single-line even when the target ID contains a newline.
+  assert.equal(preText.split('\n').length, 3);
+
+  f.click('copy-api-example');
+  await flush();
+  assert.match(f.text(), /Could not copy/u);
+
+  const syncThrow = fixture({
+    models: [model('one')],
+    copy: () => {
+      throw new TypeError('Cannot read properties of undefined (reading writeText)');
+    },
+  });
+  await flush();
+  assert.doesNotThrow(() => syncThrow.click('copy-api-example'));
+  await flush();
+  assert.match(syncThrow.text(), /Could not copy/u);
+  const liveStatus = syncThrow.nodes().find((node) => node.attributes.role === 'status');
+  assert.equal(liveStatus?.textContent, en['playground.copyFailed']);
+
+  const nonReadyCases: Parameters<typeof fixture>[0][] = [
+    { canSend: false },
+    { models: [] },
+    { status: { models: 403 } },
+  ];
+  for (const options of nonReadyCases) {
+    const nonReady = fixture(options);
+    await flush();
+    assert.equal(nonReady.find('api-example'), undefined);
+    assert.equal(nonReady.find('copy-api-example'), undefined);
+  }
+
+  assert.match(playgroundStylesheet, /\.pg-api-pre\s*\{[^}]*white-space:\s*pre-wrap/u);
+  assert.match(playgroundStylesheet, /\.pg-api-pre\s*\{[^}]*overflow-wrap:\s*anywhere/u);
+  assert.doesNotMatch(playgroundStylesheet, /#[0-9a-f]{3,8}\b/iu);
 });

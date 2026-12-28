@@ -1862,6 +1862,14 @@ export const ko: LocaleDictionary = {
     '파일을 아직 읽고 있습니다. 다 읽은 뒤 다시 보내거나 파일을 제거하세요.',
   'playground.notice.stale':
     '모델과 라우터 목록을 새로 고치지 못했습니다. 마지막으로 확인된 선택지를 계속 표시합니다.',
+  'playground.api.title': '외부 API 접근',
+  'playground.api.iam':
+    '라우터와 각 후보 모델에 llm:InvokeModel, 각 계정에 llm:UseProvider 권한을 부여하세요. 프록시 토큰에서 범위가 지정된 프록시 토큰을 발급하세요. 관리자도 추론 IAM을 우회할 수 없습니다.',
+  'playground.api.endpoint':
+    '외부 Bearer 클라이언트는 /v1을 사용하세요. /api/v1은 배포 Authelia/SSO 경계 뒤에 있을 수 있으며, SSO 세션은 프록시 토큰이 아닙니다. 이 경로는 비스트리밍 채팅을 지원합니다.',
+  'playground.api.copy': 'API 예제 복사',
+  'playground.api.copied': 'API 예제를 복사했습니다.',
+  'playground.api.exampleLabel': '{{target}} 외부 curl 예제',
   'nav.playground.label': '플레이그라운드',
   'nav.playground.subtitle':
     '라우터나 모델과 대화하고 실제로 어떤 공급자와 모델이 응답했는지 확인합니다.',
