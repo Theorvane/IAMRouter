@@ -100,12 +100,20 @@ export interface DashboardTheme {
     }) => void,
   ): () => void;
 }
+export interface DashboardAccountIssue {
+  readonly accountId: string;
+  readonly code: string;
+  readonly title: string;
+}
 export interface DashboardEnv {
   readonly mountSelfService?: (
     root: DashboardNode,
     mode: 'models' | 'routing',
     canWrite: boolean,
-    options: { readonly openRouting?: () => void },
+    options: {
+      readonly openRouting?: () => void;
+      readonly onAccountIssues?: (issues: readonly DashboardAccountIssue[]) => void;
+    },
   ) => { dispose(): void };
   readonly mountPlayground?: (
     root: DashboardNode,
@@ -437,6 +445,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     search: '',
     tab: 'all',
   };
+  let accountIssues: readonly DashboardAccountIssue[] | undefined;
+  let providerIssueFilter = '';
   let providerNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let providerModalNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let settingsAccountId: string | undefined;
@@ -1396,6 +1406,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       iamSimPrincipal = str(iamUsers.data[0]?.principalId) ?? '';
     }
     render();
+  }
+  function clearAccountIssues() {
+    accountIssues = undefined;
+    providerIssueFilter = '';
   }
   function isViewAllowed(id: ViewId): boolean {
     if (!session) return false;
@@ -5368,6 +5382,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           disabled: allAccounts.filter((a) => a.enabled !== true).length,
           custom: allAccounts.filter((a) => str(a.providerKind) === 'custom').length,
         };
+        const authorizedIds = new Set(allAccounts.map((acct) => str(acct.accountId) ?? ''));
+        const issueByAccount = new Map<string, DashboardAccountIssue>();
+        for (const issue of accountIssues ?? [])
+          if (authorizedIds.has(issue.accountId)) issueByAccount.set(issue.accountId, issue);
+        const reasonGroups = new Map<
+          string,
+          { readonly code: string; readonly title: string; count: number }
+        >();
+        for (const acct of allAccounts) {
+          const issue = issueByAccount.get(str(acct.accountId) ?? '');
+          if (!issue) continue;
+          const reason = reasonGroups.get(issue.code) ?? {
+            code: issue.code,
+            title: issue.title,
+            count: 0,
+          };
+          reason.count++;
+          reasonGroups.set(issue.code, reason);
+        }
+        if (providerIssueFilter && !reasonGroups.has(providerIssueFilter)) providerIssueFilter = '';
 
         const searchInput = input(
           providerFilter.search,
@@ -5439,6 +5473,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             if (providerFilter.tab === 'enabled' && acct.enabled !== true) return false;
             if (providerFilter.tab === 'disabled' && acct.enabled === true) return false;
             if (providerFilter.tab === 'custom' && str(acct.providerKind) !== 'custom')
+              return false;
+            if (
+              providerIssueFilter &&
+              issueByAccount.get(str(acct.accountId) ?? '')?.code !== providerIssueFilter
+            )
               return false;
             if (!q) return true;
             const kind = str(acct.providerKind) ?? '';
@@ -5546,6 +5585,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 enabled: !enabled,
               });
               if (res.state === 'idle') return;
+              if (res.state === 'ready') clearAccountIssues();
               providerNotice =
                 res.state === 'ready'
                   ? {
@@ -5613,6 +5653,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     cooldownUntilMs: null,
                   });
                   if (res.state === 'idle') return;
+                  if (res.state === 'ready') clearAccountIssues();
                   providerNotice =
                     res.state === 'ready'
                       ? {
@@ -5641,6 +5682,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             if (catalogName && catalogName.toLowerCase() !== labelVal.toLowerCase()) {
               primaryTitleChildren.push(text('span', 'dash-muted', catalogName));
             }
+            const accountIssue = issueByAccount.get(accountId);
+            if (accountIssue) primaryTitleChildren.push(badge(accountIssue.title, 'warn'));
             const subLine = isCustom && originVal ? `${accountId} · ${originVal}` : accountId;
 
             const row = el(
@@ -5690,6 +5733,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   });
                   deletingAccountId = undefined;
                   if (res.state === 'idle') return;
+                  if (res.state === 'ready') clearAccountIssues();
                   providerNotice =
                     res.state === 'ready'
                       ? {
@@ -5947,6 +5991,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 const res = await mutate('/management/v1/provider-accounts/write', payload);
                 if (res.state === 'idle') return;
                 if (res.state === 'ready') {
+                  clearAccountIssues();
                   settingsAccountId = undefined;
                   settingsDraft = undefined;
                   providerNotice = {
@@ -6102,6 +6147,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     ?.credentialKeyVersion,
                 );
                 if (res.state === 'ready') {
+                  clearAccountIssues();
                   settingsAccountId = undefined;
                   settingsDraft = undefined;
                   providerNotice = {
@@ -6169,6 +6215,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                               settingsAccountId = undefined;
                               settingsDraft = undefined;
                               if (res.state === 'idle') return;
+                              if (res.state === 'ready') clearAccountIssues();
                               providerNotice =
                                 res.state === 'ready'
                                   ? {
@@ -6255,7 +6302,65 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
         renderFilteredList();
 
+        const issueFilterPill = (
+          key: string,
+          label: string,
+          pressed: boolean,
+          select: () => void,
+        ) => {
+          const seg = el('div', 'dash-seg');
+          const btn = button(label, '', select);
+          btn.setAttribute('data-provider-issue', key);
+          btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+          seg.append(btn);
+          return seg;
+        };
+        const issueNodes: Child[] =
+          accountIssues === undefined
+            ? isViewAllowed('models') && caps?.selfServiceModels === true
+              ? [
+                  text(
+                    'p',
+                    'dash-muted',
+                    tr('providers.issueOpenModelsHint', 'Open Models to check account issues'),
+                  ),
+                ]
+              : []
+            : [
+                el(
+                  'div',
+                  'dash-actions',
+                  text(
+                    'span',
+                    'dash-muted',
+                    tr('providers.issueLastChecked', 'Last checked in Models'),
+                  ),
+                  issueFilterPill(
+                    'all',
+                    tr('providers.issueAllIssues', 'All issues'),
+                    providerIssueFilter === '',
+                    () => {
+                      providerIssueFilter = '';
+                      render();
+                    },
+                  ),
+                  ...[...reasonGroups.values()].map((reason) =>
+                    issueFilterPill(
+                      reason.code,
+                      `${reason.title} ${reason.count}`,
+                      providerIssueFilter === reason.code,
+                      () => {
+                        providerIssueFilter =
+                          providerIssueFilter === reason.code ? '' : reason.code;
+                        render();
+                      },
+                    ),
+                  ),
+                ),
+              ];
+
         accountsBody.push(
+          ...issueNodes,
           el(
             'div',
             'prov-toolbar',
@@ -6820,6 +6925,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           const res = await mutate('/management/v1/provider-accounts/write', payload);
           if (res.state === 'idle') return;
           if (res.state === 'ready') {
+            clearAccountIssues();
             providerDraftAccountId = '';
             providerDraftAccountIdManual = false;
             providerDraftLabel = '';
@@ -11926,7 +12032,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           node,
           selfServiceMode,
           session.permissions?.routingWrite === true,
-          isViewAllowed('routing') ? { openRouting: () => navigate('routing') } : {},
+          {
+            ...(isViewAllowed('routing') ? { openRouting: () => navigate('routing') } : {}),
+            ...(selfServiceMode === 'models'
+              ? {
+                  onAccountIssues: (issues: readonly DashboardAccountIssue[]) => {
+                    accountIssues = issues;
+                    providerIssueFilter = '';
+                    if (view === 'providers') render();
+                  },
+                }
+              : {}),
+          },
         );
         selfServicePanel = { node, key: panelKey, dispose: () => panel.dispose() };
       }
@@ -12042,6 +12159,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     jevTestResult = undefined;
     providerAccounts = { state: 'idle' };
     providerFilter = { search: '', tab: 'all' };
+    clearAccountIssues();
     providerNotice = undefined;
     providerModal = 'closed';
     providerModalNotice = undefined;
@@ -12063,6 +12181,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
   if (env.i18n?.subscribe) {
     env.i18n.subscribe(() => {
+      clearAccountIssues();
       if (session) render();
     });
   }

@@ -18,6 +18,7 @@ import {
   type QuotaUnit,
 } from '../../../providers/provider-catalog.ts';
 import type { CatalogRequest } from '../../catalog-client.ts';
+import type { AccountIssue } from '../../model-router-panel.ts';
 import {
   classifyProviderRowType,
   isValidCloudflareAccountId,
@@ -52,11 +53,72 @@ export interface ProvidersViewProps {
   readonly onUnauthenticated: () => void;
   readonly initialAccounts?: readonly RedactedProviderAccountView[];
   readonly initialModal?: 'closed' | 'catalog' | 'custom';
+  readonly accountIssues?: readonly AccountIssue[] | undefined;
+  readonly canOpenModels?: boolean;
+  readonly onAccountMutation?: () => void;
 }
 
 type ListTab = 'all' | 'enabled' | 'disabled' | 'custom';
 type CatalogFilter = 'all' | 'free_tier' | 'account_plan' | 'standard';
 type ModalMode = 'closed' | 'catalog' | 'catalog-connect' | 'custom';
+
+export function resolveProviderAccountList(
+  accounts: readonly RedactedProviderAccountView[],
+  filters: {
+    readonly query: string;
+    readonly tab: ListTab;
+    readonly issue: string;
+    readonly catalogByKind: ReadonlyMap<string, ProviderCatalogEntry>;
+    readonly issues: readonly AccountIssue[] | undefined;
+  },
+): {
+  readonly accounts: readonly RedactedProviderAccountView[];
+  readonly issuesByAccount: ReadonlyMap<string, AccountIssue>;
+  readonly reasons: readonly {
+    readonly code: string;
+    readonly title: string;
+    readonly count: number;
+  }[];
+  readonly activeIssue: string;
+} {
+  const authorized = new Set(accounts.map((account) => account.accountId));
+  const issuesByAccount = new Map<string, AccountIssue>();
+  for (const issue of filters.issues ?? [])
+    if (authorized.has(issue.accountId)) issuesByAccount.set(issue.accountId, issue);
+  const reasonMap = new Map<
+    string,
+    { readonly code: string; readonly title: string; count: number }
+  >();
+  for (const account of accounts) {
+    const issue = issuesByAccount.get(account.accountId);
+    if (!issue) continue;
+    const existing = reasonMap.get(issue.code);
+    if (existing) existing.count += 1;
+    else reasonMap.set(issue.code, { code: issue.code, title: issue.title, count: 1 });
+  }
+  const reasons = [...reasonMap.values()];
+  const activeIssue = reasons.some((reason) => reason.code === filters.issue)
+    ? filters.issue
+    : 'all';
+  const query = filters.query.trim().toLowerCase();
+  const filtered = accounts.filter((acct) => {
+    if (filters.tab === 'enabled' && !acct.enabled) return false;
+    if (filters.tab === 'disabled' && acct.enabled) return false;
+    if (filters.tab === 'custom' && acct.providerKind !== 'custom') return false;
+    if (activeIssue !== 'all' && issuesByAccount.get(acct.accountId)?.code !== activeIssue)
+      return false;
+    if (!query) return true;
+    const catName = filters.catalogByKind.get(acct.providerKind)?.name ?? '';
+    return (
+      acct.accountId.toLowerCase().includes(query) ||
+      acct.label.toLowerCase().includes(query) ||
+      acct.providerKind.toLowerCase().includes(query) ||
+      catName.toLowerCase().includes(query) ||
+      acct.origin.toLowerCase().includes(query)
+    );
+  });
+  return { accounts: filtered, issuesByAccount, reasons, activeIssue };
+}
 
 interface InlineSettingsDraft {
   readonly accountId: string;
@@ -77,6 +139,9 @@ export function ProvidersView({
   onUnauthenticated,
   initialAccounts,
   initialModal = 'closed',
+  accountIssues,
+  canOpenModels = false,
+  onAccountMutation,
 }: ProvidersViewProps) {
   const { t } = useI18n();
   const [catalog, setCatalog] = useState<readonly ProviderCatalogEntry[]>(PROVIDER_CATALOG);
@@ -96,6 +161,7 @@ export function ProvidersView({
   // List-first search & compact filter pills
   const [listSearch, setListSearch] = useState('');
   const [listTab, setListTab] = useState<ListTab>('all');
+  const [issueFilter, setIssueFilter] = useState('all');
 
   // Modals (+ Add Provider catalog picker, catalog connect step, + Custom Provider)
   const [modalMode, setModalMode] = useState<ModalMode>(initialModal);
@@ -303,21 +369,21 @@ export function ProvidersView({
     custom: accounts.filter((a) => a.providerKind === 'custom').length,
   };
 
-  const listQuery = listSearch.trim().toLowerCase();
-  const filteredAccounts = accounts.filter((acct) => {
-    if (listTab === 'enabled' && !acct.enabled) return false;
-    if (listTab === 'disabled' && acct.enabled) return false;
-    if (listTab === 'custom' && acct.providerKind !== 'custom') return false;
-    if (!listQuery) return true;
-    const catName = catalogByKind.get(acct.providerKind)?.name ?? '';
-    return (
-      acct.accountId.toLowerCase().includes(listQuery) ||
-      acct.label.toLowerCase().includes(listQuery) ||
-      acct.providerKind.toLowerCase().includes(listQuery) ||
-      catName.toLowerCase().includes(listQuery) ||
-      acct.origin.toLowerCase().includes(listQuery)
-    );
+  const resolvedIssues = resolveProviderAccountList(accounts, {
+    query: listSearch,
+    tab: listTab,
+    issue: issueFilter,
+    catalogByKind,
+    issues: accountIssues,
   });
+  const filteredAccounts = resolvedIssues.accounts;
+  const issuesByAccount = resolvedIssues.issuesByAccount;
+  const reasonGroups = resolvedIssues.reasons;
+  const activeIssue = resolvedIssues.activeIssue;
+
+  useEffect(() => {
+    if (activeIssue !== issueFilter) setIssueFilter('all');
+  }, [activeIssue, issueFilter]);
 
   const catCounts = {
     all: catalog.length,
@@ -369,6 +435,10 @@ export function ProvidersView({
     if (res.status === 401) {
       onUnauthenticated();
       return null;
+    }
+    if (res.ok) {
+      setIssueFilter('all');
+      onAccountMutation?.();
     }
     return res;
   };
@@ -725,6 +795,51 @@ export function ProvidersView({
                 </span>
               </div>
 
+              {accountIssues === undefined ? (
+                canOpenModels ? (
+                  <p className="m-0 text-xs text-muted-foreground">
+                    {t('providers.issueOpenModelsHint')}
+                  </p>
+                ) : null
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t('providers.issueLastChecked')}
+                  </span>
+                  <fieldset
+                    aria-label={t('providers.issueAffectedAccounts')}
+                    className="m-0 inline-flex w-fit max-w-full flex-wrap items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
+                  >
+                    {[
+                      { value: 'all', label: t('providers.issueAllIssues') },
+                      ...reasonGroups.map((reason) => ({
+                        value: reason.code,
+                        label: `${reason.title} ${reason.count}`,
+                      })),
+                    ].map((opt) => {
+                      const active = activeIssue === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setIssueFilter(opt.value === 'all' ? 'all' : active ? 'all' : opt.value)
+                          }
+                          className={
+                            active
+                              ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                              : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </fieldset>
+                </div>
+              )}
+
               {filteredAccounts.length === 0 ? (
                 <p className="py-6 text-center text-xs text-muted-foreground">
                   {accounts.length === 0
@@ -760,6 +875,7 @@ export function ProvidersView({
                         typeof acct.cooldownUntilMs === 'number' && acct.cooldownUntilMs > nowMs;
                       const isExpanded = settingsId === acct.accountId;
                       const isDeleting = deletingId === acct.accountId;
+                      const accountIssue = issuesByAccount.get(acct.accountId);
 
                       return (
                         <Fragment key={acct.accountId}>
@@ -770,6 +886,9 @@ export function ProvidersView({
                                   <span className="text-xs font-semibold text-foreground">
                                     {acct.label}
                                   </span>
+                                  {accountIssue ? (
+                                    <Badge variant="warning">{accountIssue.title}</Badge>
+                                  ) : null}
                                   {catalogName.toLowerCase() !== acct.label.toLowerCase() ? (
                                     <span className="text-[11px] text-muted-foreground">
                                       {catalogName}
