@@ -45,6 +45,8 @@ export interface PlaygroundTrace {
     readonly latencyMs?: number;
     readonly possiblyBilled?: boolean;
     readonly contentDelivered?: boolean;
+    readonly diagnosticReason?: string;
+    readonly billingGuarantee?: string;
   }[];
   readonly excluded: readonly {
     readonly candidateId?: string;
@@ -55,6 +57,7 @@ export interface PlaygroundTrace {
     readonly outcome?: string;
     readonly choice?: string;
     readonly fallbackReason?: string;
+    readonly httpStatus?: number;
     readonly shortlist?: {
       readonly eligibleCount?: number;
       readonly shortlistedCount?: number;
@@ -1148,22 +1151,30 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       status === 401 || status === 403
         ? 'key'
         : status === 404
-          ? 'missing'
-          : status === 429 || attempt.errorClass === 'rate-limit'
-            ? 'rate'
-            : attempt.errorClass === 'timeout'
-              ? 'timeout'
-              : attempt.errorClass === 'network'
-                ? 'network'
-                : attempt.errorClass === 'content-delivered'
-                  ? 'cut'
-                  : attempt.errorClass === 'aborted'
-                    ? 'aborted'
-                    : status >= 500 || attempt.errorClass === 'server-error'
-                      ? 'server'
-                      : status >= 400 || attempt.errorClass === 'client-error'
-                        ? 'rejected'
-                        : 'other';
+          ? attempt.errorClass === 'model-not-found' &&
+            attempt.disposition === 'failover' &&
+            attempt.diagnosticReason === 'non-openai-no-usage-404' &&
+            attempt.billingGuarantee === 'unverified' &&
+            attempt.contentDelivered !== true
+            ? 'non-openai-no-usage-404'
+            : 'missing'
+          : status === 422
+            ? 'invalid'
+            : status === 429 || attempt.errorClass === 'rate-limit'
+              ? 'rate'
+              : attempt.errorClass === 'timeout'
+                ? 'timeout'
+                : attempt.errorClass === 'network'
+                  ? 'network'
+                  : attempt.errorClass === 'content-delivered'
+                    ? 'cut'
+                    : attempt.errorClass === 'aborted'
+                      ? 'aborted'
+                      : status >= 500 || attempt.errorClass === 'server-error'
+                        ? 'server'
+                        : status >= 400 || attempt.errorClass === 'client-error'
+                          ? 'rejected'
+                          : 'other';
     const text = t(`playground.attempt.${name}`);
     return status ? t('playground.attempt.withStatus', { reason: text, status }) : text;
   }
@@ -1664,9 +1675,24 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const verifiedModelNotFound =
       status === 404 &&
       lastAttempt?.errorClass === 'model-not-found' &&
-      lastAttempt?.possiblyBilled === false;
+      lastAttempt?.disposition === 'failover' &&
+      lastAttempt?.billingGuarantee === 'verified-nonbillable' &&
+      lastAttempt?.possiblyBilled === false &&
+      lastAttempt?.contentDelivered !== true;
+    const unverifiedModelNotFound =
+      status === 404 &&
+      lastAttempt?.errorClass === 'model-not-found' &&
+      lastAttempt?.disposition === 'failover' &&
+      lastAttempt?.diagnosticReason === 'non-openai-no-usage-404' &&
+      lastAttempt?.billingGuarantee === 'unverified' &&
+      lastAttempt?.contentDelivered !== true;
     const terminalHttp =
-      status >= 400 && status < 500 && status !== 408 && status !== 429 && !verifiedModelNotFound;
+      status >= 400 &&
+      status < 500 &&
+      status !== 408 &&
+      status !== 429 &&
+      !verifiedModelNotFound &&
+      !unverifiedModelNotFound;
     const retryableFailure =
       !terminalHttp &&
       lastAttempt?.contentDelivered !== true &&
@@ -1707,6 +1733,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       'state-limit',
       'invalid-options',
       'invalid-response',
+      'invalid-request',
       'below-threshold',
       'timeout',
       'jev-error',
@@ -1716,6 +1743,11 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       'rate-limited',
     ];
     const jevReason = trace?.jev?.fallbackReason;
+    const jevStatus = trace?.jev?.httpStatus;
+    const jevReasonStatus =
+      jevReason === 'invalid-request' && (jevStatus === 400 || jevStatus === 422)
+        ? jevStatus
+        : undefined;
     const shortlistReasons = ['candidate-limit', 'state-limit', 'candidate-and-state-limit'];
     const shortlist = trace?.jev?.shortlist;
     const shortlistText =
@@ -1767,7 +1799,16 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
             )
           : undefined,
         trace?.jev?.outcome !== 'selected' && jevReason && jevReasons.includes(jevReason)
-          ? say('span', '', t(`playground.jevReason.${jevReason}`))
+          ? say(
+              'span',
+              '',
+              jevReasonStatus !== undefined
+                ? t('playground.attempt.withStatus', {
+                    reason: t(`playground.jevReason.${jevReason}`),
+                    status: jevReasonStatus,
+                  })
+                : t(`playground.jevReason.${jevReason}`),
+            )
           : undefined,
         shortlistText ? say('span', '', shortlistText) : undefined,
       ),
