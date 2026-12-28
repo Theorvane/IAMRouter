@@ -2199,6 +2199,55 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       control,
     );
   }
+  function apiExample() {
+    const chosen = target();
+    if (!chosen) return undefined;
+    const externalBase = 'https://llm.sanhouse.kr/v1';
+    const payload = JSON.stringify({
+      model: chosen.id,
+      messages: [{ role: 'user', content: 'Hello' }],
+      stream: false,
+    }).replaceAll("'", "'\\''");
+    const curl = `curl '${externalBase}/chat/completions' -H 'Authorization: Bearer <proxy-token>' -H 'Content-Type: application/json' --data '${payload}'`;
+    const pre = el('pre', {
+      class: 'pg-api-pre',
+      tabindex: '0',
+      'data-key': 'api-example',
+      'aria-label': t('playground.api.exampleLabel', { target: chosen.id }),
+    });
+    pre.textContent = `Base URL: ${externalBase}\nAuthorization: Bearer <proxy-token>\n${curl}`;
+    let copyControl: PlaygroundNode | undefined;
+    if (env.copy) {
+      const label = say('span', '', t('playground.api.copy'));
+      const node = el(
+        'button',
+        { type: 'button', class: 'pg-btn pg-btn-outline', 'data-key': 'copy-api-example' },
+        icon('copy'),
+        label,
+      );
+      node.addEventListener('click', () => {
+        const show = (key: string) => {
+          if (!alive) return;
+          label.textContent = t(key);
+          announce(t(key));
+        };
+        void env.copy?.(curl).then(
+          () => show('playground.api.copied'),
+          () => show('playground.copyFailed'),
+        );
+      });
+      copyControl = node;
+    }
+    return el(
+      'section',
+      { class: 'pg-setting pg-api', 'aria-label': t('playground.api.title') },
+      say('h3', 'pg-label', t('playground.api.title')),
+      say('p', 'pg-muted', t('playground.api.iam')),
+      pre,
+      say('p', 'pg-muted', t('playground.api.endpoint')),
+      copyControl,
+    );
+  }
   function renderSettings() {
     settings.setAttribute('aria-label', t('playground.settings'));
     const toggle = (closed: boolean) => () => {
@@ -2266,6 +2315,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
                 system,
               ),
               ...samplingKeys.map(samplingRow),
+              apiExample(),
             ]
           : [say('p', 'pg-muted', t('playground.settingsUnavailable'))]),
       ),

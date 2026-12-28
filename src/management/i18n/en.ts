@@ -1896,6 +1896,14 @@ export const en = {
     'A file is still being read. Send again when it is ready, or remove it.',
   'playground.notice.stale':
     'Could not refresh the list of models and routers. The choices from the last successful check are still shown.',
+  'playground.api.title': 'External API access',
+  'playground.api.iam':
+    'Grant llm:InvokeModel on the router and each candidate model, and llm:UseProvider on each account. Issue a scoped proxy token in Proxy Tokens. Administrator status does not bypass inference IAM.',
+  'playground.api.endpoint':
+    'Use /v1 for external Bearer clients. /api/v1 may sit behind deployment Authelia/SSO protection; an SSO session is not a proxy token. This self-service path supports nonstream chat.',
+  'playground.api.copy': 'Copy API example',
+  'playground.api.copied': 'API example copied.',
+  'playground.api.exampleLabel': 'External curl example for {{target}}',
   'nav.playground.label': 'Playground',
   'nav.playground.subtitle':
     'Chat with a router or a model and see which provider and model really answered.',
