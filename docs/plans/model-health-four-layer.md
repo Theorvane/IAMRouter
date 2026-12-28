@@ -134,6 +134,11 @@ Exact planned integration points:
 - **P3 cap-before-copy snapshot** (`src/gateway/model-health-prober.ts`): Checked `targets.length > maxBatchSize` before reading/copying any entry and bounded the copy loop.
 - **P3 oversized endpoint sets & `chat:false` modality preservation** (`src/routing/model-health-policy.ts`): Added `classifyEndpoints` (scans up to 256 entries, fails closed order-independently above 256) and preserved explicitly declared non-chat modalities (e.g., `embeddings`) when `capabilities.chat === false`.
 
+## Review 6525828418 Round 3 remediation notes
+
+- **P2 unqualified model-level chat rejection** (`src/routing/model-health-policy.ts`): Anchored `CHAT_UNSUPPORTED_MODEL_PATTERN` to require sentence/clause termination (`[.!;]` or EOF) so qualified feature restrictions (`"This model doesn't support chat completions with images."`, `"This model does not support chat completions with tools enabled."`) remain short-cooldown `error` (`http_422`), while unqualified `"This model does not support chat completions."` remains 24h `non_chat`.
+- **P3 endpoint size bound & specific non-chat priority** (`src/routing/model-health-policy.ts`): Checked endpoint-list size bounds (`> 256`) before returning generic `output_modalities: ['text']` chat inference, and preferred specific non-chat label/endpoint declarations (e.g., `/v1/completions` -> `'completion'`) over generic `text` output when `capabilities.chat === false`.
+
 ## Delivery
 
 - Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.

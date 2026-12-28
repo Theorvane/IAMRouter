@@ -367,6 +367,32 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
   assert.equal(inputErrorOnChat.cooldownKind, 'short');
   assert.equal(inputErrorOnChat.reasonCode, 'http_422');
 
+  // Qualified feature-restriction 422s must stay short errors (plain text chat may still work).
+  const qualifiedImages = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: "This model doesn't support chat completions with images.",
+  });
+  assert.equal(qualifiedImages.status, 'error');
+  assert.equal(qualifiedImages.cooldownKind, 'short');
+  assert.equal(qualifiedImages.reasonCode, 'http_422');
+
+  const qualifiedTools = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'This model does not support chat completions with tools enabled.',
+  });
+  assert.equal(qualifiedTools.status, 'error');
+  assert.equal(qualifiedTools.cooldownKind, 'short');
+  assert.equal(qualifiedTools.reasonCode, 'http_422');
+
+  // Unqualified model-level chat rejection still produces 24h non_chat exclusion.
+  const unqualifiedChat = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'This model does not support chat completions.',
+  });
+  assert.equal(unqualifiedChat.status, 'non_chat');
+  assert.equal(unqualifiedChat.cooldownKind, 'long');
+  assert.equal(unqualifiedChat.reasonCode, 'modality_mismatch');
+
   // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
   const chatUnsupported = classifyModelHealthFailure({
     httpStatus: 422,
@@ -438,6 +464,25 @@ test('Layer 2 respects explicit capabilities.chat:false and order-independent en
   });
   assert.equal(hugeForward.chatEligibleByDefault, false);
   assert.deepEqual(hugeForward, hugeReverse);
+
+  // Oversized endpoint list must fail closed even when generic output_modalities: ['text'] is present.
+  const hugeWithTextOutput = classifyModelHealthModality('vendor/huge-with-text', {
+    output_modalities: ['text'],
+    endpoints: Array.from({ length: 257 }, (_, i) => `/v1/completions-${i}`),
+  });
+  assert.equal(hugeWithTextOutput.chatEligibleByDefault, false);
+  assert.equal(hugeWithTextOutput.reasonCode, 'metadata_endpoint_list_too_large');
+
+  // Specific non-chat endpoint declaration is preserved when chat:false and output_modalities is text.
+  const completionChatDisabled = classifyModelHealthModality('vendor/comp-with-text', {
+    output_modalities: ['text'],
+    capabilities: { chat: false },
+    endpoints: ['/v1/completions'],
+  });
+  assert.equal(completionChatDisabled.modality, 'completion');
+  assert.equal(completionChatDisabled.chatEligibleByDefault, false);
+  assert.equal(completionChatDisabled.source, 'metadata');
+  assert.equal(completionChatDisabled.reasonCode, 'metadata_chat_disabled');
 });
 
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {

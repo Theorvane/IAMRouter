@@ -106,11 +106,11 @@ export interface ModelHealthBadge {
   readonly coolingDown: boolean;
 }
 
-// Require positive model-level evidence that chat itself is unsupported for this model,
-// never request-specific input rejections (e.g. "Unsupported modality: image. Text only."
-// or "Image input is not supported on /v1/chat/completions. Text only.").
+// Require positive, unqualified model-level evidence that chat itself is unsupported for this
+// model. Qualified feature/input restrictions (e.g. "This model doesn't support chat completions
+// with images." or "... with tools enabled.") must remain short-cooldown errors.
 const CHAT_UNSUPPORTED_MODEL_PATTERN =
-  /(?:not a chat model|model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?|chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model|chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model|use \/v1\/(?:embeddings|completions|audio|images|rerank)|only supports (?:the )?(?:legacy )?completions endpoint)/iu;
+  /(?:not a chat model(?:\s*[.!;,]|$)|model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?(?:\s*[.!;]|$)|chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;]|$)|chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model(?:\s*[.!;]|$)|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat(?:\s*[.!;]|$)|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model(?:\s*[.!;,]|$)|use \/v1\/(?:embeddings|completions|audio|images|rerank)(?:\b|$)|only supports (?:the )?(?:legacy )?completions endpoint(?:\s*[.!;]|$))/iu;
 
 const BADGE_META: Readonly<
   Record<ModelHealthStatus, { readonly label: string; readonly tone: ModelHealthBadge['tone'] }>
@@ -495,10 +495,29 @@ function classifyEndpoints(raw: unknown): ModalityClassificationResult | undefin
   return undefined;
 }
 
+function isOversizedEndpointList(raw: unknown): boolean {
+  return Array.isArray(raw) && raw.length > MAX_ENDPOINT_LIST_ITEMS;
+}
+
+function isSpecificNonChat(
+  value: ModalityClassificationResult | undefined,
+): value is ModalityClassificationResult {
+  return value !== undefined && value.modality !== 'chat' && value.modality !== 'unknown';
+}
+
 function classifyDeclaredMetadata(
   metadata: Record<string, unknown>,
   caps: Record<string, unknown> | undefined,
 ): ModalityClassificationResult | undefined {
+  // Check endpoint-list size bounds BEFORE generic output_modalities: ['text'] inference
+  // so oversized lists fail closed consistently regardless of element order or text output.
+  if (
+    isOversizedEndpointList(metadata.supported_endpoint_types) ||
+    isOversizedEndpointList(metadata.endpoints)
+  ) {
+    return modalityResult('other', 'metadata', 'metadata_endpoint_list_too_large');
+  }
+
   const arch = asRecord(metadata.architecture);
   const modalitiesObj = asRecord(metadata.modalities);
   let inputTokens =
@@ -518,11 +537,14 @@ function classifyDeclaredMetadata(
       outputTokens ??= normalizeTokens(parts[1]?.split(/[+,]/u));
     }
   }
-  if (outputTokens) {
-    const classified = classifyOutputTokens(outputTokens, inputTokens);
-    if (classified) return classified;
+  const outputClassified = outputTokens
+    ? classifyOutputTokens(outputTokens, inputTokens)
+    : undefined;
+  if (isSpecificNonChat(outputClassified)) {
+    return outputClassified;
   }
 
+  let labelClassified: ModalityClassificationResult | undefined;
   for (const field of [
     metadata.pipeline_tag,
     metadata.task,
@@ -532,12 +554,24 @@ function classifyDeclaredMetadata(
   ]) {
     if (typeof field === 'string') {
       const classified = classifyDeclaredLabel(field);
-      if (classified) return classified;
+      if (classified) {
+        labelClassified = classified;
+        break;
+      }
     }
+  }
+  if (isSpecificNonChat(labelClassified)) {
+    return labelClassified;
   }
 
   const endpointClassified =
     classifyEndpoints(metadata.supported_endpoint_types) ?? classifyEndpoints(metadata.endpoints);
+  if (isSpecificNonChat(endpointClassified)) {
+    return endpointClassified;
+  }
+
+  if (outputClassified) return outputClassified;
+  if (labelClassified) return labelClassified;
   if (endpointClassified) return endpointClassified;
 
   if (caps) {
