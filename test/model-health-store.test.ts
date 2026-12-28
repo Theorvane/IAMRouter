@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import pg from 'pg';
 import {
   MODEL_HEALTH_REASON_CODES,
   type ModelHealthReasonCode,
@@ -406,4 +407,200 @@ test('Layer 3 optional partial index enables bounded index scan on gateway_audit
     `expected index scan:\n${planText}`,
   );
   await db.close();
+});
+
+test('store uses a fresh separate SELECT statement when a guarded write returns zero rows', async () => {
+  const { db } = await setupDb();
+  const seenSql: string[] = [];
+  let interceptEmpty = false;
+  const wrappedConn = {
+    query: async (sql: string, params: readonly unknown[]) => {
+      seenSql.push(sql.trim());
+      if (interceptEmpty && sql.includes('INSERT INTO model_health_state')) {
+        // Simulate READ COMMITTED concurrent winner making guarded DO UPDATE return 0 rows.
+        return { rows: [] };
+      }
+      if (interceptEmpty && sql.includes('UPDATE model_health_state')) {
+        return { rows: [] };
+      }
+      return db.query(sql, [...params]);
+    },
+  };
+  const store = createModelHealthStore(wrappedConn);
+
+  await store.recordHealthResult({
+    accountId: 'acct-rc',
+    modelId: 'vendor/model-rc',
+    status: 'unauthorized',
+    cooldownKind: 'long',
+    cooldownUntilMs: 200 + 86_400_000,
+    httpStatus: 403,
+    reasonCode: 'http_403',
+    checkedAtMs: 200,
+    source: 'runtime',
+  });
+
+  seenSql.length = 0;
+  interceptEmpty = true;
+  const retained = await store.recordHealthResult({
+    accountId: 'acct-rc',
+    modelId: 'vendor/model-rc',
+    status: 'ok',
+    cooldownKind: 'none',
+    cooldownUntilMs: null,
+    httpStatus: 200,
+    reasonCode: 'http_200',
+    checkedAtMs: 100,
+    source: 'audit_backfill',
+    recordHistory: true,
+  });
+  assert.equal(retained.status, 'unauthorized');
+  assert.equal(retained.lastCheckedAtMs, 200);
+  assert.ok(
+    seenSql.some((s) => s.startsWith('SELECT') && s.includes('FROM model_health_state')),
+    'expected separate fresh SELECT after guarded upsert returned 0 rows',
+  );
+  assert.ok(
+    !seenSql.some((s) => s.includes('model_health_probe_events')),
+    'must not record probe history for stale ignored upsert',
+  );
+
+  seenSql.length = 0;
+  const retainedReset = await store.resetHealth('acct-rc', 'vendor/model-rc', 100);
+  assert.equal(retainedReset?.status, 'unauthorized');
+  assert.ok(
+    seenSql.some((s) => s.startsWith('SELECT') && s.includes('FROM model_health_state')),
+    'expected separate fresh SELECT after guarded reset returned 0 rows',
+  );
+  await db.close();
+});
+
+test('two-connection PostgreSQL READ COMMITTED concurrent update and insert return post-commit state', {
+  skip: !process.env.IAMROUTER_TEST_POSTGRES_URL,
+}, async () => {
+  const connectionString = process.env.IAMROUTER_TEST_POSTGRES_URL;
+  const schema = `model_health_rc_${Date.now()}_${Math.floor(Math.random() * 10_000)}`;
+  const poolA = new pg.Pool({ connectionString });
+  const poolB = new pg.Pool({ connectionString });
+  const clientA = await poolA.connect();
+  const clientB = await poolB.connect();
+  try {
+    await clientA.query(`CREATE SCHEMA ${schema}`);
+    await clientA.query(`SET search_path TO ${schema}`);
+    await clientB.query(`SET search_path TO ${schema}`);
+    const healthSql = await readFile(
+      new URL('../contracts/sql/model-health.sql', import.meta.url),
+      'utf8',
+    );
+    await clientA.query(healthSql);
+
+    const storeA = createModelHealthStore({
+      query: (sql, params) => clientA.query(sql, [...params]),
+    });
+    const storeB = createModelHealthStore({
+      query: (sql, params) => clientB.query(sql, [...params]),
+    });
+
+    // Case 1: Concurrent UPDATE starting from ok at t=50.
+    await storeA.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-upd',
+      status: 'ok',
+      cooldownKind: 'none',
+      cooldownUntilMs: null,
+      httpStatus: 200,
+      reasonCode: 'http_200',
+      checkedAtMs: 50,
+      source: 'runtime',
+    });
+
+    await clientA.query('BEGIN');
+    await storeA.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-upd',
+      status: 'unauthorized',
+      cooldownKind: 'long',
+      cooldownUntilMs: 200 + 86_400_000,
+      httpStatus: 403,
+      reasonCode: 'http_403',
+      checkedAtMs: 200,
+      source: 'runtime',
+    });
+
+    const pendingB = storeB.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-upd',
+      status: 'ok',
+      cooldownKind: 'none',
+      cooldownUntilMs: null,
+      httpStatus: 200,
+      reasonCode: 'http_200',
+      checkedAtMs: 100,
+      source: 'audit_backfill',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await clientA.query('COMMIT');
+
+    const resultB = await pendingB;
+    assert.equal(resultB.status, 'unauthorized');
+    assert.equal(resultB.lastCheckedAtMs, 200);
+
+    // Stale concurrent reset must also return the committed unauthorized row.
+    await clientA.query('BEGIN');
+    await storeA.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-upd',
+      status: 'not_found',
+      cooldownKind: 'long',
+      cooldownUntilMs: 300 + 86_400_000,
+      httpStatus: 404,
+      reasonCode: 'http_404',
+      checkedAtMs: 300,
+      source: 'runtime',
+    });
+    const pendingReset = storeB.resetHealth('acct-pg', 'vendor/m-upd', 250);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await clientA.query('COMMIT');
+
+    const resetResult = await pendingReset;
+    assert.equal(resetResult?.status, 'not_found');
+    assert.equal(resetResult?.lastCheckedAtMs, 300);
+
+    // Case 2: Concurrent INSERT with no existing row must not throw.
+    await clientA.query('BEGIN');
+    await storeA.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-ins',
+      status: 'unauthorized',
+      cooldownKind: 'long',
+      cooldownUntilMs: 200 + 86_400_000,
+      httpStatus: 403,
+      reasonCode: 'http_403',
+      checkedAtMs: 200,
+      source: 'runtime',
+    });
+    const pendingInsertB = storeB.recordHealthResult({
+      accountId: 'acct-pg',
+      modelId: 'vendor/m-ins',
+      status: 'ok',
+      cooldownKind: 'none',
+      cooldownUntilMs: null,
+      httpStatus: 200,
+      reasonCode: 'http_200',
+      checkedAtMs: 100,
+      source: 'audit_backfill',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await clientA.query('COMMIT');
+
+    const insertResultB = await pendingInsertB;
+    assert.equal(insertResultB.status, 'unauthorized');
+    assert.equal(insertResultB.lastCheckedAtMs, 200);
+  } finally {
+    await clientA.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+    clientA.release();
+    clientB.release();
+    await poolA.end();
+    await poolB.end();
+  }
 });

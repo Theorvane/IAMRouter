@@ -106,10 +106,11 @@ export interface ModelHealthBadge {
   readonly coolingDown: boolean;
 }
 
-// Require positive evidence that chat itself is unsupported for this model,
-// never generic request-specific input modality rejections (e.g. "Unsupported modality: image. Text only.").
+// Require positive model-level evidence that chat itself is unsupported for this model,
+// never request-specific input rejections (e.g. "Unsupported modality: image. Text only."
+// or "Image input is not supported on /v1/chat/completions. Text only.").
 const CHAT_UNSUPPORTED_MODEL_PATTERN =
-  /(?:not a chat model|chat completions? (?:is |are )?not supported|does not support chat|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model|use \/v1\/(?:embeddings|completions|audio|images|rerank)|only supports (?:the )?(?:legacy )?completions endpoint|chat endpoint (?:is )?not supported|not supported on (?:the )?(?:\/v1\/)?chat)/iu;
+  /(?:not a chat model|model (?:does not|doesn't) support (?:the )?chat(?: completions?)?(?: endpoint)?|chat completions? (?:is |are )?not supported (?:for|by) (?:this |the )?model|chat endpoint (?:is )?not supported (?:for|by) (?:this |the )?model|model[_\s-]*not[_\s-]*supported[_\s-]*for[_\s-]*chat|is an? (?:embedding|rerank(?:er)?|image|audio|speech|transcription) model|use \/v1\/(?:embeddings|completions|audio|images|rerank)|only supports (?:the )?(?:legacy )?completions endpoint)/iu;
 
 const BADGE_META: Readonly<
   Record<ModelHealthStatus, { readonly label: string; readonly tone: ModelHealthBadge['tone'] }>
@@ -453,15 +454,51 @@ function classifyDeclaredLabel(raw: string): ModalityClassificationResult | unde
   return undefined;
 }
 
-function classifyMetadata(
-  metadata: Record<string, unknown>,
-): ModalityClassificationResult | undefined {
-  const caps = asRecord(metadata.capabilities);
-  // Explicit chat:false always wins over generic text output or heuristic inference.
-  if (caps && (caps.chat === false || caps.chat_completions === false)) {
-    return modalityResult('other', 'metadata', 'metadata_chat_disabled');
-  }
+const MAX_ENDPOINT_LIST_ITEMS = 256;
 
+function classifyEndpoints(raw: unknown): ModalityClassificationResult | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // Oversized endpoint lists fail closed identically regardless of element order.
+  if (raw.length > MAX_ENDPOINT_LIST_ITEMS) {
+    return modalityResult('other', 'metadata', 'metadata_endpoint_list_too_large');
+  }
+  let hasChat = false;
+  let hasRerank = false;
+  let hasEmbeddings = false;
+  let hasImage = false;
+  let hasStt = false;
+  let hasTts = false;
+  let hasCompletion = false;
+  let sawAny = false;
+  for (const item of raw) {
+    if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
+    const ep = item.trim().toLowerCase();
+    if (!ep || ep.length > 64) continue;
+    sawAny = true;
+    if (ep.includes('chat')) hasChat = true;
+    else if (ep.includes('rerank')) hasRerank = true;
+    else if (ep.includes('embed')) hasEmbeddings = true;
+    else if (ep.includes('image')) hasImage = true;
+    else if (ep.includes('transcription') || ep.includes('stt') || ep.includes('asr')) {
+      hasStt = true;
+    } else if (ep.includes('speech') || ep.includes('tts')) hasTts = true;
+    else if (ep.includes('completion')) hasCompletion = true;
+  }
+  if (!sawAny) return undefined;
+  if (hasChat) return modalityResult('chat', 'metadata', 'metadata_chat');
+  if (hasRerank) return modalityResult('rerank', 'metadata', 'metadata_rerank');
+  if (hasEmbeddings) return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
+  if (hasImage) return modalityResult('image', 'metadata', 'metadata_image');
+  if (hasStt) return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
+  if (hasTts) return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
+  if (hasCompletion) return modalityResult('completion', 'metadata', 'metadata_completion');
+  return undefined;
+}
+
+function classifyDeclaredMetadata(
+  metadata: Record<string, unknown>,
+  caps: Record<string, unknown> | undefined,
+): ModalityClassificationResult | undefined {
   const arch = asRecord(metadata.architecture);
   const modalitiesObj = asRecord(metadata.modalities);
   let inputTokens =
@@ -499,34 +536,9 @@ function classifyMetadata(
     }
   }
 
-  const endpointTokens =
-    normalizeTokens(metadata.supported_endpoint_types) ?? normalizeTokens(metadata.endpoints);
-  if (endpointTokens) {
-    let hasChat = false;
-    let hasRerank = false;
-    let hasEmbeddings = false;
-    let hasImage = false;
-    let hasStt = false;
-    let hasTts = false;
-    let hasCompletion = false;
-    for (const ep of endpointTokens) {
-      if (ep.includes('chat')) hasChat = true;
-      else if (ep.includes('rerank')) hasRerank = true;
-      else if (ep.includes('embed')) hasEmbeddings = true;
-      else if (ep.includes('image')) hasImage = true;
-      else if (ep.includes('transcription') || ep.includes('stt') || ep.includes('asr')) {
-        hasStt = true;
-      } else if (ep.includes('speech') || ep.includes('tts')) hasTts = true;
-      else if (ep.includes('completion')) hasCompletion = true;
-    }
-    if (hasChat) return modalityResult('chat', 'metadata', 'metadata_chat');
-    if (hasRerank) return modalityResult('rerank', 'metadata', 'metadata_rerank');
-    if (hasEmbeddings) return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
-    if (hasImage) return modalityResult('image', 'metadata', 'metadata_image');
-    if (hasStt) return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
-    if (hasTts) return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
-    if (hasCompletion) return modalityResult('completion', 'metadata', 'metadata_completion');
-  }
+  const endpointClassified =
+    classifyEndpoints(metadata.supported_endpoint_types) ?? classifyEndpoints(metadata.endpoints);
+  if (endpointClassified) return endpointClassified;
 
   if (caps) {
     if (caps.embeddings === true || caps.embedding === true) {
@@ -553,6 +565,25 @@ function classifyMetadata(
   }
 
   return undefined;
+}
+
+function classifyMetadata(
+  metadata: Record<string, unknown>,
+): ModalityClassificationResult | undefined {
+  const caps = asRecord(metadata.capabilities);
+  const declared = classifyDeclaredMetadata(metadata, caps);
+  // Explicit chat:false denies chat eligibility while preserving any declared non-chat modality.
+  if (caps && (caps.chat === false || caps.chat_completions === false)) {
+    if (declared && declared.modality !== 'chat' && declared.modality !== 'unknown') {
+      return Object.freeze({
+        ...declared,
+        chatEligibleByDefault: false,
+        reasonCode: 'metadata_chat_disabled',
+      });
+    }
+    return modalityResult('other', 'metadata', 'metadata_chat_disabled');
+  }
+  return declared;
 }
 
 const OTHER_SPECIALIZED_ID =

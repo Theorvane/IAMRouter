@@ -250,12 +250,17 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
 
       // Atomically preserve newer observations and manual resets:
       // - Strictly newer last_checked_at_ms always wins.
-      // - Strictly older last_checked_at_ms is ignored and the retained row is returned.
+      // - Strictly older last_checked_at_ms is ignored.
       // - Exact timestamp ties: manual_reset > live runtime/probe > audit_backfill;
       //   within live observations, non-ok failure wins over ok.
-      const result = await connection.query(
-        `WITH attempted AS (
-           INSERT INTO model_health_state (
+      // - When the guarded upsert returns 0 rows (stale write after a concurrent READ COMMITTED
+      //   winner), execute a fresh separate SELECT statement so it reads a post-commit snapshot.
+      const maxAttempts = 2;
+      let row: unknown;
+      let applied = false;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const result = await connection.query(
+          `INSERT INTO model_health_state (
              account_id,
              model_id,
              status,
@@ -306,34 +311,44 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
                )
              )
            )
-           RETURNING ${SELECT_COLUMNS}, true AS applied
-         )
-         SELECT * FROM attempted
-         UNION ALL
-         SELECT ${SELECT_COLUMNS}, false AS applied
-         FROM model_health_state
-         WHERE account_id = $1
-           AND model_id = $2
-           AND NOT EXISTS (SELECT 1 FROM attempted)`,
-        [
-          accountId,
-          modelId,
-          input.status,
-          cooldownKind,
-          cooldownUntilMs,
-          httpStatus,
-          reasonCode,
-          isOk ? 0 : 1,
-          checkedAtMs,
-          isOk ? checkedAtMs : null,
-          input.source,
-          latencyMs,
-        ],
-      );
+           RETURNING ${SELECT_COLUMNS}`,
+          [
+            accountId,
+            modelId,
+            input.status,
+            cooldownKind,
+            cooldownUntilMs,
+            httpStatus,
+            reasonCode,
+            isOk ? 0 : 1,
+            checkedAtMs,
+            isOk ? checkedAtMs : null,
+            input.source,
+            latencyMs,
+          ],
+        );
 
-      const row = result.rows[0];
+        if (result.rows[0]) {
+          row = result.rows[0];
+          applied = true;
+          break;
+        }
+
+        // Fresh separate SELECT reads a new READ COMMITTED snapshot after the winning commit.
+        const retained = await connection.query(
+          `SELECT ${SELECT_COLUMNS}
+           FROM model_health_state
+           WHERE account_id = $1
+             AND model_id = $2`,
+          [accountId, modelId],
+        );
+        if (retained.rows[0]) {
+          row = retained.rows[0];
+          applied = false;
+          break;
+        }
+      }
       if (!row) throw new Error('model_health_state upsert returned no row');
-      const applied = (row as Record<string, unknown>).applied === true;
 
       if (input.recordHistory === true && applied) {
         await connection.query(
@@ -409,33 +424,33 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
       const safeModel = assertBoundedId(modelId, 'modelId');
       const safeNow = assertNonNegativeInt(nowMs, 'nowMs');
       const result = await connection.query(
-        `WITH updated AS (
-           UPDATE model_health_state
-           SET status = 'unverified',
-               cooldown_kind = 'none',
-               cooldown_until_ms = NULL,
-               http_status = NULL,
-               reason_code = 'manual_reset',
-               consecutive_failures = 0,
-               last_checked_at_ms = $3,
-               last_source = 'manual_reset',
-               manual_override = true,
-               updated_at_ms = $3
-           WHERE account_id = $1
-             AND model_id = $2
-             AND last_checked_at_ms <= $3
-           RETURNING ${SELECT_COLUMNS}
-         )
-         SELECT * FROM updated
-         UNION ALL
-         SELECT ${SELECT_COLUMNS}
-         FROM model_health_state
+        `UPDATE model_health_state
+         SET status = 'unverified',
+             cooldown_kind = 'none',
+             cooldown_until_ms = NULL,
+             http_status = NULL,
+             reason_code = 'manual_reset',
+             consecutive_failures = 0,
+             last_checked_at_ms = $3,
+             last_source = 'manual_reset',
+             manual_override = true,
+             updated_at_ms = $3
          WHERE account_id = $1
            AND model_id = $2
-           AND NOT EXISTS (SELECT 1 FROM updated)`,
+           AND last_checked_at_ms <= $3
+         RETURNING ${SELECT_COLUMNS}`,
         [safeAccount, safeModel, safeNow],
       );
-      const row = result.rows[0];
+      if (result.rows[0]) return mapHealthRow(result.rows[0]);
+      // Fresh separate SELECT reads the post-commit snapshot under READ COMMITTED.
+      const retained = await connection.query(
+        `SELECT ${SELECT_COLUMNS}
+         FROM model_health_state
+         WHERE account_id = $1
+           AND model_id = $2`,
+        [safeAccount, safeModel],
+      );
+      const row = retained.rows[0];
       return row ? mapHealthRow(row) : undefined;
     },
 

@@ -355,3 +355,60 @@ test('scheduler catches both sync throws and async rejections, emits safe code, 
   assert.ok(attempts >= 3, `expected running flag to recover, attempts=${attempts}`);
   assert.deepEqual(errorCodes, ['tick_failed', 'tick_failed']);
 });
+
+test('prober checks batch cap BEFORE reading or copying oversized target entries', async () => {
+  let getterReads = 0;
+  const targets = Array.from({ length: 500 }, (_, idx) => {
+    const entry = {
+      get accountId(): string {
+        getterReads += 1;
+        return `acct-${idx}`;
+      },
+      get modelId(): string {
+        getterReads += 1;
+        return `model-${idx}`;
+      },
+      get origin(): string {
+        getterReads += 1;
+        return 'https://api.example.test';
+      },
+    };
+    return entry;
+  });
+
+  const prober = createModelHealthProber({
+    maxBatchSize: 1,
+    transport: async () => ({ httpStatus: 200 }),
+  });
+
+  await assert.rejects(
+    () => prober.runBatch({ targets, confirmBillingRisk: true }),
+    ProbeBatchLimitExceededError,
+  );
+  assert.equal(getterReads, 0);
+});
+
+test('scheduler catches async rejecting onTickError observer and runs subsequent ticks', async () => {
+  let tickCount = 0;
+  let observerCalls = 0;
+  const scheduler = createModelHealthProbeScheduler({
+    enabled: true,
+    confirmBillingRisk: true,
+    intervalMs: 1_000,
+    onTickError: (async () => {
+      observerCalls += 1;
+      throw new Error('async-observer-secret-failure');
+    }) as unknown as (code: 'tick_failed') => void,
+    runTick: async () => {
+      tickCount += 1;
+      if (tickCount === 1) throw new Error('tick-failure');
+    },
+  });
+
+  scheduler.start();
+  await new Promise((resolve) => setTimeout(resolve, 2_250));
+  scheduler.stop();
+
+  assert.equal(observerCalls, 1);
+  assert.ok(tickCount >= 2, `expected next tick to run, tickCount=${tickCount}`);
+});

@@ -359,6 +359,14 @@ test('Layer 1 does not turn request-specific unsupported input errors into 24h n
   assert.equal(inputError400.cooldownKind, 'short');
   assert.equal(inputError400.reasonCode, 'http_400');
 
+  const inputErrorOnChat = classifyModelHealthFailure({
+    httpStatus: 422,
+    errorMessage: 'Image input is not supported on /v1/chat/completions. Text only.',
+  });
+  assert.equal(inputErrorOnChat.status, 'error');
+  assert.equal(inputErrorOnChat.cooldownKind, 'short');
+  assert.equal(inputErrorOnChat.reasonCode, 'http_422');
+
   // Positive chat-endpoint-unsupported signal still produces long non_chat exclusion.
   const chatUnsupported = classifyModelHealthFailure({
     httpStatus: 422,
@@ -392,6 +400,44 @@ test('Layer 2 respects explicit capabilities.chat:false and order-independent en
     endpoints: ['/v1/embeddings', '/v1/rerank'],
   });
   assert.equal(nonChatEndpoints.chatEligibleByDefault, false);
+
+  // Oversized 33-endpoint list must be order-independent (chat at end vs start).
+  const completions32 = Array.from({ length: 32 }, (_, i) => `/v1/completions-${i}`);
+  const forward33 = classifyModelHealthModality('vendor/many-endpoints', {
+    endpoints: [...completions32, '/v1/chat/completions'],
+  });
+  const reverse33 = classifyModelHealthModality('vendor/many-endpoints', {
+    endpoints: ['/v1/chat/completions', ...completions32],
+  });
+  assert.equal(forward33.modality, 'chat');
+  assert.equal(forward33.chatEligibleByDefault, true);
+  assert.deepEqual(forward33, reverse33);
+
+  // Explicitly declared embeddings modality is preserved when capabilities.chat is false.
+  const embeddingsChatDisabled = classifyModelHealthModality('vendor/embed-v2', {
+    output_modalities: ['embeddings'],
+    capabilities: { chat: false },
+  });
+  assert.equal(embeddingsChatDisabled.modality, 'embeddings');
+  assert.equal(embeddingsChatDisabled.chatEligibleByDefault, false);
+  assert.equal(embeddingsChatDisabled.source, 'metadata');
+  assert.equal(embeddingsChatDisabled.reasonCode, 'metadata_chat_disabled');
+
+  // Lists beyond the hard scan cap fail closed identically regardless of order.
+  const hugeForward = classifyModelHealthModality('vendor/huge-endpoints', {
+    endpoints: [
+      ...Array.from({ length: 260 }, (_, i) => `/v1/completions-${i}`),
+      '/v1/chat/completions',
+    ],
+  });
+  const hugeReverse = classifyModelHealthModality('vendor/huge-endpoints', {
+    endpoints: [
+      '/v1/chat/completions',
+      ...Array.from({ length: 260 }, (_, i) => `/v1/completions-${i}`),
+    ],
+  });
+  assert.equal(hugeForward.chatEligibleByDefault, false);
+  assert.deepEqual(hugeForward, hugeReverse);
 });
 
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {

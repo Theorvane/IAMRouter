@@ -171,12 +171,23 @@ function validateMinIntervalMs(value: number | undefined): number {
   return floored;
 }
 
-function snapshotTargets(targets: readonly ModelHealthProbeTarget[]): ModelHealthProbeTarget[] {
+function snapshotTargets(
+  targets: readonly ModelHealthProbeTarget[],
+  maxBatchSize: number,
+): ModelHealthProbeTarget[] {
   if (!Array.isArray(targets)) {
     throw new TypeError('Probe targets must be an array.');
   }
+  const rawLength = targets.length;
+  // Enforce batch cap before reading or copying any entry.
+  if (rawLength > maxBatchSize) {
+    throw new ProbeBatchLimitExceededError(rawLength, maxBatchSize);
+  }
   const snapshot: ModelHealthProbeTarget[] = [];
-  for (let i = 0; i < targets.length; i += 1) {
+  for (let i = 0; i < rawLength; i += 1) {
+    if (i >= maxBatchSize) {
+      throw new ProbeBatchLimitExceededError(rawLength, maxBatchSize);
+    }
     const entry = targets[i];
     if (typeof entry !== 'object' || entry === null) {
       throw new TypeError('Probe target must be an object.');
@@ -356,12 +367,9 @@ export function createModelHealthProber(options: ModelHealthProberOptions): Mode
       if (input.confirmBillingRisk !== true) {
         throw new ProbeConfirmationRequiredError();
       }
-      // Snapshot targets and primitive fields synchronously before any await so
-      // post-call mutation cannot bypass the batch cap or swap confirmed destinations.
-      const targets = snapshotTargets(input.targets);
-      if (targets.length > maxBatchSize) {
-        throw new ProbeBatchLimitExceededError(targets.length, maxBatchSize);
-      }
+      // Enforce batch cap and snapshot targets/primitive fields synchronously before any await
+      // so oversized inputs are rejected without iterating entries and mutations cannot swap targets.
+      const targets = snapshotTargets(input.targets, maxBatchSize);
 
       const signal = input.signal ?? new AbortController().signal;
       const results: ModelHealthProbeOutcome[] = [];
@@ -434,7 +442,17 @@ export function createModelHealthProbeScheduler(
 
   function notifyTickError(): void {
     try {
-      options.onTickError?.('tick_failed');
+      const result: unknown = options.onTickError?.('tick_failed');
+      if (
+        result !== null &&
+        (typeof result === 'object' || typeof result === 'function') &&
+        'then' in result &&
+        typeof (result as PromiseLike<unknown>).then === 'function'
+      ) {
+        void Promise.resolve(result).catch(() => {
+          // Monitoring callback rejection must never crash the scheduler loop.
+        });
+      }
     } catch {
       // Monitoring callback must never crash the scheduler loop.
     }

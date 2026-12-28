@@ -126,6 +126,14 @@ Exact planned integration points:
 - **P2 audit scan bound**: Documented that `scanLimit` bounds aggregation input rows unless the optional partial index `gateway_audit_succeeded_time_idx` is installed, and verified the index-backed plan with PGlite `EXPLAIN ANALYZE`.
 - **P3 closed-set reason codes**: Exported `MODEL_HEALTH_REASON_CODES` / `isModelHealthReasonCode` and enforced the identical `IN (...)` allowlist in policy, store, and `contracts/sql/model-health.sql`.
 
+## Review 6525677228 Round 2 remediation notes
+
+- **P2 READ COMMITTED snapshot consistency** (`src/storage/model-health-store.ts`): Replaced single-statement fallback CTEs in `recordHealthResult` and `resetHealth` with a fresh separate `SELECT` when the guarded write returns 0 rows (retrying once on concurrent delete), preventing stale pre-wait reads and concurrent-insert `no row` throws. Verified on two real local PostgreSQL 17 connections at `READ COMMITTED`.
+- **P2 model-level chat rejection** (`src/routing/model-health-policy.ts`): Removed broad `"not supported on /v1/chat"` match so `"Image input is not supported on /v1/chat/completions. Text only."` remains short-cooldown `error` (`http_422`).
+- **P2 async `onTickError` rejection** (`src/gateway/model-health-prober.ts`): Caught promise rejections returned by `onTickError` in addition to synchronous throws so async observers cannot crash the process or stall subsequent ticks.
+- **P3 cap-before-copy snapshot** (`src/gateway/model-health-prober.ts`): Checked `targets.length > maxBatchSize` before reading/copying any entry and bounded the copy loop.
+- **P3 oversized endpoint sets & `chat:false` modality preservation** (`src/routing/model-health-policy.ts`): Added `classifyEndpoints` (scans up to 256 entries, fails closed order-independently above 256) and preserved explicitly declared non-chat modalities (e.g., `embeddings`) when `capabilities.chat === false`.
+
 ## Delivery
 
 - Branch: `feat/model-health-phase1-core` created from `3216e60c58e46b51a34601b412af0fd52ceba456`.
