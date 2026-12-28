@@ -3496,7 +3496,7 @@ test('429, 5xx, timeout and Jev errors fall back through the shared real executi
   }
 });
 
-test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 404 without usage/content retries unverified; usage/content/faults stop', async () => {
+test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 404 without usage/content retries unverified; usage/content/faults stop', async (t) => {
   const f = await executionFixture();
   try {
     await f.accounts.write(actor, {
@@ -3595,6 +3595,105 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
     assert.equal(okBody.trace.attempts[0]?.diagnosticReason, 'openai-model-not-found');
     assert.equal(okBody.trace.attempts[0]?.disposition, 'failover');
     assert.equal(okBody.trace.attempts[1]?.status, 'succeeded');
+
+    const missing = { type: 'invalid_request_error', code: 'model_not_found' };
+    for (const [route, primary, prefix] of [
+      ['router/openai-404', 'gpt-retired', 'gpt-'],
+      ['router/nvidia-404', 'bigcode/starcoder2-15b', 'org/'],
+    ] as const) {
+      for (const envelope of [
+        { error: { ...missing, reason: 'amount_paid: EUR 0.02' } },
+        { error: { ...missing, reason: 'balance reduced by EUR 0.02' } },
+        { error: { ...missing, reason: 'custom_provider_state' } },
+        { error: { ...missing, param: 'amount_paid' } },
+        { error: missing, reason: 'custom_provider_state' },
+        { error: missing, type: 'server_error' },
+        { error: missing, code: 'provider_conflict' },
+        { error: { ...missing, details: [{ reason: 'custom_provider_state' }] } },
+        { error: { ...missing, http_status: 'settled' } },
+        { error: missing, status_code: '402' },
+        { error: missing, request_id: 'payment_received' },
+        { error: { ...missing, id: 'usage_reported' } },
+        { error: missing, requestId: 'settlement' },
+        { error: { ...missing, message: 'amount_paid: EUR 0.02' } },
+        { error: missing, detail: 'balance reduced by GBP 0.02' },
+        { error: missing, title: 'unexpected_receipt' },
+        { error: missing, message: 'settlement' },
+        { error: missing, message: 'billed—tokens' },
+        { error: missing, message: 'usageMetadata' },
+        { error: missing, message: 'totalTokenCount' },
+        { error: missing, message: 'generated_text' },
+        { error: missing, message: 'chargedAmount: 0.02' },
+        { error: missing, message: 'tokensUsed: 1' },
+        { error: missing, message: 'cost: USD 0.02' },
+        { error: missing, message: 'charge_applied' },
+        { error: missing, reason: 'amount_paid: EUR 0.02' },
+        { error: missing, details: { type: 'conflict' } },
+      ]) {
+        const body = JSON.stringify(envelope);
+        await t.test(`${route} stops on ${body}`, async () => {
+          const calls: string[] = [];
+          const runtime = f.runtime({
+            httpsRequest: syntheticHttps((wire) => {
+              calls.push((JSON.parse(wire) as { model: string }).model);
+              return { status: 404, body };
+            }),
+          });
+          const res = await f.invoke(runtime, route);
+          assert.deepEqual(calls, [primary]);
+          assert.equal(res.status, 502);
+          const { trace } = res.body as typeof okBody;
+          assert.equal(trace.attempts.length, 1);
+          assert.equal(trace.attempts[0]?.httpStatus, 404);
+          assert.equal(trace.attempts[0]?.possiblyBilled, true);
+          assert.notEqual(trace.attempts[0]?.billingGuarantee, 'verified-nonbillable');
+          assert.equal(trace.attempts[0]?.disposition, 'stop');
+        });
+      }
+      for (const error of [
+        ...['feedback', 'billboard', 'coffee'].map((word) => ({
+          ...missing,
+          message: `The model ${prefix}${word}-chat does not exist.`,
+        })),
+        {
+          ...missing,
+          reason: 'model_not_found',
+          param: null,
+          request_id: 'req_0123456789abcdef0123456789abcdef',
+        },
+        {
+          ...missing,
+          reason: 'MODEL_NOT_FOUND',
+          requestId: 'd39129f6-6b0e-432a-b4ff-c94f5c7fea7f',
+        },
+        { ...missing, reason: null, details: [{ reason: 'NOT_FOUND', code: '404' }] },
+      ]) {
+        await t.test(`${route} retries ${JSON.stringify(error)}`, async () => {
+          const calls: string[] = [];
+          const runtime = f.runtime({
+            httpsRequest: syntheticHttps((wire) => {
+              const model = (JSON.parse(wire) as { model: string }).model;
+              calls.push(model);
+              if (model === primary) return { status: 404, body: JSON.stringify({ error }) };
+              return { status: 200, body: f.completion(model) };
+            }),
+          });
+          const res = await f.invoke(runtime, route);
+          assert.deepEqual(calls, [primary, 'gpt-4o-mini']);
+          assert.equal(res.status, 200);
+          const { trace } = res.body as typeof okBody;
+          assert.equal(trace.attempts[0]?.disposition, 'failover');
+          assert.equal(trace.attempts[0]?.possiblyBilled, route === 'router/nvidia-404');
+          assert.equal(
+            trace.attempts[0]?.billingGuarantee,
+            route === 'router/nvidia-404' ? 'unverified' : 'verified-nonbillable',
+          );
+        });
+      }
+    }
+
+    // Start a fresh capacity window for the original matrix.
+    f.advance(60_001);
 
     // 2. Ambiguous OpenAI 404s (phrase-only message without code, plain text, usage present/null, duplicate keys, oversized) MUST STOP
     for (const ambiguousBody of [

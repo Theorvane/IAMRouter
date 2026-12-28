@@ -326,8 +326,11 @@ function normalize404Compact(value: string): string {
 
 const COMPACT_TOKEN_OR_BILLING_PATTERN =
   /(?:usage|tokens?|billed|billing|cost|price|pricing|charges?|charged|credits?|metered|quota|payment)/u;
-const COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN =
-  /(?:charge|cost|bill|quota|payment|credit|overage|debit|deduct|fee|invoice|usage|token|insufficient|ratelimit|limitexceeded|usd)/u;
+// Only keys are compacted. Prose is tokenized so "feedback" is not "fee".
+const PAYMENT_404_TEXT =
+  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoices?|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
+const USAGE_OR_QUOTA_404_TEXT =
+  /\b(?:metered|usage(?:metadata)?|(?:total|input|output|prompt|completion|billed)?tokens?(?:count)?|quota|insufficient|rate ?limit(?:ed)?|limit ?exceeded|quotaexceeded|insufficientquota)\b/u;
 const ERROR_CODE_404_FIELDS = new Set([
   'code',
   'type',
@@ -365,84 +368,13 @@ const CONTENT_404_KEYS = new Set([
   'results',
 ]);
 
-const SAFE_404_ROOT_KEYS = new Set([
-  'error',
-  'errors',
-  'message',
-  'type',
-  'code',
-  'status',
-  'title',
-  'param',
-  'detail',
-  'details',
-  'reason',
-  'http_status',
-  'status_code',
-  'request_id',
-  'requestId',
-  'id',
+const NOT_FOUND_404_VALUES = new Set<unknown>([
+  'model_not_found',
+  'MODEL_NOT_FOUND',
+  'not_found',
+  'NOT_FOUND',
 ]);
-const SAFE_404_ERROR_KEYS = new Set([
-  'message',
-  'type',
-  'code',
-  'param',
-  'status',
-  'title',
-  'http_status',
-  'status_code',
-  'detail',
-  'details',
-  'reason',
-  'request_id',
-  'requestId',
-  'id',
-]);
-const STATUS_404_FIELDS = new Set(['status', 'http_status', 'status_code']);
-
-function isCompatible404Status(value: unknown): boolean {
-  return value === 404 || value === '404' || value === 'NOT_FOUND' || value === 'not_found';
-}
-
-function isCompatible404Code(value: unknown): boolean {
-  if (value === null) return true;
-  if (typeof value === 'number') return value === 404;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^[+-]?\d+(?:\.\d+)?$/u.test(trimmed)) return trimmed === '404';
-    return true;
-  }
-  return false;
-}
-
-function isStringOrNull(value: unknown): boolean {
-  return value === null || typeof value === 'string';
-}
-
-function isBillingOrQuotaErrorEnvelope(obj: Record<string, unknown>): boolean {
-  for (const key of Object.keys(obj)) {
-    if (!ERROR_CODE_404_FIELDS.has(normalize404Compact(key))) continue;
-    const val = obj[key];
-    if (
-      typeof val === 'string' &&
-      COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Compact(val))
-    ) {
-      return true;
-    }
-    if (Array.isArray(val)) {
-      for (const entry of val) {
-        if (
-          typeof entry === 'string' &&
-          COMPACT_BILLING_OR_QUOTA_ERROR_PATTERN.test(normalize404Compact(entry))
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
+const STATUS_404_VALUES = new Set<unknown>([404, '404', 'NOT_FOUND', 'not_found']);
 
 /**
  * Defense-in-depth recursive scan across ALL keys/objects/arrays (even disallowed ones)
@@ -467,7 +399,24 @@ function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticRea
     if (CHOICES_404_KEYS.has(compact)) return 'choices-present';
     if (CONTENT_404_KEYS.has(compact)) return 'content-present';
   }
-  if (isBillingOrQuotaErrorEnvelope(obj)) return 'billing-or-quota-error';
+  for (const [key, val] of Object.entries(obj)) {
+    if (!ERROR_CODE_404_FIELDS.has(normalize404Compact(key))) continue;
+    for (const entry of Array.isArray(val) ? val : [val]) {
+      if (typeof entry !== 'string') continue;
+      const words = entry
+        .replace(/([a-z])([A-Z])/gu, '$1 $2')
+        .toLowerCase()
+        .replace(/[^a-z]+/gu, ' ');
+      if (
+        PAYMENT_404_TEXT.test(words) ||
+        USAGE_OR_QUOTA_404_TEXT.test(words) ||
+        /[$€£]\s*\d/u.test(entry)
+      ) {
+        return 'billing-or-quota-error';
+      }
+      if (/\bgenerated ?text\b/u.test(words)) return 'content-present';
+    }
+  }
   for (const key of Object.keys(obj)) {
     const found = scanForbidden404Fields(obj[key], depth + 1);
     if (found) return found;
@@ -475,77 +424,82 @@ function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticRea
   return undefined;
 }
 
-function isAllowed404ErrorObject(value: unknown, depth: number): boolean {
+// Root and nested objects share a closed scalar vocabulary. Only the root can
+// introduce error/errors. Diagnostics from the separate scan never authorize retry.
+function isAllowed404ErrorEnvelope(
+  value: unknown,
+  allowEmptyOrProblemDetails: boolean,
+  depth = 0,
+): boolean {
   if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return false;
   const obj = record(value);
   if (!obj) return false;
-  for (const [key, val] of Object.entries(obj)) {
-    if (!SAFE_404_ERROR_KEYS.has(key)) return false;
-    if (STATUS_404_FIELDS.has(key)) {
-      if (!isCompatible404Status(val)) return false;
-      continue;
-    }
-    if (key === 'code') {
-      if (!isCompatible404Code(val)) return false;
-      continue;
-    }
-    if (key === 'details') {
-      if (Array.isArray(val)) {
-        if (!val.every((entry) => isAllowed404ErrorObject(entry, depth + 1))) return false;
-        continue;
-      }
-      if (!isAllowed404ErrorObject(val, depth + 1)) return false;
-      continue;
-    }
-    if (isStringOrNull(val)) continue;
-    return false;
+  const entries = Object.entries(obj);
+  if (depth === 0) {
+    if (entries.length === 0) return allowEmptyOrProblemDetails;
+    if (Object.hasOwn(obj, 'error') && Object.hasOwn(obj, 'errors')) return false;
   }
-  return true;
-}
-
-function isAllowed404ErrorEnvelope(value: unknown, allowEmptyOrProblemDetails: boolean): boolean {
-  const root = record(value);
-  if (!root) return false;
-  const entries = Object.entries(root);
-  if (entries.length === 0) return allowEmptyOrProblemDetails;
-  if (Object.hasOwn(root, 'error') && Object.hasOwn(root, 'errors')) return false;
-  let hasErrorObject = false;
-  let hasCompatible404Status = false;
+  let hasStatus = false;
   for (const [key, val] of entries) {
-    if (!SAFE_404_ROOT_KEYS.has(key)) return false;
-    if (STATUS_404_FIELDS.has(key)) {
-      if (!isCompatible404Status(val)) return false;
-      hasCompatible404Status = true;
-      continue;
-    }
-    if (key === 'code') {
-      if (!isCompatible404Code(val)) return false;
-      continue;
-    }
-    if (key === 'error') {
-      if (!isAllowed404ErrorObject(val, 1)) return false;
-      hasErrorObject = true;
-      continue;
-    }
-    if (key === 'errors') {
-      if (!Array.isArray(val) || !val.every((entry) => isAllowed404ErrorObject(entry, 1))) {
+    switch (key) {
+      case 'error':
+        if (depth !== 0 || !isAllowed404ErrorEnvelope(val, false, 1)) return false;
+        break;
+      case 'errors':
+        if (depth !== 0 || !Array.isArray(val)) return false;
+        if (!val.every((entry) => isAllowed404ErrorEnvelope(entry, false, 1))) return false;
+        break;
+      case 'details':
+        if (Array.isArray(val)) {
+          if (!val.every((entry) => isAllowed404ErrorEnvelope(entry, false, depth + 1)))
+            return false;
+        } else if (!isAllowed404ErrorEnvelope(val, false, depth + 1)) return false;
+        break;
+      case 'status':
+      case 'http_status':
+      case 'status_code':
+        if (!STATUS_404_VALUES.has(val)) return false;
+        hasStatus = true;
+        break;
+      case 'code':
+        if (val !== null && !STATUS_404_VALUES.has(val) && !NOT_FOUND_404_VALUES.has(val))
+          return false;
+        break;
+      case 'reason':
+        if (val !== null && !NOT_FOUND_404_VALUES.has(val)) return false;
+        break;
+      case 'type':
+        if (
+          val !== null &&
+          val !== 'invalid_request_error' &&
+          val !== 'not_found_error' &&
+          !NOT_FOUND_404_VALUES.has(val)
+        )
+          return false;
+        break;
+      case 'param':
+        if (val !== null && val !== 'model') return false;
+        break;
+      case 'id':
+      case 'request_id':
+      case 'requestId':
+        if (
+          val !== null &&
+          (typeof val !== 'string' ||
+            !/^(?:req_)?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu.test(val))
+        )
+          return false;
+        break;
+      case 'message':
+      case 'detail':
+      case 'title':
+        if (val !== null && typeof val !== 'string') return false;
+        break;
+      default:
         return false;
-      }
-      continue;
     }
-    if (key === 'details') {
-      if (Array.isArray(val)) {
-        if (!val.every((entry) => isAllowed404ErrorObject(entry, 1))) return false;
-        continue;
-      }
-      if (!isAllowed404ErrorObject(val, 1)) return false;
-      continue;
-    }
-    if (isStringOrNull(val)) continue;
-    return false;
   }
-  if (hasErrorObject) return true;
-  return allowEmptyOrProblemDetails && hasCompatible404Status;
+  return depth > 0 || Object.hasOwn(obj, 'error') || (allowEmptyOrProblemDetails && hasStatus);
 }
 
 /**
