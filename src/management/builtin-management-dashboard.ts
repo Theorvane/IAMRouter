@@ -4505,7 +4505,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               'management-muted',
               tr(
                 'routing.settings.jevHint',
-                'Jev evaluates up to 255 eligible targets and 32,768 characters of complete state; larger sets use a deterministic priority-ordered shortlist for Jev while keeping all eligible targets in fallback order.',
+                'Jev Choice accepts 2–8 eligible targets with IDs up to 160 characters, within 1,200 characters of decision state, a 384-token head limit, and 512 rendered tokens. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set in fallback order.',
               ),
             ),
           );

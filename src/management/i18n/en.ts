@@ -49,7 +49,7 @@ export const en = {
     'Use this exact ID in clients. Callers need access to this ID and its approved source.',
   'routing.settings.mode': 'Routing mode',
   'routing.settings.jevHint':
-    'Jev Choice evaluates up to 255 eligible targets and 32,768 characters of complete decision state. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set in fallback order.',
+    'Jev Choice accepts 2–8 eligible targets with IDs up to 160 characters, within 1,200 characters of decision state, a 384-token head limit, and 512 rendered tokens. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set in fallback order.',
   'routing.settings.customHint':
     'Choose a strategy and set the order of approved targets yourself.',
   'routing.settings.strategy': 'Selection strategy',
@@ -1760,6 +1760,8 @@ export const en = {
   'playground.attempt.withStatus': '{{reason}} (HTTP {{status}})',
   'playground.attempt.key': 'The provider rejected the API key',
   'playground.attempt.missing': 'The provider returned Not Found',
+  'playground.attempt.non-openai-no-usage-404': 'Eligible for fallback. Billing is unverified.',
+  'playground.attempt.invalid': 'Provider rejected the request as invalid',
   'playground.attempt.rate': 'The provider’s rate limit was reached',
   'playground.attempt.timeout': 'The provider did not answer in time',
   'playground.attempt.network': 'The provider could not be reached',
@@ -1786,11 +1788,12 @@ export const en = {
   'playground.stoppedOnAttemptBudget':
     'The configured attempt budget was exhausted; no further candidates were called.',
   'playground.jevReason.candidate-limit':
-    'Jev was not contacted: more than 255 eligible candidates.',
+    'Jev was not contacted: the eligible candidate limit was exceeded.',
   'playground.jevReason.state-limit':
-    'Jev was not contacted: decision state exceeded 32,768 characters.',
+    'Jev was not contacted: the decision state limit was exceeded.',
   'playground.jevReason.invalid-options': 'Jev was not contacted: candidate options were invalid.',
   'playground.jevReason.invalid-response': 'Jev returned an invalid decision.',
+  'playground.jevReason.invalid-request': 'Jev rejected the decision request',
   'playground.jevReason.below-threshold':
     'The Jev decision did not meet the configured thresholds.',
   'playground.jevReason.timeout': 'The Jev decision timed out.',
@@ -1802,10 +1805,9 @@ export const en = {
   'playground.jevReason.rate-limited': 'The Jev decision rate limit prevented selection.',
   'playground.jevShortlist':
     'Jev shortlisted {{shortlisted}} of {{eligible}} eligible candidates ({{reason}})',
-  'playground.jevShortlistReason.candidate-limit': '255-candidate cap',
-  'playground.jevShortlistReason.state-limit': '32,768-character state cap',
-  'playground.jevShortlistReason.candidate-and-state-limit':
-    '255-candidate and 32,768-character state caps',
+  'playground.jevShortlistReason.candidate-limit': 'candidate cap',
+  'playground.jevShortlistReason.state-limit': 'state cap',
+  'playground.jevShortlistReason.candidate-and-state-limit': 'candidate and state caps',
   'playground.skip.other': 'Not available',
   'playground.error.network': 'The console could not be reached',
   'playground.error.network.next': 'Check your connection, then retry.',
