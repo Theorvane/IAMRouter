@@ -37,6 +37,8 @@ interface RegisteredModel {
   supportedEndpoints?: string[];
   classificationSource?: 'provider' | 'heuristic' | 'unknown';
   execution?: ExecutionEligibility;
+  /** Read-only server-projected revision digest for optimistic concurrency (CAS); never written inside model. */
+  revision?: string;
 }
 interface Candidate {
   modelId: string;
@@ -79,6 +81,12 @@ interface SettingsDraft {
   draft: RegisteredModel;
   /** Fields that were changed both here and in the saved record. */
   conflicts: Set<string>;
+  /** Original pre-conflict baseline kept while a server-side CAS conflict is awaiting review. */
+  conflictBase?: RegisteredModel;
+  /** Untouched fields changed concurrently before a rejected CAS save (for example enablement). */
+  externalChanges: Map<string, { before: unknown; after: unknown }>;
+  /** True after a server-side revision conflict (409) until explicitly reviewed or discarded. */
+  revisionConflict: boolean;
   /** While a save is pending the form is locked, so no later edit can be lost with it. */
   saving: boolean;
 }
@@ -710,6 +718,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         'A model used in a router cannot be removed. Take it out of the ranking first.',
         '라우터에서 사용하는 모델은 제거할 수 없습니다. 먼저 순위에서 빼세요.',
       );
+    if (code === 'reason:model_revision_conflict')
+      return tr(
+        'Someone else changed this model before your save completed. Your edits are still here. Review the latest saved values, then keep yours or discard them.',
+        '저장이 완료되기 전에 다른 사용자가 이 모델을 변경했습니다. 편집한 내용은 그대로 있습니다. 최신 저장 값을 확인한 뒤 내 값을 유지하거나 취소하세요.',
+      );
     if (code.startsWith('reason:')) {
       const { title, fix } = reasonText(code.slice(7));
       return `${title}. ${fix}`;
@@ -815,13 +828,19 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     if (response.ok) return response.json();
     // Only reviewed text for closed codes is rendered, never a server or upstream message.
-    const reason = str(obj(await response.json().catch(() => undefined))?.reason);
+    const payload = obj(await response.json().catch(() => undefined));
+    const reason = str(payload?.reason);
     if (
-      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|model_modality_unsupported|router_payload_too_large)$/u.test(
+      /^(?:discovery|account|management)_[a-z_]+$|^(?:final_provider_required|model_limit_reached|model_in_router|model_modality_unsupported|model_revision_conflict|router_payload_too_large)$/u.test(
         reason,
       )
     )
-      throw new Error(`reason:${reason}`);
+      throw new Error(
+        `reason:${reason}`,
+        reason === 'model_revision_conflict' && payload?.current !== undefined
+          ? { cause: { current: payload.current } }
+          : undefined,
+      );
     const codes: Record<number, string> = {
       400: 'invalid',
       403: 'denied',
@@ -844,6 +863,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,255}$/u.test(value);
   const isPath = (value: unknown) =>
     typeof value === 'string' && /^(?:\/[A-Za-z0-9_-]+)*$/u.test(value);
+  const isRevision = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
   /** Rows of one list; `key` must be unique and every row must pass `valid`. */
   function rowsFrom(
     value: unknown,
@@ -863,40 +883,43 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const isStringList = (value: unknown) =>
     value === undefined ||
     (Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry !== ''));
+  const isValidModelRow = (row: Record<string, unknown>) =>
+    isId(row.id) &&
+    filled(row.accountId) &&
+    filled(row.upstreamModelId) &&
+    optional(row.providerSlug) &&
+    optional(row.displayName) &&
+    isPath(row.basePath) &&
+    typeof row.enabled === 'boolean' &&
+    Array.isArray(row.capabilities) &&
+    row.capabilities.length > 0 &&
+    row.capabilities.every((entry) => entry === 'text' || entry === 'tools') &&
+    inside(row.maxInputTokens, 1, 262144) &&
+    inside(row.maxOutputTokens, 1, 32768) &&
+    inside(row.timeoutMs, 500, 120000) &&
+    typeof row.liabilityCeilingUsd === 'string' &&
+    /^(?:0|[1-9]\d{0,2})(?:\.\d{1,8})?$/u.test(row.liabilityCeilingUsd) &&
+    /[1-9]/u.test(row.liabilityCeilingUsd) &&
+    (row.revision === undefined || isRevision(row.revision)) &&
+    (row.modality === undefined ||
+      (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
+    optional(row.subModality) &&
+    isStringList(row.inputModalities) &&
+    isStringList(row.outputModalities) &&
+    isStringList(row.supportedEndpoints) &&
+    validExecution(row) &&
+    (row.classificationSource === undefined ||
+      row.classificationSource === 'provider' ||
+      row.classificationSource === 'heuristic' ||
+      row.classificationSource === 'unknown');
+  function parseSingleModel(value: unknown): RegisteredModel | undefined {
+    const row = obj(value);
+    if (!row || !isValidModelRow(row)) return undefined;
+    return row as unknown as RegisteredModel;
+  }
   function parseModels(value: unknown): RegisteredModel[] {
     paintEmbeddingSection(obj(value)?.embeddings);
-    return rowsFrom(
-      obj(value)?.data,
-      'id',
-      (row) =>
-        isId(row.id) &&
-        filled(row.accountId) &&
-        filled(row.upstreamModelId) &&
-        optional(row.providerSlug) &&
-        optional(row.displayName) &&
-        isPath(row.basePath) &&
-        typeof row.enabled === 'boolean' &&
-        Array.isArray(row.capabilities) &&
-        row.capabilities.length > 0 &&
-        row.capabilities.every((entry) => entry === 'text' || entry === 'tools') &&
-        inside(row.maxInputTokens, 1, 262144) &&
-        inside(row.maxOutputTokens, 1, 32768) &&
-        inside(row.timeoutMs, 500, 120000) &&
-        typeof row.liabilityCeilingUsd === 'string' &&
-        /^(?:0|[1-9]\d{0,2})(?:\.\d{1,8})?$/u.test(row.liabilityCeilingUsd) &&
-        /[1-9]/u.test(row.liabilityCeilingUsd) &&
-        (row.modality === undefined ||
-          (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
-        optional(row.subModality) &&
-        isStringList(row.inputModalities) &&
-        isStringList(row.outputModalities) &&
-        isStringList(row.supportedEndpoints) &&
-        validExecution(row) &&
-        (row.classificationSource === undefined ||
-          row.classificationSource === 'provider' ||
-          row.classificationSource === 'heuristic' ||
-          row.classificationSource === 'unknown'),
-    ) as unknown as RegisteredModel[];
+    return rowsFrom(obj(value)?.data, 'id', isValidModelRow) as unknown as RegisteredModel[];
   }
   /** Rows of a provider list; one bad row makes the whole list unreadable. */
   function parseCatalog(value: unknown): Catalog['models'] {
@@ -1120,11 +1143,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         base: structuredClone(model),
         draft: structuredClone(model),
         conflicts: new Set(),
+        externalChanges: new Map(),
+        revisionConflict: false,
         saving: false,
       };
       drafts.set(model.id, entry);
     }
     return entry;
+  }
+  function recomputeExternalChanges(entry: SettingsDraft) {
+    entry.externalChanges.clear();
+    const origin = entry.conflictBase;
+    if (!origin) return;
+    for (const key of fieldsOf(origin, entry.base)) {
+      if (!same(origin[key], entry.base[key]) && !entry.conflicts.has(key))
+        entry.externalChanges.set(key, {
+          before: structuredClone(origin[key]),
+          after: structuredClone(entry.base[key]),
+        });
+    }
   }
   /** Publishes saved models: untouched draft fields follow them, edited fields are never lost. */
   function acceptModels(next: RegisteredModel[]) {
@@ -1142,6 +1179,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           conflicts.delete(key);
           if (found[key] === undefined) Reflect.deleteProperty(draft, key);
           else Reflect.set(draft, key, structuredClone(found[key]));
+        } else if (entry.conflictBase && same(found[key], entry.conflictBase[key])) {
+          conflicts.delete(key);
         } else if (!same(found[key], base[key])) conflicts.add(key);
       }
       if (
@@ -1150,6 +1189,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       )
         expanded.add(`settings:${found.accountId}\n${id}`);
       entry.base = structuredClone(found);
+      if (entry.conflictBase) recomputeExternalChanges(entry);
     }
   }
   function parseLimit(value: unknown): number | undefined {
@@ -1182,10 +1222,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         throw new Error('unverified', { cause: failure });
       });
     return failure;
-  }
-  async function writeModels(bodies: readonly unknown[]) {
-    const failure = await attemptWrites(bodies);
-    if (failure) throw failure;
   }
   /** Each request is atomic, so a later failure still leaves a readable, confirmed state. */
   function inBatches<T>(items: readonly T[], body: (part: T[]) => unknown) {
@@ -1700,10 +1736,49 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     await readModels();
     const entry = drafts.get(id);
     if (!entry) throw new Error('model-removed');
-    if (entry.conflicts.size) throw new Error('model-conflict');
+    if (entry.conflicts.size || entry.revisionConflict) throw new Error('model-conflict');
+    const beforeBase = structuredClone(entry.base);
     const intended = structuredClone(entry.draft);
     if (intended.displayName) intended.displayName = intended.displayName.trim();
-    await writeModels([{ action: 'update', model: wireModel(intended) }]);
+    const payload = {
+      action: 'update' as const,
+      ...(beforeBase.revision !== undefined ? { expectedRevision: beforeBase.revision } : {}),
+      model: wireModel(intended),
+    };
+    try {
+      await request('registered-models/write', payload);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'reason:model_revision_conflict' || code === 'conflict') {
+        const parsedCurrent = parseSingleModel(
+          obj(error instanceof Error ? error.cause : undefined)?.current,
+        );
+        const refreshed = await readModels()
+          .then(() => true)
+          .catch(() => false);
+        if (!refreshed && parsedCurrent && parsedCurrent.id === id)
+          acceptModels(models.map((model) => (model.id === id ? parsedCurrent : model)));
+        const after = drafts.get(id);
+        if (!after) throw new Error('model-removed');
+        after.conflictBase ??= beforeBase;
+        after.revisionConflict = true;
+        recomputeExternalChanges(after);
+        throw new Error('reason:model_revision_conflict');
+      }
+      if (code === 'not-found') {
+        await readModels().catch(() => {});
+        throw new Error('model-removed');
+      }
+      if (alive)
+        await readModels().catch(() => {
+          throw new Error('unverified', { cause: error });
+        });
+      throw error;
+    }
+    if (alive)
+      await readModels().catch(() => {
+        throw new Error('unverified');
+      });
     const found = models.find((model) => model.id === id);
     if (!found || !fieldsOf(found, intended).every((key) => same(found[key], intended[key])))
       throw new Error('unverified');
@@ -1713,10 +1788,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   }
   function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
     const entry = draftOf(model);
-    const { draft, base, conflicts, saving: disabled } = entry;
+    const { draft, base, conflicts, externalChanges, revisionConflict, saving: disabled } = entry;
     const formKey = `${entry.version}:${row.key}`;
     const labels: Record<string, string> = {
       displayName: tr('Display name', '표시 이름'),
+      enabled: tr('Enabled', '활성화'),
       maxInputTokens: tr('Most input tokens', '최대 입력 토큰'),
       maxOutputTokens: tr('Most output tokens', '최대 출력 토큰'),
       timeoutMs: tr('Timeout (ms)', '시간 제한(ms)'),
@@ -1848,7 +1924,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         {
           className: 'mr-btn mr-btn-primary',
           write: true,
-          disabled: writing > 0 || conflicts.size > 0,
+          disabled: writing > 0 || conflicts.size > 0 || revisionConflict,
         },
       ),
       button(
@@ -1895,17 +1971,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ),
       ),
     );
-    if (conflicts.size) {
+    if (conflicts.size || revisionConflict) {
       const shownValue = (value: unknown) =>
         value === undefined || Number.isNaN(value)
           ? tr('empty', '비어 있음')
-          : Array.isArray(value)
-            ? value.includes('tools')
-              ? tr('yes', '예')
-              : tr('no', '아니요')
-            : String(value);
+          : typeof value === 'boolean'
+            ? value
+              ? tr('on', '켜짐')
+              : tr('off', '꺼짐')
+            : Array.isArray(value)
+              ? value.includes('tools')
+                ? tr('yes', '예')
+                : tr('no', '아니요')
+              : String(value);
       const warning = el('div', 'mr-callout');
       const list = el('ul');
+      let listCount = 0;
       for (const key of conflicts) {
         const theirs = shownValue(Reflect.get(base, key));
         const mine = shownValue(Reflect.get(draft, key));
@@ -1919,15 +2000,47 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             ),
           ),
         );
+        listCount++;
+      }
+      for (const [key, diff] of externalChanges) {
+        if (conflicts.has(key)) continue;
+        const theirs = shownValue(diff.after);
+        const prev = shownValue(diff.before);
+        list.append(
+          el(
+            'li',
+            '',
+            tr(
+              `${labelOf(key)}: saved ${theirs} (was ${prev})`,
+              `${labelOf(key)}: 저장된 값 ${theirs} (이전: ${prev})`,
+            ),
+          ),
+        );
+        listCount++;
       }
       warning.append(
         el('strong', '', tr('Changed by someone else', '다른 사용자가 변경함')),
-        list,
+        ...(revisionConflict
+          ? [
+              el(
+                'p',
+                'mr-hint',
+                tr(
+                  'Another administrator saved changes before your update completed. Your edits were kept below.',
+                  '저장이 완료되기 전에 다른 관리자가 변경을 저장했습니다. 편집한 내용은 아래에 유지되어 있습니다.',
+                ),
+              ),
+            ]
+          : []),
+        ...(listCount ? [list] : []),
         button(
           `keep:${row.key}`,
           tr('Keep my values', '내 값 유지'),
           () => {
             conflicts.clear();
+            externalChanges.clear();
+            delete entry.conflictBase;
+            entry.revisionConflict = false;
             nextFocus = `save:${row.key}`;
             repaint();
           },

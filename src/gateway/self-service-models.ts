@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { discoverApprovedConfigurationRegistry } from '../configuration/owned-configuration.ts';
 import { ROUTER_MODELS_MAX_BYTES } from '../management/routing-payload-limits.ts';
@@ -89,10 +89,49 @@ export const routerModelSchema = z.strictObject({
   sharePrompt: z.boolean().default(false),
 });
 export type RegisteredModel = z.infer<typeof registeredModelSchema>;
-/** API response projection: classification is never persisted inside the strict definition JSONB. */
+const modelRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+/** Durable incarnation floor above real Unix epoch ms so delete+recreate never reuses a revision. */
+const MODEL_VERSION_BASE = 1_000_000_000_000_000n;
+const updatedAtMsSchema = z.union([
+  z.string().regex(/^[0-9]+$/u),
+  z
+    .number()
+    .int()
+    .min(0)
+    .transform((value) => String(value)),
+]);
+function canonicalModelValue(model: RegisteredModel) {
+  return {
+    id: model.id,
+    accountId: model.accountId,
+    upstreamModelId: model.upstreamModelId,
+    ...(model.providerSlug !== undefined ? { providerSlug: model.providerSlug } : {}),
+    ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
+    basePath: model.basePath,
+    enabled: model.enabled,
+    capabilities: [...model.capabilities].sort(),
+    maxInputTokens: model.maxInputTokens,
+    maxOutputTokens: model.maxOutputTokens,
+    liabilityCeilingUsd: model.liabilityCeilingUsd,
+    timeoutMs: model.timeoutMs,
+  };
+}
+/** Deterministic revision digest over stored canonical definition and strictly monotonic timestamp. */
+export function computeModelRevision(model: RegisteredModel, updatedAtMs: string | number): string {
+  return createHash('sha256')
+    .update(JSON.stringify([String(updatedAtMs), canonicalModelValue(model)]))
+    .digest('hex');
+}
+function sameModelRevision(left: string, right: string): boolean {
+  const a = Buffer.from(left, 'utf8');
+  const b = Buffer.from(right, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+/** API response projection: classification and revision are never persisted inside the strict definition JSONB. */
 export type ProjectedRegisteredModel = RegisteredModel &
   ModelClassification & {
     readonly execution: ModelExecutionEligibility;
+    readonly revision?: string;
   };
 /** What a read returns. Unlike a Save, a stored router may turn out to have no candidate left. */
 export type RouterModel = z.infer<typeof routerModelSchema> & {
@@ -172,6 +211,7 @@ export type SelfServiceErrorCode =
   | 'embedding_binding_limit'
   | 'model_in_router'
   | 'model_modality_unsupported'
+  | 'model_revision_conflict'
   | 'account_not_found'
   | 'account_provider_retired'
   | 'account_disabled'
@@ -198,13 +238,16 @@ export type SelfServiceErrorCode =
 export class SelfServiceError extends Error {
   readonly status: 400 | 404 | 409 | 429 | 503;
   readonly code: SelfServiceErrorCode;
+  readonly current?: ProjectedRegisteredModel;
   constructor(
     status: 400 | 404 | 409 | 429 | 503,
     code: SelfServiceErrorCode = 'self_service_unavailable',
+    details?: { readonly current?: ProjectedRegisteredModel },
   ) {
     super('Self-service operation unavailable');
     this.status = status;
     this.code = code;
+    if (details?.current !== undefined) this.current = details.current;
   }
 }
 const rowSchema = z.record(z.string(), z.unknown());
@@ -228,6 +271,7 @@ const writeSchema = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('update'),
     model: writtenModelSchema,
+    expectedRevision: modelRevisionSchema.optional(),
     allowUnclassified: z.boolean().optional(),
   }),
   z.strictObject({
@@ -603,12 +647,13 @@ export function createSelfServiceModels(
       classifyModelId(upstreamModelId)
     );
   }
-  function projectModel(model: RegisteredModel): ProjectedRegisteredModel {
+  function projectModel(model: RegisteredModel, revision?: string): ProjectedRegisteredModel {
     const classification = classifyModel(model.accountId, model.upstreamModelId);
     return {
       ...model,
       ...classification,
       execution: modelExecutionEligibility(classification, model.enabled),
+      ...(revision !== undefined ? { revision } : {}),
     };
   }
   /**
@@ -637,9 +682,9 @@ export function createSelfServiceModels(
     operation: string,
     resource: string | null,
     outcome: string,
-  ) {
+  ): Promise<bigint> {
     const result = await tx.query(
-      'INSERT INTO self_service_management_audit(occurred_at_ms,request_id,actor_id,policy_versions,operation,resource_id,outcome) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7) RETURNING event_id',
+      'INSERT INTO self_service_management_audit(occurred_at_ms,request_id,actor_id,policy_versions,operation,resource_id,outcome) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7) RETURNING event_id::text AS event_id',
       [
         now(),
         context.requestId,
@@ -651,6 +696,12 @@ export function createSelfServiceModels(
       ],
     );
     if (result.rows.length !== 1) throw new SelfServiceError(503);
+    return BigInt(updatedAtMsSchema.parse(selfServiceRow(result.rows[0]).event_id));
+  }
+  function versionStamp(eventId: bigint): string {
+    const wall = BigInt(Math.max(0, Math.trunc(now())));
+    const seqStamp = MODEL_VERSION_BASE + eventId;
+    return (wall > seqStamp ? wall : seqStamp).toString();
   }
   async function listModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
@@ -664,9 +715,21 @@ export function createSelfServiceModels(
   async function listProjectedModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
   ): Promise<ProjectedRegisteredModel[]> {
-    const models = await listModels(client);
-    await loadClassifications(models, client);
-    return models.map(projectModel);
+    const result = await client.query(
+      'SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models ORDER BY model_id',
+      [],
+    );
+    const entries = result.rows.map((row) => {
+      const parsed = selfServiceRow(row);
+      const model = registeredModelSchema.parse(parsed.definition);
+      const updatedAtMs = updatedAtMsSchema.parse(parsed.updated_at_ms);
+      return { model, revision: computeModelRevision(model, updatedAtMs) };
+    });
+    await loadClassifications(
+      entries.map((entry) => entry.model),
+      client,
+    );
+    return entries.map(({ model, revision }) => projectModel(model, revision));
   }
   /** Keyset pages keep even maximum-width definitions comfortably below 1 MiB. */
   async function listModelPage(search: URLSearchParams) {
@@ -692,20 +755,26 @@ export function createSelfServiceModels(
     const pageLimit = Number(size);
     const sqlLimit = modality === null ? pageLimit + 1 : MODEL_LIMIT;
     const result = await connection.query(
-      `SELECT definition FROM self_service_registered_models
+      `SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models
        WHERE model_id > $1 AND ($2 = '' OR account_id = $2)
        AND ($3 = '' OR strpos(lower(model_id || ' ' || coalesce(definition->>'displayName','') || ' ' || coalesce(definition->>'upstreamModelId','')),lower($3)) > 0)
        AND ($4::boolean IS NULL OR (definition->>'enabled')::boolean = $4::boolean)
        ORDER BY model_id LIMIT $5`,
       [after, accountId, term, enabled, sqlLimit],
     );
-    const parsedRows = result.rows.map((row) =>
-      registeredModelSchema.parse(selfServiceRow(row).definition),
+    const parsedRows = result.rows.map((row) => {
+      const parsed = selfServiceRow(row);
+      const model = registeredModelSchema.parse(parsed.definition);
+      const updatedAtMs = updatedAtMsSchema.parse(parsed.updated_at_ms);
+      return { model, revision: computeModelRevision(model, updatedAtMs) };
+    });
+    await loadClassifications(
+      parsedRows.map((entry) => entry.model),
+      connection,
     );
-    await loadClassifications(parsedRows, connection);
     const matched: ProjectedRegisteredModel[] = [];
-    for (const model of parsedRows) {
-      const projected = projectModel(model);
+    for (const { model, revision } of parsedRows) {
+      const projected = projectModel(model, revision);
       if (modality !== null && projected.modality !== modality) continue;
       matched.push(projected);
       if (matched.length > pageLimit) break;
@@ -872,12 +941,25 @@ export function createSelfServiceModels(
     if ((account.dialect === 'openrouter') !== (model.providerSlug !== undefined))
       throw new SelfServiceError(400, 'final_provider_required');
   }
-  async function putModel(tx: MigrationTransaction, model: RegisteredModel) {
+  async function putModel(
+    tx: MigrationTransaction,
+    model: RegisteredModel,
+    eventId: bigint,
+  ): Promise<string> {
     const stored = registeredModelSchema.parse(model);
-    await tx.query(
-      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(model_id) DO UPDATE SET account_id=EXCLUDED.account_id,definition=EXCLUDED.definition,updated_at_ms=EXCLUDED.updated_at_ms',
-      [stored.id, stored.accountId, JSON.stringify(stored), now()],
+    const result = await tx.query(
+      `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+       VALUES($1,$2,$3::jsonb,$4::bigint)
+       ON CONFLICT(model_id) DO UPDATE SET
+         account_id=EXCLUDED.account_id,
+         definition=EXCLUDED.definition,
+         updated_at_ms=GREATEST(EXCLUDED.updated_at_ms, self_service_registered_models.updated_at_ms + 1)
+       RETURNING updated_at_ms::text AS updated_at_ms`,
+      [stored.id, stored.accountId, JSON.stringify(stored), versionStamp(eventId)],
     );
+    if (result.rows.length !== 1) throw new SelfServiceError(503);
+    const updatedAtMs = updatedAtMsSchema.parse(selfServiceRow(result.rows[0]).updated_at_ms);
+    return computeModelRevision(stored, updatedAtMs);
   }
   /** Read-only recommendations over raw inventory; preferences do not rewrite observations. */
   async function readDiscoveryPreference(accountId: string) {
@@ -987,12 +1069,12 @@ export function createSelfServiceModels(
         throw new SelfServiceError(409);
       await collision(tx, aliases);
       if (added.length) {
+        const eventId = await audit(tx, context, 'models:discover', accountId, 'allowed');
         await tx.query(
           `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
-           SELECT value->>'id',value->>'accountId',value,$2 FROM jsonb_array_elements($1::jsonb)`,
-          [JSON.stringify(added), now()],
+           SELECT value->>'id',value->>'accountId',value,$2::bigint FROM jsonb_array_elements($1::jsonb)`,
+          [JSON.stringify(added), versionStamp(eventId)],
         );
-        await audit(tx, context, 'models:discover', accountId, 'allowed');
       }
       return { added: added.length };
     });
@@ -1044,13 +1126,17 @@ export function createSelfServiceModels(
           next.upstreamModelId,
           allowUnclassified,
         );
-        await putModel(tx, { ...next, basePath: next.basePath ?? account.defaultBasePath });
-        await audit(
+        const eventId = await audit(
           tx,
           context,
           confirmed ? 'model:unclassified:activate' : 'model:activate',
           next.id,
           'allowed',
+        );
+        await putModel(
+          tx,
+          { ...next, basePath: next.basePath ?? account.defaultBasePath },
+          eventId,
         );
       }
       return { ids };
@@ -1064,8 +1150,8 @@ export function createSelfServiceModels(
       for (const modelId of ids) {
         const model = existing.get(modelId);
         if (!model) throw new SelfServiceError(404);
-        await putModel(tx, { ...model, enabled: false });
-        await audit(tx, context, 'model:deactivate', modelId, 'allowed');
+        const eventId = await audit(tx, context, 'model:deactivate', modelId, 'allowed');
+        await putModel(tx, { ...model, enabled: false }, eventId);
       }
       return { ids };
     });
@@ -1120,6 +1206,49 @@ export function createSelfServiceModels(
       if (mutation.action === 'create' && models.length >= MODEL_LIMIT)
         throw new SelfServiceError(409, 'model_limit_reached');
       if (mutation.action !== 'create' && !existing) throw new SelfServiceError(404);
+      let lockedRow:
+        | {
+            readonly model: RegisteredModel;
+            readonly rawDefinition: unknown;
+            readonly updatedAtMs: string;
+            readonly revision: string;
+          }
+        | undefined;
+      if (mutation.action === 'update') {
+        const currentRow = await tx.query(
+          'SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models WHERE model_id=$1 FOR UPDATE',
+          [modelId],
+        );
+        if (currentRow.rows.length === 0) throw new SelfServiceError(404);
+        if (currentRow.rows.length !== 1) throw new SelfServiceError(503);
+        const raw = selfServiceRow(currentRow.rows[0]);
+        const parsedModel = registeredModelSchema.parse(raw.definition);
+        const updatedAtMs = updatedAtMsSchema.parse(raw.updated_at_ms);
+        lockedRow = {
+          model: parsedModel,
+          rawDefinition: raw.definition,
+          updatedAtMs,
+          revision: computeModelRevision(parsedModel, updatedAtMs),
+        };
+        if (
+          mutation.expectedRevision !== undefined &&
+          !sameModelRevision(lockedRow.revision, mutation.expectedRevision)
+        ) {
+          await loadClassifications(
+            [
+              {
+                accountId: lockedRow.model.accountId,
+                upstreamModelId: lockedRow.model.upstreamModelId,
+              },
+            ],
+            tx,
+            true,
+          );
+          throw new SelfServiceError(409, 'model_revision_conflict', {
+            current: projectModel(lockedRow.model, lockedRow.revision),
+          });
+        }
+      }
       const pairsToLoad = [
         ...('model' in mutation
           ? [
@@ -1188,9 +1317,19 @@ export function createSelfServiceModels(
           };
         }
       }
+      let nextRevision: string | undefined;
       if (mutation.action === 'delete') {
         requireUnranked(routers.routers, [modelId]);
         await tx.query('DELETE FROM self_service_registered_models WHERE model_id=$1', [modelId]);
+        await audit(
+          tx,
+          context,
+          confirmedUnclassified
+            ? `model:unclassified:${mutation.action}`
+            : `model:${mutation.action}`,
+          modelId,
+          'allowed',
+        );
       } else {
         const model =
           written ??
@@ -1212,18 +1351,63 @@ export function createSelfServiceModels(
         } else if (model.enabled && mutation.action !== 'update') {
           requireFinalProvider(model, await requireAccount(model.accountId, tx));
         }
-        await putModel(tx, model);
+        const eventId = await audit(
+          tx,
+          context,
+          confirmedUnclassified
+            ? `model:unclassified:${mutation.action}`
+            : `model:${mutation.action}`,
+          modelId,
+          'allowed',
+        );
+        if (mutation.action === 'update' && lockedRow) {
+          const stored = registeredModelSchema.parse(model);
+          const updated = await tx.query(
+            `UPDATE self_service_registered_models
+             SET account_id=$2,
+                 definition=$3::jsonb,
+                 updated_at_ms=GREATEST($4::bigint, updated_at_ms + 1)
+             WHERE model_id=$1
+               AND updated_at_ms=$5::bigint
+               AND definition=$6::jsonb
+             RETURNING updated_at_ms::text AS updated_at_ms`,
+            [
+              stored.id,
+              stored.accountId,
+              JSON.stringify(stored),
+              versionStamp(eventId),
+              lockedRow.updatedAtMs,
+              JSON.stringify(lockedRow.rawDefinition),
+            ],
+          );
+          if (updated.rows.length !== 1) {
+            const reread = await tx.query(
+              'SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models WHERE model_id=$1',
+              [modelId],
+            );
+            if (reread.rows.length !== 1) throw new SelfServiceError(404);
+            const raw = selfServiceRow(reread.rows[0]);
+            const parsedModel = registeredModelSchema.parse(raw.definition);
+            const updatedAtMs = updatedAtMsSchema.parse(raw.updated_at_ms);
+            const revision = computeModelRevision(parsedModel, updatedAtMs);
+            await loadClassifications(
+              [{ accountId: parsedModel.accountId, upstreamModelId: parsedModel.upstreamModelId }],
+              tx,
+              true,
+            );
+            throw new SelfServiceError(409, 'model_revision_conflict', {
+              current: projectModel(parsedModel, revision),
+            });
+          }
+          const updatedAtMs = updatedAtMsSchema.parse(
+            selfServiceRow(updated.rows[0]).updated_at_ms,
+          );
+          nextRevision = computeModelRevision(stored, updatedAtMs);
+        } else {
+          nextRevision = await putModel(tx, model, eventId);
+        }
       }
-      await audit(
-        tx,
-        context,
-        confirmedUnclassified
-          ? `model:unclassified:${mutation.action}`
-          : `model:${mutation.action}`,
-        modelId,
-        'allowed',
-      );
-      return { id: modelId };
+      return nextRevision !== undefined ? { id: modelId, revision: nextRevision } : { id: modelId };
     });
   }
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
@@ -1375,8 +1559,9 @@ export function createSelfServiceModels(
     account,
     requireAccount,
     listAccountEligibility,
-    audit: (context: ProviderAccountAuditContext, operation: string, outcome: string) =>
-      durable.transaction((tx) => audit(tx, context, operation, null, outcome)),
+    audit: async (context: ProviderAccountAuditContext, operation: string, outcome: string) => {
+      await durable.transaction((tx) => audit(tx, context, operation, null, outcome));
+    },
   };
 }
 export type SelfServiceModels = ReturnType<typeof createSelfServiceModels>;
