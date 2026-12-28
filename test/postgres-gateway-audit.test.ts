@@ -152,6 +152,77 @@ test('managed and delegated route events project bounded decision and attempt de
   }
 });
 
+test('attempt projection allowlists succeeded httpStatus 200 and failed enum-only 404 diagnostics', () => {
+  const base = {
+    ...attribution,
+    kind: 'attempt',
+    requestId: 'request-attempt',
+    routeVersion: 'v1',
+    modelAlias: 'router-chat',
+    candidateId: 'candidate-1',
+  } as const;
+  const succeeded = projectGatewayAuditEvent(
+    { ...base, outcome: 'succeeded', httpStatus: 200 },
+    1_000,
+  );
+  assert.equal(succeeded.details.httpStatus, 200);
+  for (const invalid of [
+    { ...base, outcome: 'failed', httpStatus: 200 },
+    { ...base, outcome: 'succeeded', httpStatus: 404 },
+    { ...base, outcome: 'succeeded', httpStatus: '200' },
+  ])
+    assert.throws(() => projectGatewayAuditEvent(invalid, 1_000), {
+      name: 'InvalidGatewayAuditEvent',
+    });
+
+  const failed = projectGatewayAuditEvent(
+    {
+      ...base,
+      outcome: 'failed',
+      failureCategory: 'other',
+      possiblyBilled: true,
+      diagnosticReason: 'usage-present',
+      bodyShape: 'json_object',
+      contentTypeClass: 'json',
+      retryBlockedBy: 'usage',
+    },
+    1_000,
+  );
+  assert.deepEqual(failed.details, {
+    routeVersion: 'v1',
+    modelAlias: 'router-chat',
+    candidateId: 'candidate-1',
+    outcome: 'failed',
+    failureCategory: 'other',
+    possiblyBilled: true,
+    diagnosticReason: 'usage-present',
+    bodyShape: 'json_object',
+    contentTypeClass: 'json',
+    retryBlockedBy: 'usage',
+  });
+  for (const invalid of [
+    {
+      ...base,
+      outcome: 'succeeded',
+      diagnosticReason: 'usage-present',
+      bodyShape: 'json_object',
+      contentTypeClass: 'json',
+      retryBlockedBy: 'usage',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'raw upstream secret text',
+    },
+    { ...base, outcome: 'failed', bodyShape: 'arbitrary prose' },
+    { ...base, outcome: 'failed', contentTypeClass: 'application/secret' },
+    { ...base, outcome: 'failed', retryBlockedBy: 'secret' },
+  ])
+    assert.throws(() => projectGatewayAuditEvent(invalid, 1_000), {
+      name: 'InvalidGatewayAuditEvent',
+    });
+});
+
 test('unknown or malformed events fail before SQL without leaking input', async () => {
   const calls: unknown[] = [];
   const store = createPostgresGatewayAuditStore(

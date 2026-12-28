@@ -163,12 +163,14 @@ test('Layer 3 queries real gateway_audit_events schema within bounded time windo
     modelAlias: 'router-chat',
     candidateId: 'cand-1',
     outcome: 'succeeded',
+    httpStatus: 200,
   });
   await insert(now - 500, 'attempt', 'req-2', {
     routeVersion: 'v1',
     modelAlias: 'router-chat',
     candidateId: 'cand-1',
     outcome: 'succeeded',
+    httpStatus: 200,
   });
   // Recent delegated success
   await insert(now - 2_000, 'delegated-attempt', 'req-3', {
@@ -178,6 +180,7 @@ test('Layer 3 queries real gateway_audit_events schema within bounded time windo
     candidateIds: ['d1'],
     authorizedProviderSlugs: ['openai'],
     outcome: 'succeeded',
+    httpStatus: 200,
   });
   // Failed attempt (must be excluded)
   await insert(now - 100, 'attempt', 'req-4', {
@@ -200,6 +203,7 @@ test('Layer 3 queries real gateway_audit_events schema within bounded time windo
     sinceMs: now - 30 * day,
     limit: 50,
     scanLimit: 100,
+    routeVersion: 'v1',
     resolveTarget: (row) => {
       if (row.candidateId === 'cand-1') {
         return { accountId: 'acct-primary', modelId: 'gpt-4o-mini' };
@@ -473,6 +477,103 @@ test('store uses a fresh separate SELECT statement when a guarded write returns 
     'expected separate fresh SELECT after guarded reset returned 0 rows',
   );
   await db.close();
+});
+
+test('store resets short transients streak on long-to-short transition', async () => {
+  const { db, store } = await setupDb();
+  try {
+    const t0 = 1_750_000_000_000;
+    const long = await store.recordHealthResult({
+      accountId: 'acct-streak',
+      modelId: 'vendor/model',
+      status: 'not_found',
+      cooldownKind: 'long',
+      cooldownUntilMs: t0 + 86_400_000,
+      httpStatus: 404,
+      reasonCode: 'http_404',
+      checkedAtMs: t0,
+      source: 'runtime',
+    });
+    assert.equal(long.consecutiveFailures, 1);
+    const short1 = await store.recordHealthResult({
+      accountId: 'acct-streak',
+      modelId: 'vendor/model',
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownUntilMs: t0 + 100 + 30_000,
+      httpStatus: 503,
+      reasonCode: 'http_5xx',
+      checkedAtMs: t0 + 100,
+      source: 'runtime',
+    });
+    assert.equal(short1.consecutiveFailures, 1);
+    const short2 = await store.recordHealthResult({
+      accountId: 'acct-streak',
+      modelId: 'vendor/model',
+      status: 'error',
+      cooldownKind: 'short',
+      cooldownUntilMs: t0 + 200 + 60_000,
+      httpStatus: 503,
+      reasonCode: 'http_5xx',
+      checkedAtMs: t0 + 200,
+      source: 'runtime',
+    });
+    assert.equal(short2.consecutiveFailures, 2);
+  } finally {
+    await db.close();
+  }
+});
+
+test('Layer 3 strict mode requires numeric 200, current routeVersion, and marked identity before grouping', async () => {
+  const { db, store } = await setupDb();
+  try {
+    const now = 1_750_000_000_000;
+    const insert = (occurredAtMs: number, details: Record<string, unknown>) =>
+      db.query(
+        `INSERT INTO gateway_audit_events
+           (occurred_at_ms, kind, request_id, principal_id, credential_id, policy_versions, details)
+         VALUES ($1, 'attempt', $2, 'human:alice', 'cred-1', '[{"id":"p","version":"1"}]'::jsonb, $3::jsonb)`,
+        [occurredAtMs, `req-${occurredAtMs}-${Math.random()}`, JSON.stringify(details)],
+      );
+    await insert(now - 300, {
+      routeVersion: 'v-current',
+      modelAlias: 'router-chat',
+      candidateId: 'cand-numeric',
+      outcome: 'succeeded',
+      httpStatus: 200,
+    });
+    await insert(now - 290, {
+      routeVersion: 'v-current',
+      modelAlias: 'router-chat',
+      candidateId: 'cand-string',
+      outcome: 'succeeded',
+      httpStatus: '200',
+    });
+    await insert(now - 280, {
+      routeVersion: 'v-old',
+      modelAlias: 'router-chat',
+      candidateId: 'cand-stale',
+      outcome: 'succeeded',
+      httpStatus: 200,
+    });
+    await insert(now - 270, {
+      routeVersion: 'v-current',
+      modelAlias: 'router-chat',
+      outcome: 'succeeded',
+      httpStatus: 200,
+    });
+    const verified = await store.loadVerifiedModelsFromAudit({
+      nowMs: now,
+      routeVersion: 'v-current',
+      modelAlias: 'router-chat',
+    });
+    assert.deepEqual(
+      verified.map((row) => row.candidateId),
+      ['cand-numeric'],
+    );
+  } finally {
+    await db.close();
+  }
 });
 
 test('two-connection PostgreSQL READ COMMITTED concurrent update and insert return post-commit state', {

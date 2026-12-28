@@ -2,6 +2,9 @@
 -- Deliberately NOT registered in runtime migrations (src/storage/postgres-migrations.ts)
 -- so existing migration history digests remain intact and rollback is non-destructive.
 -- Stores only closed-set status/reason metadata, never prompts, response bodies, or credentials.
+-- Runtime integration is optional: absent/incompatible tables keep legacy routing; read-only
+-- roles consume cooldowns only; writable roles learn runtime failures/successes.
+-- The LXC 125 inference role remains SELECT-only on model_health_state (never INSERT/UPDATE).
 
 CREATE TABLE IF NOT EXISTS model_health_state (
   account_id text NOT NULL CHECK (length(account_id) BETWEEN 1 AND 256),
@@ -122,8 +125,10 @@ REVOKE ALL ON SEQUENCE model_health_probe_events_event_id_seq FROM PUBLIC;
 --     GRANT USAGE ON SEQUENCE model_health_probe_events_event_id_seq
 --       TO iamrouter_self_service_management;
 --
--- Optional performance index for Layer 3 read-only backfill over gateway_audit_events
--- (not created automatically here to avoid altering an existing table in Phase 1):
+-- Optional performance index for Layer 3 read-only verification over gateway_audit_events.
+-- Phase 2 runtime treats a missing/unreadable index as unverified ranking (never as an
+-- inference failure); install it to enable bounded indexed verified-200 history.
+-- Not created automatically here to avoid changing an existing table:
 --   CREATE INDEX IF NOT EXISTS gateway_audit_succeeded_time_idx
 --     ON gateway_audit_events (occurred_at_ms DESC, event_id DESC)
 --     WHERE kind IN ('attempt', 'delegated-attempt')

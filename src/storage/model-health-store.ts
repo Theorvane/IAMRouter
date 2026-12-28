@@ -60,6 +60,10 @@ export interface LoadVerifiedModelsOptions {
   readonly sinceMs?: number | undefined;
   readonly limit?: number | undefined;
   readonly scanLimit?: number | undefined;
+  /** When supplied, strict mode additionally requires matching routeVersion markers. */
+  readonly routeVersion?: string | undefined;
+  /** Optional current-alias filter applied before grouping. */
+  readonly modelAlias?: string | undefined;
   /** Optional mapper from real gateway_audit_events fields to (accountId, modelId). */
   readonly resolveTarget?:
     | ((
@@ -285,6 +289,8 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
              reason_code = EXCLUDED.reason_code,
              consecutive_failures = CASE
                WHEN EXCLUDED.status = 'ok' THEN 0
+               WHEN model_health_state.cooldown_kind = 'long'
+                 AND EXCLUDED.cooldown_kind = 'short' THEN 1
                ELSE model_health_state.consecutive_failures + 1
              END,
              last_checked_at_ms = EXCLUDED.last_checked_at_ms,
@@ -483,11 +489,15 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
         MAX_AUDIT_SCAN_LIMIT,
       );
 
-      // Uses verified columns of gateway_audit_events (migrations/003_gateway_audit.sql)
-      // and details keys from src/shared/audit/event-projection.ts.
+      // Strict verified-200 mode: numeric details.httpStatus = 200, optional current
+      // routeVersion/alias filters, and marked candidate/upstream identities only.
       // Note: `scanLimit` bounds aggregation input rows, not physical table pages scanned,
       // unless the optional partial index `gateway_audit_succeeded_time_idx` documented in
       // contracts/sql/model-health.sql is installed on `gateway_audit_events`.
+      const routeVersion = options.routeVersion;
+      if (routeVersion !== undefined) assertBoundedId(routeVersion, 'routeVersion');
+      const modelAlias = options.modelAlias;
+      if (modelAlias !== undefined) assertBoundedId(modelAlias, 'modelAlias');
       const result = await connection.query(
         `WITH recent_successes AS (
            SELECT
@@ -499,6 +509,10 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
            FROM gateway_audit_events
            WHERE kind IN ('attempt', 'delegated-attempt')
              AND details->>'outcome' = 'succeeded'
+             AND details -> 'httpStatus' = '200'::jsonb
+             AND ($5::text IS NULL OR details->>'routeVersion' = $5::text)
+             AND ($6::text IS NULL OR details->>'modelAlias' = $6::text)
+             AND (details->>'candidateId' IS NOT NULL OR details->>'upstreamModelId' IS NOT NULL)
              AND occurred_at_ms >= $1::bigint
              AND occurred_at_ms <= $2::bigint
              AND details->>'modelAlias' IS NOT NULL
@@ -518,7 +532,7 @@ export function createModelHealthStore(connection: ModelHealthQueryPort): ModelH
                   COALESCE(candidate_id, '') ASC,
                   COALESCE(upstream_model_id, '') ASC
          LIMIT $4::integer`,
-        [sinceMs, nowMs, scanLimit, limit],
+        [sinceMs, nowMs, scanLimit, limit, routeVersion ?? null, modelAlias ?? null],
       );
 
       const out: VerifiedAuditModel[] = [];

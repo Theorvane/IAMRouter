@@ -213,7 +213,7 @@ export interface PinnedJsonResponse {
   readonly body: Uint8Array;
   readonly retryAfter?: string;
   readonly contentType?: string;
-  /** Present on HTTP 404 responses read with `maxErrorBodyBytes > 0`; false means read interrupted/truncated. */
+  /** Present on bounded HTTP 404/400/422 error bodies read with `maxErrorBodyBytes > 0`; false means interrupted/truncated. */
   readonly errorBodyComplete?: boolean;
 }
 
@@ -338,38 +338,41 @@ export async function sendPinnedJson(
             ...(typeof contentType === 'string' ? { contentType } : {}),
           };
           if (status < 200 || status >= 300) {
-            if (status !== 404 || errorLimit <= 0) {
+            const inspectableErrorBody =
+              errorLimit > 0 && (status === 404 || status === 400 || status === 422);
+            if (!inspectableErrorBody) {
               complete({ status, body: new Uint8Array(), ...metadata });
               response.destroy();
               outgoing?.destroy();
               return;
             }
-            // Once HTTP 404 headers are observed, any body read error, abort, close,
-            // timeout, or overflow must preserve status 404 with an empty body so callers
-            // fail closed instead of converting 404 into a retryable network/timeout error.
-            const finish404 = (errBody: Uint8Array, complete: boolean) => {
+            // Once inspectable error headers are observed, any body read error, abort, close,
+            // timeout, or overflow preserves the observed status with an empty body and
+            // complete=false so callers fail closed instead of converting it into a
+            // retryable network/timeout error.
+            const finishError = (errBody: Uint8Array, complete: boolean) => {
               if (settled) return;
               settled = true;
               signal.removeEventListener('abort', abort);
               response.destroy();
               outgoing?.destroy();
-              resolve({ status: 404, body: errBody, errorBodyComplete: complete, ...metadata });
+              resolve({ status, body: errBody, errorBodyComplete: complete, ...metadata });
             };
-            fallback404 = () => finish404(new Uint8Array(), false);
+            fallback404 = () => finishError(new Uint8Array(), false);
             const errChunks: Buffer[] = [];
             let errSize = 0;
             response.on('data', (chunk: unknown) => {
               if (settled) return;
               if (!Buffer.isBuffer(chunk) || errSize + chunk.length > errorLimit) {
-                finish404(new Uint8Array(), false);
+                finishError(new Uint8Array(), false);
                 return;
               }
               errSize += chunk.length;
               errChunks.push(Buffer.from(chunk));
             });
-            response.on('aborted', () => finish404(new Uint8Array(), false));
-            response.on('close', () => finish404(new Uint8Array(), false));
-            response.on('end', () => finish404(Buffer.concat(errChunks, errSize), true));
+            response.on('aborted', () => finishError(new Uint8Array(), false));
+            response.on('close', () => finishError(new Uint8Array(), false));
+            response.on('end', () => finishError(Buffer.concat(errChunks, errSize), true));
             return;
           }
           const chunks: Buffer[] = [];
