@@ -1522,6 +1522,19 @@ test('#1223: external curl example safely escapes untrusted target IDs and handl
   await flush();
   assert.match(f.text(), /Could not copy/u);
 
+  const syncThrow = fixture({
+    models: [model('one')],
+    copy: () => {
+      throw new TypeError('Cannot read properties of undefined (reading writeText)');
+    },
+  });
+  await flush();
+  assert.doesNotThrow(() => syncThrow.click('copy-api-example'));
+  await flush();
+  assert.match(syncThrow.text(), /Could not copy/u);
+  const liveStatus = syncThrow.nodes().find((node) => node.attributes.role === 'status');
+  assert.equal(liveStatus?.textContent, en['playground.copyFailed']);
+
   const nonReadyCases: Parameters<typeof fixture>[0][] = [
     { canSend: false },
     { models: [] },

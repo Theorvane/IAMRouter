@@ -2231,10 +2231,14 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           label.textContent = t(key);
           announce(t(key));
         };
-        void env.copy?.(curl).then(
-          () => show('playground.api.copied'),
-          () => show('playground.copyFailed'),
-        );
+        void (async () => {
+          try {
+            await env.copy?.(curl);
+            show('playground.api.copied');
+          } catch {
+            show('playground.copyFailed');
+          }
+        })();
       });
       copyControl = node;
     }
