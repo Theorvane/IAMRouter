@@ -377,8 +377,16 @@ export interface SoftCooldownEntry {
   readonly until: number;
 }
 export interface SoftCooldownStore {
+  /** Stamps a pending failure observation with a monotonic sequence without recording a cooldown yet. */
+  observe(): number;
   isCooled(accountId: string, upstreamModelId: string, nowMs: number): boolean;
-  record(accountId: string, upstreamModelId: string, durationMs: number, nowMs: number): void;
+  record(
+    accountId: string,
+    upstreamModelId: string,
+    durationMs: number,
+    nowMs: number,
+    observationSequence?: number,
+  ): void;
   clear(accountId: string, upstreamModelId: string): void;
   reconcileDurable(
     accountId: string,
@@ -390,11 +398,29 @@ export interface SoftCooldownStore {
   clearAll(): void;
   size(): number;
 }
+interface SoftCooldownClearGuard {
+  readonly seq: number;
+  readonly strongSeq: number;
+  readonly atMs: number | null;
+}
 /** Process-local bounded soft cooldown; keys are digests and no raw bodies or secrets are retained. */
 export function createSoftCooldownStore(): SoftCooldownStore {
   const entries = new Map<string, SoftCooldownEntry>();
+  const clearGuards = new Map<string, SoftCooldownClearGuard>();
+  let sequence = 0;
+  let evictedClearFloor = 0;
   const keyOf = (accountId: string, upstreamModelId: string) =>
     digest([accountId, upstreamModelId]);
+  const keepGuard = (key: string, guard: SoftCooldownClearGuard) => {
+    clearGuards.delete(key);
+    clearGuards.set(key, guard);
+    while (clearGuards.size > MAX_SOFT_COOLDOWNS) {
+      const oldest = clearGuards.entries().next().value;
+      if (!oldest) break;
+      clearGuards.delete(oldest[0]);
+      evictedClearFloor = Math.max(evictedClearFloor, oldest[1].seq, oldest[1].strongSeq);
+    }
+  };
   const lookup = (accountId: string, upstreamModelId: string, nowMs: number) => {
     const key = keyOf(accountId, upstreamModelId);
     const value = entries.get(key);
@@ -406,12 +432,24 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     return value;
   };
   return {
+    observe() {
+      return ++sequence;
+    },
     isCooled(accountId, upstreamModelId, nowMs) {
       return lookup(accountId, upstreamModelId, nowMs) !== undefined;
     },
-    record(accountId, upstreamModelId, durationMs, nowMs) {
+    record(accountId, upstreamModelId, durationMs, nowMs, observationSequence) {
       if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(nowMs)) return;
       const key = keyOf(accountId, upstreamModelId);
+      if (observationSequence !== undefined) {
+        if (observationSequence <= evictedClearFloor) return;
+        const guard = clearGuards.get(key);
+        if (guard) {
+          if (observationSequence <= guard.strongSeq) return;
+          if (guard.seq >= observationSequence && guard.atMs !== null && guard.atMs >= nowMs)
+            return;
+        }
+      }
       entries.delete(key);
       entries.set(key, { observedAt: nowMs, until: nowMs + durationMs });
       while (entries.size > MAX_SOFT_COOLDOWNS) {
@@ -421,18 +459,30 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       }
     },
     clear(accountId, upstreamModelId) {
-      entries.delete(keyOf(accountId, upstreamModelId));
+      const key = keyOf(accountId, upstreamModelId);
+      entries.delete(key);
+      const seq = ++sequence;
+      keepGuard(key, { seq, strongSeq: seq, atMs: null });
     },
     reconcileDurable(accountId, upstreamModelId, record) {
       if (!record) return;
       if (record.status !== 'ok' && record.lastSource !== 'manual_reset') return;
       const key = keyOf(accountId, upstreamModelId);
       const entry = entries.get(key);
-      if (!entry || record.lastCheckedAtMs < entry.observedAt) return;
+      if (entry && record.lastCheckedAtMs < entry.observedAt) return;
       entries.delete(key);
+      const seq = ++sequence;
+      const previous = clearGuards.get(key);
+      keepGuard(key, {
+        seq,
+        strongSeq: previous?.strongSeq ?? 0,
+        atMs: record.lastCheckedAtMs,
+      });
     },
     clearAll() {
       entries.clear();
+      clearGuards.clear();
+      evictedClearFloor = Math.max(evictedClearFloor, ++sequence);
     },
     size() {
       return entries.size;
@@ -598,6 +648,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   }
   const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
   const softCooldowns = createSoftCooldownStore();
+  const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
   let durableHealthObserved = false;
   const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
     const existing = recentOutcomes.get(key) ?? [];
@@ -1753,10 +1804,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               !errorBody404Incomplete &&
               effectiveError instanceof DirectProviderFailure
             ) {
-              effectiveError.softCooldown = {
+              const observation: SoftCooldownObservation = {
                 durationMs: pendingSoftCooldownMs,
                 observedAt: now(),
               };
+              softObservationSequences.set(observation, softCooldowns.observe());
+              effectiveError.softCooldown = observation;
             }
           }
         }
@@ -2022,6 +2075,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               model.upstreamModelId,
               observation.durationMs,
               observation.observedAt,
+              softObservationSequences.get(observation),
             );
           },
           durableHealth: () => probing || durableHealth,

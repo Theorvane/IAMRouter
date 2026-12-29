@@ -2281,3 +2281,189 @@ test('verified-nonbillable direct OpenAI 404 records 300s soft cooldown while pr
     await f.close();
   }
 });
+
+test('soft cooldown clear epochs reject stale observations across 200, DB ok/manual_reset clears, and bounded clear-map eviction', () => {
+  const store = createSoftCooldownStore();
+  const staleBy200 = store.observe();
+  store.clear('race-a', 'model');
+  store.record('race-a', 'model', 300_000, 1_000, staleBy200);
+  assert.equal(store.isCooled('race-a', 'model', 1_000), false);
+  const freshAfter200 = store.observe();
+  store.record('race-a', 'model', 300_000, 1_000, freshAfter200);
+  assert.equal(store.isCooled('race-a', 'model', 1_000), true);
+
+  const staleByDbOk = store.observe();
+  store.reconcileDurable('race-b', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('race-b', 'model', 300_000, 1_000, staleByDbOk);
+  assert.equal(store.isCooled('race-b', 'model', 1_000), false);
+  const freshAfterDbOk = store.observe();
+  store.record('race-b', 'model', 300_000, 1_000, freshAfterDbOk);
+  assert.equal(store.isCooled('race-b', 'model', 1_000), true);
+
+  const staleByManualReset = store.observe();
+  store.reconcileDurable('race-c', 'model', {
+    status: 'unverified',
+    lastSource: 'manual_reset',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('race-c', 'model', 300_000, 1_000, staleByManualReset);
+  assert.equal(store.isCooled('race-c', 'model', 1_000), false);
+
+  const olderDbObservation = store.observe();
+  store.reconcileDurable('race-d', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 999,
+  });
+  store.record('race-d', 'model', 300_000, 1_000, olderDbObservation);
+  assert.equal(store.isCooled('race-d', 'model', 1_000), true);
+
+  const staleBeforeEviction = store.observe();
+  for (let index = 0; index < 1025; index++) {
+    store.clear(`evict-${index}`, 'model');
+  }
+  store.record('evicted-key', 'model', 300_000, 1_000, staleBeforeEviction);
+  assert.equal(store.isCooled('evicted-key', 'model', 1_000), false);
+  const freshAfterEviction = store.observe();
+  store.record('evicted-key', 'model', 300_000, 1_000, freshAfterEviction);
+  assert.equal(store.isCooled('evicted-key', 'model', 1_000), true);
+});
+
+test('delayed failure handoff cannot reinstate soft cooldown after a concurrent valid 200', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/race',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-race', ALLOW_ALL);
+    for (const mode of ['usage', 'audit'] as const) {
+      let alphaReply: UpstreamReply = {
+        status: 404,
+        body: JSON.stringify({ detail: 'Not Found' }),
+      };
+      const calls: string[] = [];
+      const heldRequestId = `race-slow-${mode}`;
+      let releaseHold = () => {};
+      const holdGate = new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+      let markHeld = () => {};
+      const held = new Promise<void>((resolve) => {
+        markHeld = resolve;
+      });
+      const shouldHold = (sql: string, params: readonly unknown[]) =>
+        mode === 'usage'
+          ? sql.includes('INSERT INTO usage_records') && params[1] === heldRequestId
+          : sql.includes('INSERT INTO gateway_audit_events') &&
+            params[1] === 'attempt' &&
+            params[2] === heldRequestId;
+      const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+        query: async (sql, params) => {
+          if (shouldHold(sql, params)) {
+            markHeld();
+            await holdGate;
+          }
+          return f.connection.query(sql, params);
+        },
+        transaction: (callback) =>
+          f.connection.transaction(async (tx) => {
+            const wrappedTx: typeof tx = {
+              exec: (sql) => tx.exec(sql),
+              query: async (sql, params) => {
+                if (shouldHold(sql, params)) {
+                  markHeld();
+                  await holdGate;
+                }
+                return tx.query(sql, params);
+              },
+              ...(tx.optional
+                ? {
+                    optional: (inner) =>
+                      tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                  }
+                : {}),
+            };
+            return callback(wrappedTx);
+          }),
+      };
+      const runtime = runtimeFor(
+        f,
+        (modelId) => {
+          calls.push(modelId);
+          return modelId === 'alpha' ? alphaReply : { body: okCompletion(modelId) };
+        },
+        { now: () => 1_750_000_000_000, connection: wrappedConnection },
+      );
+      const body = {
+        model: 'router/race',
+        messages: [{ role: 'user', content: 'Hello' }],
+      };
+      let slow: ReturnType<typeof runtime.playground>;
+      try {
+        slow = runtime.playground(principal, body, new AbortController().signal, heldRequestId);
+        await Promise.race([
+          held,
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`timed out waiting for ${mode} hold`)),
+              5_000,
+            );
+            timer.unref?.();
+          }),
+        ]);
+        alphaReply = { body: okCompletion('alpha') };
+        calls.length = 0;
+        const fast = await runtime.playground(
+          principal,
+          body,
+          new AbortController().signal,
+          `race-fast-${mode}`,
+        );
+        assert.equal(fast.status, 200, JSON.stringify(fast.body));
+        assert.deepEqual(calls, ['alpha']);
+      } finally {
+        releaseHold();
+      }
+      await slow;
+      calls.length = 0;
+      const third = await runtime.playground(
+        principal,
+        body,
+        new AbortController().signal,
+        `race-third-${mode}`,
+      );
+      assert.equal(third.status, 200, JSON.stringify(third.body));
+      assert.deepEqual(calls, ['alpha']);
+      const trace = (
+        third.body as {
+          trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+        }
+      ).trace;
+      assert.equal(trace?.plannedCandidates?.[0]?.candidateId, 'alpha');
+    }
+  } finally {
+    await f.close();
+  }
+});

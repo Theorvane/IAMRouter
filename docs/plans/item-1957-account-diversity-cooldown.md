@@ -70,3 +70,8 @@
 - Deferred the runtime soft-cooldown observation until after failed-attempt usage capture and attempt audit both succeed, rechecking deadline and abort before committing; failed handoff never learns.
 - Counted both proven no-usage 404 paths (non-usage fallback and verified-nonbillable model-missing) for in-request deferral and 300s soft cooldown while preserving billing guarantees and ambiguous-404 stops.
 - Simplified compact Jev ordering to derive each label once, sort once, keep labels beside rows, iterate tier groups in insertion order, and kept the soft-cooldown lookup private.
+
+## Round 2 review fix (review 6543059290)
+
+- Added monotonic soft-cooldown observation/clear sequences with a bounded 1,024-entry clear-guard map and global eviction floor, so a delayed failed-attempt handoff cannot reinstate a cooldown after a newer valid 200 or DB `ok`/`manual_reset` clear, including after clear-map eviction.
+- Added regressions holding usage insert and attempt audit open across a concurrent valid 200, confirming the following request routes to A immediately, plus direct epoch tests for 200/DB ok/manual_reset clears and clear-map eviction.
