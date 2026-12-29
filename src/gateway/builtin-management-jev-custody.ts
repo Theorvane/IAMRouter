@@ -8,8 +8,18 @@ import type {
 } from '../providers/public-endpoint-network.ts';
 import type { DryRunRouteInput } from '../routing/dry-run.ts';
 import type { JevRequestState } from '../routing/jev-request-state.ts';
-import { createJevStrategy, type StrategyCandidate } from '../routing/owned-strategy.ts';
-import type { JevDecisionSummary, StageFallbackStrategy } from '../routing/routing-trace.ts';
+import {
+  createJevStrategy,
+  JEV_REPLY_JUDGMENT_MIN_MARGIN,
+  JEV_REPLY_JUDGMENT_MIN_PROBABILITY,
+  judgeJevReply,
+  type StrategyCandidate,
+} from '../routing/owned-strategy.ts';
+import type {
+  JevDecisionSummary,
+  JevJudgmentSummary,
+  StageFallbackStrategy,
+} from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
   createValidatedJevTransport,
@@ -49,9 +59,20 @@ export interface ManagementJevChoicePort {
     readonly candidates: readonly StrategyCandidate[];
     readonly promptText?: string;
     readonly requestState?: JevRequestState;
+    /** Self-service compact Choice wire (concise labels + terse 4-signal state). */
+    readonly compact?: boolean;
     readonly signal?: AbortSignal;
     readonly now: () => number;
   }) => Promise<JevDecisionSummary>;
+  /** Typed answered-vs-service-error judgment; descriptor-only state and fresh bounded signal. */
+  readonly judgeReply?: (input: {
+    readonly route: DryRunRouteInput;
+    readonly requestState?: JevRequestState;
+    readonly selectedCandidateId?: string;
+    readonly replyDescriptors: readonly string[];
+    readonly signal?: AbortSignal;
+    readonly now: () => number;
+  }) => Promise<JevJudgmentSummary>;
   readonly validateStartup?: () => Promise<void>;
 }
 
@@ -260,6 +281,7 @@ export function createProtectedJevChoiceClient(
       candidates,
       promptText,
       requestState,
+      compact,
       signal,
       now,
     }): Promise<JevDecisionSummary> {
@@ -299,6 +321,9 @@ export function createProtectedJevChoiceClient(
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,
+        minProbability,
+        minMargin,
+        ...(compact === true ? { compactChoice: true } : {}),
         ...(signal ? { signal } : {}),
         now,
         fetchDecision: transport,
@@ -339,6 +364,35 @@ export function createProtectedJevChoiceClient(
         ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         mode: 'live',
       };
+    },
+    async judgeReply({
+      route,
+      requestState,
+      selectedCandidateId,
+      replyDescriptors,
+      signal,
+      now,
+    }): Promise<JevJudgmentSummary> {
+      if (route.research?.enabled !== true) {
+        return {
+          outcome: 'unknown',
+          reason: 'disabled',
+          latencyMs: 0,
+          minProbability: JEV_REPLY_JUDGMENT_MIN_PROBABILITY,
+          minMargin: JEV_REPLY_JUDGMENT_MIN_MARGIN,
+          descriptorCount: replyDescriptors.length,
+        };
+      }
+      return judgeJevReply({
+        routeEnabled: true,
+        ...(requestState !== undefined ? { requestState } : {}),
+        ...(selectedCandidateId !== undefined ? { selectedCandidateId } : {}),
+        replyDescriptors,
+        timeoutMs: Math.min(250, route.research.timeoutMs ?? 250),
+        ...(signal ? { signal } : {}),
+        now,
+        fetchDecision: transport,
+      });
     },
   };
   return Object.freeze(port);
@@ -385,6 +439,7 @@ export function createConfiguredJevChoiceClient(config: {
       candidates,
       promptText,
       requestState,
+      compact,
       signal,
       now,
     }): Promise<JevDecisionSummary> {
@@ -427,6 +482,9 @@ export function createConfiguredJevChoiceClient(config: {
         ...(route.research?.question !== undefined ? { question: route.research.question } : {}),
         fallbackStrategy,
         timeoutMs,
+        minProbability,
+        minMargin,
+        ...(compact === true ? { compactChoice: true } : {}),
         ...(signal ? { signal } : {}),
         now,
         fetchDecision: transport,
@@ -467,6 +525,35 @@ export function createConfiguredJevChoiceClient(config: {
         ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         mode: 'live',
       };
+    },
+    async judgeReply({
+      route,
+      requestState,
+      selectedCandidateId,
+      replyDescriptors,
+      signal,
+      now,
+    }): Promise<JevJudgmentSummary> {
+      if (route.research?.enabled !== true) {
+        return {
+          outcome: 'unknown',
+          reason: 'disabled',
+          latencyMs: 0,
+          minProbability: JEV_REPLY_JUDGMENT_MIN_PROBABILITY,
+          minMargin: JEV_REPLY_JUDGMENT_MIN_MARGIN,
+          descriptorCount: replyDescriptors.length,
+        };
+      }
+      return judgeJevReply({
+        routeEnabled: true,
+        ...(requestState !== undefined ? { requestState } : {}),
+        ...(selectedCandidateId !== undefined ? { selectedCandidateId } : {}),
+        replyDescriptors,
+        timeoutMs: Math.min(250, route.research.timeoutMs ?? 250),
+        ...(signal ? { signal } : {}),
+        now,
+        fetchDecision: transport,
+      });
     },
   };
   return Object.freeze(port);

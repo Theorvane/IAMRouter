@@ -167,13 +167,32 @@ test('attempt projection allowlists succeeded httpStatus 200 and failed enum-onl
   );
   assert.equal(succeeded.details.httpStatus, 200);
   for (const invalid of [
-    { ...base, outcome: 'failed', httpStatus: 200 },
+    { ...base, outcome: 'failed', httpStatus: '200' },
     { ...base, outcome: 'succeeded', httpStatus: 404 },
     { ...base, outcome: 'succeeded', httpStatus: '200' },
   ])
     assert.throws(() => projectGatewayAuditEvent(invalid, 1_000), {
       name: 'InvalidGatewayAuditEvent',
     });
+
+  const failed200 = projectGatewayAuditEvent(
+    { ...base, outcome: 'failed', httpStatus: 200 },
+    1_000,
+  );
+  assert.equal(failed200.details.httpStatus, 200);
+  const failed404 = projectGatewayAuditEvent(
+    { ...base, outcome: 'failed', httpStatus: 404 },
+    1_000,
+  );
+  assert.equal(failed404.details.httpStatus, 404);
+  assert.throws(
+    () =>
+      projectGatewayAuditEvent(
+        { ...base, outcome: 'failed', httpStatus: 200, diagnosticReason: 'usage-present' },
+        1_000,
+      ),
+    { name: 'InvalidGatewayAuditEvent' },
+  );
 
   const failed = projectGatewayAuditEvent(
     {

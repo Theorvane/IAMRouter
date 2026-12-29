@@ -49,7 +49,11 @@ import {
   prepareAnthropicMessages,
 } from './anthropic-client-functions.ts';
 import { snapshotAnthropicServiceTier } from './anthropic-service-tier.ts';
-import { type AssistantResponse, normalizeAssistantResponse } from './assistant-response.ts';
+import {
+  type AssistantResponse,
+  isNonAnswerAssistantResponse,
+  normalizeAssistantResponse,
+} from './assistant-response.ts';
 import { type ChatLogprobs, snapshotChatLogprobs } from './chat-logprobs.ts';
 import { type ChatUsage, normalizeChatUsage } from './chat-usage.ts';
 import { normalizeGoogleChatLogprobs } from './google-chat-logprobs.ts';
@@ -135,6 +139,8 @@ export interface DirectChatPorts {
   readonly timeoutMs?: number;
   /** Owner e23045: opt in non-OpenAI HTTP 404 fallback retry when no usage/content/stream data is present. */
   readonly allowNonOpenAi404Fallback?: boolean;
+  /** Self-service opt-in: route complete empty/whitespace or proven service-error 2xx responses to unverified failover. */
+  readonly allowNonAnswerFailover?: boolean;
 }
 
 export interface ChatCompletion {
@@ -178,6 +184,9 @@ function fail(
   verifiedNonbillableModelMissing = false,
   nonUsageHttp404Fallback = false,
   diagnosticReason?: Http404DiagnosticReason,
+  nonAnswer = false,
+  hardQuotaOrPayment = false,
+  clientAborted = false,
 ): never {
   throw new DirectProviderFailure(
     category,
@@ -190,6 +199,9 @@ function fail(
     verifiedNonbillableModelMissing,
     nonUsageHttp404Fallback,
     diagnosticReason,
+    nonAnswer,
+    hardQuotaOrPayment,
+    clientAborted,
   );
 }
 
@@ -325,31 +337,38 @@ function normalize404Compact(value: string): string {
 }
 
 const COMPACT_TOKEN_OR_BILLING_PATTERN =
-  /(?:usage|tokens?|billed|billing|cost|price|pricing|invoice|charges?|charged|credits?|metered|quota|payment)/u;
+  /(?:usage|tokens?|billed|billing|cost|price|pricing|invoice|charges?|charged|credits?|metered|quota|payment|paid|receipt|amount|debit)/u;
+const HTTP_STATUS_KEYS = new Set([
+  'status',
+  'httpstatus',
+  'statuscode',
+  'httpcode',
+  'httpstatuscode',
+]);
+const STREAM_404_KEYS = new Set(['stream', 'streams', 'streaming', 'chunk', 'chunks', 'sse']);
 // Only keys are compacted. Prose is tokenized so "feedback" is not "fee".
 const PAYMENT_404_TEXT =
-  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|(?:sur)?charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoice[ds]?|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
+  /\b(?:amount|paid|balance|settle(?:d|ment)?|receipts?|(?:sur)?charg(?:e[ds]?|ing)|costs?|pric(?:es?|ing)|bill(?:s|ed|ing|able)?|payments?|credits?|overage|debit(?:ed)?|deduct(?:ed|ion)?|fees?|invoice[ds]?|tariff|wallet|usd|eur|gbp|chargeapplied|amountpaid|billingdisabled)\b/u;
 const USAGE_OR_QUOTA_404_TEXT =
   /\b(?:metered|usage(?:metadata)?|(?:total|input|output|prompt|completion|billed)?tokens?(?:count)?|quota|insufficient|rate ?limit(?:ed)?|limit ?exceeded|quotaexceeded|insufficientquota)\b/u;
-const ERROR_CODE_404_FIELDS = new Set([
-  'code',
-  'type',
-  'reason',
-  'errorcode',
-  'errortype',
-  'error',
-  'errors',
-  'detail',
-  'details',
-  'message',
-  'title',
-]);
+const AUTH_404_TEXT =
+  /\b(?:unauthori[sz]ed|unauthenticated|authentication|authorization|forbidden|credentials?|api ?key|access ?denied|login|oauth|session)\b/u;
+const INVALID_REQUEST_404_TEXT =
+  /\b(?:invalid ?request|bad ?request|invalid ?parameter|invalid ?argument|validation|malformed ?request)\b/u;
+const OUTPUT_404_TEXT =
+  /\b(?:generated ?(?:output|text|content|message|response)|output ?(?:text|content)|completion ?(?:text|output)|assistant ?(?:message|response|output)|chat ?completion|finish ?reason|tool ?calls?)\b/u;
+const MEDIA_OUTPUT_KEY =
+  /\b(?:audios?|images?|videos?|files?|attachments?|artifacts?|transcripts?|transcriptions?|media|inline data)\b/u;
+const DIAGNOSTIC_FILE_KEY =
+  /^(?:(?:source|config|configuration)file(?:name|path)?|filename|filepath)$/u;
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
   'content',
   'output',
+  'outputs',
   'outputtext',
   'generatedtext',
+  'generatedoutput',
   'generation',
   'generations',
   'completion',
@@ -366,6 +385,9 @@ const CONTENT_404_KEYS = new Set([
   'answer',
   'result',
   'results',
+  'assistant',
+  'finishreason',
+  'refusal',
 ]);
 
 const NOT_FOUND_404_VALUES = new Set<unknown>([
@@ -376,18 +398,70 @@ const NOT_FOUND_404_VALUES = new Set<unknown>([
 ]);
 const STATUS_404_VALUES = new Set<unknown>([404, '404', 'NOT_FOUND', 'not_found']);
 
+function proseWords(entry: string): string {
+  return entry
+    .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+    .replace(/([a-z])([A-Z])/gu, '$1 $2')
+    .replace(/[_\-.:/]+/gu, ' ')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, ' ')
+    .trim();
+}
+
+function isContradictorySuccessValue(value: unknown): boolean {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 200 && value <= 299;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (/^2[0-9]{2}$/u.test(normalized)) return true;
+    return ['ok', 'success', 'succeeded', 'completed', 'complete'].includes(normalized);
+  }
+  return false;
+}
+
+/** Scans one string value or plain 404 body for forbidden usage/billing/auth/request/output prose. */
+function scanProse404(
+  entry: string,
+  allowInvalidRequestErrorType = false,
+): Http404DiagnosticReason | undefined {
+  if (/(?:^|\r?\n)\s*(?:data|event):/u.test(entry) || entry.includes('[DONE]')) {
+    return 'stream-data-present';
+  }
+  const words = proseWords(entry);
+  if (
+    PAYMENT_404_TEXT.test(words) ||
+    USAGE_OR_QUOTA_404_TEXT.test(words) ||
+    /[$€£]\s*\d/u.test(entry)
+  ) {
+    return 'billing-or-quota-error';
+  }
+  if (OUTPUT_404_TEXT.test(words)) return 'content-present';
+  if (AUTH_404_TEXT.test(words)) return 'unrecognized-envelope';
+  if (!allowInvalidRequestErrorType && INVALID_REQUEST_404_TEXT.test(words)) {
+    return 'unrecognized-envelope';
+  }
+  return undefined;
+}
+
 /**
- * Defense-in-depth recursive scan across ALL keys/objects/arrays (even disallowed ones)
+ * Defense-in-depth recursive scan across ALL keys/objects/arrays/string values
  * using punctuation- and Unicode-dash-stripped lowercase normalization so diagnostic
  * reasons accurately report usage/output/billing/quota rejections.
  */
-function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticReason | undefined {
-  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH || value === null || typeof value !== 'object') {
+function scanForbiddenFields(
+  value: unknown,
+  depth = 0,
+  nonAnswer = false,
+): Http404DiagnosticReason | undefined {
+  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return 'unrecognized-envelope';
+  if (typeof value === 'string') return scanProse404(value);
+  if (value === null || typeof value !== 'object') {
     return undefined;
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = scanForbidden404Fields(item, depth + 1);
+      const found = scanForbiddenFields(item, depth + 1, nonAnswer);
       if (found) return found;
     }
     return undefined;
@@ -396,33 +470,141 @@ function scanForbidden404Fields(value: unknown, depth = 0): Http404DiagnosticRea
   for (const key of Object.keys(obj)) {
     const compact = normalize404Compact(key);
     if (COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact)) return 'usage-present';
+    if (STREAM_404_KEYS.has(compact)) return 'stream-data-present';
     if (CHOICES_404_KEYS.has(compact)) return 'choices-present';
-    if (CONTENT_404_KEYS.has(compact)) return 'content-present';
+    const words = proseWords(key);
+    if (
+      CONTENT_404_KEYS.has(compact) ||
+      OUTPUT_404_TEXT.test(words.replace(/s$/u, '')) ||
+      (MEDIA_OUTPUT_KEY.test(words) &&
+        !(typeof obj[key] === 'string' && DIAGNOSTIC_FILE_KEY.test(compact)))
+    )
+      return 'content-present';
   }
   for (const [key, val] of Object.entries(obj)) {
-    if (!ERROR_CODE_404_FIELDS.has(normalize404Compact(key))) continue;
-    for (const entry of Array.isArray(val) ? val : [val]) {
-      if (typeof entry !== 'string') continue;
-      const words = entry
-        .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
-        .replace(/([a-z])([A-Z])/gu, '$1 $2')
-        .toLowerCase()
-        .replace(/[^a-z]+/gu, ' ');
+    const compact = normalize404Compact(key);
+    const status = HTTP_STATUS_KEYS.has(compact) || compact === 'code' || compact === 'errorcode';
+    if (nonAnswer && status) {
+      if (typeof val === 'number' || (typeof val === 'string' && /^\d+$/u.test(val.trim()))) {
+        if (!serviceErrorEvidence(val)) return 'unrecognized-envelope';
+      } else if (typeof val !== 'string' || !val.trim()) return 'unrecognized-envelope';
+    }
+    if ((status || (nonAnswer && typeof val === 'string')) && isContradictorySuccessValue(val)) {
+      return 'unrecognized-envelope';
+    }
+    if ((compact === 'success' || compact === 'ok') && val !== false) {
+      return 'unrecognized-envelope';
+    }
+    if (typeof val === 'string') {
+      const allowInvalidRequestErrorType =
+        !nonAnswer && compact === 'type' && val === 'invalid_request_error';
+      const found = scanProse404(val, allowInvalidRequestErrorType);
+      if (found) return found;
       if (
-        PAYMENT_404_TEXT.test(words) ||
-        USAGE_OR_QUOTA_404_TEXT.test(words) ||
-        /[$€£]\s*\d/u.test(entry)
+        compact !== 'message' &&
+        compact !== 'detail' &&
+        compact !== 'title' &&
+        compact !== 'reason' &&
+        /(?:^|[^a-z0-9])chat\.completion(?:\.chunk)?(?:$|[^a-z0-9])/iu.test(val)
       ) {
-        return 'billing-or-quota-error';
+        return 'content-present';
       }
-      if (/\bgenerated ?text\b/u.test(words)) return 'content-present';
+      if (/^assistant$/iu.test(val.trim())) return 'content-present';
     }
   }
   for (const key of Object.keys(obj)) {
-    const found = scanForbidden404Fields(obj[key], depth + 1);
+    if (typeof obj[key] === 'string') continue;
+    const found = scanForbiddenFields(obj[key], depth + 1, nonAnswer);
     if (found) return found;
   }
   return undefined;
+}
+
+const SUSPICIOUS_404_TYPE_PATTERN =
+  /(?:^|[._-])(?:server|conflict|custom|provider|internal|state)(?:$|[._-])|conflict|customproviders?|providerconflict|servererror/iu;
+
+function allowedModelProse(value: string): boolean {
+  if ((value.match(/`/gu)?.length ?? 0) % 2 !== 0) return false;
+  const trimmed = value.trim();
+  if (
+    /^(?:the )?model\s+[`'"]?[A-Za-z0-9][A-Za-z0-9._:/@+-]*[`'"]?\s+(?:does not exist(?: or you do not have access to it)?|not found)\.?$/iu.test(
+      trimmed,
+    )
+  )
+    return true;
+  return false;
+}
+
+function suspicious404Prose(value: string): boolean {
+  if (/[\p{Cc}\u2028\u2029]/u.test(value)) return true;
+  const trimmed = value.trim();
+  if ((trimmed.match(/`/gu)?.length ?? 0) % 2 !== 0) return true;
+  if (/^(?:not found|model not found|404(?: page not found)?)\s*[:=-]\s*[0-9]/iu.test(trimmed))
+    return true;
+  if (/^(?:not found|model not found|no such model)\.\s+\S/iu.test(trimmed)) return true;
+  if (
+    /^the model\b/iu.test(trimmed) &&
+    trimmed.toLowerCase() !== 'the model' &&
+    !allowedModelProse(trimmed)
+  )
+    return true;
+  if (
+    /^model\b/iu.test(trimmed) &&
+    !allowedModelProse(trimmed) &&
+    !/^model not found\.?$/iu.test(trimmed)
+  )
+    return true;
+  return false;
+}
+
+function benign404Identifier(value: unknown): boolean {
+  if (typeof value === 'number') return value === 404;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 128 || /[\p{Cc}]/u.test(trimmed)) return false;
+  if (isContradictorySuccessValue(trimmed)) return false;
+  if (/^\d+$/u.test(trimmed)) return trimmed === '404';
+  if (SUSPICIOUS_404_TYPE_PATTERN.test(trimmed)) return false;
+  return true;
+}
+
+/** Loose envelope check for compatible non-OpenAI 404s: unknown wrappers pass, suspicious known fields reject. */
+function invalid404EnvelopeValue(value: unknown, depth = 0): boolean {
+  if (depth > MAX_DIRECT_ERROR_JSON_DEPTH) return true;
+  if (value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((item) => invalid404EnvelopeValue(item, depth + 1));
+  const obj = value as Record<string, unknown>;
+  for (const [key, val] of Object.entries(obj)) {
+    const compact = normalize404Compact(key);
+    if (
+      (compact === 'message' || compact === 'detail' || compact === 'title') &&
+      typeof val === 'string'
+    ) {
+      if (suspicious404Prose(val)) return true;
+    }
+    if (compact === 'reason' && val !== null && !benign404Identifier(val)) return true;
+    if (
+      (compact === 'code' || compact === 'errorcode') &&
+      val !== null &&
+      !benign404Identifier(val)
+    )
+      return true;
+    if (HTTP_STATUS_KEYS.has(compact)) {
+      if (val === 404 || (typeof val === 'string' && val.trim() === '404')) continue;
+      if (
+        compact === 'status' &&
+        typeof val === 'string' &&
+        /(?:^|[_.-])not[_.-]found$/iu.test(val.trim()) &&
+        benign404Identifier(val)
+      )
+        continue;
+      return true;
+    }
+    if (compact === 'type' && typeof val === 'string' && SUSPICIOUS_404_TYPE_PATTERN.test(val))
+      return true;
+    if (invalid404EnvelopeValue(val, depth + 1)) return true;
+  }
+  return false;
 }
 
 // Root and nested objects share a closed scalar vocabulary. Only the root can
@@ -528,7 +710,7 @@ function detectUsageOrContentInJson(
   value: unknown,
   allowEmptyOrProblemDetails = true,
 ): Http404DiagnosticReason | undefined {
-  const forbidden = scanForbidden404Fields(value, 0);
+  const forbidden = scanForbiddenFields(value, 0);
   if (forbidden) return forbidden;
   if (!isAllowed404ErrorEnvelope(value, allowEmptyOrProblemDetails)) return 'unrecognized-envelope';
   return undefined;
@@ -641,22 +823,6 @@ async function classifyDirectOpenAi404(
   return { verified: true, reason: 'openai-model-not-found' };
 }
 
-function isCanonicalNotFoundJson(value: unknown): boolean {
-  const obj = record(value);
-  if (!obj) return false;
-  const keys = Object.keys(obj);
-  if (keys.length === 1 && keys[0] === 'detail' && obj.detail === 'Not Found') return true;
-  if (keys.length === 1 && keys[0] === 'message' && obj.message === 'Not Found') return true;
-  if (keys.length === 1 && keys[0] === 'error' && obj.error === 'Not Found') return true;
-  return (
-    keys.length === 2 &&
-    keys.includes('code') &&
-    keys.includes('message') &&
-    obj.code === 404 &&
-    obj.message === 'Not Found'
-  );
-}
-
 /**
  * Classifies a non-OpenAI HTTP 404 response for owner-approved (e23045) fallback retry.
  * Retries ONLY when NOT aborted, NOT truncated/errored, NOT SSE/stream data, and either
@@ -673,17 +839,36 @@ export async function failNonOpenAi404(response: Response, signal: AbortSignal):
   if (!trimmed) {
     fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
   }
-  if (/(?:^|\r?\n)\s*(?:data|event):/u.test(read.text)) {
+  if (/(?:^|\r?\n)\s*(?:data|event):/u.test(read.text) || read.text.includes('[DONE]')) {
     fail('other', true, true, undefined, 404, false, false, false, false, 'stream-data-present');
   }
-  if (trimmed === 'Not Found' || trimmed === '404 page not found') {
-    fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
-  }
-  const isJsonContentType =
-    !read.contentType ||
-    read.contentType === 'application/json' ||
-    read.contentType.endsWith('+json');
-  if (!isJsonContentType || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+  const jsonLooking =
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    trimmed.startsWith('"') ||
+    trimmed === 'true' ||
+    trimmed === 'false' ||
+    trimmed === 'null' ||
+    /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/u.test(trimmed);
+  if (!jsonLooking) {
+    const proseReason = scanProse404(trimmed);
+    if (proseReason) {
+      fail('other', true, true, undefined, 404, false, false, false, false, proseReason);
+    }
+    if (trimmed === 'Not Found' || trimmed === '404 page not found') {
+      fail(
+        'other',
+        true,
+        true,
+        undefined,
+        404,
+        false,
+        false,
+        false,
+        true,
+        'non-openai-no-usage-404',
+      );
+    }
     fail('other', true, true, undefined, 404, false, false, false, false, 'non-json');
   }
   let parsed: unknown;
@@ -695,14 +880,14 @@ export async function failNonOpenAi404(response: Response, signal: AbortSignal):
   if (!hasUniqueJsonObjectKeys(read.text)) {
     fail('other', true, true, undefined, 404, false, false, false, false, 'duplicate-json-key');
   }
-  const forbidden = scanForbidden404Fields(parsed, 0);
+  const forbidden = scanForbiddenFields(parsed, 0);
   if (forbidden) {
     fail('other', true, true, undefined, 404, false, false, false, false, forbidden);
   }
-  if (isCanonicalNotFoundJson(parsed)) {
-    fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
+  if (!record(parsed)) {
+    fail('other', true, true, undefined, 404, false, false, false, false, 'unrecognized-envelope');
   }
-  if (!isAllowed404ErrorEnvelope(parsed, true)) {
+  if (invalid404EnvelopeValue(parsed, 0)) {
     fail('other', true, true, undefined, 404, false, false, false, false, 'unrecognized-envelope');
   }
   fail('other', true, true, undefined, 404, false, false, false, true, 'non-openai-no-usage-404');
@@ -1132,6 +1317,128 @@ function prepare(
   };
 }
 
+function serviceErrorEvidence(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isInteger(value) && value >= 500 && value < 600;
+  if (typeof value !== 'string') return false;
+  return (
+    /^5\d\d$/u.test(value.trim()) ||
+    /\b(?:(?:server|service|internal|gateway|upstream|api|backend) (?:is )?(?:temporarily )?(?:error|unavailable|failure|timeout|overloaded)|temporarily unavailable|bad gateway|overloaded|maintenance)\b/u.test(
+      proseWords(value),
+    )
+  );
+}
+
+function isProvenEmptyServiceErrorWrapper(value: unknown): boolean {
+  const obj = record(value);
+  if (!obj) return false;
+  const error = record(obj.error);
+  const failed =
+    obj.success === false ||
+    obj.ok === false ||
+    obj.status === 'error' ||
+    obj.status === 'failed' ||
+    obj.status === 'failure';
+  const evidence = [
+    obj.error,
+    obj.error_code,
+    obj.errorCode,
+    error?.code,
+    error?.type,
+    error?.status,
+    error?.message,
+    failed ? obj.message : undefined,
+  ];
+  return evidence.some(serviceErrorEvidence) && !scanForbiddenFields(obj, 0, true);
+}
+
+// Normalization has verified the sole empty stop reply. Exempt only its structural
+// fields, retaining extensions at every level for the same vetoes as error wrappers.
+function hasUnsafeEmptyReply(kind: DirectProviderRegistration['kind'], value: unknown): boolean {
+  const body = record(value);
+  if (!body) return true;
+  if (kind === 'openai') {
+    const { choices, object, ...root } = body;
+    if (object !== undefined && object !== 'chat.completion') return true;
+    const { message, finish_reason: _finish, ...choice } = record(items(choices)?.[0]) ?? {};
+    const { role: _role, content: _content, ...extra } = record(message) ?? {};
+    return !!scanForbiddenFields([root, choice, extra], 0, true);
+  }
+  if (kind === 'anthropic') {
+    const { content, role, ...root } = body;
+    if (role !== undefined && role !== 'assistant') return true;
+    const blocks = items(content)?.map((block) => {
+      const { text: _text, ...extra } = record(block) ?? {};
+      return extra;
+    });
+    return !!scanForbiddenFields([root, blocks], 0, true);
+  }
+  const { candidates, ...root } = body;
+  const { content, finishReason: _finish, ...candidate } = record(items(candidates)?.[0]) ?? {};
+  // Google normalization accepts only text and an optional false thought flag in each part.
+  const { parts: _parts, ...extra } = record(content) ?? {};
+  return !!scanForbiddenFields([root, candidate, extra], 0, true);
+}
+
+/** Runtime 429 veto: bounded explicit hard quota/payment body inspection (never used for 404 retry authority). */
+export function isExplicitHardQuotaOrPaymentBody(
+  body: Uint8Array | undefined,
+  complete: boolean,
+): boolean {
+  if (!body || body.byteLength === 0 || body.byteLength > MAX_DIRECT_ERROR_BODY_BYTES || !complete)
+    return false;
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+  } catch {
+    return false;
+  }
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const explicitHardPattern =
+    /(?:insufficient\s+quota|insufficient\s+(?:credit|credits|balance|funds)|credit\s+(?:balance|limit)|out\s+of\s+credits?|no\s+credits?|(?:credits?|quota|balance|budget|funds?)\s+(?:are\s+|is\s+|has\s+been\s+|have\s+been\s+)?(?:exhausted|depleted|used\s+up|zero|empty)|exhaust(?:ed|ing)?\s+(?:your\s+|its\s+|their\s+|the\s+)?(?:credits?|quota|balance|budget|funds?)|billing\s+hard\s+limit|hard\s+(?:limit|cap)|spending\s+(?:limit|cap)|billing\s+(?:is\s+)?(?:disabled|required)|payment\s+required|budget\s+exceeded|monthly\s+limit|plan\s+limit|account\s+(?:suspended|disabled)|balance\s+(?:insufficient|zero|exhausted)|check\s+your\s+plan\s+and\s+billing|add\s+funds|funds?\s+(?:exhausted|required|needed))/iu;
+  const shortWindowPattern =
+    /\b(?:per\s+(?:second|minute)|rpm|rps|tpm|tps|(?:retry|try again|resets?)\s+(?:in|after)\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?))\b/iu;
+  const signals: string[] = [];
+  let exhausted = false;
+  let retryAfter = false;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      if (!hasUniqueJsonObjectKeys(text)) return false;
+      JSON.parse(text, (key: string, value: unknown) => {
+        const field = proseWords(key);
+        if (value === false) return value;
+        if (typeof value === 'string' || typeof value === 'number') {
+          const scalar = String(value).trim();
+          if (
+            /^(?:credits?|(?:credits? )?balance|funds?|budget)$/u.test(field) &&
+            scalar !== '' &&
+            Number.isFinite(Number(scalar))
+          ) {
+            if (Number(scalar) <= 0) exhausted = true;
+            return value;
+          }
+          signals.push(`${field} ${proseWords(scalar)}`, scalar);
+          if (
+            /^retry after (?:seconds?|secs?|ms|milliseconds?)$/u.test(field) &&
+            /^\d+(?:\.\d+)?$/u.test(scalar)
+          )
+            retryAfter = true;
+        } else {
+          signals.push(field);
+        }
+        return value;
+      });
+    } catch {
+      return false;
+    }
+  } else {
+    signals.push(proseWords(trimmed), trimmed);
+  }
+  if (exhausted || signals.some((words) => explicitHardPattern.test(words))) return true;
+  if (retryAfter || signals.some((words) => shortWindowPattern.test(words))) return false;
+  return signals.some((words) => /\bquota\b/u.test(words));
+}
+
 /** Invoke only an administrator-registered direct provider through its fixed official host. */
 export function createDirectChatTransport(
   ports: DirectChatPorts,
@@ -1465,7 +1772,23 @@ export function createDirectChatTransport(
         },
       );
     } catch (error) {
-      if (cancellation?.aborted && !timeout.aborted) fail('other', true);
+      if (error instanceof DirectProviderFailure) throw error;
+      if (cancellation?.aborted && !timeout.aborted)
+        fail(
+          'other',
+          true,
+          false,
+          undefined,
+          undefined,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          false,
+          true,
+        );
       if (
         timeout.aborted ||
         (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
@@ -1547,21 +1870,95 @@ export function createDirectChatInvoker(
       fail('other', true, true, undefined, 404, false, false, false, false, 'non-openai-host');
     }
     if (!response.ok) fail('other', true, true, undefined, response.status, false);
+    let probeText: string | undefined;
+    if (!Object.hasOwn(response, 'json')) {
+      try {
+        const probe = response.clone();
+        probeText = await waitForStreamOperation(probe.text(), signal);
+        if (signal.aborted) fail(timeout.aborted ? 'timeout' : 'other', true, true);
+      } catch {
+        void response.body?.cancel().catch(() => {});
+        fail(timeout.aborted ? 'timeout' : 'other', true, true);
+      }
+      if (!probeText.trim()) {
+        void response.body?.cancel().catch(() => {});
+        fail(
+          'other',
+          true,
+          true,
+          undefined,
+          response.status,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          true,
+        );
+      }
+    }
     let body: unknown;
     try {
       body = await waitForStreamOperation(response.json(), signal);
       if (signal.aborted) fail(timeout.aborted ? 'timeout' : 'other', true, true);
-    } catch {
+    } catch (error) {
+      if (error instanceof DirectProviderFailure) throw error;
       void response.body?.cancel().catch(() => {});
-      fail(timeout.aborted ? 'timeout' : 'other', true, true);
+      fail(timeout.aborted ? 'timeout' : 'other', true, true, undefined, response.status);
+    }
+    if (isProvenEmptyServiceErrorWrapper(body)) {
+      if (probeText === undefined || !hasUniqueJsonObjectKeys(probeText)) {
+        fail('other', true, true, undefined, response.status);
+      }
+      fail(
+        'other',
+        true,
+        true,
+        undefined,
+        response.status,
+        false,
+        false,
+        false,
+        false,
+        undefined,
+        true,
+      );
     }
     try {
       const normalized = normalize(providerKind, body, clientModelAlias);
+      if (
+        (ports.allowNonAnswerFailover === true || ports.allowNonOpenAi404Fallback === true) &&
+        normalized.usage === undefined &&
+        normalized.choices[0]?.finish_reason === 'stop' &&
+        isNonAnswerAssistantResponse(normalized.choices[0].message)
+      ) {
+        if (
+          probeText === undefined ||
+          !hasUniqueJsonObjectKeys(probeText) ||
+          hasUnsafeEmptyReply(providerKind, body)
+        ) {
+          fail('other', true, true, undefined, response.status);
+        }
+        fail(
+          'other',
+          true,
+          true,
+          undefined,
+          response.status,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          true,
+        );
+      }
       return providerKind === 'anthropic' || providerKind === 'google'
         ? { ...normalized, system_fingerprint: null }
         : normalized;
-    } catch {
-      fail('other', true, true);
+    } catch (error) {
+      if (error instanceof DirectProviderFailure && error.nonAnswer) throw error;
+      fail('other', true, true, undefined, response.status);
     }
   };
 }

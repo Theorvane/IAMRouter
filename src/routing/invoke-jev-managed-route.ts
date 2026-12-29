@@ -18,6 +18,7 @@ import {
   type JevFetcher,
   selectManagedWithJev,
 } from './jev-managed-routing.ts';
+import type { JevJudgmentSummary } from './routing-trace.ts';
 
 export type ManagedDecision = JevDecision | { readonly source: 'order' };
 
@@ -38,6 +39,9 @@ export class DirectProviderFailure extends Error {
   readonly possiblyBilled: boolean;
   readonly verifiedNonbillableModelMissing: boolean;
   readonly nonUsageHttp404Fallback: boolean;
+  readonly nonAnswer: boolean;
+  readonly hardQuotaOrPayment: boolean;
+  readonly clientAborted: boolean;
   readonly diagnosticReason?: Http404DiagnosticReason;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
@@ -54,6 +58,9 @@ export class DirectProviderFailure extends Error {
     verifiedNonbillableModelMissing = false,
     nonUsageHttp404Fallback = false,
     diagnosticReason?: Http404DiagnosticReason,
+    nonAnswer = false,
+    hardQuotaOrPayment = false,
+    clientAborted = false,
   ) {
     super('Direct provider attempt failed');
     this.name = 'DirectProviderFailure';
@@ -84,6 +91,15 @@ export class DirectProviderFailure extends Error {
       rawHttpStatus === 404 &&
       !this.contentDelivered &&
       !this.verifiedNonbillableModelMissing;
+    this.nonAnswer =
+      nonAnswer === true &&
+      rawHttpStatus !== undefined &&
+      rawHttpStatus >= 200 &&
+      rawHttpStatus < 300 &&
+      !this.contentDelivered &&
+      !this.verifiedNonbillableModelMissing;
+    this.hardQuotaOrPayment = hardQuotaOrPayment === true && rawHttpStatus === 429;
+    this.clientAborted = clientAborted === true;
     if (diagnosticReason !== undefined) this.diagnosticReason = diagnosticReason;
     const capturedStatus = snapshotUpstreamStatus(category, upstreamStatus);
     if (
@@ -118,6 +134,7 @@ export type ManagedRouteAuditEvent =
       readonly outcome: 'succeeded' | 'failed';
       readonly failureCategory?: DirectProviderFailureCategory;
       readonly possiblyBilled?: boolean;
+      readonly jevJudgment?: JevJudgmentSummary;
     })
   | (AuditBase & {
       readonly kind: 'usage-handoff-failed';
@@ -136,6 +153,7 @@ export interface ManagedAttemptOutcome {
   readonly contentDelivered: boolean;
   readonly classification?: ClassifiedRoutingFailure;
   readonly fallbackReason?: string;
+  readonly jevJudgment?: JevJudgmentSummary;
 }
 
 export type ManagedAttemptAdmission =
@@ -156,6 +174,7 @@ export interface JevManagedRoutePorts<T> extends UsageHandoff {
     candidate: RouteCandidate,
   ) => ManagedAttemptAdmission | Promise<ManagedAttemptAdmission>;
   readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
+  readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
 }
 
 export interface JevManagedRouteInput<T>
@@ -170,6 +189,8 @@ export interface JevManagedRouteInput<T>
   readonly captureUnbilledFailures?: boolean;
   /** Optional wall-clock deadline (epoch ms) beyond which no further fallback attempts start. */
   readonly deadlineAtMs?: number;
+  /** Caller cancellation propagated into managed failover classification. */
+  readonly clientSignal?: AbortSignal;
   readonly ports: JevManagedRoutePorts<T>;
 }
 
@@ -335,6 +356,8 @@ export async function invokeManagedRoute<T>(
     } catch (error) {
       const failure = error instanceof DirectProviderFailure ? error : undefined;
       const possiblyBilled = failure?.possiblyBilled ?? false;
+      const clientAborted = failure?.clientAborted === true || input.clientSignal?.aborted === true;
+      const hardQuotaOrPayment = failure?.hardQuotaOrPayment === true;
       if (input.captureUnbilledFailures || !failure || failure.responseStarted || possiblyBilled) {
         try {
           await captureAttemptUsage(
@@ -379,8 +402,11 @@ export async function invokeManagedRoute<T>(
             retryAfterSeconds: failure.retryAfterSeconds,
             networkError: failure.networkError,
             possiblyBilled: failure.possiblyBilled,
+            clientAborted,
             verifiedNonbillableModelMissing: failure.verifiedNonbillableModelMissing,
             nonUsageHttp404Fallback: failure.nonUsageHttp404Fallback,
+            nonAnswer: failure.nonAnswer === true,
+            hardQuotaOrPayment,
             ...(failure.diagnosticReason === undefined
               ? {}
               : { diagnosticReason: failure.diagnosticReason }),
@@ -391,6 +417,8 @@ export async function invokeManagedRoute<T>(
         failure !== undefined &&
         classification.disposition === 'failover' &&
         !budgetExceeded &&
+        !clientAborted &&
+        !hardQuotaOrPayment &&
         index < attempts.length - 1;
       const fallbackReason = retryable
         ? classification.cause
@@ -409,6 +437,12 @@ export async function invokeManagedRoute<T>(
             ? { ...classification, disposition: 'stop' }
             : classification,
         fallbackReason,
+        ...(input.ports.attemptJudgment
+          ? (() => {
+              const jevJudgment = input.ports.attemptJudgment?.(candidate);
+              return jevJudgment === undefined ? {} : { jevJudgment };
+            })()
+          : {}),
       });
       if (!retryable) {
         const upstreamStatus =
@@ -433,6 +467,7 @@ export async function invokeManagedRoute<T>(
     }
 
     const finishedAt = input.ports.now?.() ?? Date.now();
+    const successJudgment = input.ports.attemptJudgment?.(candidate);
     input.ports.onAttemptOutcome?.({
       attemptNumber,
       candidate,
@@ -440,6 +475,7 @@ export async function invokeManagedRoute<T>(
       latencyMs: Math.max(0, finishedAt - startedAt),
       possiblyBilled: true,
       contentDelivered: true,
+      ...(successJudgment === undefined ? {} : { jevJudgment: successJudgment }),
     });
     try {
       await captureAttemptUsage(

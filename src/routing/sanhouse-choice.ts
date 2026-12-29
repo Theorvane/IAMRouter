@@ -190,6 +190,15 @@ export function decodeSanhouseResearchDecision(
     };
   }
   const selected = probabilities[response.index];
+  if (selected === undefined) {
+    return {
+      outcome: 'error',
+      choice: null,
+      thresholds: { minProbability, minMargin },
+      fallbackStrategy,
+      fallbackReason: 'invalid-response',
+    };
+  }
   const scoredOptions = options
     .map((candidateId, index) => ({
       candidateId,
@@ -200,9 +209,8 @@ export function decodeSanhouseResearchDecision(
     (best, p, index) => (index === response.index ? best : Math.max(best, p)),
     0,
   );
-  const margin = selected === undefined ? null : selected - runnerUp;
+  const margin = selected - runnerUp;
   if (
-    selected === undefined ||
     selected < minProbability ||
     probabilities.some((p, index) => index !== response.index && selected - p < minMargin)
   ) {
@@ -211,6 +219,7 @@ export function decodeSanhouseResearchDecision(
       choice: null,
       options: scoredOptions,
       margin,
+      selectedProbability: selected,
       thresholds: { minProbability, minMargin },
       fallbackStrategy,
       fallbackReason: 'below-threshold',
@@ -222,6 +231,7 @@ export function decodeSanhouseResearchDecision(
     choice: options[response.index] ?? null,
     options: scoredOptions,
     margin,
+    selectedProbability: selected,
     thresholds: { minProbability, minMargin },
     fallbackStrategy,
     probabilities_calibrated: false,
@@ -302,12 +312,16 @@ export function createSanhouseTransport(ports: {
   readonly resolveSecret: (credentialRef: string) => Promise<string | undefined>;
   readonly fetcher?: typeof fetch;
   readonly maxResponseBytes?: number;
-}): (request: JevChoiceRequest, signal: AbortSignal) => Promise<unknown> {
+}): (
+  request: JevChoiceRequest,
+  signal: AbortSignal,
+  onHttpStatus?: (status: number) => void,
+) => Promise<unknown> {
   const { credentialRef, resolveSecret } = ports;
   const fetcher = ports.fetcher ?? fetch;
   const maxResponseBytes = ports.maxResponseBytes ?? DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES;
   const endpoint = validateSanhouseEndpoint(SANHOUSE_DECISIONS_URL);
-  return async (request, signal) => {
+  return async (request, signal, onHttpStatus) => {
     try {
       if (
         signal.aborted ||
@@ -332,6 +346,7 @@ export function createSanhouseTransport(ports: {
         },
         body: serializeJevDecisionWireBody(request),
       });
+      onHttpStatus?.(response.status);
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);
@@ -619,7 +634,11 @@ export function createValidatedJevTransport(ports: {
   readonly httpsRequest?: HttpsRequestPort;
   readonly resolveHost?: ProviderAddressResolver;
   readonly maxResponseBytes?: number;
-}): (request: JevChoiceRequest, signal: AbortSignal) => Promise<unknown> {
+}): (
+  request: JevChoiceRequest,
+  signal: AbortSignal,
+  onHttpStatus?: (status: number) => void,
+) => Promise<unknown> {
   const parsed = new URL(ports.endpointUrl);
   if (
     !isExecutableProviderDestination(undefined, parsed.origin) ||
@@ -641,7 +660,7 @@ export function createValidatedJevTransport(ports: {
       ? (hostname) => lookup(hostname, { all: true, verbatim: true })
       : undefined);
 
-  return async (request, signal) => {
+  return async (request, signal, onHttpStatus) => {
     try {
       if (
         signal.aborted ||
@@ -668,6 +687,7 @@ export function createValidatedJevTransport(ports: {
           signal,
           ports.httpsRequest ?? nativeHttpsRequest,
         );
+        onHttpStatus?.(res.status);
         if (res.status < 200 || res.status >= 300) {
           throw new JevTransportError(classifyJevHttpStatus(res.status), res.status);
         }
@@ -684,6 +704,7 @@ export function createValidatedJevTransport(ports: {
         },
         body: wireBody,
       });
+      onHttpStatus?.(response.status);
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);

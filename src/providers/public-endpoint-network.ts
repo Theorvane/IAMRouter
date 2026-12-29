@@ -339,7 +339,8 @@ export async function sendPinnedJson(
           };
           if (status < 200 || status >= 300) {
             const inspectableErrorBody =
-              errorLimit > 0 && (status === 404 || status === 400 || status === 422);
+              errorLimit > 0 &&
+              (status === 404 || status === 400 || status === 422 || status === 429);
             if (!inspectableErrorBody) {
               complete({ status, body: new Uint8Array(), ...metadata });
               response.destroy();

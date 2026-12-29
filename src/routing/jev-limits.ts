@@ -115,20 +115,52 @@ export function validateJevMaxWireStateChars(maxWireStateChars: unknown): number
   return maxWireStateChars;
 }
 
+export type JevBudgetCap = 'state-chars' | 'head' | 'rendered' | 'options';
+
+export interface JevPromptBudgetMeasurement {
+  readonly ok: boolean;
+  readonly stateChars: number;
+  readonly headTokens: number;
+  readonly renderedTokens: number;
+  readonly optionCount: number;
+  readonly cap?: JevBudgetCap;
+}
+
+/** Measures conservative wire-state/head/rendered/option bounds and names the first exceeded cap. */
+export function measureJevPromptBudget(input: {
+  readonly stateJson: string;
+  readonly instruction: string;
+  readonly options: readonly string[];
+  readonly maxWireStateChars?: number;
+  readonly maxOptions?: number;
+}): JevPromptBudgetMeasurement {
+  const stateCap = input.maxWireStateChars ?? MAX_JEV_WIRE_STATE_CHARS;
+  const maxOptions = input.maxOptions ?? MAX_JEV_OPTIONS;
+  const stateChars = input.stateJson.length;
+  const headTokens =
+    JEV_TEMPLATE_OVERHEAD_TOKENS +
+    estimateJevTokens(input.instruction) +
+    estimateJevTokens(input.stateJson);
+  const renderedTokens = headTokens + estimateJevTokens(JSON.stringify(input.options));
+  const optionCount = input.options.length;
+  if (stateChars > stateCap)
+    return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'state-chars' };
+  if (headTokens > MAX_JEV_HEAD_LEN)
+    return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'head' };
+  if (renderedTokens > MAX_JEV_MAX_RENDERED_TOKENS)
+    return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'rendered' };
+  if (optionCount > maxOptions)
+    return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'options' };
+  return { ok: true, stateChars, headTokens, renderedTokens, optionCount };
+}
+
 /** Checks conservative head-token (`384`) and total rendered-token (`512`) limits for a Jev call. */
 export function fitsJevPromptBudget(input: {
   readonly stateJson: string;
   readonly instruction: string;
   readonly options: readonly string[];
   readonly maxWireStateChars?: number;
+  readonly maxOptions?: number;
 }): boolean {
-  const stateCap = input.maxWireStateChars ?? MAX_JEV_WIRE_STATE_CHARS;
-  if (input.stateJson.length > stateCap) return false;
-  const headTokens =
-    JEV_TEMPLATE_OVERHEAD_TOKENS +
-    estimateJevTokens(input.instruction) +
-    estimateJevTokens(input.stateJson);
-  if (headTokens > MAX_JEV_HEAD_LEN) return false;
-  const totalTokens = headTokens + estimateJevTokens(JSON.stringify(input.options));
-  return totalTokens <= MAX_JEV_MAX_RENDERED_TOKENS;
+  return measureJevPromptBudget(input).ok;
 }

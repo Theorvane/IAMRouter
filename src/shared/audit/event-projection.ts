@@ -243,6 +243,100 @@ function ownedHttpStatus(value: unknown): number {
   return status;
 }
 
+function optionalUnitNumber(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+    throw new InvalidGatewayAuditEvent();
+  void name;
+  return value;
+}
+
+function optionalMarginNumber(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < -1 || value > 1)
+    throw new InvalidGatewayAuditEvent();
+  return value;
+}
+
+function optionalBoundedCount(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  return count(value);
+}
+
+const JEV_BUDGET_CAPS = ['state-chars', 'head', 'rendered', 'options'] as const;
+const JEV_JUDGMENT_OUTCOMES = ['answered', 'service_error_only', 'unknown'] as const;
+
+function ownedJevJudgment(value: unknown): RecordValue {
+  const input = record(value);
+  const keys = Reflect.ownKeys(input);
+  const allowed = new Set([
+    'outcome',
+    'reason',
+    'topProbability',
+    'selectedProbability',
+    'margin',
+    'minProbability',
+    'minMargin',
+    'latencyMs',
+    'httpStatus',
+    'retryEnabled',
+    'retryTriggered',
+    'descriptorCount',
+    'budgetCap',
+  ]);
+  for (const key of keys) {
+    if (typeof key !== 'string' || !allowed.has(key)) throw new InvalidGatewayAuditEvent();
+  }
+  const outcome = oneOf(input.outcome, JEV_JUDGMENT_OUTCOMES);
+  const reason =
+    input.reason === undefined
+      ? undefined
+      : typeof input.reason === 'string' &&
+          input.reason.length > 0 &&
+          input.reason.length <= 64 &&
+          !/[\p{Cc}]/u.test(input.reason)
+        ? input.reason
+        : (() => {
+            throw new InvalidGatewayAuditEvent();
+          })();
+  return {
+    outcome,
+    ...(reason === undefined ? {} : { reason }),
+    ...(optionalUnitNumber(input.topProbability, 'topProbability') === undefined
+      ? {}
+      : { topProbability: optionalUnitNumber(input.topProbability, 'topProbability') }),
+    ...(optionalUnitNumber(input.selectedProbability, 'selectedProbability') === undefined
+      ? {}
+      : {
+          selectedProbability: optionalUnitNumber(input.selectedProbability, 'selectedProbability'),
+        }),
+    ...(optionalMarginNumber(input.margin) === undefined
+      ? {}
+      : { margin: optionalMarginNumber(input.margin) }),
+    ...(optionalUnitNumber(input.minProbability, 'minProbability') === undefined
+      ? {}
+      : { minProbability: optionalUnitNumber(input.minProbability, 'minProbability') }),
+    ...(optionalUnitNumber(input.minMargin, 'minMargin') === undefined
+      ? {}
+      : { minMargin: optionalUnitNumber(input.minMargin, 'minMargin') }),
+    ...(optionalBoundedCount(input.latencyMs) === undefined
+      ? {}
+      : { latencyMs: optionalBoundedCount(input.latencyMs) }),
+    ...(input.httpStatus === undefined ? {} : { httpStatus: ownedHttpStatus(input.httpStatus) }),
+    ...(input.retryEnabled === undefined ? {} : { retryEnabled: boolean(input.retryEnabled) }),
+    ...(input.retryTriggered === undefined
+      ? {}
+      : { retryTriggered: boolean(input.retryTriggered) }),
+    ...(optionalBoundedCount(input.descriptorCount) === undefined
+      ? {}
+      : { descriptorCount: optionalBoundedCount(input.descriptorCount) }),
+    ...(input.budgetCap === undefined
+      ? {}
+      : { budgetCap: oneOf(input.budgetCap, JEV_BUDGET_CAPS) }),
+  };
+}
+
 function ownedShortlist(value: unknown): RecordValue {
   const input = ownedFields(value, ['eligibleCount', 'shortlistedCount', 'omittedCount', 'reason']);
   const eligibleCount = count(input.eligibleCount);
@@ -279,9 +373,20 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     ownedFields(value, ['routeVersion', 'modelAlias', 'candidateIds']);
   else if (kind === 'owned-selection') {
     const input = record(value);
-    const optionalKeys = ['shortlist', 'jevFallbackReason', 'jevHttpStatus'].filter((key) =>
-      Object.hasOwn(input, key),
-    );
+    const optionalNames = [
+      'shortlist',
+      'jevFallbackReason',
+      'jevHttpStatus',
+      'topProbability',
+      'selectedProbability',
+      'margin',
+      'minProbability',
+      'minMargin',
+      'latencyMs',
+      'firstRejectedCount',
+      'budgetCap',
+    ] as const;
+    const optionalKeys = optionalNames.filter((key) => Object.hasOwn(input, key));
     ownedFields(value, [
       'routeVersion',
       'modelAlias',
@@ -294,6 +399,17 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     if (Object.hasOwn(input, 'jevFallbackReason'))
       oneOf(input.jevFallbackReason, OWNED_JEV_FALLBACK_REASONS);
     if (Object.hasOwn(input, 'jevHttpStatus')) ownedHttpStatus(input.jevHttpStatus);
+    if (Object.hasOwn(input, 'topProbability'))
+      optionalUnitNumber(input.topProbability, 'topProbability');
+    if (Object.hasOwn(input, 'selectedProbability'))
+      optionalUnitNumber(input.selectedProbability, 'selectedProbability');
+    if (Object.hasOwn(input, 'margin')) optionalMarginNumber(input.margin);
+    if (Object.hasOwn(input, 'minProbability'))
+      optionalUnitNumber(input.minProbability, 'minProbability');
+    if (Object.hasOwn(input, 'minMargin')) optionalUnitNumber(input.minMargin, 'minMargin');
+    if (Object.hasOwn(input, 'latencyMs')) count(input.latencyMs);
+    if (Object.hasOwn(input, 'firstRejectedCount')) count(input.firstRejectedCount);
+    if (Object.hasOwn(input, 'budgetCap')) oneOf(input.budgetCap, JEV_BUDGET_CAPS);
   } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
@@ -307,23 +423,28 @@ function ownedDetails(event: RecordValue): RecordValue {
     'routeVersion',
     'modelAlias',
   ];
-  const hasShortlist = event.kind === 'owned-selection' && Object.hasOwn(event, 'shortlist');
-  const hasJevFallbackReason =
-    event.kind === 'owned-selection' && Object.hasOwn(event, 'jevFallbackReason');
-  const hasJevHttpStatus =
-    event.kind === 'owned-selection' && Object.hasOwn(event, 'jevHttpStatus');
+  const selectionOptionalNames = [
+    'shortlist',
+    'jevFallbackReason',
+    'jevHttpStatus',
+    'topProbability',
+    'selectedProbability',
+    'margin',
+    'minProbability',
+    'minMargin',
+    'latencyMs',
+    'firstRejectedCount',
+    'budgetCap',
+  ] as const;
+  const selectionOptional =
+    event.kind === 'owned-selection'
+      ? selectionOptionalNames.filter((key) => Object.hasOwn(event, key))
+      : [];
   const fields =
     event.kind === 'owned-selection-started'
       ? ['candidateIds']
       : event.kind === 'owned-selection'
-        ? [
-            'candidateId',
-            'selection',
-            'strategy',
-            ...(hasShortlist ? ['shortlist'] : []),
-            ...(hasJevFallbackReason ? ['jevFallbackReason'] : []),
-            ...(hasJevHttpStatus ? ['jevHttpStatus'] : []),
-          ]
+        ? ['candidateId', 'selection', 'strategy', ...selectionOptional]
         : ['reason'];
   ownedFields(event, [...common, ...fields]);
   for (const entry of ownedArray(event.policyVersions, 0)) ownedFields(entry, ['id', 'version']);
@@ -346,11 +467,38 @@ function ownedDetails(event: RecordValue): RecordValue {
         'jev-research',
         'custom',
       ] as const),
-      ...(hasShortlist ? { shortlist: ownedShortlist(event.shortlist) } : {}),
-      ...(hasJevFallbackReason
+      ...(Object.hasOwn(event, 'shortlist') ? { shortlist: ownedShortlist(event.shortlist) } : {}),
+      ...(Object.hasOwn(event, 'jevFallbackReason')
         ? { jevFallbackReason: oneOf(event.jevFallbackReason, OWNED_JEV_FALLBACK_REASONS) }
         : {}),
-      ...(hasJevHttpStatus ? { jevHttpStatus: ownedHttpStatus(event.jevHttpStatus) } : {}),
+      ...(Object.hasOwn(event, 'jevHttpStatus')
+        ? { jevHttpStatus: ownedHttpStatus(event.jevHttpStatus) }
+        : {}),
+      ...(Object.hasOwn(event, 'topProbability')
+        ? { topProbability: optionalUnitNumber(event.topProbability, 'topProbability') }
+        : {}),
+      ...(Object.hasOwn(event, 'selectedProbability')
+        ? {
+            selectedProbability: optionalUnitNumber(
+              event.selectedProbability,
+              'selectedProbability',
+            ),
+          }
+        : {}),
+      ...(Object.hasOwn(event, 'margin') ? { margin: optionalMarginNumber(event.margin) } : {}),
+      ...(Object.hasOwn(event, 'minProbability')
+        ? { minProbability: optionalUnitNumber(event.minProbability, 'minProbability') }
+        : {}),
+      ...(Object.hasOwn(event, 'minMargin')
+        ? { minMargin: optionalUnitNumber(event.minMargin, 'minMargin') }
+        : {}),
+      ...(Object.hasOwn(event, 'latencyMs') ? { latencyMs: count(event.latencyMs) } : {}),
+      ...(Object.hasOwn(event, 'firstRejectedCount')
+        ? { firstRejectedCount: count(event.firstRejectedCount) }
+        : {}),
+      ...(Object.hasOwn(event, 'budgetCap')
+        ? { budgetCap: oneOf(event.budgetCap, JEV_BUDGET_CAPS) }
+        : {}),
     };
   return {
     ...base,
@@ -467,9 +615,19 @@ function details(event: RecordValue): RecordValue {
             ] as const);
       const possiblyBilled = optionalBoolean(event.possiblyBilled);
       const outcome = oneOf(event.outcome, ['succeeded', 'failed'] as const);
-      const httpStatus = event.httpStatus;
-      if (httpStatus !== undefined && (outcome !== 'succeeded' || httpStatus !== 200))
-        throw new InvalidGatewayAuditEvent();
+      const rawHttpStatus = event.httpStatus;
+      let httpStatus: number | undefined;
+      if (rawHttpStatus !== undefined) {
+        if (
+          typeof rawHttpStatus !== 'number' ||
+          !Number.isSafeInteger(rawHttpStatus) ||
+          rawHttpStatus < 100 ||
+          rawHttpStatus > 599
+        )
+          throw new InvalidGatewayAuditEvent();
+        if (outcome === 'succeeded' && rawHttpStatus !== 200) throw new InvalidGatewayAuditEvent();
+        httpStatus = rawHttpStatus;
+      }
       const diagnosticReason =
         event.diagnosticReason === undefined
           ? undefined
@@ -491,7 +649,7 @@ function details(event: RecordValue): RecordValue {
           bodyShape !== undefined ||
           contentTypeClass !== undefined ||
           retryBlockedBy !== undefined) &&
-        outcome !== 'failed'
+        (outcome !== 'failed' || (httpStatus !== undefined && httpStatus !== 404))
       )
         throw new InvalidGatewayAuditEvent();
       return {
@@ -501,11 +659,14 @@ function details(event: RecordValue): RecordValue {
         outcome,
         ...(failureCategory === undefined ? {} : { failureCategory }),
         ...(possiblyBilled === undefined ? {} : { possiblyBilled }),
-        ...(httpStatus === undefined ? {} : { httpStatus: 200 as const }),
+        ...(httpStatus === undefined ? {} : { httpStatus }),
         ...(diagnosticReason === undefined ? {} : { diagnosticReason }),
         ...(bodyShape === undefined ? {} : { bodyShape }),
         ...(contentTypeClass === undefined ? {} : { contentTypeClass }),
         ...(retryBlockedBy === undefined ? {} : { retryBlockedBy }),
+        ...(event.jevJudgment === undefined
+          ? {}
+          : { jevJudgment: ownedJevJudgment(event.jevJudgment) }),
       };
     }
     case 'delegated-denied':

@@ -118,3 +118,12 @@ export function normalizeAssistantResponse(
     ...detailContent,
   };
 }
+
+/** True only for a complete assistant reply with no answer text, tool call, refusal, or reasoning. */
+export function isNonAnswerAssistantResponse(message: AssistantResponse): boolean {
+  if (message.tool_calls !== undefined && message.tool_calls.length > 0) return false;
+  if (typeof message.refusal === 'string' && message.refusal.trim().length > 0) return false;
+  if (typeof message.reasoning === 'string' && message.reasoning.trim().length > 0) return false;
+  if (message.reasoning_details !== undefined && message.reasoning_details.length > 0) return false;
+  return message.content === null || message.content.trim().length === 0;
+}
