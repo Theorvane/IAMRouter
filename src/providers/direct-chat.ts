@@ -357,6 +357,8 @@ const INVALID_REQUEST_404_TEXT =
   /\b(?:invalid ?request|bad ?request|invalid ?parameter|invalid ?argument|validation|malformed ?request)\b/u;
 const OUTPUT_404_TEXT =
   /\b(?:generated ?(?:output|text|content|message|response)|output ?(?:text|content)|completion ?(?:text|output)|assistant ?(?:message|response|output)|chat ?completion|finish ?reason|tool ?calls?)\b/u;
+const MEDIA_OUTPUT_KEY =
+  /\b(?:audio|images?|videos?|files?|attachments?|transcripts?|transcriptions?|media|inline data)\b/u;
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
   'content',
@@ -467,7 +469,12 @@ function scanForbiddenFields(
     if (COMPACT_TOKEN_OR_BILLING_PATTERN.test(compact)) return 'usage-present';
     if (STREAM_404_KEYS.has(compact)) return 'stream-data-present';
     if (CHOICES_404_KEYS.has(compact)) return 'choices-present';
-    if (CONTENT_404_KEYS.has(compact) || (nonAnswer && OUTPUT_404_TEXT.test(proseWords(key))))
+    const words = proseWords(key);
+    if (
+      CONTENT_404_KEYS.has(compact) ||
+      OUTPUT_404_TEXT.test(words) ||
+      MEDIA_OUTPUT_KEY.test(words)
+    )
       return 'content-present';
   }
   for (const [key, val] of Object.entries(obj)) {
@@ -1386,24 +1393,38 @@ export function isExplicitHardQuotaOrPaymentBody(
   const explicitHardPattern =
     /(?:insufficient\s+quota|insufficient\s+(?:credit|credits|balance|funds)|credit\s+(?:balance|limit)|out\s+of\s+credits?|no\s+credits?|(?:credits?|quota|balance|budget|funds?)\s+(?:are\s+|is\s+|has\s+been\s+|have\s+been\s+)?(?:exhausted|depleted|used\s+up|zero|empty)|exhaust(?:ed|ing)?\s+(?:your\s+|its\s+|their\s+|the\s+)?(?:credits?|quota|balance|budget|funds?)|billing\s+hard\s+limit|hard\s+(?:limit|cap)|spending\s+(?:limit|cap)|billing\s+(?:is\s+)?(?:disabled|required)|payment\s+required|budget\s+exceeded|monthly\s+limit|plan\s+limit|account\s+(?:suspended|disabled)|balance\s+(?:insufficient|zero|exhausted)|check\s+your\s+plan\s+and\s+billing|add\s+funds|funds?\s+(?:exhausted|required|needed))/iu;
   const shortWindowPattern =
-    /\b(?:per\s+(?:second|minute)|rpm|rps|tpm|tps|(?:retry|try again|resets?) in \d+\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?))\b/u;
+    /\b(?:per\s+(?:second|minute)|rpm|rps|tpm|tps|(?:retry|try again|resets?)\s+(?:in|after)\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?))\b/iu;
   const signals: string[] = [];
+  let exhausted = false;
+  let retryAfter = false;
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       if (!hasUniqueJsonObjectKeys(text)) return false;
       JSON.parse(text, (key: string, value: unknown) => {
-        signals.push(proseWords(key));
-        if (typeof value === 'string') signals.push(proseWords(value));
+        const field = proseWords(key);
+        if (typeof value === 'string' || typeof value === 'number') {
+          const scalar = String(value).trim();
+          signals.push(`${field} ${proseWords(scalar)}`, scalar);
+          if (/^(?:credits?|balance|funds?|budget)$/u.test(field) && /^0(?:\.0+)?$/u.test(scalar))
+            exhausted = true;
+          if (
+            /^retry after (?:seconds?|secs?|ms|milliseconds?)$/u.test(field) &&
+            /^\d+(?:\.\d+)?$/u.test(scalar)
+          )
+            retryAfter = true;
+        } else {
+          signals.push(field);
+        }
         return value;
       });
     } catch {
       return false;
     }
   } else {
-    signals.push(proseWords(trimmed));
+    signals.push(proseWords(trimmed), trimmed);
   }
-  if (signals.some((words) => explicitHardPattern.test(words))) return true;
-  if (signals.some((words) => shortWindowPattern.test(words))) return false;
+  if (exhausted || signals.some((words) => explicitHardPattern.test(words))) return true;
+  if (retryAfter || signals.some((words) => shortWindowPattern.test(words))) return false;
   return signals.some((words) => /\bquota\b/u.test(words));
 }
 

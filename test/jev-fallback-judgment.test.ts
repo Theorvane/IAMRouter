@@ -1132,6 +1132,22 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
       });
     }
     for (const body of [
+      JSON.stringify({
+        ...empty,
+        choices: [
+          {
+            ...empty.choices[0],
+            message: {
+              role: 'assistant',
+              content: null,
+              audio: { id: 'aud1', data: 'YWJj', transcript: 'The answer is seven.' },
+            },
+          },
+        ],
+      }),
+      JSON.stringify({ ...empty, meta: { generated_image: 'partial' } }),
+      JSON.stringify({ ...empty, meta: [{ attachments: [{ id: 'file1' }] }] }),
+      JSON.stringify({ error: { message: 'Service unavailable', video: 'partial' } }),
       JSON.stringify({ ...empty, meta: { paid: true } }),
       JSON.stringify({
         ...empty,
@@ -1239,6 +1255,9 @@ test('compatible 404 contradictory statuses, payment, stream, and success stop w
       JSON.stringify({ error: { status: 422 } }),
       JSON.stringify({ status_code: '500' }),
       JSON.stringify({ status: 404, error: [{ httpStatusCode: '422' }] }),
+      JSON.stringify({ meta: { generated_content: 'partial' } }),
+      JSON.stringify({ meta: { assistant_message: 'partial' } }),
+      JSON.stringify({ meta: [{ generatedImage: 'partial' }] }),
       JSON.stringify({ meta: { paid: true } }),
       JSON.stringify({ meta: { stream: true, chunks: ['partial'] } }),
       JSON.stringify({ meta: { success: true } }),
@@ -1450,7 +1469,7 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
   }
 });
 
-test('429 distinguishes transient short-window quota pressure from exhausted credits or hard limits', async () => {
+test('429 distinguishes transient short-window quota pressure from exhausted credits or hard limits', async (t) => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -1514,19 +1533,27 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
       { message },
       { message, code: 'quota_exceeded' },
       { code: 'quota_exceeded', message: 'Retry in 5s' },
+      { code: 'quota_exceeded', retry_after_seconds: 5 },
+      { code: 'quota_exceeded', message: 'Retry in 0.5 seconds.' },
+      { code: 'quota_exceeded', retryAfterSeconds: 0.5, balance: 0.5 },
     ]) {
-      primaryBody = JSON.stringify({ error });
-      calls.length = 0;
-      const transient = await makeRuntime().playground(
-        principal,
-        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
-        new AbortController().signal,
-        `req-429-transient-${testSeq++}`,
-      );
-      assert.equal(transient.status, 200, JSON.stringify(transient.body));
-      assert.deepEqual(calls, ['org/primary', 'org/backup']);
+      await t.test(JSON.stringify(error), async () => {
+        primaryBody = JSON.stringify({ error });
+        calls.length = 0;
+        const transient = await makeRuntime().playground(
+          principal,
+          { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+          new AbortController().signal,
+          `req-429-transient-${testSeq++}`,
+        );
+        assert.equal(transient.status, 200, JSON.stringify(transient.body));
+        assert.deepEqual(calls, ['org/primary', 'org/backup']);
+      });
     }
     for (const hardBody of [
+      JSON.stringify({ error: { credits: 'exhausted', message: 'Retry in 5 seconds.' } }),
+      JSON.stringify({ error: { balance: 0, retry_after_seconds: 5 } }),
+      JSON.stringify({ error: { billing: 'disabled', message: 'Retry in 0.5 seconds.' } }),
       JSON.stringify({ error: { code: 'quota_exceeded' } }),
       JSON.stringify({ error: { message, code: 'billing_disabled' } }),
       JSON.stringify({ error: { message, details: ['Billing is disabled'] } }),
@@ -1543,17 +1570,19 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
         error: { message: 'You have reached your billing hard limit.' },
       }),
     ]) {
-      primaryBody = hardBody;
-      assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(hardBody), true), true);
-      calls.length = 0;
-      const hard = await makeRuntime().playground(
-        principal,
-        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
-        new AbortController().signal,
-        `req-429-hard-${testSeq++}`,
-      );
-      assert.notEqual(hard.status, 200, hardBody);
-      assert.deepEqual(calls, ['org/primary'], hardBody);
+      await t.test(hardBody, async () => {
+        primaryBody = hardBody;
+        calls.length = 0;
+        const hard = await makeRuntime().playground(
+          principal,
+          { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+          new AbortController().signal,
+          `req-429-hard-${testSeq++}`,
+        );
+        assert.notEqual(hard.status, 200, hardBody);
+        assert.deepEqual(calls, ['org/primary'], hardBody);
+        assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(hardBody), true), true);
+      });
     }
   } finally {
     await f.close();
@@ -1659,7 +1688,7 @@ test('descriptor extraction rejects prototype names and non-ASCII substantive te
   }
 });
 
-test('optional judgment reserves route headroom, preserves valid 200 on timeout, and records actual latency', async () => {
+test('optional judgment preserves a valid 200 across route deadline boundaries', async (t) => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -1687,24 +1716,30 @@ test('optional judgment reserves route headroom, preserves valid 200 on timeout,
       ],
     });
     const principal = await f.principal('user:judgment-deadline', ALLOW_ALL);
+    let now = 1000;
+    let selectionMs = 0;
+    let judgeCalls = 0;
     const calls: string[] = [];
     const jevChoice: ManagementJevChoicePort = {
       origin: 'https://jev.example.com',
       decide: async ({ candidates }) => {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        now += selectionMs;
         return {
           outcome: 'selected',
           choice: candidates[0]?.id ?? null,
           fallbackStrategy: 'priority',
         };
       },
-      judgeReply: () => new Promise(() => {}),
+      judgeReply: () => {
+        judgeCalls++;
+        return new Promise(() => {});
+      },
     };
     const runtime = createSelfServiceRuntime({
       connection: f.connection,
       models: f.service,
       wrappingKeyFile: f.keyFile,
-      now: () => Date.now(),
+      now: () => now,
       resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
       jevChoice,
       httpsRequest: syntheticUpstream(({ body }) => {
@@ -1731,26 +1766,40 @@ test('optional judgment reserves route headroom, preserves valid 200 on timeout,
         };
       }),
     });
-    const result = await runtime.playground(
-      principal,
-      { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
-      new AbortController().signal,
-      `req-judgment-deadline-${testSeq++}`,
-    );
-    assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.deepEqual(calls, ['org/primary']);
-    const trace = (
-      result.body as {
-        trace?: {
-          attempts?: readonly {
-            jevJudgment?: { outcome?: string; latencyMs?: number };
-          }[];
-        };
-      }
-    ).trace;
-    const judgment = trace?.attempts?.[0]?.jevJudgment;
-    assert.equal(judgment?.outcome, 'unknown');
-    assert.ok((judgment?.latencyMs ?? 0) > 0, JSON.stringify(judgment));
+    const run = async (elapsedMs: number) => {
+      selectionMs = elapsedMs;
+      judgeCalls = 0;
+      calls.length = 0;
+      const result = await runtime.playground(
+        principal,
+        { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-judgment-deadline-${testSeq++}`,
+      );
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.deepEqual(calls, ['org/primary']);
+      const trace = (
+        result.body as {
+          trace?: {
+            attempts?: readonly {
+              jevJudgment?: { outcome?: string; reason?: string; latencyMs?: number };
+            }[];
+          };
+        }
+      ).trace;
+      return trace?.attempts?.[0]?.jevJudgment;
+    };
+    await t.test('300 ms selection leaves time for a measured judge timeout', async () => {
+      const judgment = await run(300);
+      assert.equal(judgeCalls, 1);
+      assert.equal(judgment?.outcome, 'unknown');
+      assert.equal(judgment?.reason, 'timeout');
+      assert.ok((judgment?.latencyMs ?? 0) > 0, JSON.stringify(judgment));
+    });
+    await t.test('415 ms selection leaves less than 100 ms and skips judgment', async () => {
+      assert.equal(await run(415), undefined);
+      assert.equal(judgeCalls, 0);
+    });
   } finally {
     await f.close();
   }
