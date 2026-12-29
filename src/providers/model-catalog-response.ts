@@ -28,10 +28,20 @@ export function mergeModelPriceClasses(
   return 'free';
 }
 
+/** parseDiscoveryJson preserves rounded nonzero tokens as a hidden symbol on their owner. */
+function hasHiddenNonzero(owner: unknown): boolean {
+  if (owner === null || typeof owner !== 'object') return false;
+  return Object.getOwnPropertySymbols(owner).some(
+    (symbol) => symbol.description === 'rounded-json-zero' && Reflect.get(owner, symbol) === true,
+  );
+}
+
+const PRICE_METADATA_KEYS = new Set(['currency']);
+
 function classifyPriceComponent(value: unknown): ModelPriceClass {
   if (typeof value === 'number') {
-    if (value === 0) return 'free';
-    return Number.isFinite(value) ? 'paid' : 'unknown';
+    if (Number.isNaN(value) || !Number.isFinite(value)) return 'unknown';
+    return value === 0 ? 'free' : 'paid';
   }
   if (typeof value === 'string') {
     const text = value.trim().toLowerCase();
@@ -40,38 +50,45 @@ function classifyPriceComponent(value: unknown): ModelPriceClass {
     return 'unknown';
   }
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    const components = Object.values(value as Record<string, unknown>);
-    if (!components.length) return 'unknown';
-    return components.reduce<ModelPriceClass>(
-      (merged, component) => mergeModelPriceClasses(merged, classifyPriceComponent(component)),
-      'free',
-    );
+    return classifyPricingObject(value as Record<string, unknown>);
   }
   return 'unknown';
 }
 
-function classifyPriceField(value: unknown): ModelPriceClass {
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    const components = Object.values(value as Record<string, unknown>);
-    if (!components.length) return 'unknown';
+function classifyPricingObject(prices: Record<string, unknown>): ModelPriceClass {
+  if (hasHiddenNonzero(prices)) return 'paid';
+  let sawZero = false;
+  let sawUnknown = false;
+  for (const [key, value] of Object.entries(prices)) {
+    if (PRICE_METADATA_KEYS.has(key) && typeof value === 'string') continue;
     const classified = classifyPriceComponent(value);
-    // parseDiscoveryJson hides underflowed nonzero values behind a marker that only
-    // hasExplicitFreePrice recognizes. A disagreement means explicit nonzero pricing.
-    if (classified === 'free' && !hasExplicitFreePrice({ pricing: value })) return 'paid';
-    return classified;
+    if (classified === 'paid') return 'paid';
+    if (classified === 'unknown') sawUnknown = true;
+    else sawZero = true;
   }
+  if (sawUnknown) return 'unknown';
+  return sawZero ? 'free' : 'unknown';
+}
+
+function classifyPriceField(value: unknown, owner: Record<string, unknown>): ModelPriceClass {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    return classifyPricingObject(value as Record<string, unknown>);
+  }
+  let classified: ModelPriceClass;
   if (typeof value === 'string') {
     const text = value.trim().toLowerCase();
-    if (text === 'free') return 'free';
-    if (text === 'paid') return 'paid';
-    if (NUMERIC_TEXT.test(text) && !ZERO_TEXT.test(text)) return 'paid';
-    return 'unknown';
+    if (text === 'free' || ZERO_TEXT.test(text)) classified = 'free';
+    else if (text === 'paid' || NUMERIC_TEXT.test(text)) classified = 'paid';
+    else classified = 'unknown';
+  } else if (typeof value === 'number') {
+    if (Number.isNaN(value) || !Number.isFinite(value)) classified = 'unknown';
+    else classified = value === 0 ? 'free' : 'paid';
+  } else {
+    classified = 'unknown';
   }
-  if (typeof value === 'number') {
-    if (value === 0) return 'free';
-    return Number.isFinite(value) ? 'paid' : 'unknown';
-  }
-  return 'unknown';
+  // A scalar price field such as `"price":1e-400` is owned directly by the entry.
+  if (classified === 'free' && typeof value === 'number' && hasHiddenNonzero(owner)) return 'paid';
+  return classified;
 }
 
 /** Normalizes provider price declarations before any discovery filtering or deduplication. */
@@ -80,7 +97,7 @@ export function classifyModelPriceClass(entry: Record<string, unknown>): ModelPr
   if (!fields.length) return 'unknown';
   let result: ModelPriceClass | undefined;
   for (const key of fields) {
-    const next = classifyPriceField(entry[key]);
+    const next = classifyPriceField(entry[key], entry);
     result = result === undefined ? next : mergeModelPriceClasses(result, next);
   }
   return result ?? 'unknown';

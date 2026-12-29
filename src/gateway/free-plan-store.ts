@@ -219,6 +219,31 @@ const PROBE_SQL = `SELECT
           WHERE attrelid=f.confrelid AND attname='account_id')]::smallint[])
   ELSE false END AS price_fk,
   CASE WHEN to_regclass('self_service_free_plan') IS NOT NULL THEN
+    EXISTS (SELECT 1 FROM pg_constraint p
+      WHERE p.conrelid=to_regclass('self_service_free_plan')
+        AND p.contype='p'
+        AND p.conkey=ARRAY[(SELECT attnum FROM pg_attribute
+          WHERE attrelid=p.conrelid AND attname='id')]::smallint[])
+  ELSE false END AS plan_pk,
+  CASE WHEN to_regclass('self_service_free_plan_override') IS NOT NULL THEN
+    EXISTS (SELECT 1 FROM pg_constraint p
+      WHERE p.conrelid=to_regclass('self_service_free_plan_override')
+        AND p.contype='p'
+        AND p.conkey=ARRAY[(SELECT attnum FROM pg_attribute
+          WHERE attrelid=p.conrelid AND attname='account_id')]::smallint[])
+  ELSE false END AS override_pk,
+  CASE WHEN to_regclass('self_service_model_price') IS NOT NULL THEN
+    EXISTS (SELECT 1 FROM pg_constraint p
+      WHERE p.conrelid=to_regclass('self_service_model_price')
+        AND p.contype='p'
+        AND p.conkey=ARRAY[
+          (SELECT attnum FROM pg_attribute
+            WHERE attrelid=p.conrelid AND attname='account_id'),
+          (SELECT attnum FROM pg_attribute
+            WHERE attrelid=p.conrelid AND attname='upstream_model_id')
+        ]::smallint[])
+  ELSE false END AS price_pk,
+  CASE WHEN to_regclass('self_service_free_plan') IS NOT NULL THEN
     (SELECT bool_and(c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity)
      FROM pg_class c WHERE c.oid=to_regclass('self_service_free_plan'))
   ELSE false END AS plan_shape,
@@ -267,7 +292,10 @@ async function probe(client: FreePlanQueryClient): Promise<ProbeResult> {
       row.price_total_cols === 4 &&
       row.price_cols === 4 &&
       row.override_fk === true &&
-      row.price_fk === true;
+      row.price_fk === true &&
+      row.plan_pk === true &&
+      row.override_pk === true &&
+      row.price_pk === true;
     if (!schemaSafe) return { status: 'unavailable' };
     const canSelect =
       row.plan_select === true && row.override_select === true && row.price_select === true;
@@ -289,19 +317,31 @@ async function readState(
   client: FreePlanQueryClient,
   status: Exclude<FreePlanStatus, 'unprovisioned' | 'unavailable'>,
 ): Promise<FreePlanSnapshot> {
+  // One statement reads the singleton and overrides from one MVCC snapshot so a
+  // concurrent override commit can never be paired with a stale revision.
   const plan = await client.query(
-    'SELECT default_on, revision::text AS revision FROM self_service_free_plan WHERE id=1',
+    `SELECT p.default_on, p.revision::text AS revision,
+       COALESCE((
+         SELECT jsonb_agg(
+           jsonb_build_object('account_id', o.account_id, 'enabled', o.enabled)
+           ORDER BY o.account_id
+         )
+         FROM self_service_free_plan_override o
+       ), '[]'::jsonb) AS overrides
+     FROM self_service_free_plan p
+     WHERE p.id=1`,
     [],
   );
   if (plan.rows.length !== 1) throw new Error('Missing free-plan singleton');
   const planRow = asRecord(plan.rows[0]);
   const defaultOn = parseFlag(planRow.default_on, 'default_on');
   const revision = parseRevision(planRow.revision);
-  const overrideRows = await client.query(
-    'SELECT account_id, enabled FROM self_service_free_plan_override ORDER BY account_id',
-    [],
-  );
-  const overrides = overrideRows.rows.map((value) => {
+  const rawOverrides =
+    typeof planRow.overrides === 'string'
+      ? (JSON.parse(planRow.overrides) as unknown)
+      : planRow.overrides;
+  if (!Array.isArray(rawOverrides)) throw new Error('Invalid free-plan overrides');
+  const overrides = rawOverrides.map((value) => {
     const row = asRecord(value);
     const accountId = row.account_id;
     if (typeof accountId !== 'string' || !ACCOUNT_ID.test(accountId))
@@ -498,7 +538,7 @@ export async function persistModelPrices(
           ? 1
           : 0,
     );
-  await client.query(
+  const written = await client.query(
     `INSERT INTO self_service_model_price(
        account_id, upstream_model_id, price_class, observed_at_ms
      )
@@ -511,8 +551,9 @@ export async function persistModelPrices(
        AND (
          self_service_model_price.price_class <> 'paid'
          OR EXCLUDED.price_class = 'paid'
-       )`,
+       )
+     RETURNING 1`,
     [accountId, String(observed), JSON.stringify(rows)],
   );
-  return { persisted: rows.length };
+  return { persisted: written.rows.length };
 }

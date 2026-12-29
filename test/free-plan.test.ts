@@ -354,6 +354,89 @@ test('select-only database role reads state but rejects saves and price persiste
   }
 });
 
+test('free-plan state read returns one consistent revision and override snapshot', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await provisionFreePlan(f);
+    await f.addAccount({ accountId: 'acct-race' });
+    let interleaved = false;
+    const interleavingClient = {
+      query: async (sql: string, params: readonly unknown[]) => {
+        const result = await f.connection.query(sql, params);
+        if (
+          sql.includes(
+            'SELECT default_on, revision::text AS revision FROM self_service_free_plan WHERE id=1',
+          )
+        ) {
+          // Only the old two-statement read triggers this after capturing the singleton row.
+          await f.service.saveRouters(actor, {
+            action: 'free-plan',
+            expectedRevision: 0,
+            accountId: 'acct-race',
+            enabled: true,
+          });
+          interleaved = true;
+        }
+        return result;
+      },
+    };
+    const snapshot = await readFreePlan(interleavingClient);
+    assert.deepEqual(snapshot, {
+      status: 'ready',
+      revision: 0,
+      defaultOn: false,
+      overrides: [],
+    });
+    assert.equal(interleaved, false);
+    await f.service.saveRouters(actor, {
+      action: 'free-plan',
+      expectedRevision: 0,
+      accountId: 'acct-race',
+      enabled: true,
+    });
+    assert.deepEqual(await readFreePlan(f.connection), {
+      status: 'ready',
+      revision: 1,
+      defaultOn: false,
+      overrides: [{ accountId: 'acct-race', enabled: true }],
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+test('missing required primary keys report unavailable and reject saves', async () => {
+  for (const [table, constraint] of [
+    ['self_service_free_plan', 'self_service_free_plan_pkey'],
+    ['self_service_free_plan_override', 'self_service_free_plan_override_pkey'],
+    ['self_service_model_price', 'self_service_model_price_pkey'],
+  ] as const) {
+    const f = await selfServiceFixture();
+    try {
+      await provisionFreePlan(f);
+      await f.addAccount({ accountId: 'acct-pk' });
+      await f.exec(`ALTER TABLE ${table} DROP CONSTRAINT ${constraint}`);
+      assert.deepEqual(await readFreePlan(f.connection), {
+        status: 'unavailable',
+        revision: 0,
+        defaultOn: false,
+        overrides: [],
+      });
+      await assert.rejects(
+        f.service.saveRouters(actor, {
+          action: 'free-plan',
+          expectedRevision: 0,
+          defaultOn: true,
+        }),
+        (error) => (error as { status?: number }).status === 503,
+      );
+      assert.equal((await readFreePlan(f.connection)).status, 'unavailable');
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test('configured but corrupt storage reports unavailable and rejects saves', async () => {
   const f = await selfServiceFixture();
   try {
@@ -416,6 +499,30 @@ test('catalog price capture normalizes free paid unknown and paid wins duplicate
     '{"data":[{"id":"dup","pricing":{"prompt":0,"completion":0}},{"id":"dup","pricing":{"prompt":1e-9999,"completion":0}}]}',
   );
   assert.equal(parseModelCatalog('openai', duplicateUnderflow)?.models[0]?.priceClass, 'paid');
+
+  const edgeCases = parseModelCatalog(
+    'openai',
+    parseDiscoveryJson(
+      '{"data":[' +
+        '{"id":"scalar-tiny","price":1e-400},' +
+        '{"id":"pricing-tiny","pricing":{"prompt":1e-400,"completion":0,"currency":"USD"}},' +
+        '{"id":"pricing-input-output","pricing":{"input":0,"output":0}},' +
+        '{"id":"pricing-tiny-string","pricing":{"prompt":"1e-500","completion":0}},' +
+        '{"id":"dup-paid-free","pricing":{"prompt":1e-400,"completion":0}},' +
+        '{"id":"dup-paid-free","pricing":{"prompt":0,"completion":0}},' +
+        '{"id":"dup-free-paid","pricing":{"prompt":0,"completion":0}},' +
+        '{"id":"dup-free-paid","pricing":{"prompt":1e-400,"completion":0}}' +
+        ']}',
+    ),
+  );
+  assert.ok(edgeCases);
+  const edgeById = new Map(edgeCases.models.map((entry) => [entry.id, entry]));
+  assert.equal(edgeById.get('scalar-tiny')?.priceClass, 'paid');
+  assert.equal(edgeById.get('pricing-tiny')?.priceClass, 'paid');
+  assert.equal(edgeById.get('pricing-input-output')?.priceClass, 'free');
+  assert.equal(edgeById.get('pricing-tiny-string')?.priceClass, 'paid');
+  assert.equal(edgeById.get('dup-paid-free')?.priceClass, 'paid');
+  assert.equal(edgeById.get('dup-free-paid')?.priceClass, 'paid');
 });
 
 test('free-plan eligibility truth table is fail-closed for corrupt tiers and explicit paid models', () => {
@@ -480,6 +587,63 @@ test('observed price persistence resolves batch duplicate conflicts with paid wi
       { upstream_model_id: 'm-free-unknown', price_class: 'unknown', observed_at_ms: '2000' },
       { upstream_model_id: 'm-paid-free', price_class: 'paid', observed_at_ms: '2000' },
       { upstream_model_id: 'm-unknown', price_class: 'unknown', observed_at_ms: '2000' },
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('observed price persistence counts only written rows and retains paid protection', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await provisionFreePlan(f);
+    await f.addAccount({ accountId: 'acct-count' });
+    await f.connection.transaction(async (tx) => {
+      assert.deepEqual(
+        await persistModelPrices(
+          tx,
+          'acct-count',
+          [{ upstreamModelId: 'm-sticky', priceClass: 'paid' }],
+          1,
+        ),
+        { persisted: 1 },
+      );
+      assert.deepEqual(
+        await persistModelPrices(
+          tx,
+          'acct-count',
+          [{ upstreamModelId: 'm-sticky', priceClass: 'free' }],
+          2,
+        ),
+        { persisted: 0 },
+      );
+      assert.deepEqual(
+        await persistModelPrices(
+          tx,
+          'acct-count',
+          [{ upstreamModelId: 'm-updatable', priceClass: 'free' }],
+          3,
+        ),
+        { persisted: 1 },
+      );
+      assert.deepEqual(
+        await persistModelPrices(
+          tx,
+          'acct-count',
+          [{ upstreamModelId: 'm-updatable', priceClass: 'unknown' }],
+          4,
+        ),
+        { persisted: 1 },
+      );
+    });
+    const rows = await f.connection.query(
+      `SELECT upstream_model_id, price_class, observed_at_ms::text AS observed_at_ms
+       FROM self_service_model_price WHERE account_id=$1 ORDER BY upstream_model_id`,
+      ['acct-count'],
+    );
+    assert.deepEqual(rows.rows, [
+      { upstream_model_id: 'm-sticky', price_class: 'paid', observed_at_ms: '1' },
+      { upstream_model_id: 'm-updatable', price_class: 'unknown', observed_at_ms: '4' },
     ]);
   } finally {
     await f.close();
