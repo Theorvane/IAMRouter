@@ -44,13 +44,13 @@ All status values and `reason_code` values are closed-set allowlisted enums (`MO
 Pure classification taxonomy exported by `src/routing/model-health-policy.ts` (standalone and compatible with repo conventions without importing or modifying `src/providers/model-modality.ts`):
 
 - `chat` — chat-completions compatible LLM (default eligible)
-- `embeddings` — vector embedding model (excluded by default from chat routers)
+- `embeddings` — vector embedding model such as `nvclip` (excluded by default from chat routers)
 - `rerank` — document reranker (excluded by default from chat routers)
 - `image` — image generation/editing model (excluded by default from chat routers)
 - `audio-stt` — speech-to-text / transcription model (excluded by default from chat routers)
 - `audio-tts` — text-to-speech / speech generation model (excluded by default from chat routers)
 - `completion` — legacy text-completion-only model such as `starcoder2-15b`, `text-davinci-003`, `gpt-3.5-turbo-instruct` (excluded by default from chat routers)
-- `other` — specialized non-chat classifier/NER/PII/guard/moderation model such as `gliner2-pii`, `llama-guard-3`, `shieldgemma` (excluded by default from chat routers)
+- `other` — specialized non-chat classifier/NER/PII/guard/moderation/decision/translation/calibration model such as `gliner2-pii`, `llama-guard-3`, `shieldgemma`, `nemoguard`, `safety-guard`, `decision`/`decider`, `riva-translate`, or `ising-calibration` (excluded by default from chat routers)
 - `unknown` — unclassified model ID with no explicit metadata (default eligible until observed non-chat or manually excluded)
 
 Phase 2 projects this taxonomy onto registered models as `healthModality`, and exposes `purpose` as `healthModality` minus `unknown` (default `"chat"`). Legacy `MODEL_MODALITIES` and SQL checks remain unchanged. In the provider/legacy classifier, Phase 1 specialized `other`/`completion` heuristics run before legacy chat guesses, map to legacy `unknown` + `heuristic` when no legacy non-chat bucket applies, and recompute the fine label from the model ID; provider-declared evidence always wins. `gliner2-pii` and `starcoder2-15b` remain visible, are never auto-synced into chat, and are excluded from default chat discovery and Jev shortlisting unless explicitly manually opted in through audited confirmation.

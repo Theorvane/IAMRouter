@@ -541,6 +541,40 @@ test('Layer 2 respects explicit capabilities.chat:false and order-independent en
   assert.equal(completionChatDisabled.reasonCode, 'metadata_chat_disabled');
 });
 
+test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, without blocking chat controls', () => {
+  const specialistCases: readonly [string, string][] = [
+    ['nvidia/nvclip', 'embeddings'],
+    ['nvidia/riva-translate-4b-instruct-v2', 'other'],
+    ['nvidia/llama-3.1-nemoguard-8b-topic-control', 'other'],
+    ['nvidia/llama-3.1-nemotron-safety-guard-8b-v3', 'other'],
+    ['nvidia/nemotron-3.5-decision-8b', 'other'],
+    ['nvidia/ising-calibration-1.5-31b', 'other'],
+    ['perplexity-ai/pplx-decider-v1.3', 'other'],
+  ];
+  for (const [modelId, expectedModality] of specialistCases) {
+    const result = classifyModelHealthModality(modelId);
+    assert.equal(result.modality, expectedModality, modelId);
+    assert.equal(result.source, 'heuristic', modelId);
+    assert.equal(result.chatEligibleByDefault, false, modelId);
+    assert.equal(isEligibleForChatRouting(result), false, modelId);
+    assert.equal(isEligibleForChatRouting(result, true), true, modelId);
+  }
+
+  for (const modelId of [
+    'meta/llama-3.3-70b-instruct',
+    'google/gemma-3-12b-it',
+    'nvidia/nemotron-ultra-253b-instruct',
+    'openai/gpt-4o-mini',
+  ]) {
+    const result = classifyModelHealthModality(modelId);
+    assert.equal(result.modality, 'chat', modelId);
+    assert.equal(result.chatEligibleByDefault, true, modelId);
+  }
+  const reasoning = classifyModelHealthModality('nvidia/cosmos-reason2-8b');
+  assert.equal(reasoning.modality, 'unknown');
+  assert.equal(reasoning.chatEligibleByDefault, true);
+});
+
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
   assert.equal(isModelHealthReasonCode('http_200'), true);
   assert.equal(isModelHealthReasonCode('unexpected_http_status'), true);

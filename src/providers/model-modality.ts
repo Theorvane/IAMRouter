@@ -808,10 +808,11 @@ const MULTIMODAL_CHAT_LLM =
 
 // Negative non-chat heuristics (ordered carefully so rerank precedes embeddings, moderation precedes llama/gemma, video precedes image)
 const MODERATION_ID =
-  /(?:^|[^a-z])(?:moderation|omni-moderation|llama-?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:moderation|omni-moderation|llama-?guard|nemoguard|safety[-_]?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard)(?:[^a-z]|$)/iu;
+const DECISION_ID = /(?:^|[^a-z])(?:decision|decider)(?:[^a-z]|$)/iu;
 const RERANK_ID = /(?:^|[^a-z])rerank(?:er|qa)?(?:[^a-z]|$)/iu;
 const EMBEDDING_ID =
-  /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge|e5|gte|mxbai-embed|nv-embed)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge|e5|gte|mxbai-embed|nv-embed|nvclip)(?:[^a-z]|$)/iu;
 const VIDEO_ID =
   /(?:^|[^a-z])(?:sora|veo|kling|runway|wan(?=-?[0-9])|luma|hailuo|pika|seedance|cogvideo|hunyuan-video|mochi|vidu|pixverse|text-to-video|image-to-video|t2v|i2v|video-gen|video)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
@@ -827,6 +828,12 @@ const CHAT_LLM_FAMILY =
   /(?:^|[/:_-])(?:gpt-(?:3\.5|35|[4-9]o?|oss)|chatgpt-4o|o[1345](?=$|[-.])|codex|claude|gemini|gemma|codegemma|learnlm|llama|codellama|mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|mathstral|qwen|qwq|qvq|deepseek|command|aya|phi-?[1-9]|wizardlm|yi(?=-)|glm|chatglm|kimi|moonshot|minimax(?=$|[-/])|abab|doubao|ernie|hunyuan|internlm|internvl|baichuan|grok|sonar|jamba|nemotron|granite|falcon|nova-(?:pro|lite|micro|premier)|titan-text|olmo|solar|hermes|dolphin|vicuna|starling|zephyr|smollm|tinyllama|dbrx|arctic|palmyra|sealion|sea-lion|typhoon|longcat|aion|step-[1-9]|skywork|telechat|bailing|ling(?=-)|seed(?=-)|llava|molmo|smolvlm|mercury|inflection|reka|lfm|exaone|hyperclova|kanana|trinity|sarvam|bielik|eurollm|teuken|apertus|tulu|cogito|arcee|virtuoso|maestro|supernova|morph|relace|kat(?=-)|mimo|compound|allam|r1(?=$|[-_])|mai-ds|openchat|intellect-[1-9]|chat|instruct|coder|reasoner|thinking|llm|vlm)(?=$|[/:_.-]|[0-9])|(?:^|[-_/])(?:it|vl)(?=$|[-_/])/iu;
 
 function classifyNonChatModelId(value: string): ModelClassification | undefined {
+  if (DECISION_ID.test(value)) {
+    return buildClassification('moderation', 'heuristic', {
+      subModality: 'decision',
+      outputModalities: Object.freeze(['decisions'] as const),
+    });
+  }
   if (MODERATION_ID.test(value)) {
     return buildClassification('moderation', 'heuristic', {
       outputModalities: Object.freeze(['moderation'] as const),
