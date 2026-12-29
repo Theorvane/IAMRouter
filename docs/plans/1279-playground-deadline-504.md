@@ -34,6 +34,10 @@
 - Smallest implementation expected to make the tests pass: add the deadline plumbing and per-attempt cap, abort-cause diagnostics, structured 504 mapping and fallback guard, enum allowlist, and EN/KO panel copy.
 - Refactoring and full-check commands: targeted Node tests, Biome on changed files, `npm run typecheck`, `npm run lint`, management builds, `python3 scripts/check.py`, `npm run compatibility:check`, `git diff --check`, and `npm run check`.
 
+## Round 1 review (#1280)
+
+Reproduce an interrupted 2xx completion, an incomplete 429 body and both orders of deadline and caller cancellation before changing the runtime. Preserve response-start evidence for both managed routing and durable reservation handoff. Verify a single send and usage row for each interrupted response, while a pre-header timeout and a complete transient 429 can still reach a backup. Record the first cancellation cause for the response, trace and audit while any later disconnect still prevents replay.
+
 ## Delivery
 
 - Implementation steps: write plan, add failing tests and record red, implement deadline/guard/diagnostics/UI, run targeted and full checks, push and open a non-draft PR targeting `main` referencing request `7ea0d398`.

@@ -80,6 +80,33 @@ test('managed invocation does not admit a retry when the deadline expires during
   assert.deepEqual(calls, ['provider:openai', 'audit:openai']);
 });
 
+test('a disconnect during audit vetoes replay without changing the attempt timeout', async () => {
+  const client = new AbortController();
+  const sends: string[] = [];
+  const result = await invokeJevManagedRoute({
+    ...baseWithoutJev,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    clientSignal: client.signal,
+    ports: {
+      checkLimit: async () => true,
+      resolveSecret: async () => undefined,
+      writeUsage: async () => {},
+      writeAudit: async (event) => {
+        if (event.kind === 'attempt') {
+          assert.equal(event.diagnosticReason, 'timeout');
+          client.abort();
+        }
+      },
+      invokeDirect: async (candidate) => {
+        sends.push(candidate.id);
+        throw new DirectProviderFailure('timeout', false, true);
+      },
+    },
+  });
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(sends, ['openai']);
+});
+
 test('managed invocation stops cleanly when runtime admission reports a deadline', async () => {
   const calls: string[] = [];
   const outcome: string[] = [];

@@ -343,7 +343,12 @@ export async function invokeManagedRoute<T>(
   const nowMs = () => input.ports.now?.() ?? Date.now();
   for (const [index, candidate] of attempts.entries()) {
     // The initial attempt is governed by admission. The route budget vetoes retries.
-    if (index > 0 && input.deadlineAtMs !== undefined && nowMs() >= input.deadlineAtMs) break;
+    if (
+      index > 0 &&
+      (input.clientSignal?.aborted ||
+        (input.deadlineAtMs !== undefined && nowMs() >= input.deadlineAtMs))
+    )
+      break;
     const admission = await input.ports.beforeAttempt?.(candidate);
     if (admission && !admission.allowed) {
       if (admission.reason === 'deadline') break;
@@ -383,9 +388,9 @@ export async function invokeManagedRoute<T>(
       const failure = error instanceof DirectProviderFailure ? error : undefined;
       const possiblyBilled = failure?.possiblyBilled ?? false;
       const clientAborted =
-        failure?.clientAborted === true ||
-        failure?.abortCause === 'client-abort' ||
-        input.clientSignal?.aborted === true;
+        failure?.abortCause !== undefined
+          ? failure.abortCause === 'client-abort'
+          : failure?.clientAborted === true || input.clientSignal?.aborted === true;
       const hardQuotaOrPayment = failure?.hardQuotaOrPayment === true;
       if (input.captureUnbilledFailures || !failure || failure.responseStarted || possiblyBilled) {
         try {
@@ -437,6 +442,7 @@ export async function invokeManagedRoute<T>(
         baseClassification.disposition === 'failover' &&
         !deadlineExceeded &&
         !clientAborted &&
+        !input.clientSignal?.aborted &&
         !hardQuotaOrPayment &&
         index < attempts.length - 1;
       let diagnosticReason: AttemptDiagnosticReason | undefined;
@@ -457,7 +463,7 @@ export async function invokeManagedRoute<T>(
           diagnosticReason = 'timeout';
           retryBlockedBy = deadlineExceeded
             ? 'deadline'
-            : !retryable && baseClassification.disposition === 'failover'
+            : index === attempts.length - 1 && baseClassification.disposition === 'failover'
               ? 'attempt-limit'
               : 'none';
         }
@@ -494,7 +500,8 @@ export async function invokeManagedRoute<T>(
         possiblyBilled,
         contentDelivered: failure?.contentDelivered ?? false,
         classification:
-          deadlineExceeded && classification.disposition === 'failover'
+          (deadlineExceeded || input.clientSignal?.aborted) &&
+          classification.disposition === 'failover'
             ? { ...classification, disposition: 'stop' }
             : classification,
         fallbackReason,

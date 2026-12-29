@@ -156,6 +156,155 @@ test('Playground caps a stalled pre-header attempt and still records one usage a
   }
 });
 
+for (const status of [200, 429]) {
+  test(`Playground stops after an interrupted HTTP ${status} body and disallows reservation fallback`, async (t) => {
+    const timeout = AbortSignal.timeout;
+    const cap = new AbortController();
+    let armed = false;
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      if (ms !== 7000 || armed) return timeout(ms);
+      armed = true;
+      return cap.signal;
+    });
+    const calls: string[] = [];
+    const f = await playgroundFixture(['a', 'b'], {
+      timeoutMs: 30_000,
+      upstream: ({ body }) => {
+        const { model } = JSON.parse(body);
+        calls.push(model);
+        if (model === 'b') return { status: 200, body: chatCompletion(model) };
+        return {
+          status,
+          body:
+            status === 200
+              ? chatCompletion(model)
+              : JSON.stringify({ error: { code: 'insufficient_quota' } }),
+          beforeEnd: () => cap.abort(),
+        };
+      },
+    });
+    try {
+      await f.connection.query(
+        "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+        [f.principal.id],
+      );
+      const requestId = `interrupted-${status}`;
+      const result = await f.ask(requestId);
+      assert.deepEqual(calls, ['a']);
+      assert.equal(result.status, 502);
+      const attempt = (result.body as PlaygroundFailure).trace?.attempts[0];
+      assert.equal(attempt?.httpStatus, status);
+      assert.equal(attempt?.disposition, 'stop');
+      assert.equal(attempt?.possiblyBilled, true);
+      if (status === 200) assert.equal(attempt?.contentDelivered, true);
+      const usage = await f.connection.query(
+        'SELECT attempt_id FROM usage_records WHERE request_id=$1',
+        [requestId],
+      );
+      assert.deepEqual(usage.rows, [{ attempt_id: `${requestId}/managed/1` }]);
+      const reservation = await f.connection.query(
+        'SELECT allow_fallback FROM routing_reservation_attempts WHERE request_id=$1 AND handed_off',
+        [requestId],
+      );
+      assert.deepEqual(reservation.rows, [{ allow_fallback: false }]);
+      assert.doesNotMatch(JSON.stringify(result.body), /Answer a|insufficient_quota/);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('Playground still retries a complete transient 429', async () => {
+  const calls: string[] = [];
+  const f = await playgroundFixture(['a', 'b'], {
+    upstream: ({ body }) => {
+      const { model } = JSON.parse(body);
+      calls.push(model);
+      return model === 'a'
+        ? {
+            status: 429,
+            body: JSON.stringify({
+              error: { code: 'rate_limit_exceeded', message: 'Retry in 5s' },
+            }),
+          }
+        : { status: 200, body: chatCompletion(model) };
+    },
+  });
+  try {
+    assert.equal((await f.ask('req-transient')).status, 200);
+    assert.deepEqual(calls, ['a', 'b']);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const first of ['deadline', 'client-abort'] as const) {
+  test(`Playground preserves the first cancellation cause when ${first} fires first`, async (t) => {
+    const client = new AbortController();
+    const deadlineFirst = first === 'deadline';
+    let sends = 0;
+    const f = await playgroundFixture(['a', 'b'], {
+      timeoutMs: 30_000,
+      upstream: () => {
+        sends++;
+        if (!deadlineFirst) client.abort();
+        t.mock.timers.tick(16_000);
+        if (deadlineFirst) client.abort();
+        return { hang: true };
+      },
+    });
+    try {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const requestId = `race-${first}`;
+      const result = await f.ask(requestId, undefined, client.signal);
+      const body = result.body as PlaygroundFailure;
+      assert.equal(sends, 1);
+      assert.equal(result.status, deadlineFirst ? 504 : 502);
+      assert.equal(failureCode(body), deadlineFirst ? 'playground_timeout' : 'upstream_failed');
+      assert.equal(body.request_id, requestId);
+      const reason = deadlineFirst ? 'timeout' : 'aborted';
+      assert.equal(body.trace?.attempts[0]?.diagnosticReason, reason);
+      assert.equal(body.trace?.attempts[0]?.retryBlockedBy, first);
+      const audit = await f.connection.query(
+        "SELECT details->>'diagnosticReason' AS reason, details->>'retryBlockedBy' AS blocker FROM gateway_audit_events WHERE request_id=$1 AND kind='attempt'",
+        [requestId],
+      );
+      assert.deepEqual(audit.rows, [{ reason, blocker: first }]);
+    } finally {
+      t.mock.timers.reset();
+      await f.close();
+    }
+  });
+}
+
+test('Playground keeps an attempt timeout when the caller disconnects before rejection', async (t) => {
+  const client = new AbortController();
+  const cap = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => (ms === 7000 ? cap.signal : timeout(ms)));
+  let sends = 0;
+  const f = await playgroundFixture(['a', 'b'], {
+    timeoutMs: 30_000,
+    upstream: () => {
+      sends++;
+      cap.abort();
+      client.abort();
+      return { hang: true };
+    },
+  });
+  try {
+    const result = await f.ask('attempt-before-disconnect', undefined, client.signal);
+    assert.equal(result.status, 502);
+    assert.equal(sends, 1);
+    assert.equal(
+      (result.body as PlaygroundFailure).trace?.attempts[0]?.diagnosticReason,
+      'timeout',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test('Playground walks 404, 404, a bounded stalled attempt, then success', async () => {
   const calls: string[] = [];
   const f = await playgroundFixture(['a', 'b', 'c', 'd'], {
