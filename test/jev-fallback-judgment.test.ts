@@ -1037,7 +1037,7 @@ test('configured Jev custody judgeReply sends exact three-key gateway body and c
   assert.equal(second?.httpStatus, 200);
 });
 
-test('HTTP 200 service-error wrappers with nested vetoes never retry and make one provider contact', async () => {
+test('HTTP 200 retries require a clean empty completion or affirmative service error', async (t) => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -1104,32 +1104,77 @@ test('HTTP 200 service-error wrappers with nested vetoes never retry and make on
         };
       }),
     });
-    for (const body of [
-      JSON.stringify({ error: { usage: { total_tokens: 0 } } }),
-      JSON.stringify({ error: { billing: { amount: 0 } } }),
-      JSON.stringify({ error: { generated_output: 'partial' } }),
-      JSON.stringify({ error: { success: true } }),
-      JSON.stringify({ error: { status: 200 } }),
-      '{"error":{"message":"service"},"error":{"message":"service"}}',
-      '{"error":{"usage":{"total_tokens":0},"usage":{"total_tokens":0}}}',
-    ]) {
+    const empty = {
+      id: 'r',
+      object: 'chat.completion',
+      created: 1,
+      model: 'org/primary',
+      choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }],
+    };
+    const run = async (body: string) => {
       primaryBody = body;
       calls.length = 0;
-      const result = await runtime.playground(
+      return runtime.playground(
         principal,
         { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
         new AbortController().signal,
         `req-wrapper-veto-${testSeq++}`,
       );
-      assert.notEqual(result.status, 200, body);
-      assert.deepEqual(calls, ['org/primary'], body);
+    };
+    for (const body of [
+      JSON.stringify(empty),
+      JSON.stringify({ error: { message: 'Service unavailable' } }),
+      JSON.stringify({ error_code: 'server_error' }),
+    ]) {
+      await t.test(body, async () => {
+        assert.equal((await run(body)).status, 200);
+        assert.deepEqual(calls, ['org/primary', 'org/backup']);
+      });
+    }
+    for (const body of [
+      JSON.stringify({ ...empty, meta: { paid: true } }),
+      JSON.stringify({
+        ...empty,
+        error: { usage: { total_tokens: 12 }, generated_output: 'partial' },
+      }),
+      JSON.stringify({
+        ...empty,
+        choices: [{ ...empty.choices[0], meta: { chunks: ['partial'] } }],
+      }),
+      JSON.stringify({ ...empty, meta: { success: true } }),
+      JSON.stringify({ ...empty, meta: { generated_content: 'partial' } }),
+      JSON.stringify({ ...empty, error: { code: '403' } }),
+      JSON.stringify(empty).replace(
+        '"choices":',
+        '"choices":[{"message":{"role":"assistant","content":"real answer"}}],"choices":',
+      ),
+      JSON.stringify({ error_code: null }),
+      JSON.stringify({ error: { metadata: { request_id: 'x' } } }),
+      JSON.stringify({ error: { code: 402 } }),
+      JSON.stringify({ error: { status: '403' } }),
+      JSON.stringify({ error: { message: 'Service unavailable', code: '402' } }),
+      JSON.stringify({ error: { message: 'Service unavailable', status_code: 422 } }),
+      JSON.stringify({ success: false, errorCode: '400' }),
+      JSON.stringify({ error: { message: 'Service unavailable', usage: { total_tokens: 0 } } }),
+      JSON.stringify({ error: { message: 'Service unavailable', billing: { amount: 0 } } }),
+      JSON.stringify({ error: { message: 'Service unavailable', generated_output: 'partial' } }),
+      JSON.stringify({ error: { message: 'Service unavailable', success: true } }),
+      JSON.stringify({ error: { message: 'Service unavailable', status: 200 } }),
+      '{"error":{"message":"Service unavailable"},"error":{"message":"Service unavailable"}}',
+      '{"error":{"usage":{"total_tokens":0},"usage":{"total_tokens":0}}}',
+    ]) {
+      await t.test(body, async () => {
+        const result = await run(body);
+        assert.deepEqual(calls, ['org/primary']);
+        assert.notEqual(result.status, 200);
+      });
     }
   } finally {
     await f.close();
   }
 });
 
-test('compatible 404 nested payment, stream, and success evidence stops with one contact', async () => {
+test('compatible 404 contradictory statuses, payment, stream, and success stop with one contact', async (t) => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -1158,49 +1203,58 @@ test('compatible 404 nested payment, stream, and success evidence stops with one
     const principal = await f.principal('user:404-nested', ALLOW_ALL);
     let primaryBody = '';
     const calls: string[] = [];
-    const runtime = createSelfServiceRuntime({
-      connection: f.connection,
-      models: f.service,
-      wrappingKeyFile: f.keyFile,
-      now: () => 1000,
-      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
-      httpsRequest: syntheticUpstream(({ body }) => {
-        const model = (JSON.parse(body) as { model: string }).model;
-        calls.push(model);
-        if (model === 'org/primary') return { status: 404, body: primaryBody };
-        return {
-          status: 200,
-          body: JSON.stringify({
-            id: 'backup',
-            object: 'chat.completion',
-            created: 1,
-            model,
-            choices: [
-              {
-                index: 0,
-                message: { role: 'assistant', content: 'ok' },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        };
-      }),
-    });
+    const makeRuntime = () =>
+      createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(({ body }) => {
+          const model = (JSON.parse(body) as { model: string }).model;
+          calls.push(model);
+          if (model === 'org/primary') return { status: 404, body: primaryBody };
+          return {
+            status: 200,
+            body: JSON.stringify({
+              id: 'backup',
+              object: 'chat.completion',
+              created: 1,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'ok' },
+                  finish_reason: 'stop',
+                },
+              ],
+            }),
+          };
+        }),
+      });
     for (const body of [
+      JSON.stringify({ error: { status: '403' } }),
+      JSON.stringify({ error: { http_status: '401' } }),
+      JSON.stringify({ error: { status: 400 } }),
+      JSON.stringify({ error: { status: 422 } }),
+      JSON.stringify({ status_code: '500' }),
+      JSON.stringify({ status: 404, error: [{ httpStatusCode: '422' }] }),
       JSON.stringify({ meta: { paid: true } }),
       JSON.stringify({ meta: { stream: true, chunks: ['partial'] } }),
       JSON.stringify({ meta: { success: true } }),
     ]) {
-      primaryBody = body;
-      calls.length = 0;
-      const result = await runtime.playground(
-        principal,
-        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
-        new AbortController().signal,
-        `req-404-nested-${testSeq++}`,
-      );
-      assert.notEqual(result.status, 200, body);
-      assert.deepEqual(calls, ['org/primary'], body);
+      await t.test(body, async () => {
+        primaryBody = body;
+        calls.length = 0;
+        const result = await makeRuntime().playground(
+          principal,
+          { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+          new AbortController().signal,
+          `req-404-nested-${testSeq++}`,
+        );
+        assert.notEqual(result.status, 200, body);
+        assert.deepEqual(calls, ['org/primary'], body);
+      });
     }
   } finally {
     await f.close();
@@ -1215,7 +1269,7 @@ test('Jev collision labels never leak private account identifiers into serialize
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/model-a' },
+        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/ORG-model-a-instruct' },
         { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'other/model-a' },
       ],
     });
@@ -1295,7 +1349,7 @@ test('Jev collision labels never leak private account identifiers into serialize
       `req-collision-${testSeq++}`,
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.equal(seenOptions.length, 2);
+    assert.deepEqual(seenOptions, ['model-a', 'model-a--other']);
     assert.equal(new Set(seenOptions).size, 2);
     assert.equal(serialized.includes('tenant-private'), false);
     assert.equal(serialized.includes('m-one'), false);
@@ -1365,7 +1419,11 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
     });
     for (const body of [
       JSON.stringify({
-        error: { code: 'deployment_not_found', message: 'Deployment not found' },
+        error: {
+          code: 'deployment_not_found',
+          message: 'Deployment not found',
+          http_status: '404',
+        },
       }),
       JSON.stringify({
         error: {
@@ -1451,23 +1509,30 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
           };
         }),
       });
-    primaryBody = JSON.stringify({
-      error: {
-        message: 'Quota exceeded for requests per minute. Retry in 5 seconds.',
-        type: 'rate_limit_error',
-      },
-    });
-    assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(primaryBody), true), false);
-    calls.length = 0;
-    const transient = await makeRuntime().playground(
-      principal,
-      { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
-      new AbortController().signal,
-      `req-429-transient-${testSeq++}`,
-    );
-    assert.equal(transient.status, 200, JSON.stringify(transient.body));
-    assert.deepEqual(calls, ['org/primary', 'org/backup']);
+    const message = 'Quota exceeded for requests per minute. Retry in 5 seconds.';
+    for (const error of [
+      { message },
+      { message, code: 'quota_exceeded' },
+      { code: 'quota_exceeded', message: 'Retry in 5s' },
+    ]) {
+      primaryBody = JSON.stringify({ error });
+      calls.length = 0;
+      const transient = await makeRuntime().playground(
+        principal,
+        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-429-transient-${testSeq++}`,
+      );
+      assert.equal(transient.status, 200, JSON.stringify(transient.body));
+      assert.deepEqual(calls, ['org/primary', 'org/backup']);
+    }
     for (const hardBody of [
+      JSON.stringify({ error: { code: 'quota_exceeded' } }),
+      JSON.stringify({ error: { message, code: 'billing_disabled' } }),
+      JSON.stringify({ error: { message, details: ['Billing is disabled'] } }),
+      JSON.stringify({ error: { message, code: 'credits_exhausted' } }),
+      JSON.stringify({ error: { message, code: 'hard_spending_cap' } }),
+      JSON.stringify({ error: { code: 'insufficient_funds', message } }),
       JSON.stringify({
         error: {
           message: 'Your credits are exhausted. Add funds to continue.',

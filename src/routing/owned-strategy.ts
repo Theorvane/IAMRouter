@@ -187,15 +187,9 @@ function compactBaseLabel(candidate: StrategyCandidate): string | undefined {
   if (!leaf) return undefined;
   let label = leaf;
   const vendor = segments.length > 1 ? segments[0] : undefined;
-  for (const prefix of [vendor]) {
-    if (
-      typeof prefix === 'string' &&
-      prefix.length > 0 &&
-      label.toLowerCase().startsWith(`${prefix.toLowerCase()}-`)
-    ) {
-      const remainder = label.slice(prefix.length + 1);
-      if (remainder.length > 0) label = remainder;
-    }
+  if (vendor && label.toLowerCase().startsWith(`${vendor.toLowerCase()}-`)) {
+    const remainder = label.slice(vendor.length + 1);
+    if (remainder.length > 0) label = remainder;
   }
   label = label.replace(/-instruct$/iu, '');
   if (!isValidCompactOption(label)) return undefined;
