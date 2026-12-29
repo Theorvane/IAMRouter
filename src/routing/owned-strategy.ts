@@ -1,3 +1,4 @@
+import { roundRobinByAccount } from './account-diversity.ts';
 import {
   fitsJevPromptBudget,
   isValidJevOption,
@@ -389,14 +390,35 @@ function selectCompactJevShortlist(
     seen.add(candidate.id);
   }
   const ordered = administratorOrder(candidates);
+  const validBaseCandidates = ordered.filter(
+    (candidate) => compactBaseLabel(candidate) !== undefined,
+  );
+  const tiered = [...validBaseCandidates].sort(
+    (a, b) =>
+      (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) ||
+      a.priority - b.priority ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const tierGroups = new Map<number, StrategyCandidate[]>();
+  for (const candidate of tiered) {
+    const tier = candidate.fallbackTier ?? 2;
+    const group = tierGroups.get(tier) ?? [];
+    group.push(candidate);
+    tierGroups.set(tier, group);
+  }
+  const roundRobin: StrategyCandidate[] = [];
+  for (const tier of [...tierGroups.keys()].sort((a, b) => a - b)) {
+    const group = tierGroups.get(tier);
+    if (group) roundRobin.push(...roundRobinByAccount(group));
+  }
   const picked: StrategyCandidate[] = [];
   const pickedLabels: string[] = [];
   const usedLabels = new Set<string>();
-  let invalidOptionCount = 0;
+  let invalidOptionCount = candidates.length - roundRobin.length;
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
   let finalState = '';
-  for (const candidate of ordered) {
+  for (const candidate of roundRobin) {
     const base = compactBaseLabel(candidate);
     if (!base) {
       invalidOptionCount++;

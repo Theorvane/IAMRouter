@@ -2286,3 +2286,212 @@ test('low-confidence selection carries selectedProbability through strategy, tra
     0.55,
   );
 });
+
+test('compact Jev shortlist round-robins distinct accounts and skips invalid bases before counting', async () => {
+  const candidates: StrategyCandidate[] = [
+    { id: 'cand-invalid', priority: 0, providerId: 'acct-a', upstreamModelId: 'vendor/bad leaf' },
+    { id: 'cand-a1', priority: 1, providerId: 'acct-a', upstreamModelId: 'vendor/model-a' },
+    { id: 'cand-a2', priority: 2, providerId: 'acct-a', upstreamModelId: 'vendor/model-a-2' },
+    { id: 'cand-b1', priority: 3, providerId: 'acct-b', upstreamModelId: 'vendor/model-b' },
+    { id: 'cand-c1', priority: 4, providerId: 'acct-c', upstreamModelId: 'vendor/model-c' },
+  ];
+  let wire: { options: string[]; state: string } | undefined;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    compactChoice: true,
+    decode: (_body, options) => options[0],
+    fetchDecision: async (request) => {
+      const parsed = JSON.parse(serializeJevDecisionWireBody(request)) as {
+        options: string[];
+        state: string;
+      };
+      wire = parsed;
+      return {};
+    },
+  });
+  const selected = await strategy.selectDetailed?.(candidates);
+  assert.ok(wire);
+  assert.deepEqual(wire.options, ['model-a', 'model-b', 'model-c', 'model-a-2']);
+  assert.equal(selected?.candidateId, 'cand-a1');
+  const serialized = JSON.stringify(wire);
+  for (const privateId of ['acct-a', 'acct-b', 'acct-c', 'cand-a1', 'cand-b1', 'cand-invalid']) {
+    assert.equal(serialized.includes(privateId), false, privateId);
+  }
+});
+
+test('self-service priority 0..3 on one account spreads Jev shortlist and attempts 1..3 across distinct accounts', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const accounts = ['freellmapi-10-nvidia', 'freellmapi-14-routeway', 'freellmapi-15-cohere'];
+    for (const accountId of accounts) await f.addAccount({ accountId });
+    const models = [
+      {
+        id: 'cand-nv-0',
+        accountId: accounts[0],
+        upstreamModelId: 'nvidia/gemma-3-12b-it',
+        priority: 0,
+      },
+      {
+        id: 'cand-nv-1',
+        accountId: accounts[0],
+        upstreamModelId: 'nvidia/gemma-3-4b-it',
+        priority: 1,
+      },
+      {
+        id: 'cand-nv-2',
+        accountId: accounts[0],
+        upstreamModelId: 'nvidia/minimax-m3.1-flash',
+        priority: 2,
+      },
+      {
+        id: 'cand-nv-3',
+        accountId: accounts[0],
+        upstreamModelId: 'nvidia/kimi-k3.1-pro',
+        priority: 3,
+      },
+      {
+        id: 'cand-rw-4',
+        accountId: accounts[1],
+        upstreamModelId: 'routeway/gemma-3-12b-it',
+        priority: 4,
+      },
+      {
+        id: 'cand-co-5',
+        accountId: accounts[2],
+        upstreamModelId: 'cohere/command-r',
+        priority: 5,
+      },
+    ];
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: models.map(({ id, accountId, upstreamModelId }) => ({
+        id,
+        accountId,
+        upstreamModelId,
+      })),
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/custom-1',
+          strategy: 'jev',
+          maxAttempts: 6,
+          totalTimeoutMs: 60_000,
+          candidates: models.map(({ id, priority }) => ({ modelId: id, priority, weight: 1 })),
+        },
+      ],
+    });
+    const { createConfiguredJevChoiceClient } = await import(
+      '../src/gateway/builtin-management-jev-custody.ts'
+    );
+    let wireText = '';
+    let seenWire: { options: string[] } | undefined;
+    const jevChoice = createConfiguredJevChoiceClient({
+      endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+      resolveToken: async () => 'synthetic-token',
+      fetcher: async (_input, init) => {
+        wireText = String(init?.body ?? '');
+        const parsed = JSON.parse(wireText) as { options: string[] };
+        seenWire = parsed;
+        return Response.json({
+          license: 'CC-BY-NC-4.0',
+          commercial_use_authorized: false,
+          action_authorization: false,
+          probabilities_calibrated: false,
+          truncated: false,
+          index: 0,
+          choice: parsed.options[0],
+          probabilities: parsed.options.map((_option, index) =>
+            index === 0 ? 0.9 : 0.1 / Math.max(1, parsed.options.length - 1),
+          ),
+        });
+      },
+    });
+    const principal = await f.principal('user:live-40701495', ALLOW_ALL);
+    const upstreamToAccount = new Map(
+      models.map((model) => [model.upstreamModelId, model.accountId]),
+    );
+    const contacted: string[] = [];
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const upstreamModel = (JSON.parse(body) as { model: string }).model;
+        contacted.push(upstreamModel);
+        if (contacted.length <= 2) return { status: 503, body: '{"error":"busy"}' };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'r',
+            object: 'chat.completion',
+            created: 1,
+            model: upstreamModel,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    const result = await runtime.playground(
+      principal,
+      { model: 'router/custom-1', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      'req-40701495-regression',
+    );
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(seenWire);
+    assert.equal(seenWire.options.length, 5);
+    assert.deepEqual(seenWire.options.slice(0, 3), [
+      'gemma-3-12b-it',
+      'gemma-3-12b-it--routeway',
+      'command-r',
+    ]);
+    assert.deepEqual(
+      contacted.map((upstream) => upstreamToAccount.get(upstream)),
+      [accounts[0], accounts[1], accounts[2]],
+    );
+    for (const privateId of [...accounts, ...models.map((model) => model.id)]) {
+      assert.equal(wireText.includes(privateId), false, privateId);
+    }
+    const trace = (
+      result.body as unknown as {
+        trace?: {
+          readonly plannedCandidates: readonly {
+            readonly candidateId: string;
+            readonly providerId: string;
+          }[];
+          readonly attempts: readonly {
+            readonly candidateId: string;
+            readonly providerId: string;
+          }[];
+          readonly jev?: { readonly shortlist?: { readonly shortlistedCount?: number } };
+        };
+      }
+    ).trace;
+    assert.ok(trace);
+    assert.equal(trace.jev?.shortlist?.shortlistedCount, 5);
+    assert.deepEqual(
+      trace.plannedCandidates.slice(0, 3).map((candidate) => candidate.providerId),
+      accounts,
+    );
+    assert.deepEqual(
+      trace.attempts.slice(0, 3).map((attempt) => attempt.providerId),
+      accounts,
+    );
+  } finally {
+    await f.close();
+  }
+});

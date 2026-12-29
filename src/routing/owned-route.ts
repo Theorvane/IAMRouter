@@ -107,6 +107,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly registrations: readonly OwnedProviderRegistration[];
   readonly strategy?: RoutingStrategy;
   readonly routeStrategy?: RoutingStrategyName;
+  /** Self-service priority/Jev routes interleave accounts within each fallback tier. */
+  readonly accountDiversity?: boolean;
   readonly jevFallbackStrategy?: StageFallbackStrategy;
   readonly maxAttempts?: number;
   readonly totalTimeoutMs?: number;
@@ -271,6 +273,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     candidates: plannedInputs,
     authorizedIds,
     strategy: normalizedStrategy === 'jev' ? jevFallbackStrategy : effectiveRouteStrategy,
+    ...(input.accountDiversity === true ? { accountDiversity: true } : {}),
     targetStates: targetStateSnapshot,
     now: startedAtMs,
     ...(input.random ? { random: input.random } : {}),
@@ -368,7 +371,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     // Project only strategy metadata: no credential references, routing slug, or request bodies.
     const firstStage = prePlan.stages[0]?.candidates.map((item) => item.owned) ?? eligible;
     const strategyCandidates =
-      normalizedStrategy === 'jev' && firstStage.length >= 2 ? firstStage : eligible;
+      normalizedStrategy === 'jev' && input.accountDiversity !== true && firstStage.length >= 2
+        ? firstStage
+        : eligible;
     const metadata = Object.freeze(
       strategyCandidates.map(
         ({ id, priority, providerId, upstreamModelId, description, fallbackTier }) =>
@@ -418,6 +423,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         strategy: effectiveRouteStrategy,
         ...(jevDecision === undefined ? {} : { jevDecision }),
         jevFallbackStrategy,
+        ...(input.accountDiversity === true ? { accountDiversity: true } : {}),
         targetStates: targetStateSnapshot,
         maxAttempts,
         now: nowFn(),
@@ -535,6 +541,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           writeUsage: ports.writeUsage,
           ...(ports.attemptJudgment ? { attemptJudgment: ports.attemptJudgment } : {}),
           ...(ports.now ? { now: ports.now } : {}),
+          ...(input.accountDiversity === true
+            ? {
+                candidateGroup: (candidateId: string) => {
+                  const owned = ownedById.get(candidateId);
+                  return owned === undefined ? undefined : String(owned.fallbackTier ?? 2);
+                },
+              }
+            : {}),
           ...(input.targetStateStore || ports.beforeAttempt
             ? {
                 beforeAttempt: async (candidate) => {

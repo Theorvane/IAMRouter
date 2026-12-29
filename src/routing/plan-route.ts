@@ -1,3 +1,4 @@
+import { roundRobinByAccount } from './account-diversity.ts';
 import type {
   ExcludeReason,
   JevDecisionSummary,
@@ -43,6 +44,8 @@ export interface PlanRouteInput<T extends PlannedCandidate = PlannedCandidate> {
   readonly candidates: readonly T[];
   readonly authorizedIds: ReadonlySet<string>;
   readonly strategy: RoutingStrategyName;
+  /** Self-service priority/Jev routes interleave accounts within each fallback tier. */
+  readonly accountDiversity?: boolean | undefined;
   readonly jevDecision?: JevDecisionSummary | undefined;
   readonly jevFallbackStrategy?: StageFallbackStrategy | undefined;
   readonly targetStates?: ReadonlyMap<string, TargetRuntimeSnapshot> | undefined;
@@ -209,6 +212,31 @@ function orderStageFallback<T extends PlannedCandidate>(
   return [...candidates].sort(compareCandidate);
 }
 
+function diversifyExecutionOrder<T extends PlannedCandidate>(
+  candidates: readonly T[],
+  winner?: T,
+): T[] {
+  const groups = new Map<number, T[]>();
+  for (const candidate of candidates) {
+    if (winner && candidate.id === winner.id) continue;
+    const tier = candidate.fallbackTier ?? 2;
+    const group = groups.get(tier);
+    if (group) group.push(candidate);
+    else groups.set(tier, [candidate]);
+  }
+  const ordered: T[] = winner ? [winner] : [];
+  const winnerTier = winner ? (winner.fallbackTier ?? 2) : undefined;
+  for (const tier of [...groups.keys()].sort((a, b) => a - b)) {
+    const group = groups.get(tier) ?? [];
+    if (winner && winnerTier === tier) {
+      ordered.push(...roundRobinByAccount(group, new Map([[winner.providerId, 1]])));
+    } else {
+      ordered.push(...roundRobinByAccount(group));
+    }
+  }
+  return ordered;
+}
+
 function checkTargetRuntime(
   state: TargetRuntimeSnapshot | undefined,
   now: number,
@@ -254,6 +282,7 @@ export function planRoute<T extends PlannedCandidate>(
 
   const excluded: PlannedExclusion[] = [];
   const stageBuckets = new Map<number, T[]>();
+  const accepted: T[] = [];
   let earliestBlockedUntil: number | null = null;
 
   for (const cand of sortedInput) {
@@ -305,6 +334,7 @@ export function planRoute<T extends PlannedCandidate>(
       stageBuckets.set(cand.stage, bucket);
     }
     bucket.push(cand);
+    accepted.push(cand);
   }
 
   const stageNumbers = [...stageBuckets.keys()].sort((a, b) => a - b);
@@ -370,7 +400,20 @@ export function planRoute<T extends PlannedCandidate>(
     allOrdered.push(...ordered);
   }
 
-  if (
+  const diverse =
+    input.accountDiversity === true &&
+    (normalizedStrategy === 'priority' ||
+      (normalizedStrategy === 'jev' && fallbackStrategy === 'priority'));
+  let finalOrdered = allOrdered;
+  if (diverse) {
+    const winner =
+      normalizedStrategy === 'jev' &&
+      input.jevDecision?.outcome === 'selected' &&
+      input.jevDecision.choice
+        ? accepted.find((candidate) => candidate.id === input.jevDecision?.choice)
+        : undefined;
+    finalOrdered = diversifyExecutionOrder(accepted, winner);
+  } else if (
     normalizedStrategy === 'jev' &&
     input.jevDecision?.outcome === 'selected' &&
     input.jevDecision.choice
@@ -399,9 +442,9 @@ export function planRoute<T extends PlannedCandidate>(
     Number.isSafeInteger(input.maxAttempts) &&
     input.maxAttempts > 0
       ? input.maxAttempts
-      : allOrdered.length;
-  const attempts = allOrdered.slice(0, maxAttempts);
-  const trimmed = allOrdered.slice(maxAttempts);
+      : finalOrdered.length;
+  const attempts = finalOrdered.slice(0, maxAttempts);
+  const trimmed = finalOrdered.slice(maxAttempts);
   for (const cand of trimmed) {
     excluded.push({
       candidateId: cand.id,
