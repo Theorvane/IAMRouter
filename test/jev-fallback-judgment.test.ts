@@ -28,6 +28,21 @@ import { projectGatewayAuditEvent } from '../src/shared/audit/event-projection.t
 import { actor, selfServiceFixture, syntheticUpstream } from './helpers/self-service-fixture.ts';
 
 const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }];
+const generatedOutputMetadata = [
+  'generated_outputs',
+  'generated_messages',
+  'generated_contents',
+  'assistant_messages',
+  'generated_images',
+  'generated_audios',
+  'generated_videos',
+  'generated_files',
+  'outputs',
+  'artifacts',
+  'attachments',
+  'file',
+  'output_file_path',
+].map((key) => ({ [key]: ['partial'] }));
 let testSeq = 0;
 
 function response404(body: string, contentType = 'application/json'): Response {
@@ -1145,6 +1160,7 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
           },
         ],
       }),
+      ...generatedOutputMetadata.map((meta) => JSON.stringify({ ...empty, meta })),
       JSON.stringify({ ...empty, meta: { generated_image: 'partial' } }),
       JSON.stringify({ ...empty, meta: [{ attachments: [{ id: 'file1' }] }] }),
       JSON.stringify({ error: { message: 'Service unavailable', video: 'partial' } }),
@@ -1255,6 +1271,7 @@ test('compatible 404 contradictory statuses, payment, stream, and success stop w
       JSON.stringify({ error: { status: 422 } }),
       JSON.stringify({ status_code: '500' }),
       JSON.stringify({ status: 404, error: [{ httpStatusCode: '422' }] }),
+      ...generatedOutputMetadata.map((meta) => JSON.stringify({ meta })),
       JSON.stringify({ meta: { generated_content: 'partial' } }),
       JSON.stringify({ meta: { assistant_message: 'partial' } }),
       JSON.stringify({ meta: [{ generatedImage: 'partial' }] }),
@@ -1407,36 +1424,40 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
     const principal = await f.principal('user:benign-404', ALLOW_ALL);
     let primaryBody = '';
     const calls: string[] = [];
-    const runtime = createSelfServiceRuntime({
-      connection: f.connection,
-      models: f.service,
-      wrappingKeyFile: f.keyFile,
-      now: () => 1000,
-      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
-      httpsRequest: syntheticUpstream(({ body }) => {
-        const model = (JSON.parse(body) as { model: string }).model;
-        calls.push(model);
-        if (model === 'org/primary') return { status: 404, body: primaryBody };
-        return {
-          status: 200,
-          body: JSON.stringify({
-            id: 'backup',
-            object: 'chat.completion',
-            created: 1,
-            model,
-            choices: [
-              {
-                index: 0,
-                message: { role: 'assistant', content: 'ok' },
-                finish_reason: 'stop',
-              },
-            ],
-            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-          }),
-        };
-      }),
-    });
+    const makeRuntime = () =>
+      createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(({ body }) => {
+          const model = (JSON.parse(body) as { model: string }).model;
+          calls.push(model);
+          if (model === 'org/primary') return { status: 404, body: primaryBody };
+          return {
+            status: 200,
+            body: JSON.stringify({
+              id: 'backup',
+              object: 'chat.completion',
+              created: 1,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'ok' },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }),
+          };
+        }),
+      });
     for (const body of [
+      ...['source_file', 'filename', 'file_path', 'file_name', 'config_file'].map((key) =>
+        JSON.stringify({ error: { code: 'deployment_not_found', [key]: 'gateway.py', line: 42 } }),
+      ),
       JSON.stringify({
         error: {
           code: 'deployment_not_found',
@@ -1455,7 +1476,7 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
     ]) {
       primaryBody = body;
       calls.length = 0;
-      const result = await runtime.playground(
+      const result = await makeRuntime().playground(
         principal,
         { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
         new AbortController().signal,
@@ -1529,11 +1550,17 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
         }),
       });
     const message = 'Quota exceeded for requests per minute. Retry in 5 seconds.';
+    const retry = { code: 'quota_exceeded', retry_after_seconds: 5 };
     for (const error of [
       { message },
       { message, code: 'quota_exceeded' },
       { code: 'quota_exceeded', message: 'Retry in 5s' },
-      { code: 'quota_exceeded', retry_after_seconds: 5 },
+      retry,
+      { ...retry, credits_exhausted: false },
+      { ...retry, billing_disabled: false },
+      { ...retry, credit_balance: 0.5 },
+      { ...retry, credit_balance: 1e-7 },
+      { ...retry, creditBalance: '0.5' },
       { code: 'quota_exceeded', message: 'Retry in 0.5 seconds.' },
       { code: 'quota_exceeded', retryAfterSeconds: 0.5, balance: 0.5 },
     ]) {
@@ -1551,6 +1578,13 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
       });
     }
     for (const hardBody of [
+      JSON.stringify({ error: { ...retry, credits_exhausted: true } }),
+      JSON.stringify({ error: { ...retry, billing_disabled: true } }),
+      JSON.stringify({ error: { ...retry, credit_balance: 0 } }),
+      JSON.stringify({ error: { ...retry, credit_balance: -0.5 } }),
+      JSON.stringify({
+        error: { ...retry, credits_exhausted: true, billing_disabled: false, credit_balance: 1 },
+      }),
       JSON.stringify({ error: { credits: 'exhausted', message: 'Retry in 5 seconds.' } }),
       JSON.stringify({ error: { balance: 0, retry_after_seconds: 5 } }),
       JSON.stringify({ error: { billing: 'disabled', message: 'Retry in 0.5 seconds.' } }),

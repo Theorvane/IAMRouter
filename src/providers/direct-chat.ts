@@ -358,11 +358,14 @@ const INVALID_REQUEST_404_TEXT =
 const OUTPUT_404_TEXT =
   /\b(?:generated ?(?:output|text|content|message|response)|output ?(?:text|content)|completion ?(?:text|output)|assistant ?(?:message|response|output)|chat ?completion|finish ?reason|tool ?calls?)\b/u;
 const MEDIA_OUTPUT_KEY =
-  /\b(?:audio|images?|videos?|files?|attachments?|transcripts?|transcriptions?|media|inline data)\b/u;
+  /\b(?:audios?|images?|videos?|files?|attachments?|artifacts?|transcripts?|transcriptions?|media|inline data)\b/u;
+const DIAGNOSTIC_FILE_KEY =
+  /^(?:(?:source|config|configuration)file(?:name|path)?|filename|filepath)$/u;
 const CHOICES_404_KEYS = new Set(['choices', 'candidates']);
 const CONTENT_404_KEYS = new Set([
   'content',
   'output',
+  'outputs',
   'outputtext',
   'generatedtext',
   'generatedoutput',
@@ -472,8 +475,9 @@ function scanForbiddenFields(
     const words = proseWords(key);
     if (
       CONTENT_404_KEYS.has(compact) ||
-      OUTPUT_404_TEXT.test(words) ||
-      MEDIA_OUTPUT_KEY.test(words)
+      OUTPUT_404_TEXT.test(words.replace(/s$/u, '')) ||
+      (MEDIA_OUTPUT_KEY.test(words) &&
+        !(typeof obj[key] === 'string' && DIAGNOSTIC_FILE_KEY.test(compact)))
     )
       return 'content-present';
   }
@@ -1402,11 +1406,18 @@ export function isExplicitHardQuotaOrPaymentBody(
       if (!hasUniqueJsonObjectKeys(text)) return false;
       JSON.parse(text, (key: string, value: unknown) => {
         const field = proseWords(key);
+        if (value === false) return value;
         if (typeof value === 'string' || typeof value === 'number') {
           const scalar = String(value).trim();
+          if (
+            /^(?:credits?|(?:credits? )?balance|funds?|budget)$/u.test(field) &&
+            scalar !== '' &&
+            Number.isFinite(Number(scalar))
+          ) {
+            if (Number(scalar) <= 0) exhausted = true;
+            return value;
+          }
           signals.push(`${field} ${proseWords(scalar)}`, scalar);
-          if (/^(?:credits?|balance|funds?|budget)$/u.test(field) && /^0(?:\.0+)?$/u.test(scalar))
-            exhausted = true;
           if (
             /^retry after (?:seconds?|secs?|ms|milliseconds?)$/u.test(field) &&
             /^\d+(?:\.\d+)?$/u.test(scalar)
