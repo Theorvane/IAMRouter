@@ -1,4 +1,4 @@
-import { hasExplicitFreePrice, isRoundedJsonZero } from './discovery-policy.ts';
+import { hasExplicitFreePrice } from './discovery-policy.ts';
 import {
   type CanonicalIoModality,
   type ClassificationSource,
@@ -13,73 +13,10 @@ import type { SelfServiceDialect } from './self-service-dialect.ts';
 export const UPSTREAM_MODEL_ID = /^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,255}$/u;
 export const MAX_CATALOG_MODELS = 8192;
 
-export type ModelPriceClass = 'free' | 'paid' | 'unknown';
-
-const NUMERIC_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu;
-const ZERO_TEXT = /^[+]?0+(?:\.0*)?(?:e[+-]?\d+)?$/iu;
-
-/** Explicit paid/nonzero evidence is conservative and dominates conflicts; missing is unknown. */
-export function mergeModelPriceClasses(
-  left: ModelPriceClass,
-  right: ModelPriceClass,
-): ModelPriceClass {
-  if (left === 'paid' || right === 'paid') return 'paid';
-  if (left === 'unknown' || right === 'unknown') return 'unknown';
-  return 'free';
-}
-
-const PRICE_METADATA_KEYS = new Set(['currency']);
-
-function classifyPriceField(owner: Record<string, unknown>, key: string): ModelPriceClass {
-  const value = owner[key];
-  if (typeof value === 'number') {
-    if (Number.isNaN(value)) return 'unknown';
-    return value === 0 && !isRoundedJsonZero(owner, key) ? 'free' : 'paid';
-  }
-  if (typeof value === 'string') {
-    const text = value.trim().toLowerCase();
-    if (text === 'free' || ZERO_TEXT.test(text)) return 'free';
-    if (text === 'paid' || NUMERIC_TEXT.test(text)) return 'paid';
-    return 'unknown';
-  }
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    return classifyPricingObject(value as Record<string, unknown>);
-  }
-  return 'unknown';
-}
-
-function classifyPricingObject(prices: Record<string, unknown>): ModelPriceClass {
-  let sawZero = false;
-  let sawUnknown = false;
-  for (const [key, value] of Object.entries(prices)) {
-    if (PRICE_METADATA_KEYS.has(key) && typeof value === 'string') continue;
-    const classified = classifyPriceField(prices, key);
-    if (classified === 'paid') return 'paid';
-    if (classified === 'unknown') sawUnknown = true;
-    else sawZero = true;
-  }
-  if (sawUnknown) return 'unknown';
-  return sawZero ? 'free' : 'unknown';
-}
-
-/** Normalizes provider price declarations before any discovery filtering or deduplication. */
-export function classifyModelPriceClass(entry: Record<string, unknown>): ModelPriceClass {
-  const fields = ['price', 'pricing'].filter((key) => entry[key] !== undefined);
-  if (!fields.length) return 'unknown';
-  let result: ModelPriceClass | undefined;
-  for (const key of fields) {
-    const next = classifyPriceField(entry, key);
-    result = result === undefined ? next : mergeModelPriceClasses(result, next);
-  }
-  return result ?? 'unknown';
-}
-
 export interface CatalogEntry {
   readonly id: string;
   /** Explicit upstream zero-price declaration; absent means unknown, never free. */
   readonly freeEvidence?: true;
-  /** Normalized price evidence; never inferred from model names or absent pricing. */
-  readonly priceClass: ModelPriceClass;
   /** Present only when the entry is not a routable chat model (`modality !== 'chat'`). */
   readonly chat?: false;
   readonly modality: ModelModality;
@@ -88,23 +25,6 @@ export interface CatalogEntry {
   readonly outputModalities?: readonly CanonicalIoModality[];
   readonly supportedEndpoints: readonly InvocationEndpoint[];
   readonly classificationSource: ClassificationSource;
-}
-
-function withPriceClass(
-  fields: Omit<CatalogEntry, 'priceClass'>,
-  priceClass: ModelPriceClass,
-): CatalogEntry {
-  if (priceClass !== 'unknown') return { ...fields, priceClass };
-  // Preserve legacy JSON/deep-equality shapes for unknown price evidence while still
-  // exposing the normalized value to direct property readers.
-  const entry = { ...fields } as CatalogEntry;
-  Object.defineProperty(entry, 'priceClass', {
-    value: 'unknown',
-    enumerable: false,
-    writable: false,
-    configurable: false,
-  });
-  return entry;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -138,29 +58,19 @@ export function parseModelCatalog(
       continue;
     }
     const classification = classifyCatalogEntry(dialect, id, entry);
-    const priceClass = classifyModelPriceClass(entry);
-    const explicitFree = hasExplicitFreePrice(entry);
-    const fields = {
-      id,
-      ...(explicitFree ? { freeEvidence: true as const } : {}),
-      ...(classification.modality === 'chat' ? {} : { chat: false as const }),
-      ...classification,
-    };
-    const previous = models.get(id);
-    if (!previous) {
-      models.set(id, withPriceClass(fields, priceClass));
-    } else {
-      const mergedPriceClass = mergeModelPriceClasses(previous.priceClass, priceClass);
-      const keepFree =
-        mergedPriceClass === 'free' && previous.freeEvidence === true && explicitFree;
-      const { freeEvidence: _previousFree, priceClass: _previousPrice, ...rest } = previous;
-      models.set(
+    if (!models.has(id)) {
+      models.set(id, {
         id,
-        withPriceClass(
-          { ...rest, ...(keepFree ? { freeEvidence: true as const } : {}) },
-          mergedPriceClass,
-        ),
-      );
+        ...(hasExplicitFreePrice(entry) ? { freeEvidence: true as const } : {}),
+        ...(classification.modality === 'chat' ? {} : { chat: false as const }),
+        ...classification,
+      });
+    } else if (!hasExplicitFreePrice(entry)) {
+      const previous = models.get(id);
+      if (previous?.freeEvidence) {
+        const { freeEvidence: _free, ...withoutEvidence } = previous;
+        models.set(id, withoutEvidence);
+      }
     }
   }
   if (rows.length > 0 && models.size === 0) return undefined;

@@ -73,7 +73,7 @@ test('provider-account-helpers validates SSRF origins, auto-slugs custom IDs, cl
       authMechanism: 'keyless_or_api_key',
       credentialConfigured: false,
     }),
-    'custom',
+    'unavailable',
   );
   assert.equal(
     classifyProviderRowType({
@@ -82,7 +82,7 @@ test('provider-account-helpers validates SSRF origins, auto-slugs custom IDs, cl
       authMechanism: 'keyless_or_api_key',
       credentialConfigured: false,
     }),
-    'keyless',
+    'unavailable',
   );
   assert.equal(
     classifyProviderRowType({
@@ -91,7 +91,7 @@ test('provider-account-helpers validates SSRF origins, auto-slugs custom IDs, cl
       authMechanism: 'api_key',
       credentialConfigured: true,
     }),
-    'free',
+    'general',
   );
   assert.equal(
     classifyProviderRowType({
@@ -100,7 +100,7 @@ test('provider-account-helpers validates SSRF origins, auto-slugs custom IDs, cl
       authMechanism: 'api_key',
       credentialConfigured: true,
     }),
-    'payg',
+    'general',
   );
 
   // Quota input parsing
@@ -111,7 +111,7 @@ test('provider-account-helpers validates SSRF origins, auto-slugs custom IDs, cl
   assert.deepEqual(parseQuotaLimitInput('12.5'), { ok: false });
 });
 
-test('built-in /providers list-first UX: search, filter pills, inline Settings edit, custom origin SSRF guard, delete confirm, + Custom Provider modal, and searchable + Add Provider catalog modal', async () => {
+test('built-in /providers list-first UX: active settings, closed-row unavailable state, delete confirm, and supported catalog picker', async () => {
   const root = new FakeNode('div');
   const i18n = createI18n({ navigator: { language: 'en-US' } });
   const writes: Record<string, unknown>[] = [];
@@ -119,7 +119,7 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
     {
       accountId: 'acct-google-01',
       providerKind: 'google',
-      label: 'Google AI Studio Free',
+      label: 'Google AI Studio',
       origin: 'https://generativelanguage.googleapis.com',
       enabled: true,
       authMechanism: 'api_key',
@@ -270,7 +270,6 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
                   ...a,
                   label: body.label,
                   enabled: body.enabled,
-                  origin: body.origin ?? a.origin,
                   quotaLimit: body.quotaLimit ?? null,
                   quotaUnit: body.quotaUnit ?? null,
                   quotaResetPolicy: body.quotaResetPolicy ?? null,
@@ -331,7 +330,7 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
     'zero inline style attributes allowed',
   );
 
-  // 2. Main surface has ZERO 42-card catalog wall and renders all 4 account rows cleanly
+  // 2. Main surface renders all four historical/active rows without a catalog wall or custom shortcut
   assert.equal(
     all(root).filter((n) => (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'))
       .length,
@@ -342,26 +341,25 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
   assert.match(initialText, /1,500 RPD/u);
   assert.match(initialText, /Unlimited/u);
   assert.match(initialText, /Encrypted · wk-1/u);
-  assert.match(initialText, /Keyless/u);
-  assert.match(initialText, /Custom/u);
+  assert.match(initialText, /Unavailable/u);
   assert.match(initialText, /\+ Add Provider/u);
-  assert.match(initialText, /\+ Custom Provider/u);
+  assert.doesNotMatch(initialText, /\+ Custom Provider|Pay-as-you-go/u);
+  assert.equal(
+    all(root).some((n) => n.attributes['data-action'] === 'pa-open-custom'),
+    false,
+  );
+  assert.equal(
+    all(root).some((n) => n.attributes['data-provider-tab'] === 'custom'),
+    false,
+  );
 
-  // 3. Compact filter pills (Enabled, Disabled, Custom, All)
+  // 3. Compact filter pills (Enabled, Disabled, All)
   all(root)
     .find((n) => n.attributes['data-provider-tab'] === 'disabled')
     ?.fire('click');
   await flush();
   assert.equal(all(root).filter((n) => 'data-account-row' in n.attributes).length, 1);
   assert.match(textOf(root), /OpenAI Backup/u);
-
-  all(root)
-    .find((n) => n.attributes['data-provider-tab'] === 'custom')
-    ?.fire('click');
-  await flush();
-  assert.equal(all(root).filter((n) => 'data-account-row' in n.attributes).length, 1);
-  assert.match(textOf(root), /EU vLLM Endpoint/u);
-
   all(root)
     .find((n) => n.attributes['data-provider-tab'] === 'all')
     ?.fire('click');
@@ -377,65 +375,46 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
   listSearch.fire('input');
   assert.equal(all(root).filter((n) => 'data-account-row' in n.attributes).length, 4);
 
-  // 5. Inline Settings on custom provider: rejects SSRF origin, then saves valid origin + Clear to Unlimited
+  // 5. Closed rows expose only disable/delete history actions; active providers keep settings.
+  assert.equal(
+    all(root).some((n) => n.attributes['data-action'] === 'pa-settings:custom-vllm-eu'),
+    false,
+  );
+  assert.equal(
+    all(root).some((n) => n.attributes['data-action'] === 'pa-rotate:custom-vllm-eu'),
+    false,
+  );
   all(root)
-    .find((n) => n.attributes['data-action'] === 'pa-settings:custom-vllm-eu')
+    .find((n) => n.attributes['data-action'] === 'pa-settings:acct-google-01')
     ?.fire('click');
   await flush();
-  assert.ok(all(root).some((n) => n.attributes['data-settings-panel'] === 'custom-vllm-eu'));
-
-  const editOrigin = all(root).find((n) => n.attributes['data-field'] === 'pa-edit-origin');
+  assert.ok(all(root).some((n) => n.attributes['data-settings-panel'] === 'acct-google-01'));
+  assert.equal(
+    all(root).some((n) => n.attributes['data-field'] === 'pa-edit-origin'),
+    false,
+    'active provider origin stays pinned and read-only',
+  );
   const editLabel = all(root).find((n) => n.attributes['data-field'] === 'pa-edit-label');
   const settingsForm = all(root).find((n) => n.attributes['data-form'] === 'pa-settings-update');
-  assert.ok(editOrigin && editLabel && settingsForm);
-
-  // Reject private/loopback origin client-side
-  editOrigin.value = 'https://127.0.0.1';
-  editOrigin.fire('input');
-  settingsForm.fire('submit');
-  await flush();
-  assert.equal(writes.length, 0, 'SSRF origin update must be blocked client-side');
-  assert.match(textOf(root), /valid public HTTPS origin/i);
-
-  // Clear quota to Unlimited and save valid public HTTPS origin
   const clearQuotaBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-clear-quota');
-  const editOriginAfter = all(root).find((n) => n.attributes['data-field'] === 'pa-edit-origin');
-  const editLabelAfter = all(root).find((n) => n.attributes['data-field'] === 'pa-edit-label');
-  const settingsFormAfter = all(root).find(
-    (n) => n.attributes['data-form'] === 'pa-settings-update',
-  );
-  assert.ok(clearQuotaBtn && editOriginAfter && editLabelAfter && settingsFormAfter);
-  editLabelAfter.value = 'EU vLLM v2';
-  editLabelAfter.fire('input');
-  editOriginAfter.value = 'https://vllm-v2.example.com';
-  editOriginAfter.fire('input');
+  assert.ok(editLabel && settingsForm && clearQuotaBtn);
+  editLabel.value = 'Google Renamed';
+  editLabel.fire('input');
   clearQuotaBtn.fire('click');
-  settingsFormAfter.fire('submit');
+  settingsForm.fire('submit');
   await flush();
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0], {
     action: 'update',
-    accountId: 'custom-vllm-eu',
-    label: 'EU vLLM v2',
+    accountId: 'acct-google-01',
+    label: 'Google Renamed',
     enabled: true,
-    origin: 'https://vllm-v2.example.com',
     quotaLimit: null,
     quotaUnit: null,
     quotaResetPolicy: null,
   });
 
-  // 6. Inline Settings on catalog provider (google) does NOT show editable origin input
-  all(root)
-    .find((n) => n.attributes['data-action'] === 'pa-settings:acct-google-01')
-    ?.fire('click');
-  await flush();
-  assert.equal(
-    all(root).some((n) => n.attributes['data-field'] === 'pa-edit-origin'),
-    false,
-    'pinned catalog provider must not allow editing origin',
-  );
-
-  // 7. Quick Delete with 2-step confirmation
+  // 6. Quick Delete with 2-step confirmation on a historical row
   all(root)
     .find((n) => n.attributes['data-action'] === 'pa-delete:acct-openai-disabled')
     ?.fire('click');
@@ -446,75 +425,12 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
   assert.ok(confirmDel);
   confirmDel.fire('click');
   await flush();
-  assert.deepEqual(writes[1], { action: 'delete', accountId: 'acct-openai-disabled' });
+  assert.ok(
+    writes.some((write) => write.action === 'delete' && write.accountId === 'acct-openai-disabled'),
+  );
   assert.equal(all(root).filter((n) => 'data-account-row' in n.attributes).length, 3);
 
-  // 8. + Custom Provider modal: auto-slug Account ID, SSRF rejection, then create encrypted + quota
-  all(root)
-    .find((n) => n.attributes['data-action'] === 'pa-open-custom')
-    ?.fire('click');
-  await flush();
-  assert.ok(all(root).some((n) => n.attributes['data-modal'] === 'pa-custom'));
-
-  const customLabel = all(root).find((n) => n.attributes['data-field'] === 'pa-label');
-  const customId = all(root).find((n) => n.attributes['data-field'] === 'pa-account-id');
-  const customOrigin = all(root).find((n) => n.attributes['data-field'] === 'pa-origin');
-  const customSecret = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
-  const customLimit = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
-  const customUnit = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-unit');
-  const customForm = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
-  assert.ok(
-    customLabel &&
-      customId &&
-      customOrigin &&
-      customSecret &&
-      customLimit &&
-      customUnit &&
-      customForm,
-  );
-
-  customLabel.value = 'Together Private Gateway';
-  customLabel.fire('input');
-  assert.equal(
-    customId.value,
-    'custom-together-private-gateway',
-    'display name must auto-slug Account ID',
-  );
-
-  // Reject metadata IP SSRF
-  customOrigin.value = 'https://169.254.169.254';
-  customOrigin.fire('input');
-  customSecret.value = 'synthetic-custom-secret-999';
-  customForm.fire('submit');
-  await flush();
-  assert.equal(writes.length, 2, 'SSRF origin must abort custom provider creation');
-  assert.equal(customSecret.value, '', 'secret must clear even when validation rejects');
-
-  // Now submit valid public HTTPS custom provider with TPM cap
-  const customOrigin2 = all(root).find((n) => n.attributes['data-field'] === 'pa-origin');
-  const customSecret2 = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
-  const customLimit2 = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
-  const customUnit2 = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-unit');
-  const customForm2 = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
-  assert.ok(customOrigin2 && customSecret2 && customLimit2 && customUnit2 && customForm2);
-  customOrigin2.value = 'https://gateway.example.org';
-  customOrigin2.fire('input');
-  customSecret2.value = 'synthetic-custom-secret-valid';
-  customLimit2.value = '250000';
-  customLimit2.fire('input');
-  customUnit2.value = 'TPM';
-  customUnit2.fire('change');
-  customForm2.fire('submit');
-  await flush();
-  assert.equal(writes.length, 3);
-  assert.equal(writes[2]?.providerKind, 'custom');
-  assert.equal(writes[2]?.accountId, 'custom-together-private-gateway');
-  assert.equal(writes[2]?.origin, 'https://gateway.example.org');
-  assert.equal(writes[2]?.quotaUnit, 'TPM');
-  assert.equal(writes[2]?.quotaLimit, 250000);
-  assert.doesNotMatch(textOf(root), /synthetic-custom-secret-valid/u);
-
-  // 9. + Add Provider modal search narrows 42 catalog providers cleanly
+  // 7. + Add Provider modal lists only active selectable catalog entries and connects cleanly.
   all(root)
     .find((n) => n.attributes['data-action'] === 'pa-open-catalog')
     ?.fire('click');
@@ -526,6 +442,10 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
       .length,
     PROVIDER_CATALOG.length,
   );
+  assert.equal(
+    all(root).some((n) => n.attributes['data-modal'] === 'pa-custom'),
+    false,
+  );
   catSearch.value = 'cerebras';
   catSearch.fire('input');
   const matched = all(root).filter((n) =>
@@ -533,6 +453,20 @@ test('built-in /providers list-first UX: search, filter pills, inline Settings e
   );
   assert.equal(matched.length, 1);
   assert.equal(matched[0]?.attributes['data-action'], 'pa-catalog-connect:cerebras');
+  matched[0]?.fire('click');
+  await flush();
+  assert.ok(all(root).some((n) => n.attributes['data-modal'] === 'pa-catalog-connect'));
+  const createForm = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
+  const secret = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
+  assert.ok(createForm && secret);
+  secret.value = 'synthetic-cerebras-secret';
+  createForm.fire('submit');
+  await flush();
+  const createdWrite = writes.find((write) => write.action === 'create');
+  assert.equal(createdWrite?.providerKind, 'cerebras');
+  assert.equal(createdWrite?.accountId, 'acct-cerebras-01');
+  assert.equal(createdWrite?.origin, 'https://api.cerebras.ai');
+  assert.doesNotMatch(textOf(root), /synthetic-cerebras-secret/u);
 });
 
 test('built-in Providers joins Models account issues, filters with search/tabs, and clears on session events', async () => {
@@ -927,27 +861,25 @@ test('shadcn ProvidersView SSR renders list view cleanly in en and ko with zero 
   const enHtml = renderView('en');
   assert.doesNotMatch(enHtml, /\bstyle=/iu);
   assert.match(enHtml, /\+ Add Provider/u);
-  assert.match(enHtml, /\+ Custom Provider/u);
+  assert.doesNotMatch(enHtml, /\+ Custom Provider|Custom \(1\)/u);
   assert.match(enHtml, /All \(2\)/u);
   assert.match(enHtml, /Enabled \(1\)/u);
   assert.match(enHtml, /Disabled \(1\)/u);
-  assert.match(enHtml, /Custom \(1\)/u);
+  assert.match(enHtml, /Unavailable/u);
   assert.match(enHtml, /1,500 RPD/u);
   assert.match(enHtml, /Encrypted · wk-1/u);
-  assert.match(enHtml, /Keyless/u);
   assert.match(enHtml, /Settings/u);
   assert.match(enHtml, /Delete/u);
 
   const koHtml = renderView('ko');
   assert.doesNotMatch(koHtml, /\bstyle=/iu);
   assert.match(koHtml, /\+ 공급자 추가/u);
-  assert.match(koHtml, /\+ 커스텀 공급자/u);
+  assert.doesNotMatch(koHtml, /\+ 커스텀 공급자|커스텀 \(1\)/u);
   assert.match(koHtml, /전체 \(2\)/u);
   assert.match(koHtml, /활성 \(1\)/u);
   assert.match(koHtml, /비활성 \(1\)/u);
-  assert.match(koHtml, /커스텀 \(1\)/u);
+  assert.match(koHtml, /사용 불가/u);
   assert.match(koHtml, /암호화됨 · wk-1/u);
-  assert.match(koHtml, /키 불필요/u);
   assert.match(koHtml, /설정/u);
   assert.match(koHtml, /삭제/u);
 });

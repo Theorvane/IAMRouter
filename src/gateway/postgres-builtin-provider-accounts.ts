@@ -1,15 +1,20 @@
-import { isExecutableProviderDestination } from '../providers/destination-policy.ts';
+import {
+  isExecutableProviderDestination,
+  isKnownRetiredDestination,
+  isRetiredProviderKind,
+} from '../providers/destination-policy.ts';
 import {
   CLOUDFLARE_ACCOUNT_ID_PATTERN,
   isSafePublicHttpsOrigin,
   isValidCloudflareCombinedCredential,
 } from '../providers/free-tier-openai-compat.ts';
-import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
+import { getProviderCatalogEntry, isClosedProviderKind } from '../providers/provider-catalog.ts';
 import { createDurableAuditConnection } from '../storage/durable-audit-connection.ts';
 import { createEncryptedProviderStore } from '../storage/encrypted-provider-storage.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
   type BuiltinManagementProviderAccountsPort,
+  PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL,
   type ProviderAccountAuditContext,
   type ProviderAccountWriteAction,
   type ProviderAccountWriteResult,
@@ -109,6 +114,18 @@ async function appendAudit(
 const selectColumns = `account_id, provider_kind, label, origin, enabled,
   auth_mechanism, billing_tier, quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms,
   credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms`;
+
+/** Stored rows remain readable, disableable and deletable, never executable or rewritable. */
+function isClosedStoredAccount(providerKind: string, origin: unknown): boolean {
+  if (
+    isRetiredProviderKind(providerKind) ||
+    isClosedProviderKind(providerKind) ||
+    isKnownRetiredDestination(origin)
+  )
+    return true;
+  const catalog = getProviderCatalogEntry(providerKind);
+  return !catalog || typeof origin !== 'string' || origin !== catalog.defaultOrigin;
+}
 
 function encodeCredentialForStorage(input: {
   readonly providerKind: string;
@@ -228,7 +245,13 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
       return await durable.transaction(async (tx) => {
         const nowMs = currentTime();
         if (mutation.action === 'create') {
-          if (!isExecutableProviderDestination(mutation.providerKind, mutation.origin)) {
+          await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
+          const catalog = getProviderCatalogEntry(mutation.providerKind);
+          if (
+            !catalog ||
+            mutation.origin !== catalog.defaultOrigin ||
+            !isExecutableProviderDestination(mutation.providerKind, mutation.origin)
+          ) {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
             return { status: 'invalid' };
           }
@@ -240,6 +263,20 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'conflict');
             return { status: 'conflict' };
           }
+          const modelTable = await tx.query(
+            "SELECT to_regclass('self_service_registered_models') IS NOT NULL AS present",
+            [],
+          );
+          if (asRow(modelTable.rows[0] ?? {}).present === true) {
+            const bound = await tx.query(
+              "SELECT 1 FROM self_service_registered_models WHERE account_id=$1 OR definition->>'accountId'=$1 LIMIT 1",
+              [mutation.accountId],
+            );
+            if (bound.rows.length > 0) {
+              await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'conflict');
+              return { status: 'conflict' };
+            }
+          }
           const secretToStore = encodeCredentialForStorage({
             providerKind: mutation.providerKind,
             credential: mutation.credential,
@@ -250,7 +287,6 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
             return { status: 'invalid' };
           }
-          const catalog = getProviderCatalogEntry(mutation.providerKind);
           const isKeylessAnonymous =
             mutation.keyless === true &&
             catalog?.keylessAllowed === true &&
@@ -302,6 +338,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           return { status: 'ok', account: mapAccountRow(inserted.rows[0]) };
         }
 
+        await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
         const existing = await tx.query(
           `SELECT ${selectColumns}, credential_ref
            FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE`,
@@ -316,28 +353,6 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
         const existingProviderKind = String(existingRow.provider_kind ?? '');
         if (typeof credentialRef !== 'string' || !credentialRef) {
           throw new Error('Provider account store unavailable');
-        }
-
-        const proposedOrigin =
-          mutation.action === 'update' && mutation.origin !== undefined
-            ? mutation.origin
-            : existingRow.origin;
-        const activates =
-          mutation.action === 'rotate-credential' ||
-          ((mutation.action === 'update' || mutation.action === 'set-enabled') &&
-            mutation.enabled &&
-            existingRow.enabled !== true);
-        const changesOrigin =
-          mutation.action === 'update' &&
-          mutation.origin !== undefined &&
-          mutation.origin !== existingRow.origin;
-        if (
-          (activates || changesOrigin) &&
-          (!isExecutableProviderDestination(existingProviderKind, existingRow.origin) ||
-            !isExecutableProviderDestination(existingProviderKind, proposedOrigin))
-        ) {
-          await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'invalid');
-          return { status: 'invalid' };
         }
 
         if (mutation.action === 'delete') {
@@ -370,6 +385,45 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           });
           await appendAudit(tx, nowMs, context, 'delete', mutation.accountId, 'allowed');
           return { status: 'ok', account: deletedSnapshot };
+        }
+
+        if (isClosedStoredAccount(existingProviderKind, existingRow.origin)) {
+          if (mutation.action === 'set-enabled' && mutation.enabled === false) {
+            const disabled = await tx.query(
+              `UPDATE management_provider_accounts
+               SET enabled = false, updated_at_ms = $2
+               WHERE account_id = $1
+               RETURNING ${selectColumns}`,
+              [mutation.accountId, nowMs],
+            );
+            if (disabled.rows.length !== 1) throw new Error('Provider account write unavailable');
+            await appendAudit(tx, nowMs, context, 'set-enabled', mutation.accountId, 'allowed');
+            return { status: 'ok', account: mapAccountRow(disabled.rows[0]) };
+          }
+          await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'invalid');
+          return { status: 'invalid' };
+        }
+
+        const proposedOrigin =
+          mutation.action === 'update' && mutation.origin !== undefined
+            ? mutation.origin
+            : existingRow.origin;
+        const activates =
+          mutation.action === 'rotate-credential' ||
+          ((mutation.action === 'update' || mutation.action === 'set-enabled') &&
+            mutation.enabled &&
+            existingRow.enabled !== true);
+        const changesOrigin =
+          mutation.action === 'update' &&
+          mutation.origin !== undefined &&
+          mutation.origin !== existingRow.origin;
+        if (
+          (activates || changesOrigin) &&
+          (!isExecutableProviderDestination(existingProviderKind, existingRow.origin) ||
+            !isExecutableProviderDestination(existingProviderKind, proposedOrigin))
+        ) {
+          await appendAudit(tx, nowMs, context, mutation.action, mutation.accountId, 'invalid');
+          return { status: 'invalid' };
         }
 
         if (mutation.action === 'rotate-credential') {

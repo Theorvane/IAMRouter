@@ -191,7 +191,7 @@ test('each failure class has its own reason code and a secret-free log entry', a
           {
             event: 'model_discovery_failed',
             accountId: 'one',
-            providerKind: 'custom',
+            providerKind: 'cerebras',
             reason: code,
             ...(status ? { httpStatus: status } : {}),
           },
@@ -300,7 +300,6 @@ test('each provider dialect lists models through its own fixed path, header and 
         'Bearer cf-secret-token-000000000000',
       ],
       ['ollama', 'https://ollama.com', 'ollama-secret', '/v1/models', 'Bearer ollama-secret'],
-      ['sealion', 'https://api.sea-lion.ai', 'sea-secret', '/v1/models', 'Bearer sea-secret'],
       [
         'cohere',
         'https://api.cohere.com',
@@ -363,6 +362,18 @@ test('each provider dialect lists models through its own fixed path, header and 
       const result = await runtime.discover(providerKind);
       assert.equal(result.data.length, 1, providerKind);
       assert.deepEqual(seen, [{ path, auth }], providerKind);
+    }
+    for (const inactive of ['sealion', 'custom', 'puter', 'openrouter'] as const) {
+      const rejected = await f.accounts.write(actor, {
+        action: 'create',
+        accountId: `closed-${inactive}`,
+        providerKind: inactive,
+        origin: inactive === 'openrouter' ? 'https://openrouter.ai' : 'https://api.sea-lion.ai',
+        label: 'Closed fixture',
+        enabled: true,
+        credential: 'synthetic-closed-secret',
+      });
+      assert.equal(rejected.status, 'invalid', inactive);
     }
   } finally {
     await f.close();

@@ -130,7 +130,12 @@ test('optional policy storage is explicit, audited, transactional and cannot sur
       [{ policy: 'all' }],
     );
     await f.exec('ALTER TABLE self_service_management_audit DROP CONSTRAINT block_policy');
+    const surviving = await f.service.listModels();
     await f.accounts.write(actor, { action: 'delete', accountId: 'mixed' });
+    await f.service.writeModel(actor, {
+      action: 'remove',
+      ids: surviving.map((model) => model.id),
+    });
     await f.addAccount({ accountId: 'mixed' });
     assert.equal(
       (await f.connection.query('SELECT policy FROM self_service_discovery_policy', [])).rows
@@ -259,6 +264,63 @@ test('native policy read denial and table lock are bounded, recoverable and do n
     assert.equal((await readDiscoveryPolicy(f.connection, account)).status, 'available');
   } finally {
     await f.exec(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+    await f.close();
+  }
+});
+
+test('closed, retired and noncanonical accounts reject discovery policy writes while policy-only reads remain available', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-discovery-policy.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    const cases = [
+      ['custom-closed', 'custom', 'https://legacy.example.com'],
+      ['kilo-closed', 'kilo', 'https://api.kilo.ai'],
+      ['openrouter-closed', 'openrouter', 'https://openrouter.ai'],
+      ['noncanonical-closed', 'cerebras', 'https://evil.example.test'],
+    ] as const;
+    for (const [accountId, providerKind, origin] of cases) {
+      await f.addAccount({
+        accountId,
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
+      });
+      await f.service.writeModel(actor, {
+        action: 'discovery-policy',
+        accountId,
+        policy: 'all',
+      });
+      await f.connection.query(
+        'UPDATE management_provider_accounts SET provider_kind=$2,origin=$3 WHERE account_id=$1',
+        [accountId, providerKind, origin],
+      );
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'discovery-policy',
+          accountId,
+          policy: 'reviewed',
+        }),
+        (error: unknown) => error instanceof Error && 'status' in error && error.status === 400,
+      );
+      assert.deepEqual(
+        (
+          await f.connection.query(
+            'SELECT policy FROM self_service_discovery_policy WHERE account_id=$1',
+            [accountId],
+          )
+        ).rows,
+        [{ policy: 'all' }],
+      );
+      const policyOnly = await f.service.readDiscoveryPreference(accountId);
+      assert.equal(policyOnly.policy.override, 'all');
+      assert.equal(policyOnly.policy.effective, 'all');
+      assert.equal(policyOnly.policy.status, 'available');
+    }
+  } finally {
     await f.close();
   }
 });

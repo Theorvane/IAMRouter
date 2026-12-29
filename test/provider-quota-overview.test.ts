@@ -231,9 +231,13 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
           (p) => p.kind === 'cloudflare' && p.authMechanism === 'account_id_token',
         ),
       );
-      assert.ok(
-        catalogJson.data.some((p) => p.kind === 'kilo' && p.authMechanism === 'keyless_or_api_key'),
-      );
+      for (const inactive of ['kilo', 'custom', 'openrouter', 'puter', 'aihorde']) {
+        assert.equal(
+          catalogJson.data.some((p) => p.kind === inactive),
+          false,
+          `${inactive} must not be selectable`,
+        );
+      }
 
       // Register free-tier providers, Cloudflare account_id_token, keyless Kilo, capped OpenAI, unlimited Anthropic
       const createAccount = (body: Record<string, unknown>) =>
@@ -292,9 +296,9 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       const legacy = await createAccount({
         action: 'create',
         accountId: 'acct-or-free-01',
-        providerKind: 'custom',
+        providerKind: 'cerebras',
         label: 'Historical fixture',
-        origin: 'https://legacy.fixture.example',
+        origin: 'https://api.cerebras.ai',
         enabled: true,
         credential: 'synthetic-legacy-key',
         billingTier: 'free',
@@ -304,16 +308,15 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       });
       assert.equal(legacy.status, 201, legacy.text);
       await db.query(
-        "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai',label='OpenRouter Free' WHERE account_id='acct-or-free-01'",
+        "UPDATE management_provider_accounts SET provider_kind='openrouter',origin='https://openrouter.ai',label='OpenRouter Free',cooldown_until_ms=$1 WHERE account_id='acct-or-free-01'",
+        [now + 42_000],
       );
-
-      // Put OpenRouter Free in cooldown for 42 seconds
       const cdRes = await createAccount({
         action: 'set-cooldown',
         accountId: 'acct-or-free-01',
         cooldownUntilMs: now + 42_000,
       });
-      assert.equal(cdRes.status, 200, cdRes.text);
+      assert.equal(cdRes.status, 400, 'closed rows reject cooldown writes');
 
       // Cloudflare account_id_token: stores encrypted "accountId:token" without exposing either
       const cfRes = await createAccount({
@@ -338,23 +341,52 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         'cfaccount123456:synthetic-cf-token-value',
       );
 
-      // Keyless Kilo Gateway
-      const kiloRes = await createAccount({
-        action: 'create',
-        accountId: 'acct-kilo-anon',
-        providerKind: 'kilo',
-        label: 'Kilo Anonymous',
-        origin: 'https://api.kilo.ai',
-        enabled: true,
-        keyless: true,
-      });
-      assert.equal(kiloRes.status, 201, kiloRes.text);
-      assert.equal(await encStore.read('provider-account:acct-kilo-anon'), 'anonymous');
-      const kiloBody = JSON.parse(kiloRes.text) as {
-        account: { credentialConfigured: boolean; credentialKeyVersion: string | null };
-      };
-      assert.equal(kiloBody.account.credentialConfigured, false);
-      assert.equal(kiloBody.account.credentialKeyVersion, null);
+      // Unverified B-only keyless provider and custom connections are closed for creation
+      for (const [body, accountId] of [
+        [
+          {
+            action: 'create',
+            accountId: 'acct-kilo-anon',
+            providerKind: 'kilo',
+            label: 'Kilo Anonymous',
+            origin: 'https://api.kilo.ai',
+            enabled: true,
+            keyless: true,
+          },
+          'acct-kilo-anon',
+        ],
+        [
+          {
+            action: 'create',
+            accountId: 'acct-custom-keyless',
+            providerKind: 'custom',
+            label: 'Custom Keyless',
+            origin: 'https://open.example.com',
+            enabled: true,
+            keyless: true,
+          },
+          'acct-custom-keyless',
+        ],
+        [
+          {
+            action: 'create',
+            accountId: 'acct-custom-encrypted',
+            providerKind: 'custom',
+            label: 'Custom Encrypted',
+            origin: 'https://vllm.example.com',
+            enabled: true,
+            credential: 'synthetic-custom-vllm-secret',
+            quotaUnit: 'TPM',
+            quotaLimit: 120_000,
+            quotaResetPolicy: 'rolling_1m',
+          },
+          'acct-custom-encrypted',
+        ],
+      ] as const) {
+        const result = await createAccount(body as Record<string, unknown>);
+        assert.equal(result.status, 400, `${accountId}: ${result.text}`);
+        assert.equal(await encStore.read(`provider-account:${accountId}`), undefined);
+      }
 
       // User-capped OpenAI (PAYG with explicit daily TPD cap -> billingTier: 'capped')
       const openaiCapRes = await createAccount({
@@ -660,8 +692,8 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       });
       assert.equal(revertAnthropicRes.status, 200, revertAnthropicRes.text);
 
-      // P3 multi-unit freePool reports otherUnitCount (Cloudflare NEURONS_DAY + Kilo RPH = 2) and does not count requests as neurons
-      assert.equal(adminOverview.providerUsage.freePool.otherUnitCount, 2);
+      // P3 multi-unit freePool reports otherUnitCount (Cloudflare NEURONS_DAY only) and does not count requests as neurons
+      assert.equal(adminOverview.providerUsage.freePool.otherUnitCount, 1);
       const cfQuota = adminOverview.providerQuotas.find((q) => q.accountId === 'acct-cf-01');
       assert.ok(cfQuota);
       assert.equal(cfQuota.unit, 'NEURONS_DAY');
@@ -725,7 +757,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       assert.deepEqual(rrOverview.providerQuotas, []);
       assert.equal(rrOverview.providerUsage.freePool.totalCapacity, 0);
 
-      // Issue #1186: First-class custom provider create (encrypted + TPM & keyless), origin update with SSRF/pinning guards, rotation, and audited delete
+      // Historical closed/custom origins cannot be created or rebound; active accounts retain rotation and delete
       const customEncRes = await createAccount({
         action: 'create',
         accountId: 'custom-vllm-prod',
@@ -738,80 +770,9 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         quotaLimit: 120_000,
         quotaResetPolicy: 'rolling_1m',
       });
-      assert.equal(customEncRes.status, 201, customEncRes.text);
+      assert.equal(customEncRes.status, 400);
       assert.ok(!customEncRes.text.includes('synthetic-custom-vllm-secret'));
-      const customEncBody = JSON.parse(customEncRes.text) as {
-        account: {
-          accountId: string;
-          providerKind: string;
-          origin: string;
-          quotaUnit: string | null;
-          quotaLimit: number | null;
-          credentialConfigured: boolean;
-          credentialKeyVersion: string | null;
-        };
-      };
-      assert.equal(customEncBody.account.origin, 'https://vllm.example.com');
-      assert.equal(customEncBody.account.quotaUnit, 'TPM');
-      assert.equal(customEncBody.account.quotaLimit, 120_000);
-      assert.equal(customEncBody.account.credentialConfigured, true);
-      assert.equal(customEncBody.account.credentialKeyVersion, 'wk-1');
 
-      // Custom keyless creation
-      const customKeylessRes = await createAccount({
-        action: 'create',
-        accountId: 'custom-open-gateway',
-        providerKind: 'custom',
-        label: 'Open Custom Gateway',
-        origin: 'https://open.example.com',
-        enabled: true,
-        keyless: true,
-      });
-      assert.equal(customKeylessRes.status, 201, customKeylessRes.text);
-      const customKeylessBody = JSON.parse(customKeylessRes.text) as {
-        account: { credentialConfigured: boolean; credentialKeyVersion: string | null };
-      };
-      assert.equal(customKeylessBody.account.credentialConfigured, false);
-      assert.equal(customKeylessBody.account.credentialKeyVersion, null);
-      assert.equal(await encStore.read('provider-account:custom-open-gateway'), 'anonymous');
-
-      // Update custom origin to another public HTTPS origin succeeds
-      const customOriginUpdateRes = await createAccount({
-        action: 'update',
-        accountId: 'custom-vllm-prod',
-        label: 'Custom vLLM v2',
-        enabled: true,
-        origin: 'https://vllm-v2.example.com',
-        quotaLimit: null,
-        quotaUnit: null,
-        quotaResetPolicy: null,
-      });
-      assert.equal(customOriginUpdateRes.status, 200, customOriginUpdateRes.text);
-      const customOriginUpdateBody = JSON.parse(customOriginUpdateRes.text) as {
-        account: { origin: string; label: string; quotaLimit: number | null };
-      };
-      assert.equal(customOriginUpdateBody.account.origin, 'https://vllm-v2.example.com');
-      assert.equal(customOriginUpdateBody.account.label, 'Custom vLLM v2');
-      assert.equal(customOriginUpdateBody.account.quotaLimit, null);
-
-      // SSRF guard on update: private/loopback/metadata origin MUST be rejected (400)
-      for (const ssrfOrigin of [
-        'https://127.0.0.1',
-        'https://10.0.0.5',
-        'https://169.254.169.254',
-        'https://localhost',
-      ]) {
-        const badUpdate = await createAccount({
-          action: 'update',
-          accountId: 'custom-vllm-prod',
-          label: 'Custom SSRF Attempt',
-          enabled: true,
-          origin: ssrfOrigin,
-        });
-        assert.equal(badUpdate.status, 400, `expected 400 for SSRF origin ${ssrfOrigin}`);
-      }
-
-      // Origin pinning guard on update: changing catalog provider origin MUST be rejected (400)
       const pinnedOverrideRes = await createAccount({
         action: 'update',
         accountId: 'acct-groq-main',
@@ -821,61 +782,56 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       });
       assert.equal(pinnedOverrideRes.status, 400);
 
-      // Rotate keyless custom account to encrypted key, then back to keyless
-      const rotToKeyRes = await createAccount({
+      // Rotation on an active provider account still works and remains write-only.
+      const rotateGroqRes = await createAccount({
         action: 'rotate-credential',
-        accountId: 'custom-open-gateway',
-        credential: 'synthetic-upgraded-custom-key',
+        accountId: 'acct-groq-main',
+        credential: 'synthetic-groq-rotated',
       });
-      assert.equal(rotToKeyRes.status, 200, rotToKeyRes.text);
-      const rotToKeyBody = JSON.parse(rotToKeyRes.text) as {
-        account: { credentialConfigured: boolean; credentialKeyVersion: string | null };
-      };
-      assert.equal(rotToKeyBody.account.credentialConfigured, true);
-      assert.equal(rotToKeyBody.account.credentialKeyVersion, 'wk-1');
+      assert.equal(rotateGroqRes.status, 200, rotateGroqRes.text);
       assert.equal(
-        await encStore.read('provider-account:custom-open-gateway'),
-        'synthetic-upgraded-custom-key',
+        await encStore.read('provider-account:acct-groq-main'),
+        'synthetic-groq-rotated',
       );
+      assert.ok(!rotateGroqRes.text.includes('synthetic-groq-rotated'));
 
-      const rotToKeylessRes = await createAccount({
-        action: 'rotate-credential',
-        accountId: 'custom-open-gateway',
-        keyless: true,
+      const tempRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-groq-temp',
+        providerKind: 'groq',
+        label: 'Temporary Groq',
+        origin: 'https://api.groq.com',
+        enabled: true,
+        credential: 'synthetic-groq-temp',
       });
-      assert.equal(rotToKeylessRes.status, 200, rotToKeylessRes.text);
-      const rotToKeylessBody = JSON.parse(rotToKeylessRes.text) as {
-        account: { credentialConfigured: boolean; credentialKeyVersion: string | null };
-      };
-      assert.equal(rotToKeylessBody.account.credentialConfigured, false);
-      assert.equal(rotToKeylessBody.account.credentialKeyVersion, null);
-      assert.equal(await encStore.read('provider-account:custom-open-gateway'), 'anonymous');
+      assert.equal(tempRes.status, 201, tempRes.text);
+      assert.equal(await encStore.read('provider-account:acct-groq-temp'), 'synthetic-groq-temp');
 
       // Delete action: unauthorized member is denied (403)
       const memberDeleteRes = await httpCall(port, '/management/v1/provider-accounts/write', {
         method: 'POST',
         cookie: member.cookie,
         csrf: member.csrf,
-        body: { action: 'delete', accountId: 'custom-open-gateway' },
+        body: { action: 'delete', accountId: 'acct-groq-temp' },
       });
       assert.equal(memberDeleteRes.status, 403);
 
       // Authorized admin delete removes account AND encrypted envelope and records durable audit
       const deleteRes = await createAccount({
         action: 'delete',
-        accountId: 'custom-open-gateway',
+        accountId: 'acct-groq-temp',
       });
       assert.equal(deleteRes.status, 200, deleteRes.text);
-      assert.equal(await encStore.read('provider-account:custom-open-gateway'), undefined);
+      assert.equal(await encStore.read('provider-account:acct-groq-temp'), undefined);
       const deleteAudit = await db.query(
-        `SELECT operation, outcome, account_id FROM management_provider_account_audit WHERE operation = 'delete' AND account_id = 'custom-open-gateway' AND outcome = 'allowed'`,
+        `SELECT operation, outcome, account_id FROM management_provider_account_audit WHERE operation = 'delete' AND account_id = 'acct-groq-temp' AND outcome = 'allowed'`,
       );
       assert.equal(deleteAudit.rows.length, 1);
 
       // Second delete returns 404 not_found
       const deleteAgainRes = await createAccount({
         action: 'delete',
-        accountId: 'custom-open-gateway',
+        accountId: 'acct-groq-temp',
       });
       assert.equal(deleteAgainRes.status, 404);
     } finally {

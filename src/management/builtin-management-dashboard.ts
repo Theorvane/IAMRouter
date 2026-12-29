@@ -427,8 +427,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let overviewUsageMode: 'all' | 'free' = 'all';
   let overviewQuotaFilter: 'all' | 'near' | 'exhausted' = 'all';
   let providerCatalog: Load<Json[]> = { state: 'idle' };
-  let providerModal: 'closed' | 'catalog' | 'catalog-connect' | 'custom' = 'closed';
-  let providerCatalogFilter: 'all' | 'free_tier' | 'account_plan' | 'standard' = 'all';
+  let providerModal: 'closed' | 'catalog' | 'catalog-connect' = 'closed';
   let providerCatalogSearch = '';
   let providerDraftKind = 'openai';
   let providerDraftOrigin = '';
@@ -441,7 +440,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let providerDraftQuotaUnit = 'RPD';
   let providerDraftQuotaReset = 'midnight_utc';
   let providerAccounts: Load<Json[]> = { state: 'idle' };
-  let providerFilter: { search: string; tab: 'all' | 'enabled' | 'disabled' | 'custom' } = {
+  let providerFilter: { search: string; tab: 'all' | 'enabled' | 'disabled' } = {
     search: '',
     tab: 'all',
   };
@@ -4926,7 +4925,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 1500, resetPolicy: 'midnight_pt' },
+        defaultQuota: {
+          unit: 'RPD',
+          limit: 1500,
+          rpm: 15,
+          resetPolicy: 'midnight_pt',
+        },
       },
       {
         kind: 'groq',
@@ -4937,7 +4941,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 1000, resetPolicy: 'rolling_24h' },
+        defaultQuota: {
+          unit: 'RPD',
+          limit: 1000,
+          rpm: 30,
+          resetPolicy: 'rolling_24h',
+        },
       },
       {
         kind: 'cerebras',
@@ -4948,7 +4957,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'TPD', limit: 1000000, resetPolicy: 'rolling_24h' },
+        defaultQuota: {
+          unit: 'TPD',
+          limit: 1000000,
+          rpm: 30,
+          resetPolicy: 'rolling_24h',
+        },
       },
       {
         kind: 'nvidia',
@@ -4959,7 +4973,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPM', limit: 40, resetPolicy: 'rolling_1m' },
+        forceSingleToolCall: true,
+        defaultQuota: {
+          unit: 'RPM',
+          limit: 40,
+          rpm: 40,
+          resetPolicy: 'rolling_1m',
+        },
       },
       {
         kind: 'mistral',
@@ -4970,7 +4990,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'TPD', limit: 500000, resetPolicy: 'rolling_24h' },
+        defaultQuota: {
+          unit: 'TPD',
+          limit: 500000,
+          rpm: 60,
+          resetPolicy: 'rolling_24h',
+        },
       },
       {
         kind: 'cohere',
@@ -4981,7 +5006,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 1000, resetPolicy: 'monthly_utc' },
+        defaultQuota: {
+          unit: 'RPD',
+          limit: 1000,
+          rpm: 20,
+          resetPolicy: 'monthly_utc',
+        },
       },
       {
         kind: 'cloudflare',
@@ -4993,7 +5023,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         authMechanism: 'account_id_token',
         keylessAllowed: false,
         requiresAccountId: true,
-        defaultQuota: { unit: 'NEURONS_DAY', limit: 10000, resetPolicy: 'midnight_utc' },
+        defaultQuota: {
+          unit: 'NEURONS_DAY',
+          limit: 10000,
+          resetPolicy: 'midnight_utc',
+        },
       },
       {
         kind: 'huggingface',
@@ -5004,7 +5038,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'oauth_token',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 300, resetPolicy: 'monthly_utc' },
+        defaultQuota: {
+          unit: 'RPD',
+          limit: 300,
+          resetPolicy: 'monthly_utc',
+        },
       },
       {
         kind: 'ollama',
@@ -5015,84 +5053,26 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         signupUrl: '',
         authMechanism: 'account_session',
         keylessAllowed: false,
-        defaultQuota: { unit: 'REQ_5H', limit: 100, resetPolicy: 'rolling_5h' },
+        defaultQuota: {
+          unit: 'REQ_5H',
+          limit: 100,
+          resetPolicy: 'rolling_5h',
+        },
       },
       {
-        kind: 'puter',
-        name: 'Puter',
-        category: 'account_plan',
-        billingTier: 'account',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'account_session',
-        keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 500, resetPolicy: 'monthly_utc' },
-      },
-      {
-        kind: 'kilo',
-        name: 'Kilo Gateway',
+        kind: 'zhipu',
+        name: 'Zhipu AI (Z.ai)',
         category: 'free_tier',
         billingTier: 'free',
         defaultOrigin: '',
         signupUrl: '',
-        authMechanism: 'keyless_or_api_key',
-        keylessAllowed: true,
-        defaultQuota: { unit: 'RPH', limit: 200, resetPolicy: 'rolling_1h' },
-      },
-      {
-        kind: 'ovh',
-        name: 'OVH AI Endpoints',
-        category: 'free_tier',
-        billingTier: 'free',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'keyless_or_api_key',
-        keylessAllowed: true,
-        defaultQuota: { unit: 'RPD', limit: 120, resetPolicy: 'rolling_24h' },
-      },
-      {
-        kind: 'aihorde',
-        name: 'AI Horde',
-        category: 'free_tier',
-        billingTier: 'free',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'keyless_or_api_key',
-        keylessAllowed: true,
-        defaultQuota: { unit: 'RPD', limit: 200, resetPolicy: 'rolling_24h' },
-      },
-      {
-        kind: 'opencode',
-        name: 'OpenCode Zen',
-        category: 'account_plan',
-        billingTier: 'account',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'oauth_device',
+        authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: { unit: 'RPD', limit: 200, resetPolicy: 'rolling_24h' },
-      },
-      {
-        kind: 'codex',
-        name: 'Codex Account',
-        category: 'account_plan',
-        billingTier: 'account',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'oauth_device',
-        keylessAllowed: false,
-        defaultQuota: { unit: 'REQ_5H', limit: 100, resetPolicy: 'rolling_5h' },
-      },
-      {
-        kind: 'custom',
-        name: 'Custom (OpenAI-compatible)',
-        category: 'custom',
-        billingTier: 'payg',
-        defaultOrigin: '',
-        signupUrl: '',
-        authMechanism: 'keyless_or_api_key',
-        keylessAllowed: true,
-        defaultQuota: null,
+        defaultQuota: {
+          unit: 'RPD',
+          limit: 200,
+          resetPolicy: 'midnight_utc',
+        },
       },
     ];
     const catalogEntries =
@@ -5181,87 +5161,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       'monthly_utc',
     ] as const;
 
-    const slugifyCustomId = (rawName: string): string => {
-      const ascii = rawName
-        .toLowerCase()
-        .normalize('NFKD')
-        .replace(/[^a-z0-9]+/gu, '-')
-        .replace(/^-+|-+$/gu, '');
-      const base = ascii ? `custom-${ascii}` : 'custom-provider';
-      return base.slice(0, 64).replace(/-+$/u, '') || 'custom-provider';
-    };
-
-    const isBlockedIpv4Host = (host: string): boolean => {
-      const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
-      if (!match) return false;
-      const octets = match.slice(1).map(Number);
-      if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-      const a = octets[0] ?? 0;
-      const b = octets[1] ?? 0;
-      if (a === 0 || a === 10 || a === 127) return true;
-      if (a === 100 && b >= 64 && b <= 127) return true;
-      if (a === 169 && b === 254) return true;
-      if (a === 172 && b >= 16 && b <= 31) return true;
-      if (a === 192 && b === 168) return true;
-      if (a === 192 && b === 0) return true;
-      if (a === 198 && (b === 18 || b === 19)) return true;
-      if (a >= 224) return true;
-      return false;
-    };
-
-    const isValidPublicHttpsOrigin = (raw: string): boolean => {
-      const val = raw.trim();
-      if (!val || val.length > 2048) return false;
-      let parsed: URL;
-      try {
-        parsed = new URL(val);
-      } catch {
-        return false;
-      }
-      if (
-        parsed.protocol !== 'https:' ||
-        parsed.origin !== val ||
-        parsed.username !== '' ||
-        parsed.password !== ''
-      ) {
-        return false;
-      }
-      const rawHost = parsed.hostname.toLowerCase();
-      const bareHost =
-        rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
-      const host = bareHost.replace(/\.+$/u, '');
-      if (!host) return false;
-      if (
-        host === 'localhost' ||
-        host.endsWith('.localhost') ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal')
-      ) {
-        return false;
-      }
-      if (host.includes(':')) {
-        if (host === '::' || host === '::1') return false;
-        if (
-          host.startsWith('fe8') ||
-          host.startsWith('fe9') ||
-          host.startsWith('fea') ||
-          host.startsWith('feb') ||
-          host.startsWith('fc') ||
-          host.startsWith('fd') ||
-          host.startsWith('ff') ||
-          host.startsWith('::ffff:')
-        ) {
-          return false;
-        }
-        return true;
-      }
-      if (/^\d+(?:\.\d+)*$/u.test(host)) {
-        if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host)) return false;
-        return !isBlockedIpv4Host(host);
-      }
-      return host.includes('.');
-    };
-
     const isValidAcctIdent = (value: string): boolean => /^[A-Za-z0-9_-]{8,64}$/u.test(value);
     const isValidCombinedCred = (value: string): boolean => {
       const idx = value.indexOf(':');
@@ -5293,28 +5192,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         connectedByKind.set(k, (connectedByKind.get(k) ?? 0) + 1);
       }
 
-      const openCustomModal = () => {
-        providerDraftKind = 'custom';
-        providerDraftOrigin = '';
-        providerDraftAccountId = '';
-        providerDraftAccountIdManual = false;
-        providerDraftLabel = '';
-        providerDraftAccountIdentifier = '';
-        providerDraftKeyless = false;
-        providerDraftQuotaLimit = '';
-        providerDraftQuotaUnit = 'RPD';
-        providerDraftQuotaReset = 'midnight_utc';
-        providerModalNotice = undefined;
-        providerModal = 'custom';
-        render();
-      };
-
       const selectCatalogProvider = (entry: Json) => {
         const kind = str(entry.kind) ?? 'openai';
-        if (kind === 'custom') {
-          openCustomModal();
-          return;
-        }
         const dq = obj(entry.defaultQuota);
         providerDraftKind = kind;
         providerDraftOrigin = str(entry.defaultOrigin) ?? '';
@@ -5380,7 +5259,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           all: allAccounts.length,
           enabled: allAccounts.filter((a) => a.enabled === true).length,
           disabled: allAccounts.filter((a) => a.enabled !== true).length,
-          custom: allAccounts.filter((a) => str(a.providerKind) === 'custom').length,
         };
         const authorizedIds = new Set(allAccounts.map((acct) => str(acct.accountId) ?? ''));
         const issueByAccount = new Map<string, DashboardAccountIssue>();
@@ -5411,7 +5289,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         searchInput.setAttribute('class', 'input prov-search-input');
         searchInput.setAttribute('data-field', 'pa-list-search');
 
-        const filterPill = (tab: 'all' | 'enabled' | 'disabled' | 'custom', label: string) => {
+        const filterPill = (tab: 'all' | 'enabled' | 'disabled', label: string) => {
           const btn = button(label, '', () => {
             providerFilter = { ...providerFilter, tab };
             render();
@@ -5433,10 +5311,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'disabled',
             tr('providers.filterDisabled', 'Disabled ({{count}})', { count: counts.disabled }),
           ),
-          filterPill(
-            'custom',
-            tr('providers.filterCustom', 'Custom ({{count}})', { count: counts.custom }),
-          ),
         );
 
         const addProviderBtn = button(
@@ -5449,13 +5323,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           },
         );
         addProviderBtn.setAttribute('data-action', 'pa-open-catalog');
-
-        const addCustomBtn = button(
-          tr('providers.addCustomCta', '+ Custom Provider'),
-          'btn-secondary btn-compact',
-          () => openCustomModal(),
-        );
-        addCustomBtn.setAttribute('data-action', 'pa-open-custom');
 
         const refreshBtn = button(
           tr('providers.refreshAccounts', 'Refresh accounts'),
@@ -5472,8 +5339,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           const filtered = allAccounts.filter((acct) => {
             if (providerFilter.tab === 'enabled' && acct.enabled !== true) return false;
             if (providerFilter.tab === 'disabled' && acct.enabled === true) return false;
-            if (providerFilter.tab === 'custom' && str(acct.providerKind) !== 'custom')
-              return false;
             if (
               providerIssueFilter &&
               issueByAccount.get(str(acct.accountId) ?? '')?.code !== providerIssueFilter
@@ -5536,23 +5401,22 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             const configured = acct.credentialConfigured === true;
             const keyVer = str(acct.credentialKeyVersion);
             const authMode = str(acct.authMechanism) ?? 'api_key';
-            const billingTier = str(acct.billingTier) ?? 'payg';
             const quotaLimit = num(acct.quotaLimit);
             const quotaUnit = str(acct.quotaUnit) ?? 'RPD';
             const cooldownUntil = num(acct.cooldownUntilMs);
             const inCooldown = cooldownUntil !== undefined && cooldownUntil > env.now();
             const catEntry = catalogByKind.get(providerKind);
             const catalogName = str(catEntry?.name) ?? providerKind;
-            const isCustom = providerKind === 'custom';
+            const fallbackOrigin = str(catEntry?.defaultOrigin) ?? '';
+            const isUnavailable =
+              !catEntry || (fallbackOrigin !== '' && originVal !== fallbackOrigin);
             const isKeyless = !configured && authMode === 'keyless_or_api_key';
 
-            const typeBadge = isCustom
-              ? badge(tr('providers.typeBadgeCustom', 'Custom'), 'vio')
+            const typeBadge = isUnavailable
+              ? badge(tr('providers.typeBadgeUnavailable', 'Unavailable'), 'vio')
               : isKeyless
                 ? badge(tr('providers.typeBadgeKeyless', 'Keyless'), 'muted')
-                : billingTier === 'free' || billingTier === 'account'
-                  ? badge(tr('providers.typeBadgeFree', 'Free'), 'secure')
-                  : badge(tr('providers.typeBadgePayg', 'Pay-as-you-go'), 'muted');
+                : text('span', 'dash-muted', '—');
 
             const keyStatusBadge = configured
               ? badge(
@@ -5579,6 +5443,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             toggleBtn.setAttribute('data-action', `pa-toggle:${accountId}`);
             toggleBtn.addEventListener('click', async (event) => {
               event.preventDefault();
+              if (isUnavailable && !enabled) return;
               const res = await mutate('/management/v1/provider-accounts/write', {
                 action: 'set-enabled',
                 accountId,
@@ -5643,48 +5508,55 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             ];
             if (inCooldown) {
               quotaChildren.push(badge(tr('providers.cooldownActive', 'In cooldown'), 'error'));
-              const clearCdBtn = button(
-                tr('providers.clearCooldown', 'Clear cooldown'),
-                'inline-switch-btn',
-                async () => {
-                  const res = await mutate('/management/v1/provider-accounts/write', {
-                    action: 'set-cooldown',
-                    accountId,
-                    cooldownUntilMs: null,
-                  });
-                  if (res.state === 'idle') return;
-                  if (res.state === 'ready') clearAccountIssues();
-                  providerNotice =
-                    res.state === 'ready'
-                      ? {
-                          tone: 'pass',
-                          text: tr(
-                            'providers.cooldownClearedNotice',
-                            'Cleared cooldown for {{accountId}}.',
-                            { accountId },
-                          ),
-                        }
-                      : {
-                          tone: 'error',
-                          text: statusMessage(
-                            res.status,
-                            tr('subject.providerAccountUpdate', 'provider account update'),
-                          ).detail,
-                        };
-                  void loadProviderAccounts();
-                },
-              );
-              clearCdBtn.setAttribute('data-action', `pa-clear-cooldown:${accountId}`);
-              quotaChildren.push(clearCdBtn);
+              if (!isUnavailable) {
+                const clearCdBtn = button(
+                  tr('providers.clearCooldown', 'Clear cooldown'),
+                  'inline-switch-btn',
+                  async () => {
+                    const res = await mutate('/management/v1/provider-accounts/write', {
+                      action: 'set-cooldown',
+                      accountId,
+                      cooldownUntilMs: null,
+                    });
+                    if (res.state === 'idle') return;
+                    if (res.state === 'ready') clearAccountIssues();
+                    providerNotice =
+                      res.state === 'ready'
+                        ? {
+                            tone: 'pass',
+                            text: tr(
+                              'providers.cooldownClearedNotice',
+                              'Cleared cooldown for {{accountId}}.',
+                              { accountId },
+                            ),
+                          }
+                        : {
+                            tone: 'error',
+                            text: statusMessage(
+                              res.status,
+                              tr('subject.providerAccountUpdate', 'provider account update'),
+                            ).detail,
+                          };
+                    void loadProviderAccounts();
+                  },
+                );
+                clearCdBtn.setAttribute('data-action', `pa-clear-cooldown:${accountId}`);
+                quotaChildren.push(clearCdBtn);
+              }
             }
 
             const primaryTitleChildren: Child[] = [text('span', undefined, labelVal)];
+            if (isUnavailable) {
+              primaryTitleChildren.push(
+                badge(tr('providers.typeBadgeUnavailable', 'Unavailable'), 'vio'),
+              );
+            }
             if (catalogName && catalogName.toLowerCase() !== labelVal.toLowerCase()) {
               primaryTitleChildren.push(text('span', 'dash-muted', catalogName));
             }
             const accountIssue = issueByAccount.get(accountId);
             if (accountIssue) primaryTitleChildren.push(badge(accountIssue.title, 'warn'));
-            const subLine = isCustom && originVal ? `${accountId} · ${originVal}` : accountId;
+            const subLine = isUnavailable && originVal ? `${accountId} · ${originVal}` : accountId;
 
             const row = el(
               'tr',
@@ -5716,7 +5588,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   ),
                 ),
               ),
-              el('td', undefined, el('div', 'dash-actions', settingsBtn, rotateBtn, deleteBtn)),
+              el(
+                'td',
+                undefined,
+                el(
+                  'div',
+                  'dash-actions',
+                  ...(isUnavailable ? [deleteBtn] : [settingsBtn, rotateBtn, deleteBtn]),
+                ),
+              ),
             );
             row.setAttribute('data-account-row', accountId);
             tbody.append(row);
@@ -5824,15 +5704,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 draft.enabled = !draft.enabled;
               });
 
-              const editOriginInput = input(
-                draft.origin,
-                tr('providers.customOriginPlaceholder', 'Exact public HTTPS origin (no path)'),
-              );
-              editOriginInput.setAttribute('data-field', 'pa-edit-origin');
-              editOriginInput.addEventListener('input', () => {
-                draft.origin = editOriginInput.value;
-              });
-
               const editQuotaLimitInput = input(
                 draft.quotaLimit,
                 tr('providers.quotaLimitPlaceholder', 'e.g. 1000'),
@@ -5893,25 +5764,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   editEnabledCheck,
                   text('span', undefined, tr('providers.enabledToggleLabel', 'Account enabled')),
                 ),
-                isCustom
-                  ? field(
-                      tr('providers.customOriginLabel', 'Public HTTPS Base URL / Origin'),
-                      editOriginInput,
-                      tr(
-                        'providers.customOriginHint',
-                        'Public HTTPS origin only (no path). Loopback, private IPs, and non-HTTPS URLs are blocked.',
-                      ),
-                    )
-                  : el(
-                      'div',
-                      'field',
-                      text(
-                        'span',
-                        'field-label',
-                        tr('providers.pinnedOriginReadonly', 'Pinned canonical origin'),
-                      ),
-                      text('div', 'prov-readonly-box', originVal),
-                    ),
+                el(
+                  'div',
+                  'field',
+                  text(
+                    'span',
+                    'field-label',
+                    tr('providers.pinnedOriginReadonly', 'Pinned canonical origin'),
+                  ),
+                  text('div', 'prov-readonly-box', originVal),
+                ),
                 el(
                   'div',
                   'prov-quota-row',
@@ -5951,21 +5813,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   label: nextLabel,
                   enabled: draft.enabled,
                 };
-                if (isCustom) {
-                  const nextOrigin = editOriginInput.value.trim();
-                  if (!isValidPublicHttpsOrigin(nextOrigin)) {
-                    providerNotice = {
-                      tone: 'error',
-                      text: tr(
-                        'providers.errInvalidPublicOrigin',
-                        'Enter a valid public HTTPS origin (loopback, private IP, localhost, and non-HTTPS URLs are blocked).',
-                      ),
-                    };
-                    render();
-                    return;
-                  }
-                  payload.origin = nextOrigin;
-                }
                 const rawLim = editQuotaLimitInput.value.trim();
                 if (rawLim === '') {
                   payload.quotaLimit = null;
@@ -6365,7 +6212,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             'div',
             'prov-toolbar',
             el('div', 'prov-toolbar-left', searchInput, filterSeg),
-            el('div', 'prov-toolbar-actions', addProviderBtn, addCustomBtn),
+            el('div', 'prov-toolbar-actions', addProviderBtn),
           ),
           el('div', 'prov-toolbar-meta', showingLabel, refreshBtn),
           listContainer,
@@ -6380,7 +6227,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ),
       );
 
-      // Modal overlays (only rendered when explicitly opened via + Add Provider or + Custom Provider)
+      // Modal overlays (only rendered when explicitly opened via + Add Provider)
       const closeModal = () => {
         providerModal = 'closed';
         providerModalNotice = undefined;
@@ -6388,58 +6235,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       };
 
       if (providerModal === 'catalog') {
-        const catCounts = {
-          all: catalogEntries.length,
-          free_tier: catalogEntries.filter((e) => str(e.category) === 'free_tier').length,
-          account_plan: catalogEntries.filter(
-            (e) =>
-              str(e.category) === 'account_plan' ||
-              str(e.authMechanism) === 'oauth_token' ||
-              str(e.authMechanism) === 'oauth_device' ||
-              str(e.authMechanism) === 'account_session',
-          ).length,
-          standard: catalogEntries.filter(
-            (e) => str(e.category) === 'standard' || str(e.category) === 'custom',
-          ).length,
-        };
-        const catFilterBtn = (
-          val: 'all' | 'free_tier' | 'account_plan' | 'standard',
-          label: string,
-        ) => {
-          const b = button(label, '', () => {
-            providerCatalogFilter = val;
-            render();
-          });
-          b.setAttribute('data-catalog-filter', val);
-          b.setAttribute('aria-pressed', providerCatalogFilter === val ? 'true' : 'false');
-          return b;
-        };
-        const catSeg = el(
-          'div',
-          'dash-seg',
-          catFilterBtn(
-            'all',
-            tr('providers.catalogFilterAll', 'All ({{count}})', { count: catCounts.all }),
-          ),
-          catFilterBtn(
-            'free_tier',
-            tr('providers.catalogFilterFree', 'Free tier ({{count}})', {
-              count: catCounts.free_tier,
-            }),
-          ),
-          catFilterBtn(
-            'account_plan',
-            tr('providers.catalogFilterAccount', 'Account / OAuth ({{count}})', {
-              count: catCounts.account_plan,
-            }),
-          ),
-          catFilterBtn(
-            'standard',
-            tr('providers.catalogFilterStandard', 'Standard API ({{count}})', {
-              count: catCounts.standard,
-            }),
-          ),
-        );
         const catSearchInput = input(
           providerCatalogSearch,
           tr('providers.catalogSearchPlaceholder', 'Filter catalog by provider name or auth mode…'),
@@ -6451,21 +6246,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         const renderCatalogItems = () => {
           const cq = providerCatalogSearch.trim().toLowerCase();
           const visibleCatalog = catalogEntries.filter((e) => {
-            const cat = str(e.category) ?? '';
             const auth = str(e.authMechanism) ?? 'api_key';
-            if (providerCatalogFilter === 'free_tier' && cat !== 'free_tier') return false;
-            if (
-              providerCatalogFilter === 'account_plan' &&
-              cat !== 'account_plan' &&
-              auth !== 'oauth_token' &&
-              auth !== 'oauth_device' &&
-              auth !== 'account_session'
-            ) {
-              return false;
-            }
-            if (providerCatalogFilter === 'standard' && cat !== 'standard' && cat !== 'custom') {
-              return false;
-            }
             if (
               cq &&
               !(str(e.name) ?? '').toLowerCase().includes(cq) &&
@@ -6485,9 +6266,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               const auth = str(entry.authMechanism) ?? 'api_key';
               const dq = obj(entry.defaultQuota);
               const connected = connectedByKind.get(kind) ?? 0;
-              const isCustomEntry = kind === 'custom';
-              const isFree =
-                str(entry.billingTier) === 'free' || str(entry.billingTier) === 'account';
               const connectBtn = button(
                 tr('providers.connectAction', 'Connect'),
                 'inline-switch-btn',
@@ -6497,20 +6275,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               return el(
                 'div',
                 'prov-catalog-card',
-                el(
-                  'div',
-                  'prov-catalog-head',
-                  text('span', 'prov-catalog-name', name),
-                  text(
-                    'span',
-                    isFree ? 'ov-tier-pill is-free' : 'ov-tier-pill',
-                    isCustomEntry
-                      ? tr('providers.typeBadgeCustom', 'Custom')
-                      : isFree
-                        ? tr('overview.usageBar.badgeFree', 'Free')
-                        : tr('overview.usageBar.badgePayg', 'Pay-as-you-go'),
-                  ),
-                ),
+                el('div', 'prov-catalog-head', text('span', 'prov-catalog-name', name)),
                 text('span', 'prov-catalog-meta', authModeLabel(auth)),
                 text(
                   'span',
@@ -6547,11 +6312,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           closeModal,
         );
         modalCloseBtn.setAttribute('data-action', 'pa-modal-close');
-        const switchCustomBtn = button(
-          tr('providers.addCustomCta', '+ Custom Provider'),
-          'btn-secondary btn-compact',
-          openCustomModal,
-        );
 
         const dialog = el(
           'div',
@@ -6568,13 +6328,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 'prov-modal-sub',
                 tr(
                   'providers.catalogModalSubtitle',
-                  'Pick a built-in provider to prefill its canonical HTTPS origin and default quota, or add a custom OpenAI-compatible endpoint.',
+                  'Pick a supported provider to prefill its pinned HTTPS origin and default quota.',
                 ),
               ),
             ),
-            el('div', 'dash-actions', switchCustomBtn, modalCloseBtn),
+            el('div', 'dash-actions', modalCloseBtn),
           ),
-          catSeg,
           catSearchInput,
           catalogGridWrap,
         );
@@ -6582,20 +6341,17 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         dialog.setAttribute('aria-modal', 'true');
         dialog.setAttribute('data-modal', 'pa-catalog');
         cards.push(el('div', 'prov-modal-backdrop', dialog));
-      } else if (providerModal === 'catalog-connect' || providerModal === 'custom') {
-        const isCustomModal = providerModal === 'custom' || providerDraftKind === 'custom';
+      } else if (providerModal === 'catalog-connect') {
         const selectedEntry =
           catalogEntries.find((e) => str(e.kind) === providerDraftKind) ?? catalogEntries[0];
         const selectedAuth = str(selectedEntry?.authMechanism) ?? 'api_key';
         const selectedNeedsAccountId = selectedEntry?.requiresAccountId === true;
-        const selectedKeylessAllowed = isCustomModal || selectedEntry?.keylessAllowed === true;
+        const selectedKeylessAllowed = selectedEntry?.keylessAllowed === true;
         const selectedPortalUrl = str(selectedEntry?.signupUrl) ?? '';
 
         const acctIdInput = input(
           providerDraftAccountId,
-          isCustomModal
-            ? 'custom-my-vllm'
-            : tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
+          tr('providers.accountIdPlaceholder', 'e.g. openai-prod'),
         );
         acctIdInput.setAttribute('data-field', 'pa-account-id');
         acctIdInput.addEventListener('input', () => {
@@ -6612,7 +6368,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           opt.setAttribute('value', val);
           kindSelect.append(opt);
         }
-        kindSelect.value = isCustomModal ? 'custom' : providerDraftKind;
+        kindSelect.value = providerDraftKind;
         kindSelect.addEventListener('change', () => {
           const nextEntry = catalogEntries.find((e) => str(e.kind) === kindSelect.value);
           if (nextEntry) {
@@ -6625,25 +6381,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
 
         const labelInput = input(
           providerDraftLabel,
-          isCustomModal
-            ? tr('providers.customDisplayNamePlaceholder', 'e.g. My vLLM Cluster')
-            : tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
+          tr('providers.labelPlaceholder', 'e.g. OpenAI Production'),
         );
         labelInput.setAttribute('data-field', 'pa-label');
         labelInput.addEventListener('input', () => {
           providerDraftLabel = labelInput.value;
-          if (isCustomModal && !providerDraftAccountIdManual) {
-            const slug = labelInput.value.trim() ? slugifyCustomId(labelInput.value) : '';
-            providerDraftAccountId = slug;
-            acctIdInput.value = slug;
-          }
         });
 
         const originInput = input(
           providerDraftOrigin,
-          isCustomModal
-            ? tr('providers.customOriginPlaceholder', 'Exact public HTTPS origin (no path)')
-            : tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
+          tr('providers.originPlaceholder', 'Exact HTTPS origin (no path)'),
         );
         originInput.setAttribute('data-field', 'pa-origin');
         originInput.addEventListener('input', () => {
@@ -6707,71 +6454,42 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           providerDraftKeyless = !providerDraftKeyless;
         });
 
-        const onboardNodes: Child[] = [];
-        if (!isCustomModal) {
-          onboardNodes.push(
-            text('strong', undefined, authModeLabel(selectedAuth)),
-            text('span', undefined, authGuideText(selectedAuth)),
+        const onboardNodes: Child[] = [
+          text('strong', undefined, authModeLabel(selectedAuth)),
+          text('span', undefined, authGuideText(selectedAuth)),
+        ];
+        if (selectedPortalUrl?.startsWith(`https:${'//'}`)) {
+          const portalLink = text(
+            'a',
+            'prov-portal-link',
+            `${tr('providers.getCredentialLink', 'Open provider portal')} ↗`,
           );
-          if (selectedPortalUrl?.startsWith(`https:${'//'}`)) {
-            const portalLink = text(
-              'a',
-              'prov-portal-link',
-              `${tr('providers.getCredentialLink', 'Open provider portal')} ↗`,
-            );
-            portalLink.setAttribute('href', selectedPortalUrl);
-            portalLink.setAttribute('target', '_blank');
-            portalLink.setAttribute('rel', 'noopener noreferrer');
-            onboardNodes.push(portalLink);
-          }
+          portalLink.setAttribute('href', selectedPortalUrl);
+          portalLink.setAttribute('target', '_blank');
+          portalLink.setAttribute('rel', 'noopener noreferrer');
+          onboardNodes.push(portalLink);
         }
 
         const createForm = el(
           'form',
           'dash-form',
           notice(providerModalNotice),
-          ...(!isCustomModal && onboardNodes.length > 0
-            ? [el('div', 'prov-onboard-box', ...onboardNodes)]
-            : []),
-          isCustomModal
-            ? el(
-                'div',
-                'dash-filter-row',
-                field(tr('providers.customDisplayNameLabel', 'Display name'), labelInput),
-                field(
-                  tr('providers.colAccountId', 'Account ID'),
-                  acctIdInput,
-                  tr(
-                    'providers.customAccountIdHint',
-                    'Auto-slugged from display name; editable (1–64 chars).',
-                  ),
-                ),
-              )
-            : el(
-                'div',
-                'dash-filter-row',
-                field(tr('providers.providerLabel', 'Provider'), kindSelect),
-                field(
-                  tr('providers.colAccountId', 'Account ID'),
-                  acctIdInput,
-                  tr('providers.accountIdHint', '1–64 letters, digits, dot, underscore or hyphen.'),
-                ),
-                field(tr('providers.colLabel', 'Label'), labelInput),
-              ),
+          ...(onboardNodes.length > 0 ? [el('div', 'prov-onboard-box', ...onboardNodes)] : []),
+          el(
+            'div',
+            'dash-filter-row',
+            field(tr('providers.providerLabel', 'Provider'), kindSelect),
+            field(
+              tr('providers.colAccountId', 'Account ID'),
+              acctIdInput,
+              tr('providers.accountIdHint', '1–64 letters, digits, dot, underscore or hyphen.'),
+            ),
+            field(tr('providers.colLabel', 'Label'), labelInput),
+          ),
           field(
-            isCustomModal
-              ? tr('providers.customOriginLabel', 'Public HTTPS Base URL / Origin')
-              : tr('providers.httpsOriginLabel', 'HTTPS origin'),
+            tr('providers.httpsOriginLabel', 'HTTPS origin'),
             originInput,
-            isCustomModal
-              ? tr(
-                  'providers.customOriginHint',
-                  'Public HTTPS origin only (no path). Loopback, private IPs, and non-HTTPS URLs are blocked.',
-                )
-              : tr(
-                  'providers.httpsOriginHint',
-                  'Strict HTTPS origin only; no trailing slash or path.',
-                ),
+            tr('providers.httpsOriginHint', 'Strict HTTPS origin only; no trailing slash or path.'),
           ),
           ...(selectedNeedsAccountId
             ? [
@@ -6819,9 +6537,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             text(
               'button',
               'btn-primary btn-compact',
-              isCustomModal
-                ? tr('providers.customAddSubmit', 'Add custom provider')
-                : tr('providers.registerAccount', 'Register provider account'),
+              tr('providers.registerAccount', 'Register provider account'),
             ),
             button(tr('common.cancel', 'Cancel'), 'inline-switch-btn', closeModal),
           ),
@@ -6830,16 +6546,14 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         createForm.addEventListener('submit', async (event) => {
           event.preventDefault();
           const accountId = acctIdInput.value.trim();
-          const providerKind = isCustomModal ? 'custom' : kindSelect.value;
+          const providerKind = kindSelect.value;
           const label = labelInput.value.trim();
           const originVal = originInput.value.trim();
           const accountIdentifier = acctIdentifierInput.value.trim();
           const credential = keyInput.value;
           const entryOnSubmit = catalogEntries.find((e) => str(e.kind) === providerKind);
           const isKeylessSubmit =
-            (providerKind === 'custom' || entryOnSubmit?.keylessAllowed === true) &&
-            providerDraftKeyless &&
-            !credential;
+            entryOnSubmit?.keylessAllowed === true && providerDraftKeyless && !credential;
           keyInput.value = '';
           if (!accountId || !label || !originVal || (!isKeylessSubmit && !credential)) {
             providerModalNotice = {
@@ -6847,17 +6561,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               text: tr(
                 'providers.errAllFieldsRequired',
                 'Account ID, provider, label, HTTPS origin, and API key are all required.',
-              ),
-            };
-            render();
-            return;
-          }
-          if (providerKind === 'custom' && !isValidPublicHttpsOrigin(originVal)) {
-            providerModalNotice = {
-              tone: 'error',
-              text: tr(
-                'providers.errInvalidPublicOrigin',
-                'Enter a valid public HTTPS origin (loopback, private IP, localhost, and non-HTTPS URLs are blocked).',
               ),
             };
             render();
@@ -6961,17 +6664,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           closeModal,
         );
         modalCloseBtn.setAttribute('data-action', 'pa-modal-close');
-        const backBtn = !isCustomModal
-          ? button(
-              `← ${tr('providers.backToCatalog', 'Back to catalog')}`,
-              'inline-switch-btn',
-              () => {
-                providerModalNotice = undefined;
-                providerModal = 'catalog';
-                render();
-              },
-            )
-          : null;
+        const backBtn = button(
+          `← ${tr('providers.backToCatalog', 'Back to catalog')}`,
+          'inline-switch-btn',
+          () => {
+            providerModalNotice = undefined;
+            providerModal = 'catalog';
+            render();
+          },
+        );
 
         const dialog = el(
           'div',
@@ -6985,22 +6686,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               text(
                 'h3',
                 'prov-modal-title',
-                isCustomModal
-                  ? tr('providers.customModalTitle', 'Add Custom Provider')
-                  : `${tr('providers.catalogModalTitle', 'Add Provider')} · ${str(selectedEntry?.name) ?? providerDraftKind}`,
+                `${tr('providers.catalogModalTitle', 'Add Provider')} · ${str(selectedEntry?.name) ?? providerDraftKind}`,
               ),
               text(
                 'p',
                 'prov-modal-sub',
-                isCustomModal
-                  ? tr(
-                      'providers.customModalSubtitle',
-                      'Connect any public HTTPS OpenAI-compatible endpoint with write-only encrypted API key storage or optional keyless access.',
-                    )
-                  : tr(
-                      'providers.apiKeyHint',
-                      'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
-                    ),
+                tr(
+                  'providers.apiKeyHint',
+                  'Encrypted at rest via the configured custody port. Cleared immediately on submit and never returned by read APIs.',
+                ),
               ),
             ),
             el('div', 'dash-actions', backBtn, modalCloseBtn),
@@ -7009,7 +6703,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-modal', 'true');
-        dialog.setAttribute('data-modal', isCustomModal ? 'pa-custom' : 'pa-catalog-connect');
+        dialog.setAttribute('data-modal', 'pa-catalog-connect');
         cards.push(el('div', 'prov-modal-backdrop', dialog));
       }
     }

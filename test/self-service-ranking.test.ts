@@ -322,8 +322,8 @@ test('one router can rank Google, Cloudflare and a generic compatible account wi
     });
     await f.addAccount({
       accountId: 'openrouter',
-      providerKind: 'custom',
-      origin: 'https://compatible.fixture.example',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
       credential: 'synthetic-openrouter-key-0000',
     });
     const delegated = {

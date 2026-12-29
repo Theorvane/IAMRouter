@@ -1,5 +1,7 @@
 # Item 1960: Global and per-account Free-plan storage foundation
 
+> **Superseded by [`1284-general-router-catalog.md`](1284-general-router-catalog.md) / THE-283 (owner decisions `e25020` and `e25141`).** The Free-plan preference store, optional SQL contract, `freePlan` readback, `action:"free-plan"` save path, and the PR 2 `includeFreePlan`/management UI work described below (including Round 2 Finding 5 / `includeFreePlan`) are retired. The optional SQL tables are not dropped or edited by migrations; the code ignores them and rejects `action:"free-plan"` with `400` without mutation. Historical rows and non-Free catalog/model behavior remain governed by issue #1284. The parser protections from this plan that remain in force are `THE-250` raw-zero/underflow handling, strict `freeEvidence`, and conflicting-duplicate rejection; the unused `priceClass` classification/merger/accessor is removed.
+
 ## Issue and problem
 
 - Issue: item `1960`, owner `e24815`; Track 2 PR 1 on base `6b081bf583f34c6451f4dd4a731fff8922d52837`.

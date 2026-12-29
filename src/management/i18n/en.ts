@@ -2033,7 +2033,7 @@ export const en = {
   // Native Provider Catalog, Account Connection & Quota Caps
   'providers.catalogTitle': 'Native provider catalog & quick connect',
   'providers.catalogSubtitle':
-    'Select a built-in free-tier, OAuth/account-session, or standard provider to prefill its HTTPS origin, onboarding flow, and default quota.',
+    'Select a supported provider to prefill its pinned HTTPS origin, onboarding flow, and default quota.',
   'providers.catalogFilterAll': 'All ({{count}})',
   'providers.catalogFilterFree': 'Free tier ({{count}})',
   'providers.catalogFilterAccount': 'Account / OAuth ({{count}})',
@@ -2088,7 +2088,7 @@ export const en = {
   'providers.reset.weekly_utc': 'Weekly (UTC)',
   'providers.reset.monthly_utc': 'Monthly (UTC)',
   'providers.shadcnSubtitle':
-    'Connect native free-tier, OAuth/account-session, and pay-as-you-go providers with encrypted credential custody and per-account quota caps.',
+    'Connect supported providers with encrypted credential custody and per-account quota caps.',
   'providers.noAccountsTitle': 'No provider accounts connected',
   'providers.registerCardTitle': 'Connect provider account',
   'providers.errAccountIdentifierRequired': 'Enter both the provider Account ID and API token.',
@@ -2102,6 +2102,7 @@ export const en = {
   'providers.colKeyStatus': 'Key status',
   'providers.colQuotaCap': 'Quota cap',
   'providers.colEnabled': 'Enabled',
+  'providers.typeBadgeUnavailable': 'Unavailable',
   'providers.typeBadgeFree': 'Free',
   'providers.typeBadgeCustom': 'Custom',
   'providers.typeBadgePayg': 'Pay-as-you-go',
@@ -2136,7 +2137,7 @@ export const en = {
   'providers.customAddSubmit': 'Add custom provider',
   'providers.catalogModalTitle': 'Add Provider',
   'providers.catalogModalSubtitle':
-    'Pick a built-in provider to prefill its canonical HTTPS origin and default quota, or add a custom OpenAI-compatible endpoint.',
+    'Pick a supported provider to prefill its pinned HTTPS origin and default quota.',
   'providers.backToCatalog': 'Back to catalog',
   'providers.switchToKeylessLabel': 'Switch to keyless mode (no API key)',
   'providers.toggleEnabledAria': 'Toggle {{accountId}} enabled state',

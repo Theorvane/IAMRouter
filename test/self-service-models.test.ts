@@ -595,6 +595,7 @@ import type { MigrationConnection } from '../src/storage/postgres-migrations.ts'
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
 import { privateManagementSocket } from './helpers/private-management-socket.ts';
+import { selfServiceFixture as baseSelfServiceFixture } from './helpers/self-service-fixture.ts';
 
 const actor = { actorId: 'user:admin', requestId: 'setup', policyVersions: [] };
 test('maximum-width discovery and complete selection audit cross the real authenticated socket', async () => {
@@ -676,7 +677,7 @@ test('automatic account discovery uses the same per-principal admission as expli
       accountId: 'synthetic',
       label: 'Changed',
       enabled: true,
-      origin: 'https://provider.example.com',
+      origin: 'https://api.cerebras.ai',
     });
     assert.equal(response.status, 200);
     assert.equal(admitted, 1);
@@ -725,9 +726,9 @@ test('automatic inventory rolls back on audit failure and OpenRouter requires an
     const created = await f.accounts.write(actor, {
       action: 'create',
       accountId: 'openrouter',
-      providerKind: 'custom',
-      label: 'Historical fixture',
-      origin: 'https://legacy.fixture.example',
+      providerKind: 'cerebras',
+      label: 'Later retired fixture',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       credential: 'synthetic-legacy-key',
     });
@@ -1092,16 +1093,38 @@ test('credential metadata denies unsupported keyless mode and preserves genuine 
         ?.eligible,
       false,
     );
-    await f.accounts.write(actor, {
+    const unsupportedKeyless = await f.accounts.write(actor, {
       action: 'create',
       accountId: 'keyless',
-      providerKind: 'custom',
-      label: 'Supported keyless',
-      origin: 'https://provider.example.com',
+      providerKind: 'cerebras',
+      label: 'Closed keyless',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       keyless: true,
     });
-    assert.equal((await reader.requireAccount('keyless')).keyless, true);
+    assert.equal(unsupportedKeyless.status, 'invalid');
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'historical-keyless',
+      providerKind: 'cerebras',
+      label: 'Closed free-only keyless',
+      origin: 'https://api.cerebras.ai',
+      enabled: true,
+      credential: 'synthetic-key',
+    });
+    await f.db.exec(
+      "UPDATE management_provider_accounts SET provider_kind='kilo',origin='https://api.kilo.ai',auth_mechanism='keyless_or_api_key',credential_configured=false WHERE account_id='historical-keyless'",
+    );
+    await assert.rejects(
+      reader.requireAccount('historical-keyless'),
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'account_provider_retired',
+    );
+    assert.equal(
+      (await reader.listAccountEligibility()).find((a) => a.accountId === 'historical-keyless')
+        ?.eligible,
+      false,
+    );
     assert.equal((await reader.listModels()).length, 1);
     assert.equal((await reader.registry()).mappings.length, 0);
   } finally {
@@ -1226,46 +1249,84 @@ test('management discovery returns bounded actionable reasons for account and up
     await f.close();
   }
 });
-test('self-service account diagnostics explain incompatible protocols and origins without exposing custody', async () => {
+test('self-service account diagnostics explain incompatible protocols, canonical origins and closed kinds without exposing custody', async () => {
   const f = await fixture();
   try {
-    for (const [accountId, providerKind, origin, code] of [
-      ['native', 'anthropic', 'https://api.anthropic.com', 'account_protocol_unsupported'],
-      ['oauth', 'codex', 'https://chatgpt.com', 'account_auth_unsupported'],
-      ['oauth-override', 'codex', 'https://chatgpt.com', 'account_auth_unsupported'],
-      ['port', 'custom', 'https://provider.example.com:8443', 'account_origin_unsupported'],
-      ['literal', 'custom', 'https://8.8.8.8', 'account_origin_unsupported'],
-      ['dot', 'custom', 'https://provider.example.com.', 'account_origin_unsupported'],
-      ['compatible', 'custom', 'https://provider.example.com', undefined],
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'native',
+      providerKind: 'anthropic',
+      origin: 'https://api.anthropic.com',
+      label: 'native',
+      enabled: true,
+      credential: 'synthetic-private-secret',
+    });
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'compatible',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      label: 'compatible',
+      enabled: true,
+      credential: 'synthetic-private-secret',
+    });
+    for (const [accountId, origin, providerKind] of [
+      ['port', 'https://api.cerebras.ai:8443', 'cerebras'],
+      ['literal', 'https://8.8.8.8', 'cerebras'],
+      ['dot', 'https://api.cerebras.ai.', 'cerebras'],
+      ['oauth', 'https://chatgpt.com', 'codex'],
+      ['oauth-override', 'https://chatgpt.com', 'codex'],
+      ['custom-closed', 'https://provider.example.com', 'custom'],
     ] as const) {
       await f.accounts.write(actor, {
         action: 'create',
         accountId,
-        providerKind,
-        origin,
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
         label: accountId,
         enabled: true,
         credential: 'synthetic-private-secret',
-        ...(accountId === 'oauth-override' ? { authMechanism: 'api_key' as const } : {}),
       });
+      await f.db.query(
+        'UPDATE management_provider_accounts SET provider_kind=$2,origin=$3 WHERE account_id=$1',
+        [accountId, providerKind, origin],
+      );
+    }
+    const cases: readonly [string, string][] = [
+      ['native', 'account_protocol_unsupported'],
+      ['port', 'account_origin_unsupported'],
+      ['literal', 'account_origin_unsupported'],
+      ['dot', 'account_origin_unsupported'],
+      ['oauth', 'account_provider_retired'],
+      ['oauth-override', 'account_provider_retired'],
+      ['custom-closed', 'account_provider_retired'],
+    ];
+    for (const [accountId, code] of cases) {
       const write = () =>
         f.service.writeModel(actor, {
           action: 'create',
           allowUnclassified: true,
           model: { id: accountId, accountId, upstreamModelId: 'upstream' },
         });
-      if (code)
-        await assert.rejects(
-          write,
-          (error: unknown) => error instanceof Error && 'code' in error && error.code === code,
-        );
-      else await write();
+      await assert.rejects(
+        write,
+        (error: unknown) => error instanceof Error && 'code' in error && error.code === code,
+      );
     }
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: { id: 'compatible', accountId: 'compatible', upstreamModelId: 'upstream' },
+    });
     const accounts = await f.service.listAccountEligibility();
     assert.equal(accounts.find((a) => a.accountId === 'compatible')?.eligible, true);
     assert.equal(
       accounts.find((a) => a.accountId === 'native')?.reason,
       'account_protocol_unsupported',
+    );
+    assert.equal(
+      accounts.find((a) => a.accountId === 'custom-closed')?.reason,
+      'account_provider_retired',
     );
     assert.ok(!JSON.stringify(accounts).includes('synthetic-private-secret'));
     assert.ok(!JSON.stringify(accounts).includes('credentialRef'));
@@ -1365,8 +1426,8 @@ test('discovery override requires authorized management write and every account 
     const actions = [
       {
         action: 'create',
-        providerKind: 'custom',
-        origin: 'https://mixed.example.com',
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
         label: 'Mixed',
         enabled: true,
         credential: 'synthetic-mixed-secret',
@@ -1585,7 +1646,7 @@ test('raw numeric JSON underflow cannot create free evidence or reviewed registr
   const session = await managementFixture(f, { runtime });
   try {
     for (const [accountId, providerKind, origin] of [
-      ['reviewed-price', 'custom', 'https://price.example.com'],
+      ['reviewed-price', 'cerebras', 'https://api.cerebras.ai'],
       ['official-price', 'openai', 'https://api.openai.com'],
     ] as const)
       await f.accounts.write(actor, {
@@ -1730,9 +1791,9 @@ test('review P1 quota skips release unstarted reservation liability and network 
     await f.accounts.write(actor, {
       action: 'create',
       accountId: 'secondary',
-      providerKind: 'custom',
+      providerKind: 'groq',
       label: 'Secondary',
-      origin: 'https://secondary.example.com',
+      origin: 'https://api.groq.com',
       enabled: true,
       credential: 'synthetic-secondary-secret',
     });
@@ -1793,7 +1854,7 @@ test('review P1 quota skips release unstarted reservation liability and network 
       }));
       const runtime = f.runtime({
         httpsRequest: (options, receive) => {
-          if (options.hostname !== 'provider.example.com') return success(options, receive);
+          if (options.hostname !== 'api.cerebras.ai') return success(options, receive);
           const req = new EventEmitter() as ClientRequest;
           req.destroy = () => req;
           req.end = (() => {
@@ -2444,8 +2505,8 @@ test('THE-276 authenticated router ID calls preserve alternate-account and fallb
         await f.accounts.write(actor, {
           action: 'create',
           accountId: 'alternate',
-          providerKind: 'custom',
-          origin: 'https://alternate.example.com',
+          providerKind: 'groq',
+          origin: 'https://api.groq.com',
           label: 'Alternate',
           enabled: true,
           credential: 'synthetic-alternate-secret',
@@ -2678,8 +2739,8 @@ async function executionFixture() {
   await f.accounts.write(actor, {
     action: 'create',
     accountId: 'synthetic',
-    providerKind: 'custom',
-    origin: 'https://provider.example.com',
+    providerKind: 'cerebras',
+    origin: 'https://api.cerebras.ai',
     label: 'Synthetic',
     enabled: true,
     credential: 'synthetic-provider-secret',
@@ -2904,9 +2965,9 @@ test('registered models become a live registry; router Save is atomic and revoca
     await f.accounts.write(actor, {
       action: 'create',
       accountId: 'synthetic',
-      providerKind: 'custom',
+      providerKind: 'cerebras',
       label: 'Synthetic',
-      origin: 'https://provider.example.com',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       credential: 'synthetic-provider-secret',
     });
@@ -3115,7 +3176,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
   const address = upstream.address();
   assert.ok(address && typeof address !== 'string');
   const httpsRequest: HttpsRequestPort = (options, receive) => {
-    assert.equal(options.servername, 'provider.example.com');
+    assert.equal(options.servername, 'api.cerebras.ai');
     assert.equal(options.rejectUnauthorized, true);
     return httpRequest(
       {
@@ -3213,9 +3274,9 @@ test('management registration, atomic router Save, external owned HTTP and live 
         await post('/management/v1/provider-accounts/write', {
           action: 'create',
           accountId: 'synthetic',
-          providerKind: 'custom',
+          providerKind: 'cerebras',
           label: 'Synthetic',
-          origin: 'https://provider.example.com',
+          origin: 'https://api.cerebras.ai',
           enabled: true,
           credential: 'synthetic-provider-secret',
         })
@@ -4546,9 +4607,9 @@ test('PostgreSQL self-service grants isolate runtime reads/liability appends fro
     await f.accounts.write(actor, {
       action: 'create',
       accountId: 'metadata',
-      providerKind: 'custom',
+      providerKind: 'cerebras',
       label: 'Metadata',
-      origin: 'https://provider.example.com',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       credential: 'synthetic-private-key',
     });
@@ -5506,9 +5567,9 @@ test('P2-2: discovery and registered-models drop provider credentials and hostil
     await f.accounts.write(actor, {
       action: 'create',
       accountId: 'hostile',
-      providerKind: 'custom',
+      providerKind: 'cerebras',
       label: 'Hostile',
-      origin: 'https://hostile.example.com',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       credential: hexSecret,
     });
@@ -6039,9 +6100,9 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
     await providerAccounts.write(actor, {
       action: 'create',
       accountId: 'cas-account',
-      providerKind: 'custom',
+      providerKind: 'cerebras',
       label: 'CAS Account',
-      origin: 'https://provider.example.com',
+      origin: 'https://api.cerebras.ai',
       enabled: true,
       credential: 'synthetic-cas-secret-token',
     });
@@ -6601,6 +6662,462 @@ test('self-service model update enforces atomic expectedRevision CAS under restr
     );
   } finally {
     await roles?.close();
+    await f.close();
+  }
+});
+
+test('closed, custom and unverified B-only historical accounts stay readable but never execute or rank', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    const closedKinds = [
+      ['custom', 'https://legacy.example.com'],
+      ['puter', 'https://api.puter.com'],
+      ['codex', 'https://chatgpt.com'],
+      ['siliconflow', 'https://api.siliconflow.com'],
+      ['opencode', 'https://opencode.ai'],
+      ['openrouter', 'https://openrouter.ai'],
+      ['kilo', 'https://api.kilo.ai'],
+      ['aihorde', 'https://aihorde.net'],
+    ] as const;
+    const principal = await f.principal('user:closed-history', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    for (const [kind] of closedKinds) {
+      await f.addAccount({
+        accountId: `closed-${kind}`,
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
+        credential: 'synthetic-closed-secret',
+      });
+      await f.service.writeModel(actor, {
+        action: 'create',
+        allowUnclassified: true,
+        model: {
+          id: `model-${kind}`,
+          accountId: `closed-${kind}`,
+          upstreamModelId: `upstream-${kind}`,
+        },
+      });
+    }
+    const legacyRouter = await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/legacy',
+          strategy: 'priority',
+          candidates: closedKinds.map(([kind], priority) => ({
+            modelId: `model-${kind}`,
+            priority,
+          })),
+        },
+      ],
+    });
+    for (const [kind, origin] of closedKinds) {
+      await f.connection.query(
+        `UPDATE management_provider_accounts
+         SET provider_kind=$1, origin=$2
+         WHERE account_id=$3`,
+        [kind, origin, `closed-${kind}`],
+      );
+    }
+    let dns = 0;
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => {
+        dns++;
+        return [{ address: '8.8.8.8', family: 4 }];
+      },
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{"data":[]}' };
+      }),
+    });
+    const models = await f.service.listModels();
+    assert.equal(models.length, closedKinds.length);
+    assert.ok(models.every((model) => model.enabled));
+    assert.deepEqual((await f.service.registry()).mappings, []);
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    assert.equal((await f.service.listRouters()).routers.length, 1);
+    assert.deepEqual(
+      (await f.service.listRouters()).routers[0]?.candidates.length,
+      closedKinds.length,
+    );
+    for (const [kind] of closedKinds) {
+      const accountId = `closed-${kind}`;
+      const modelId = `model-${kind}`;
+      await assert.rejects(
+        f.service.requireAccount(accountId),
+        (error: unknown) =>
+          error instanceof Error && 'code' in error && error.code === 'account_provider_retired',
+      );
+      assert.equal(
+        (await f.service.listAccountEligibility()).find((a) => a.accountId === accountId)?.reason,
+        'account_provider_retired',
+      );
+      await assert.rejects(runtime.discover(accountId));
+      await assert.rejects(
+        f.service.synchronizeModels(actor, accountId, [{ id: 'unverified-new' }]),
+      );
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'create',
+          allowUnclassified: true,
+          model: { id: `new-${kind}`, accountId, upstreamModelId: 'new-model' },
+        }),
+      );
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'activate',
+          allowUnclassified: true,
+          models: [{ id: modelId, accountId, upstreamModelId: `upstream-${kind}` }],
+        }),
+      );
+      const existing = await f.service.readRegisteredModel(modelId);
+      assert.ok(existing);
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'update',
+          model: { ...existing.model, upstreamModelId: 'rebound' },
+        }),
+      );
+      await assert.rejects(
+        f.service.setModelChatOptIn(actor, {
+          id: modelId,
+          expectedRevision: existing.revision,
+          enabled: true,
+        }),
+      );
+      await assert.rejects(
+        f.service.saveRouters(actor, {
+          expectedGeneration: legacyRouter.generation,
+          routers: [
+            ...(await f.service.listRouters()).routers,
+            {
+              id: `router/new-${kind}`,
+              strategy: 'priority',
+              candidates: [{ modelId }],
+            },
+          ],
+        }),
+      );
+      const direct = await runtime.playground(
+        principal,
+        { model: modelId, messages: [{ role: 'user', content: 'hello' }] },
+        new AbortController().signal,
+        `closed-${kind}`,
+      );
+      assert.notEqual(direct.status, 200);
+      await f.service.writeModel(actor, { action: 'set-enabled', id: modelId, enabled: false });
+      await assert.rejects(
+        f.service.writeModel(actor, { action: 'set-enabled', id: modelId, enabled: true }),
+      );
+    }
+    assert.equal(dns, 0);
+    assert.equal(contacts, 0);
+    assert.deepEqual(
+      (await f.connection.query('SELECT * FROM self_service_attempt_liabilities', [])).rows,
+      [],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('an OpenAI-compatible active account with a non-canonical stored origin is unavailable for discovery, writes and runtime', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'tampered',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      credential: 'synthetic-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: { id: 'tampered-model', accountId: 'tampered', upstreamModelId: 'gpt-4o-mini' },
+    });
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET origin='https://evil.example.com' WHERE account_id='tampered'",
+      [],
+    );
+    await assert.rejects(
+      f.service.requireAccount('tampered'),
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'account_origin_unsupported',
+    );
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'create',
+        allowUnclassified: true,
+        model: { id: 'other', accountId: 'tampered', upstreamModelId: 'gpt-4o' },
+      }),
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'account_origin_unsupported',
+    );
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{"data":[]}' };
+      }),
+    });
+    await assert.rejects(runtime.discover('tampered'));
+    assert.equal(contacts, 0);
+    const principal = await f.principal('user:origin', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    assert.equal(await f.service.account('tampered'), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('deleted account bindings cannot be reused or republished until explicit unrank and remove cleanup', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'reused-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-reused-secret',
+    });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: {
+        id: 'legacy-alias',
+        accountId: 'reused-account',
+        upstreamModelId: 'legacy-upstream',
+        enabled: true,
+      },
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/legacy',
+          strategy: 'priority',
+          candidates: [{ modelId: 'legacy-alias' }],
+        },
+      ],
+    });
+    const principal = await f.principal('user:reuse-review', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{}' };
+      }),
+    });
+    assert.equal(
+      (await f.accounts.write(actor, { action: 'delete', accountId: 'reused-account' })).status,
+      'ok',
+    );
+    // (a) The deleted account keeps its surviving registered model, but publishes nothing.
+    assert.deepEqual(
+      (await f.service.listModels()).map((model) => model.id),
+      ['legacy-alias'],
+    );
+    assert.equal(await f.service.account('reused-account'), undefined);
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const beforeRouters = await f.service.listRouters();
+    // (b) New ranking that references the missing account is rejected.
+    await assert.rejects(
+      f.service.saveRouters(actor, {
+        expectedGeneration: beforeRouters.generation,
+        routers: [
+          ...beforeRouters.routers,
+          {
+            id: 'router/new-orphan',
+            strategy: 'priority',
+            candidates: [{ modelId: 'legacy-alias' }],
+          },
+        ],
+      }),
+      (error: unknown) => error instanceof SelfServiceError && error.status === 400,
+    );
+    assert.deepEqual(await f.service.listRouters(), beforeRouters);
+    // (c) Reusing the deleted ID with canonical OpenAI credentials is rejected while bindings survive.
+    const recreated = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'reused-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(recreated.status, 'conflict');
+    assert.equal(
+      (await f.accounts.list(actor)).some((account) => account.accountId === 'reused-account'),
+      false,
+    );
+    // (d) Historical alias and existing/newly ranked routers are not republished onto a replacement.
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const direct = await runtime.playground(
+      principal,
+      { model: 'legacy-alias', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'deleted-direct-alias',
+    );
+    assert.notEqual(direct.status, 200);
+    const routed = await runtime.playground(
+      principal,
+      { model: 'router/legacy', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'deleted-legacy-router',
+    );
+    assert.notEqual(routed.status, 200);
+    assert.equal(contacts, 0);
+    // (e) Explicit unrank and remove cleanup succeeds and releases the ID for reuse.
+    const cleaned = await f.service.saveRouters(actor, {
+      expectedGeneration: beforeRouters.generation,
+      routers: [],
+    });
+    assert.equal(cleaned.routers.length, 0);
+    await f.service.writeModel(actor, { action: 'remove', ids: ['legacy-alias'] });
+    assert.deepEqual(await f.service.listModels(), []);
+    const reused = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'reused-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(reused.status, 'ok');
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('account reuse checks JSON model bindings when relational and JSON account ids diverge', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'holder-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-holder-secret',
+    });
+    await f.addAccount({
+      accountId: 'target-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-target-secret',
+    });
+    await f.connection.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,1000)',
+      [
+        'mismatched-alias',
+        'holder-account',
+        JSON.stringify({
+          id: 'mismatched-alias',
+          accountId: 'target-account',
+          upstreamModelId: 'mismatched-upstream',
+          basePath: '/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+      ],
+    );
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/mismatched',
+          strategy: 'priority',
+          candidates: [{ modelId: 'mismatched-alias' }],
+        },
+      ],
+    });
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET provider_kind='custom',origin='https://legacy.example.com' WHERE account_id='target-account'",
+      [],
+    );
+    assert.equal(
+      (await f.accounts.write(actor, { action: 'delete', accountId: 'target-account' })).status,
+      'ok',
+    );
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{}' };
+      }),
+    });
+    const principal = await f.principal('user:mismatched-reuse', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    const recreated = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'target-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(recreated.status, 'conflict');
+    assert.equal(
+      (await f.accounts.list(actor)).some((account) => account.accountId === 'target-account'),
+      false,
+    );
+    assert.equal(
+      (
+        await f.connection.query(
+          "SELECT 1 FROM provider_credential_envelopes WHERE credential_ref='provider-account:target-account'",
+          [],
+        )
+      ).rows.length,
+      0,
+    );
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const direct = await runtime.playground(
+      principal,
+      { model: 'mismatched-alias', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'mismatched-direct',
+    );
+    assert.notEqual(direct.status, 200);
+    const routed = await runtime.playground(
+      principal,
+      { model: 'router/mismatched', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'mismatched-router',
+    );
+    assert.notEqual(routed.status, 200);
+    assert.equal(contacts, 0);
+  } finally {
     await f.close();
   }
 });

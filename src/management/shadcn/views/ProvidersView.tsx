@@ -23,9 +23,7 @@ import {
   classifyProviderRowType,
   isValidCloudflareAccountId,
   isValidCloudflareCombinedToken,
-  isValidPublicHttpsOriginClient,
   parseQuotaLimitInput,
-  slugifyCustomAccountId,
 } from '../../provider-account-helpers.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
@@ -52,15 +50,14 @@ export interface ProvidersViewProps {
   readonly providerAccountsEnabled: boolean;
   readonly onUnauthenticated: () => void;
   readonly initialAccounts?: readonly RedactedProviderAccountView[];
-  readonly initialModal?: 'closed' | 'catalog' | 'custom';
+  readonly initialModal?: 'closed' | 'catalog';
   readonly accountIssues?: readonly AccountIssue[] | undefined;
   readonly canOpenModels?: boolean;
   readonly onAccountMutation?: () => void;
 }
 
-type ListTab = 'all' | 'enabled' | 'disabled' | 'custom';
-type CatalogFilter = 'all' | 'free_tier' | 'account_plan' | 'standard';
-type ModalMode = 'closed' | 'catalog' | 'catalog-connect' | 'custom';
+type ListTab = 'all' | 'enabled' | 'disabled';
+type ModalMode = 'closed' | 'catalog' | 'catalog-connect';
 
 export function resolveProviderAccountList(
   accounts: readonly RedactedProviderAccountView[],
@@ -104,7 +101,6 @@ export function resolveProviderAccountList(
   const filtered = accounts.filter((acct) => {
     if (filters.tab === 'enabled' && !acct.enabled) return false;
     if (filters.tab === 'disabled' && acct.enabled) return false;
-    if (filters.tab === 'custom' && acct.providerKind !== 'custom') return false;
     if (activeIssue !== 'all' && issuesByAccount.get(acct.accountId)?.code !== activeIssue)
       return false;
     if (!query) return true;
@@ -164,18 +160,17 @@ export function ProvidersView({
   const [issueFilter, setIssueFilter] = useState('all');
 
   // Modals (+ Add Provider catalog picker, catalog connect step, + Custom Provider)
-  const [modalMode, setModalMode] = useState<ModalMode>(initialModal);
-  const [catFilter, setCatFilter] = useState<CatalogFilter>('all');
+  const [modalMode, setModalMode] = useState<ModalMode>(
+    initialModal === 'catalog' ? 'catalog' : 'closed',
+  );
   const [catSearch, setCatSearch] = useState('');
 
-  // Create form state (shared cleanly between catalog-connect and custom modal)
-  const [kind, setKind] = useState<ProviderAccountKind>(
-    initialModal === 'custom' ? 'custom' : 'groq',
-  );
+  // Create form state (catalog connect only)
+  const [kind, setKind] = useState<ProviderAccountKind>('groq');
   const [accountId, setAccountId] = useState('');
   const [accountIdManual, setAccountIdManual] = useState(false);
   const [label, setLabel] = useState('');
-  const [origin, setOrigin] = useState(initialModal === 'custom' ? '' : 'https://api.groq.com');
+  const [origin, setOrigin] = useState('https://api.groq.com');
   const [accountIdentifier, setAccountIdentifier] = useState('');
   const [credential, setCredential] = useState('');
   const [keyless, setKeyless] = useState(false);
@@ -290,27 +285,7 @@ export function ProvidersView({
     }
   };
 
-  const openCustomModal = () => {
-    setKind('custom');
-    setOrigin('');
-    setAccountId('');
-    setAccountIdManual(false);
-    setLabel('');
-    setAccountIdentifier('');
-    setCredential('');
-    setKeyless(false);
-    setQuotaLimit('');
-    setQuotaUnit('RPD');
-    setQuotaResetPolicy('midnight_utc');
-    setModalNotice(null);
-    setModalMode('custom');
-  };
-
   const selectEntry = (entry: ProviderCatalogEntry) => {
-    if (entry.kind === 'custom') {
-      openCustomModal();
-      return;
-    }
     setKind(entry.kind);
     setOrigin(entry.defaultOrigin);
     setAccountId(`acct-${entry.kind}-01`);
@@ -366,7 +341,6 @@ export function ProvidersView({
     all: accounts.length,
     enabled: accounts.filter((a) => a.enabled).length,
     disabled: accounts.filter((a) => !a.enabled).length,
-    custom: accounts.filter((a) => a.providerKind === 'custom').length,
   };
 
   const resolvedIssues = resolveProviderAccountList(accounts, {
@@ -385,34 +359,8 @@ export function ProvidersView({
     if (activeIssue !== issueFilter) setIssueFilter('all');
   }, [activeIssue, issueFilter]);
 
-  const catCounts = {
-    all: catalog.length,
-    free_tier: catalog.filter((e) => e.category === 'free_tier').length,
-    account_plan: catalog.filter(
-      (e) =>
-        e.category === 'account_plan' ||
-        e.authMechanism === 'oauth_token' ||
-        e.authMechanism === 'oauth_device' ||
-        e.authMechanism === 'account_session',
-    ).length,
-    standard: catalog.filter((e) => e.category === 'standard' || e.category === 'custom').length,
-  };
-
   const catQuery = catSearch.trim().toLowerCase();
   const visibleCatalog = catalog.filter((e) => {
-    if (catFilter === 'free_tier' && e.category !== 'free_tier') return false;
-    if (
-      catFilter === 'account_plan' &&
-      e.category !== 'account_plan' &&
-      e.authMechanism !== 'oauth_token' &&
-      e.authMechanism !== 'oauth_device' &&
-      e.authMechanism !== 'account_session'
-    ) {
-      return false;
-    }
-    if (catFilter === 'standard' && e.category !== 'standard' && e.category !== 'custom') {
-      return false;
-    }
     if (
       catQuery &&
       !e.name.toLowerCase().includes(catQuery) &&
@@ -445,25 +393,17 @@ export function ProvidersView({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isCustomModal = modalMode === 'custom' || kind === 'custom';
-    const effectiveKind: ProviderAccountKind = isCustomModal ? 'custom' : kind;
+    const effectiveKind: ProviderAccountKind = kind;
     const entryOnSubmit = catalogByKind.get(effectiveKind);
     const trimmedId = accountId.trim();
     const trimmedLabel = label.trim();
     const trimmedOrigin = origin.trim();
     const trimmedAcctId = accountIdentifier.trim();
     const rawSecret = credential;
-    const isKeylessSubmit =
-      (effectiveKind === 'custom' || entryOnSubmit?.keylessAllowed === true) &&
-      keyless &&
-      !rawSecret;
+    const isKeylessSubmit = entryOnSubmit?.keylessAllowed === true && keyless && !rawSecret;
     setCredential('');
     if (!trimmedId || !trimmedLabel || !trimmedOrigin || (!isKeylessSubmit && !rawSecret)) {
       setModalNotice({ tone: 'error', text: t('providers.errAllFieldsRequired') });
-      return;
-    }
-    if (effectiveKind === 'custom' && !isValidPublicHttpsOriginClient(trimmedOrigin)) {
-      setModalNotice({ tone: 'error', text: t('providers.errInvalidPublicOrigin') });
       return;
     }
     if (
@@ -576,14 +516,6 @@ export function ProvidersView({
       label: trimmedLabel,
       enabled: draft.enabled,
     };
-    if (acct.providerKind === 'custom') {
-      const nextOrigin = draft.origin.trim();
-      if (!isValidPublicHttpsOriginClient(nextOrigin)) {
-        setNotice({ tone: 'error', text: t('providers.errInvalidPublicOrigin') });
-        return;
-      }
-      payload.origin = nextOrigin;
-    }
     const parsedQuota = parseQuotaLimitInput(draft.quotaLimit);
     if (!parsedQuota.ok) {
       setNotice({ tone: 'error', text: t('providers.errInvalidQuotaLimit') });
@@ -681,7 +613,6 @@ export function ProvidersView({
   };
 
   const nowMs = Date.now();
-  const isCustomModal = modalMode === 'custom' || kind === 'custom';
 
   return (
     <section aria-label={t('nav.providers.label')} className="flex flex-col gap-5">
@@ -696,23 +627,17 @@ export function ProvidersView({
               {t('providers.refreshAccounts')}
             </Button>
             {providerAccountsEnabled ? (
-              <>
-                <Button variant="outline" size="sm" type="button" onClick={openCustomModal}>
-                  <Plus className="size-3.5" aria-hidden="true" />
-                  {t('providers.addCustomCta')}
-                </Button>
-                <Button
-                  size="sm"
-                  type="button"
-                  onClick={() => {
-                    setModalNotice(null);
-                    setModalMode('catalog');
-                  }}
-                >
-                  <Plus className="size-3.5" aria-hidden="true" />
-                  {t('providers.addProviderCta')}
-                </Button>
-              </>
+              <Button
+                size="sm"
+                type="button"
+                onClick={() => {
+                  setModalNotice(null);
+                  setModalMode('catalog');
+                }}
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+                {t('providers.addProviderCta')}
+              </Button>
             ) : null}
           </div>
         }
@@ -764,10 +689,6 @@ export function ProvidersView({
                         {
                           value: 'disabled',
                           label: t('providers.filterDisabled', { count: listCounts.disabled }),
-                        },
-                        {
-                          value: 'custom',
-                          label: t('providers.filterCustom', { count: listCounts.custom }),
                         },
                       ] as const
                     ).map((opt) => (
@@ -862,7 +783,15 @@ export function ProvidersView({
                     {filteredAccounts.map((acct) => {
                       const catEntry = catalogByKind.get(acct.providerKind);
                       const catalogName = catEntry?.name ?? acct.providerKind;
-                      const isCustom = acct.providerKind === 'custom';
+                      const isUnavailable =
+                        !catEntry ||
+                        acct.origin !== catEntry.defaultOrigin ||
+                        classifyProviderRowType({
+                          providerKind: acct.providerKind,
+                          billingTier: acct.billingTier,
+                          authMechanism: acct.authMechanism,
+                          credentialConfigured: acct.credentialConfigured,
+                        }) === 'unavailable';
                       const isKeyless =
                         !acct.credentialConfigured && acct.authMechanism === 'keyless_or_api_key';
                       const rowType = classifyProviderRowType({
@@ -886,6 +815,11 @@ export function ProvidersView({
                                   <span className="text-xs font-semibold text-foreground">
                                     {acct.label}
                                   </span>
+                                  {isUnavailable ? (
+                                    <Badge variant="destructive">
+                                      {t('providers.typeBadgeUnavailable')}
+                                    </Badge>
+                                  ) : null}
                                   {accountIssue ? (
                                     <Badge variant="warning">{accountIssue.title}</Badge>
                                   ) : null}
@@ -896,30 +830,22 @@ export function ProvidersView({
                                   ) : null}
                                 </div>
                                 <span className="font-mono text-[11px] text-muted-foreground">
-                                  {isCustom && acct.origin
+                                  {isUnavailable && acct.origin
                                     ? `${acct.accountId} · ${acct.origin}`
                                     : acct.accountId}
                                 </span>
                               </div>
                             </TableCell>
                             <TableCell>
-                              <Badge
-                                variant={
-                                  rowType === 'custom'
-                                    ? 'default'
-                                    : rowType === 'free'
-                                      ? 'secondary'
-                                      : 'outline'
-                                }
-                              >
-                                {rowType === 'custom'
-                                  ? t('providers.typeBadgeCustom')
-                                  : rowType === 'keyless'
-                                    ? t('providers.typeBadgeKeyless')
-                                    : rowType === 'free'
-                                      ? t('providers.typeBadgeFree')
-                                      : t('providers.typeBadgePayg')}
-                              </Badge>
+                              {rowType === 'unavailable' ? (
+                                <Badge variant="destructive">
+                                  {t('providers.typeBadgeUnavailable')}
+                                </Badge>
+                              ) : rowType === 'keyless' ? (
+                                <Badge variant="secondary">{t('providers.typeBadgeKeyless')}</Badge>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">—</span>
+                              )}
                             </TableCell>
                             <TableCell>
                               <Badge variant={acct.credentialConfigured ? 'secondary' : 'outline'}>
@@ -945,14 +871,16 @@ export function ProvidersView({
                                     <Badge variant="destructive">
                                       {t('providers.cooldownActive')}
                                     </Badge>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      type="button"
-                                      onClick={() => void handleClearCooldown(acct)}
-                                    >
-                                      {t('providers.clearCooldown')}
-                                    </Button>
+                                    {!isUnavailable ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        type="button"
+                                        onClick={() => void handleClearCooldown(acct)}
+                                      >
+                                        {t('providers.clearCooldown')}
+                                      </Button>
+                                    ) : null}
                                   </>
                                 ) : null}
                               </div>
@@ -966,8 +894,12 @@ export function ProvidersView({
                                   aria-label={t('providers.toggleEnabledAria', {
                                     accountId: acct.accountId,
                                   })}
-                                  onClick={() => void handleToggle(acct, !acct.enabled)}
-                                  className={`inline-flex h-[1.15rem] w-8 shrink-0 cursor-pointer items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+                                  disabled={isUnavailable && !acct.enabled}
+                                  onClick={() => {
+                                    if (isUnavailable && !acct.enabled) return;
+                                    void handleToggle(acct, !acct.enabled);
+                                  }}
+                                  className={`inline-flex h-[1.15rem] w-8 shrink-0 cursor-pointer items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 ${
                                     acct.enabled ? 'bg-primary' : 'bg-input'
                                   }`}
                                 >
@@ -987,25 +919,29 @@ export function ProvidersView({
                             </TableCell>
                             <TableCell>
                               <div className="flex flex-wrap gap-1.5">
-                                <Button
-                                  variant={isExpanded ? 'secondary' : 'outline'}
-                                  size="sm"
-                                  type="button"
-                                  aria-expanded={isExpanded}
-                                  onClick={() => openInlineSettings(acct, 'general')}
-                                >
-                                  <Settings2 className="size-3.5" aria-hidden="true" />
-                                  {t('providers.settingsAction')}
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  type="button"
-                                  onClick={() => openInlineSettings(acct, 'rotate')}
-                                >
-                                  <KeyRound className="size-3.5" aria-hidden="true" />
-                                  {t('providers.rotateKey')}
-                                </Button>
+                                {!isUnavailable ? (
+                                  <>
+                                    <Button
+                                      variant={isExpanded ? 'secondary' : 'outline'}
+                                      size="sm"
+                                      type="button"
+                                      aria-expanded={isExpanded}
+                                      onClick={() => openInlineSettings(acct, 'general')}
+                                    >
+                                      <Settings2 className="size-3.5" aria-hidden="true" />
+                                      {t('providers.settingsAction')}
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      type="button"
+                                      onClick={() => openInlineSettings(acct, 'rotate')}
+                                    >
+                                      <KeyRound className="size-3.5" aria-hidden="true" />
+                                      {t('providers.rotateKey')}
+                                    </Button>
+                                  </>
+                                ) : null}
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -1135,33 +1071,14 @@ export function ProvidersView({
                                         </label>
                                       </div>
 
-                                      {isCustom ? (
-                                        <Field
-                                          label={t('providers.customOriginLabel')}
-                                          htmlFor={`shadcn-pa-edit-origin-${acct.accountId}`}
-                                          hint={t('providers.customOriginHint')}
-                                        >
-                                          <Input
-                                            id={`shadcn-pa-edit-origin-${acct.accountId}`}
-                                            value={draft.origin}
-                                            onChange={(e) =>
-                                              setDraft((prev) =>
-                                                prev ? { ...prev, origin: e.target.value } : null,
-                                              )
-                                            }
-                                            placeholder={t('providers.customOriginPlaceholder')}
-                                          />
-                                        </Field>
-                                      ) : (
-                                        <div className="flex flex-col gap-1">
-                                          <span className="text-xs font-medium text-foreground">
-                                            {t('providers.pinnedOriginReadonly')}
-                                          </span>
-                                          <div className="rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-                                            {acct.origin}
-                                          </div>
+                                      <div className="flex flex-col gap-1">
+                                        <span className="text-xs font-medium text-foreground">
+                                          {t('providers.pinnedOriginReadonly')}
+                                        </span>
+                                        <div className="rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                                          {acct.origin}
                                         </div>
-                                      )}
+                                      </div>
 
                                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                                         <Field
@@ -1403,7 +1320,7 @@ export function ProvidersView({
         </CardContent>
       </Card>
 
-      {/* Modal: + Add Provider (Searchable Catalog Picker) & + Custom Provider */}
+      {/* Modal: + Add Provider (Searchable Catalog Picker) */}
       <Dialog
         open={modalMode !== 'closed'}
         onOpenChange={(open) => {
@@ -1425,56 +1342,6 @@ export function ProvidersView({
               </DialogHeader>
 
               <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <fieldset
-                    aria-label={t('providers.providerLabel')}
-                    className="m-0 inline-flex w-fit flex-wrap items-center rounded-lg border border-border bg-muted p-[3px] text-muted-foreground"
-                  >
-                    {(
-                      [
-                        {
-                          value: 'all',
-                          label: t('providers.catalogFilterAll', { count: catCounts.all }),
-                        },
-                        {
-                          value: 'free_tier',
-                          label: t('providers.catalogFilterFree', { count: catCounts.free_tier }),
-                        },
-                        {
-                          value: 'account_plan',
-                          label: t('providers.catalogFilterAccount', {
-                            count: catCounts.account_plan,
-                          }),
-                        },
-                        {
-                          value: 'standard',
-                          label: t('providers.catalogFilterStandard', {
-                            count: catCounts.standard,
-                          }),
-                        },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={catFilter === opt.value}
-                        onClick={() => setCatFilter(opt.value)}
-                        className={
-                          catFilter === opt.value
-                            ? 'inline-flex h-7 items-center rounded-md bg-background px-2.5 text-xs font-semibold whitespace-nowrap text-foreground shadow-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50'
-                            : 'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </fieldset>
-                  <Button variant="outline" size="sm" type="button" onClick={openCustomModal}>
-                    <Plus className="size-3.5" aria-hidden="true" />
-                    {t('providers.addCustomCta')}
-                  </Button>
-                </div>
-
                 <Input
                   type="search"
                   value={catSearch}
@@ -1485,8 +1352,6 @@ export function ProvidersView({
                 <div className="grid max-h-96 grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
                   {visibleCatalog.map((entry) => {
                     const connected = connectedByKind.get(entry.kind) ?? 0;
-                    const isFree = entry.billingTier === 'free' || entry.billingTier === 'account';
-                    const isCustomEntry = entry.kind === 'custom';
                     return (
                       <div
                         key={entry.kind}
@@ -1496,15 +1361,6 @@ export function ProvidersView({
                           <span className="truncate text-xs font-semibold text-foreground">
                             {entry.name}
                           </span>
-                          <Badge
-                            variant={isCustomEntry ? 'default' : isFree ? 'secondary' : 'outline'}
-                          >
-                            {isCustomEntry
-                              ? t('providers.typeBadgeCustom')
-                              : isFree
-                                ? t('overview.usageBar.badgeFree')
-                                : t('overview.usageBar.badgePayg')}
-                          </Badge>
                         </div>
                         <span className="text-[11px] text-muted-foreground">
                           {authLabel(entry.authMechanism)}
@@ -1543,29 +1399,23 @@ export function ProvidersView({
             <>
               <DialogHeader>
                 <div className="flex items-center gap-2">
-                  {!isCustomModal ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      type="button"
-                      onClick={() => {
-                        setModalNotice(null);
-                        setModalMode('catalog');
-                      }}
-                    >
-                      <ArrowLeft className="size-3.5" aria-hidden="true" />
-                      {t('providers.backToCatalog')}
-                    </Button>
-                  ) : null}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      setModalNotice(null);
+                      setModalMode('catalog');
+                    }}
+                  >
+                    <ArrowLeft className="size-3.5" aria-hidden="true" />
+                    {t('providers.backToCatalog')}
+                  </Button>
                   <DialogTitle>
-                    {isCustomModal
-                      ? t('providers.customModalTitle')
-                      : `${t('providers.catalogModalTitle')} · ${selectedEntry?.name ?? kind}`}
+                    {`${t('providers.catalogModalTitle')} · ${selectedEntry?.name ?? kind}`}
                   </DialogTitle>
                 </div>
-                <DialogDescription>
-                  {isCustomModal ? t('providers.customModalSubtitle') : t('providers.apiKeyHint')}
-                </DialogDescription>
+                <DialogDescription>{t('providers.apiKeyHint')}</DialogDescription>
               </DialogHeader>
 
               {modalNotice ? (
@@ -1576,7 +1426,7 @@ export function ProvidersView({
               ) : null}
 
               <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3.5">
-                {!isCustomModal && selectedEntry ? (
+                {selectedEntry ? (
                   <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-track/60 p-3 text-xs">
                     <span className="font-semibold text-foreground">
                       {authLabel(selectedEntry.authMechanism)}
@@ -1598,103 +1448,59 @@ export function ProvidersView({
                   </div>
                 ) : null}
 
-                {isCustomModal ? (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <Field label={t('providers.customDisplayNameLabel')} htmlFor="shadcn-pa-label">
-                      <Input
-                        id="shadcn-pa-label"
-                        value={label}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          setLabel(next);
-                          if (!accountIdManual) {
-                            setAccountId(next.trim() ? slugifyCustomAccountId(next) : '');
-                          }
-                        }}
-                        placeholder={t('providers.customDisplayNamePlaceholder')}
-                      />
-                    </Field>
-                    <Field
-                      label={t('providers.colAccountId')}
-                      htmlFor="shadcn-pa-id"
-                      hint={t('providers.customAccountIdHint')}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field label={t('providers.providerLabel')} htmlFor="shadcn-pa-kind">
+                    <Select
+                      id="shadcn-pa-kind"
+                      value={kind}
+                      onChange={(e) => {
+                        const next = catalogByKind.get(e.target.value);
+                        if (next) selectEntry(next);
+                        else setKind(e.target.value as ProviderAccountKind);
+                      }}
                     >
-                      <Input
-                        id="shadcn-pa-id"
-                        value={accountId}
-                        onChange={(e) => {
-                          setAccountId(e.target.value);
-                          setAccountIdManual(true);
-                        }}
-                        placeholder="custom-my-vllm"
-                      />
-                    </Field>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <Field label={t('providers.providerLabel')} htmlFor="shadcn-pa-kind">
-                      <Select
-                        id="shadcn-pa-kind"
-                        value={kind}
-                        onChange={(e) => {
-                          const next = catalogByKind.get(e.target.value);
-                          if (next) selectEntry(next);
-                          else setKind(e.target.value as ProviderAccountKind);
-                        }}
-                      >
-                        {catalog.map((c) => (
-                          <option key={c.kind} value={c.kind}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                    <Field label={t('providers.colAccountId')} htmlFor="shadcn-pa-id">
-                      <Input
-                        id="shadcn-pa-id"
-                        value={accountId}
-                        onChange={(e) => {
-                          setAccountId(e.target.value);
-                          setAccountIdManual(true);
-                        }}
-                        placeholder={t('providers.accountIdPlaceholder')}
-                      />
-                    </Field>
-                    <Field label={t('providers.colLabel')} htmlFor="shadcn-pa-label">
-                      <Input
-                        id="shadcn-pa-label"
-                        value={label}
-                        onChange={(e) => setLabel(e.target.value)}
-                        placeholder={t('providers.labelPlaceholder')}
-                      />
-                    </Field>
-                  </div>
-                )}
+                      {catalog.map((c) => (
+                        <option key={c.kind} value={c.kind}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={t('providers.colAccountId')} htmlFor="shadcn-pa-id">
+                    <Input
+                      id="shadcn-pa-id"
+                      value={accountId}
+                      onChange={(e) => {
+                        setAccountId(e.target.value);
+                        setAccountIdManual(true);
+                      }}
+                      placeholder={t('providers.accountIdPlaceholder')}
+                    />
+                  </Field>
+                  <Field label={t('providers.colLabel')} htmlFor="shadcn-pa-label">
+                    <Input
+                      id="shadcn-pa-label"
+                      value={label}
+                      onChange={(e) => setLabel(e.target.value)}
+                      placeholder={t('providers.labelPlaceholder')}
+                    />
+                  </Field>
+                </div>
 
                 <Field
-                  label={
-                    isCustomModal
-                      ? t('providers.customOriginLabel')
-                      : t('providers.httpsOriginLabel')
-                  }
+                  label={t('providers.httpsOriginLabel')}
                   htmlFor="shadcn-pa-origin"
-                  hint={
-                    isCustomModal ? t('providers.customOriginHint') : t('providers.httpsOriginHint')
-                  }
+                  hint={t('providers.httpsOriginHint')}
                 >
                   <Input
                     id="shadcn-pa-origin"
                     value={origin}
                     onChange={(e) => setOrigin(e.target.value)}
-                    placeholder={
-                      isCustomModal
-                        ? t('providers.customOriginPlaceholder')
-                        : t('providers.originPlaceholder')
-                    }
+                    placeholder={t('providers.originPlaceholder')}
                   />
                 </Field>
 
-                {!isCustomModal && selectedEntry?.requiresAccountId ? (
+                {selectedEntry?.requiresAccountId ? (
                   <Field
                     label={t('providers.accountIdentifierLabel')}
                     htmlFor="shadcn-pa-acct-ident"
@@ -1708,7 +1514,7 @@ export function ProvidersView({
                   </Field>
                 ) : null}
 
-                {isCustomModal || selectedEntry?.keylessAllowed ? (
+                {selectedEntry?.keylessAllowed ? (
                   <div className="inline-flex items-center gap-2 text-xs text-foreground">
                     <Checkbox
                       id="shadcn-pa-keyless"
@@ -1779,9 +1585,7 @@ export function ProvidersView({
                     {t('common.cancel')}
                   </Button>
                   <Button type="submit" size="sm" disabled={submitting}>
-                    {isCustomModal
-                      ? t('providers.customAddSubmit')
-                      : t('providers.registerAccount')}
+                    {t('providers.registerAccount')}
                   </Button>
                 </div>
               </form>

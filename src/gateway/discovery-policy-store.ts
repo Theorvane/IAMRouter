@@ -3,6 +3,15 @@ import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import { optionalModelMetadata } from './optional-model-metadata.ts';
 
+export class DiscoveryPolicyAccountError extends Error {
+  readonly reason: 'not_found' | 'provider_retired' | 'origin_unsupported';
+  constructor(reason: 'not_found' | 'provider_retired' | 'origin_unsupported') {
+    super('Discovery policy account unavailable');
+    this.name = 'DiscoveryPolicyAccountError';
+    this.reason = reason;
+  }
+}
+
 export interface DiscoveryPolicyAccount {
   readonly id: string;
   readonly providerKind: string;
@@ -76,10 +85,16 @@ export async function writeDiscoveryPolicy(
   if ((await check(tx, true)) !== 'available')
     throw new Error('Discovery policy store unavailable');
   const account = await tx.query(
-    'SELECT account_id FROM management_provider_accounts WHERE account_id=$1 FOR UPDATE',
+    'SELECT provider_kind,origin FROM management_provider_accounts WHERE account_id=$1 FOR UPDATE',
     [accountId],
   );
+  if (account.rows.length === 0) throw new DiscoveryPolicyAccountError('not_found');
   if (account.rows.length !== 1) throw new Error('Discovery policy account unavailable');
+  const accountRow = account.rows[0] as { provider_kind?: unknown; origin?: unknown };
+  const catalog = getProviderCatalogEntry(String(accountRow.provider_kind ?? ''));
+  if (!catalog) throw new DiscoveryPolicyAccountError('provider_retired');
+  if (accountRow.origin !== catalog.defaultOrigin)
+    throw new DiscoveryPolicyAccountError('origin_unsupported');
   const previous = await tx.query(
     'SELECT version, policy FROM self_service_discovery_policy WHERE account_id=$1 FOR UPDATE',
     [accountId],
