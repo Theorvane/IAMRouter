@@ -9,7 +9,7 @@
 ## Scope and expected behavior
 
 - In scope: one Playground-only 16-second absolute deadline from ingress, a 7-second per-attempt cap on top of the configured model timeout and remaining budget, distinct detection of caller abort versus route/Playground deadline versus per-attempt timeout, a 17-second fallback response guard, structured HTTP 504 JSON `{ error: { code: "playground_timeout", message }, request_id, trace }` for internally expired failed Playground calls, enum-only failed-attempt abort/timeout diagnostics, and EN/KO Playground guidance for structured `playground_timeout` versus bare proxy HTTP 504.
-- Out of scope: the public `/v1/chat/completions` deadline, model-health probe deadlines, the 125-second management socket timer, secrets, live deployments, npm configuration, Jev token estimation/thresholds, and changes to provider fallback policy or billing guarantees.
+- Out of scope: the public `/v1/chat/completions` deadline, model-health probe deadlines, the 125-second management socket timer, secrets, live deployments, npm configuration, Jev token estimation/thresholds, other changes to provider fallback policy, and changes to billing guarantees.
 - User-visible behavior and API or data contract: a Playground request has at most 16 seconds of internal work; each attempt is bounded by `min(7000, modelTimeoutMs, remaining)`. A completed HTTP 200 stays a 200 even if the deadline is reached while finalizing it. A failed call whose internal deadline expired becomes structured HTTP 504 JSON with the fixed code `playground_timeout`, the request ID and the sanitized trace when available. Authentication, validation, limit, credential and usage/audit accounting errors keep their existing responses. A caller disconnect stays distinct from the internal deadline. Failed attempts may carry only the allowlisted enum pairs `diagnosticReason: "aborted" | "timeout"` and `retryBlockedBy: "client-abort" | "deadline" | "attempt-limit" | "none"`, without body metadata, invented HTTP status or inferred no-billing. Existing 404 diagnostic validation stays strict.
 - Permission, secret, usage, and audit effects: no IAM, limit, secret-custody or audit relaxation. Already admitted attempt usage and liability are still reconciled and recorded once. Audits still run once for the request. No prompt, response body, credential or secret is added to errors, traces or audit events.
 
@@ -37,6 +37,12 @@
 ## Round 1 review (#1280)
 
 Reproduce an interrupted 2xx completion, an incomplete 429 body and both orders of deadline and caller cancellation before changing the runtime. Preserve response-start evidence for both managed routing and durable reservation handoff. Verify a single send and usage row for each interrupted response, while a pre-header timeout and a complete transient 429 can still reach a backup. Record the first cancellation cause for the response, trace and audit while any later disconnect still prevents replay.
+
+## Round 2 review (#1280)
+
+The retry veto applies to all self-service chat invocations, including Playground and public `POST /v1/chat/completions`. After 2xx headers, an interrupted or timed-out body may conceal billable output. An incomplete 429 body may conceal a hard quota error. In both cases stop after one send and retain one accounting record. Public chat returns 502 `upstream_failed`. A pre-header stall or a complete transient 429 can still reach an eligible backup within the configured limits. Only Playground uses the 16-second deadline, seven-second attempt cap, 17-second response guard and structured 504 response.
+
+Test public chat with a delayed completion containing usage, a delayed `insufficient_quota` error, a prematurely closed transient 429, a complete transient 429 and a pre-header stall.
 
 ## Delivery
 
