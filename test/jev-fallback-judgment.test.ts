@@ -783,6 +783,53 @@ test('compact Jev budget measurement reports exact caps and keeps legacy default
   assert.equal(legacy.headTokens, 118);
 });
 
+test('compact Jev budget treats the 350 head and 400 rendered caps as inclusive', () => {
+  const base = { instruction: '', maxWireStateChars: 1200, maxOptions: 8, compact: true };
+  const options41 = ['1'.repeat(41), '2'];
+  const options42 = ['1'.repeat(42), '2'];
+  const options43 = ['1'.repeat(43), '2'];
+
+  const accepted = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(310),
+    options: options42,
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.cap, undefined);
+  assert.equal(accepted.headTokens, 350);
+  assert.equal(accepted.renderedTokens, 400);
+
+  const headRejected = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(311),
+    options: options41,
+  });
+  assert.equal(headRejected.ok, false);
+  assert.equal(headRejected.cap, 'head');
+  assert.equal(headRejected.headTokens, 351);
+  assert.equal(headRejected.renderedTokens, 400);
+
+  const renderedRejected = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(310),
+    options: options43,
+  });
+  assert.equal(renderedRejected.ok, false);
+  assert.equal(renderedRejected.cap, 'rendered');
+  assert.equal(renderedRejected.headTokens, 350);
+  assert.equal(renderedRejected.renderedTokens, 401);
+
+  const bothRejected = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(311),
+    options: options42,
+  });
+  assert.equal(bothRejected.ok, false);
+  assert.equal(bothRejected.cap, 'head');
+  assert.equal(bothRejected.headTokens, 351);
+  assert.equal(bothRejected.renderedTokens, 401);
+});
+
 async function runCompactShortlist(
   evidence: JevOptionEvidence | undefined,
   labelSuffix: string,
