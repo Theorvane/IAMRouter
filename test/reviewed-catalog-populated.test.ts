@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { register } from 'node:module';
+import { test } from 'node:test';
 
 const verifiedPair = {
   providerKind: 'kilo' as const,
@@ -15,23 +12,19 @@ const verifiedPair = {
   catalogRevision: 'v0.16.91',
   recordedAt: '2026-12-29T09:22:43Z',
 };
-const catalogDirectory = await mkdtemp(join(tmpdir(), 'iamrouter-reviewed-catalog-'));
-const fixturePath = join(catalogDirectory, 'reviewed-free-catalog.ts');
-await writeFile(
-  fixturePath,
-  `export const REVIEWED_FREE_MODEL_CATALOG = Object.freeze(${JSON.stringify([verifiedPair])});\n`,
-);
-const fixtureUrl = pathToFileURL(fixturePath).href;
-const hooks = registerHooks({
-  resolve(specifier, context, nextResolve) {
+const fixture = `export const REVIEWED_FREE_MODEL_CATALOG = Object.freeze(${JSON.stringify([verifiedPair])});`;
+const fixtureUrl = `data:text/javascript,${encodeURIComponent(fixture)}`;
+const loader = `
+  export function resolve(specifier, context, nextResolve) {
     if (
       specifier === './reviewed-free-catalog.ts' &&
       context.parentURL?.endsWith('/src/providers/provider-catalog.ts')
     )
-      return { url: fixtureUrl, shortCircuit: true };
+      return { url: ${JSON.stringify(fixtureUrl)}, shortCircuit: true };
     return nextResolve(specifier, context);
-  },
-});
+  }
+`;
+register(`data:text/javascript,${encodeURIComponent(loader)}`);
 
 const {
   PROVIDER_CATALOG,
@@ -47,11 +40,6 @@ const { createSelfServiceRuntime } = await import('../src/gateway/self-service-r
 const { actor, selfServiceFixture, syntheticUpstream } = await import(
   './helpers/self-service-fixture.ts'
 );
-
-after(async () => {
-  hooks.deregister();
-  await rm(catalogDirectory, { recursive: true, force: true });
-});
 
 test('populated reviewed catalog keeps one immutable snapshot across catalog endpoint and admission', async () => {
   assert.equal(Object.isFrozen(REVIEWED_FREE_MODEL_CATALOG), true);
