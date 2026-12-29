@@ -75,3 +75,8 @@
 
 - Added monotonic soft-cooldown observation/clear sequences with a bounded 1,024-entry clear-guard map and global eviction floor, so a delayed failed-attempt handoff cannot reinstate a cooldown after a newer valid 200 or DB `ok`/`manual_reset` clear, including after clear-map eviction.
 - Added regressions holding usage insert and attempt audit open across a concurrent valid 200, confirming the following request routes to A immediately, plus direct epoch tests for 200/DB ok/manual_reset clears and clear-map eviction.
+
+## Round 3 review fixes (review 6543295129)
+
+- Reproduce delayed failed health writes across a valid 200, both orders of 404 and timeout across usage and audit waits (including clock ties), and stale DB snapshots following a newer clear.
+- Capture failure time and sequence before health persistence. Commit only after successful handoffs, retaining the latest accepted failure or clear sequence in the bounded ordering map even after TTL expiry. Preserve the maximum DB clear timestamp so older reads cannot weaken it.

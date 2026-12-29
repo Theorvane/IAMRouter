@@ -398,27 +398,27 @@ export interface SoftCooldownStore {
   clearAll(): void;
   size(): number;
 }
-interface SoftCooldownClearGuard {
-  readonly seq: number;
-  readonly strongSeq: number;
-  readonly atMs: number | null;
+interface SoftCooldownOrder {
+  readonly highestSeq: number;
+  // DB reads only supersede failures at or before the durable check time.
+  readonly dbClear?: { readonly seq: number; readonly atMs: number };
 }
 /** Process-local bounded soft cooldown; keys are digests and no raw bodies or secrets are retained. */
 export function createSoftCooldownStore(): SoftCooldownStore {
   const entries = new Map<string, SoftCooldownEntry>();
-  const clearGuards = new Map<string, SoftCooldownClearGuard>();
+  const ordering = new Map<string, SoftCooldownOrder>();
   let sequence = 0;
-  let evictedClearFloor = 0;
+  let evictedFloor = 0;
   const keyOf = (accountId: string, upstreamModelId: string) =>
     digest([accountId, upstreamModelId]);
-  const keepGuard = (key: string, guard: SoftCooldownClearGuard) => {
-    clearGuards.delete(key);
-    clearGuards.set(key, guard);
-    while (clearGuards.size > MAX_SOFT_COOLDOWNS) {
-      const oldest = clearGuards.entries().next().value;
+  const keepOrder = (key: string, guard: SoftCooldownOrder) => {
+    ordering.delete(key);
+    ordering.set(key, guard);
+    while (ordering.size > MAX_SOFT_COOLDOWNS) {
+      const oldest = ordering.entries().next().value;
       if (!oldest) break;
-      clearGuards.delete(oldest[0]);
-      evictedClearFloor = Math.max(evictedClearFloor, oldest[1].seq, oldest[1].strongSeq);
+      ordering.delete(oldest[0]);
+      evictedFloor = Math.max(evictedFloor, oldest[1].highestSeq, oldest[1].dbClear?.seq ?? 0);
     }
   };
   const lookup = (accountId: string, upstreamModelId: string, nowMs: number) => {
@@ -441,15 +441,12 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     record(accountId, upstreamModelId, durationMs, nowMs, observationSequence) {
       if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(nowMs)) return;
       const key = keyOf(accountId, upstreamModelId);
-      if (observationSequence !== undefined) {
-        if (observationSequence <= evictedClearFloor) return;
-        const guard = clearGuards.get(key);
-        if (guard) {
-          if (observationSequence <= guard.strongSeq) return;
-          if (guard.seq >= observationSequence && guard.atMs !== null && guard.atMs >= nowMs)
-            return;
-        }
-      }
+      const seq = observationSequence ?? ++sequence;
+      const previous = ordering.get(key);
+      if (seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0)) return;
+      const clear = previous?.dbClear;
+      if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
+      keepOrder(key, { ...previous, highestSeq: seq });
       entries.delete(key);
       entries.set(key, { observedAt: nowMs, until: nowMs + durationMs });
       while (entries.size > MAX_SOFT_COOLDOWNS) {
@@ -461,8 +458,7 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     clear(accountId, upstreamModelId) {
       const key = keyOf(accountId, upstreamModelId);
       entries.delete(key);
-      const seq = ++sequence;
-      keepGuard(key, { seq, strongSeq: seq, atMs: null });
+      keepOrder(key, { ...ordering.get(key), highestSeq: ++sequence });
     },
     reconcileDurable(accountId, upstreamModelId, record) {
       if (!record) return;
@@ -470,19 +466,18 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       const key = keyOf(accountId, upstreamModelId);
       const entry = entries.get(key);
       if (entry && record.lastCheckedAtMs < entry.observedAt) return;
+      const previous = ordering.get(key);
+      if (previous?.dbClear && record.lastCheckedAtMs < previous.dbClear.atMs) return;
       entries.delete(key);
-      const seq = ++sequence;
-      const previous = clearGuards.get(key);
-      keepGuard(key, {
-        seq,
-        strongSeq: previous?.strongSeq ?? 0,
-        atMs: record.lastCheckedAtMs,
+      keepOrder(key, {
+        highestSeq: previous?.highestSeq ?? 0,
+        dbClear: { seq: ++sequence, atMs: record.lastCheckedAtMs },
       });
     },
     clearAll() {
       entries.clear();
-      clearGuards.clear();
-      evictedClearFloor = Math.max(evictedClearFloor, ++sequence);
+      ordering.clear();
+      evictedFloor = Math.max(evictedFloor, ++sequence);
     },
     size() {
       return entries.size;
@@ -1775,9 +1770,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
               consecutiveTransientFailures: priorStreak,
             });
+            const observedAt = now();
+            const observedSeq = softCooldowns.observe();
             await persistHealth(
               model,
-              now(),
+              observedAt,
               failureHealth,
               observedErrorStatus !== undefined ? observedErrorStatus : null,
             );
@@ -1806,9 +1803,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ) {
               const observation: SoftCooldownObservation = {
                 durationMs: pendingSoftCooldownMs,
-                observedAt: now(),
+                observedAt,
               };
-              softObservationSequences.set(observation, softCooldowns.observe());
+              softObservationSequences.set(observation, observedSeq);
               effectiveError.softCooldown = observation;
             }
           }

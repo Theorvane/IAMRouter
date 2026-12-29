@@ -2333,7 +2333,33 @@ test('soft cooldown clear epochs reject stale observations across 200, DB ok/man
   assert.equal(store.isCooled('evicted-key', 'model', 1_000), true);
 });
 
-test('delayed failure handoff cannot reinstate soft cooldown after a concurrent valid 200', async () => {
+test('expired soft cooldown still rejects older and repeated failure sequences', () => {
+  const store = createSoftCooldownStore();
+  const older = store.observe();
+  const newest = store.observe();
+  store.record('one', 'alpha', 30_000, 1_000, newest);
+  assert.equal(store.isCooled('one', 'alpha', 31_000), false);
+  for (const seq of [older, newest]) {
+    store.record('one', 'alpha', 300_000, 1_000, seq);
+    assert.equal(store.isCooled('one', 'alpha', 31_000), false);
+  }
+});
+
+test('stale DB snapshots cannot weaken a newer soft cooldown clear', () => {
+  for (const clear of [
+    { status: 'ok', lastSource: 'runtime' },
+    { status: 'unverified', lastSource: 'manual_reset' },
+  ]) {
+    const store = createSoftCooldownStore();
+    const delayed = store.observe();
+    store.reconcileDurable('one', 'alpha', { ...clear, lastCheckedAtMs: 1_002 });
+    store.reconcileDurable('one', 'alpha', { ...clear, lastCheckedAtMs: 999 });
+    store.record('one', 'alpha', 300_000, 1_000, delayed);
+    assert.equal(store.isCooled('one', 'alpha', 1_003), false);
+  }
+});
+
+test('delayed failure handoff respects the newest soft cooldown observation', async (t) => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -2341,7 +2367,7 @@ test('delayed failure handoff cannot reinstate soft cooldown after a concurrent 
     await f.service.writeModel(actor, {
       action: 'activate',
       allowUnclassified: true,
-      models: [model('alpha', 'one'), model('beta', 'two')],
+      models: [{ ...model('alpha', 'one'), timeoutMs: 500 }, model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
@@ -2358,13 +2384,22 @@ test('delayed failure handoff cannot reinstate soft cooldown after a concurrent 
       ],
     });
     const principal = await f.principal('user:soft-race', ALLOW_ALL);
-    for (const mode of ['usage', 'audit'] as const) {
-      let alphaReply: UpstreamReply = {
-        status: 404,
-        body: JSON.stringify({ detail: 'Not Found' }),
-      };
+    const replies = {
+      missing: { status: 404, body: JSON.stringify({ detail: 'Not Found' }) },
+      timeout: { hang: true },
+      ok: { body: okCompletion('alpha') },
+    };
+    async function race(
+      mode: 'usage' | 'audit' | 'health',
+      first: 'missing' | 'timeout',
+      second: keyof typeof replies,
+      gapMs: number,
+    ) {
+      let clock = 1_750_000_000_000;
+      let alphaReply: UpstreamReply = replies[first];
       const calls: string[] = [];
-      const heldRequestId = `race-slow-${mode}`;
+      const id = `${mode}-${first}-${second}-${gapMs}`;
+      const heldRequestId = `race-slow-${id}`;
       let releaseHold = () => {};
       const holdGate = new Promise<void>((resolve) => {
         releaseHold = resolve;
@@ -2381,6 +2416,15 @@ test('delayed failure handoff cannot reinstate soft cooldown after a concurrent 
             params[2] === heldRequestId;
       const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
         query: async (sql, params) => {
+          if (
+            mode === 'health' &&
+            sql.includes('INSERT INTO model_health_state') &&
+            params[2] !== 'ok'
+          ) {
+            markHeld();
+            await holdGate;
+            throw new Error('durable write failed');
+          }
           if (shouldHold(sql, params)) {
             markHeld();
             await holdGate;
@@ -2414,7 +2458,7 @@ test('delayed failure handoff cannot reinstate soft cooldown after a concurrent 
           calls.push(modelId);
           return modelId === 'alpha' ? alphaReply : { body: okCompletion(modelId) };
         },
-        { now: () => 1_750_000_000_000, connection: wrappedConnection },
+        { now: () => clock, connection: wrappedConnection },
       );
       const body = {
         model: 'router/race',
@@ -2433,35 +2477,57 @@ test('delayed failure handoff cannot reinstate soft cooldown after a concurrent 
             timer.unref?.();
           }),
         ]);
-        alphaReply = { body: okCompletion('alpha') };
+        clock += gapMs;
+        alphaReply = replies[second];
         calls.length = 0;
         const fast = await runtime.playground(
           principal,
           body,
           new AbortController().signal,
-          `race-fast-${mode}`,
+          `race-fast-${id}`,
         );
         assert.equal(fast.status, 200, JSON.stringify(fast.body));
-        assert.deepEqual(calls, ['alpha']);
+        assert.deepEqual(calls, second === 'ok' ? ['alpha'] : ['alpha', 'beta']);
+        clock += 10;
       } finally {
         releaseHold();
       }
-      await slow;
+      assert.equal((await slow).status, 200);
+      alphaReply = replies.ok;
+      if (second !== 'ok') clock += 30_001;
+      const expected = second === 'missing' ? 'beta' : 'alpha';
       calls.length = 0;
       const third = await runtime.playground(
         principal,
         body,
         new AbortController().signal,
-        `race-third-${mode}`,
+        `race-third-${id}`,
       );
       assert.equal(third.status, 200, JSON.stringify(third.body));
-      assert.deepEqual(calls, ['alpha']);
+      assert.deepEqual(calls, [expected]);
       const trace = (
         third.body as {
           trace?: { plannedCandidates?: readonly { candidateId: string }[] };
         }
       ).trace;
-      assert.equal(trace?.plannedCandidates?.[0]?.candidateId, 'alpha');
+      assert.equal(trace?.plannedCandidates?.[0]?.candidateId, expected);
+    }
+    for (const mode of ['usage', 'audit'] as const) {
+      await t.test(`${mode} across valid 200`, () => race(mode, 'missing', 'ok', 0));
+      for (const gap of [0, 10]) {
+        await t.test(`${mode} timeout then 404 at +${gap}ms`, () =>
+          race(mode, 'timeout', 'missing', gap),
+        );
+        await t.test(`${mode} 404 then timeout at +${gap}ms`, () =>
+          race(mode, 'missing', 'timeout', gap),
+        );
+      }
+    }
+    await installHealth(f);
+    for (const first of ['missing', 'timeout'] as const) {
+      await t.test(`failed ${first} health write across valid 200`, () =>
+        race('health', first, 'ok', 10),
+      );
     }
   } finally {
     await f.close();
