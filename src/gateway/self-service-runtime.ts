@@ -151,6 +151,7 @@ class DiscoveryRejected extends SelfServiceError {
   }
 }
 const MAX_DISCOVERIES_PER_MINUTE = 240;
+const JUDGMENT_DEADLINE_HEADROOM_MS = 100;
 const MAX_CONCURRENT_DISCOVERIES = 6;
 const DISCOVERY_CACHE_MS = 600_000;
 const DISCOVERY_FAILURE_CACHE_MS = 60_000;
@@ -1036,9 +1037,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         if (echoed) return;
       }
       const remainingMs = routeDeadlineAt - now();
-      if (remainingMs <= 0 || input.signal.aborted || signal.aborted) return;
+      if (remainingMs <= JUDGMENT_DEADLINE_HEADROOM_MS || input.signal.aborted || signal.aborted)
+        return;
       replyJudgmentUsed = true;
-      const judgeBudgetMs = Math.max(1, Math.min(250, remainingMs));
+      const judgmentStartedAt = now();
+      const judgmentStartedPerf = performance.now();
+      const judgeBudgetMs = Math.max(1, Math.min(250, remainingMs - JUDGMENT_DEADLINE_HEADROOM_MS));
       const judgeSignal = AbortSignal.any([
         signal,
         input.signal,
@@ -1102,7 +1106,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         confidence >= 0.9 &&
         typeof safeSummary.margin === 'number' &&
         safeSummary.margin >= 0.8;
-      const aborted = input.signal.aborted || signal.aborted || now() >= routeDeadlineAt;
+      const judgmentElapsedMs = Math.max(
+        0,
+        now() - judgmentStartedAt,
+        Math.round(performance.now() - judgmentStartedPerf),
+      );
+      const aborted =
+        input.signal.aborted ||
+        signal.aborted ||
+        routeDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
       const retryTriggered = retryEnabled && confident && !aborted;
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
@@ -1133,11 +1145,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ...(margin !== undefined ? { margin } : {}),
         ...(minProbability !== undefined ? { minProbability } : {}),
         ...(minMargin !== undefined ? { minMargin } : {}),
-        ...(typeof safeSummary.latencyMs === 'number' &&
-        Number.isFinite(safeSummary.latencyMs) &&
-        safeSummary.latencyMs >= 0
-          ? { latencyMs: Math.round(safeSummary.latencyMs) }
-          : {}),
+        latencyMs: judgmentElapsedMs,
         ...(typeof safeSummary.httpStatus === 'number' &&
         Number.isSafeInteger(safeSummary.httpStatus) &&
         safeSummary.httpStatus >= 100 &&

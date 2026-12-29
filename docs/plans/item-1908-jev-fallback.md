@@ -63,3 +63,14 @@
   - Compact labels change only self-service Jev wire options; local fallback and exact candidate mapping remain authoritative. If a label/state cannot be safely represented, Jev is skipped and the full fallback pool remains available.
   - Semantic 200 retry is off by default to avoid duplicate billing; enabling it uses unverified liability and duplicate markers.
 - Verification evidence to include in the pull request: red/green test runs, targeted and full check outputs, changed files, and remaining risks.
+
+## Round 1 review fixes (review 6538734541)
+
+- HTTP 200 service-error wrappers now recursively reject nested usage/billing/output/stream/success/ambiguous evidence and duplicate keys before setting `nonAnswer`; incompatible nested payment/stream/success markers on compatible 404s still stop with one contact.
+- Collision labels use only public upstream model qualifiers or numeric suffixes; private account/provider identifiers never enter outgoing Jev options or state.
+- Compatible non-OpenAI 404s accept benign vendor missing-deployment/model codes, reasons, and statuses while retaining contradictory status, billing, auth/payment, stream, and output vetoes; strict direct-OpenAI remains closed.
+- 429 hard-quota veto separates short-window rate/quota pressure (per minute/second, retry in Ns) from exhausted credits, hard limits, billing caps, and payment exhaustion.
+- Descriptor extraction uses own-property lookup (no prototype names) and rejects any non-ASCII or unrecognized substantive text before judgment.
+- Optional judgment reserves 100 ms of route-deadline headroom, preserves the original valid 200 on judgment timeout, and records actual elapsed latency.
+- Low-confidence Jev selection preserves the validated indexed `selectedProbability` through strategy, trace, and audit while keeping `choice: null` and deterministic fallback.
+- Removed the redundant canonical 404 branch/helper and single-forwarding judgment state helper.

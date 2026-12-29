@@ -190,6 +190,15 @@ export function decodeSanhouseResearchDecision(
     };
   }
   const selected = probabilities[response.index];
+  if (selected === undefined) {
+    return {
+      outcome: 'error',
+      choice: null,
+      thresholds: { minProbability, minMargin },
+      fallbackStrategy,
+      fallbackReason: 'invalid-response',
+    };
+  }
   const scoredOptions = options
     .map((candidateId, index) => ({
       candidateId,
@@ -200,9 +209,8 @@ export function decodeSanhouseResearchDecision(
     (best, p, index) => (index === response.index ? best : Math.max(best, p)),
     0,
   );
-  const margin = selected === undefined ? null : selected - runnerUp;
+  const margin = selected - runnerUp;
   if (
-    selected === undefined ||
     selected < minProbability ||
     probabilities.some((p, index) => index !== response.index && selected - p < minMargin)
   ) {
@@ -211,6 +219,7 @@ export function decodeSanhouseResearchDecision(
       choice: null,
       options: scoredOptions,
       margin,
+      selectedProbability: selected,
       thresholds: { minProbability, minMargin },
       fallbackStrategy,
       fallbackReason: 'below-threshold',
@@ -222,6 +231,7 @@ export function decodeSanhouseResearchDecision(
     choice: options[response.index] ?? null,
     options: scoredOptions,
     margin,
+    selectedProbability: selected,
     thresholds: { minProbability, minMargin },
     fallbackStrategy,
     probabilities_calibrated: false,

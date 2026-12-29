@@ -187,7 +187,7 @@ function compactBaseLabel(candidate: StrategyCandidate): string | undefined {
   if (!leaf) return undefined;
   let label = leaf;
   const vendor = segments.length > 1 ? segments[0] : undefined;
-  for (const prefix of [vendor, candidate.providerId]) {
+  for (const prefix of [vendor]) {
     if (
       typeof prefix === 'string' &&
       prefix.length > 0 &&
@@ -203,15 +203,15 @@ function compactBaseLabel(candidate: StrategyCandidate): string | undefined {
 }
 
 function compactVendorSuffix(candidate: StrategyCandidate): string | undefined {
-  for (const raw of [candidate.providerId, candidate.upstreamModelId.split('/')[0]]) {
-    if (typeof raw !== 'string') continue;
-    const cleaned = raw
-      .replace(/[^A-Za-z0-9]+/gu, '-')
-      .replace(/^-+|-+$/gu, '')
-      .slice(0, 24);
-    if (cleaned.length > 0 && /^[A-Za-z0-9]/u.test(cleaned)) return cleaned;
-  }
-  return undefined;
+  const segments = candidate.upstreamModelId.split('/').filter((segment) => segment.length > 0);
+  if (segments.length < 2) return undefined;
+  const raw = segments[0];
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[^A-Za-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 24);
+  return cleaned.length > 0 && /^[A-Za-z0-9]/u.test(cleaned) ? cleaned : undefined;
 }
 
 function uniqueCompactLabel(
@@ -910,10 +910,18 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               rawOptions.length > 0
                 ? Math.max(...rawOptions.map((option) => option.probability))
                 : undefined;
-            const selectedProbability =
-              typeof rawChoice === 'string'
-                ? rawOptions.find((option) => option.candidateId === rawChoice)?.probability
+            const decodedSelectedProbability =
+              typeof decoded.selectedProbability === 'number' &&
+              Number.isFinite(decoded.selectedProbability) &&
+              decoded.selectedProbability >= 0 &&
+              decoded.selectedProbability <= 1
+                ? decoded.selectedProbability
                 : undefined;
+            const selectedProbability =
+              decodedSelectedProbability ??
+              (typeof rawChoice === 'string'
+                ? rawOptions.find((option) => option.candidateId === rawChoice)?.probability
+                : undefined);
             const invalidChoice = decoded.outcome === 'selected' && mappedChoice === undefined;
             const outcome =
               invalidScores || invalidChoice
@@ -984,10 +992,18 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
             rawOptions.length > 0
               ? Math.max(...rawOptions.map((option) => option.probability))
               : undefined;
-          const selectedProbability =
-            typeof decoded.choice === 'string'
-              ? rawOptions.find((option) => option.candidateId === decoded.choice)?.probability
+          const decodedSelectedProbability =
+            typeof decoded.selectedProbability === 'number' &&
+            Number.isFinite(decoded.selectedProbability) &&
+            decoded.selectedProbability >= 0 &&
+            decoded.selectedProbability <= 1
+              ? decoded.selectedProbability
               : undefined;
+          const selectedProbability =
+            decodedSelectedProbability ??
+            (typeof decoded.choice === 'string'
+              ? rawOptions.find((option) => option.candidateId === decoded.choice)?.probability
+              : undefined);
           const thresholds =
             decoded.thresholds !== undefined
               ? decoded.thresholds
@@ -1289,12 +1305,14 @@ export function mapJevReplyDescriptors(text: string): readonly JevReplyDescripto
     .toLowerCase()
     .replace(/[\u2018\u2019]/gu, "'");
   if (normalized.length === 0) return undefined;
+  if (!/^[\x20-\x7e]+$/u.test(normalized)) return undefined;
   const rawTokens = normalized.match(/[a-z0-9]+/gu);
   if (!rawTokens || rawTokens.length === 0 || rawTokens.length > 40) return undefined;
   const found = new Set<JevReplyDescriptor>();
   for (const raw of rawTokens) {
     if (/^[0-9]+$/u.test(raw)) return undefined;
     if (JEV_REPLY_FILLER_WORDS.has(raw)) continue;
+    if (!Object.hasOwn(JEV_REPLY_WORD_MAP, raw)) return undefined;
     const mapped = JEV_REPLY_WORD_MAP[raw];
     if (!mapped) return undefined;
     for (const descriptor of mapped) found.add(descriptor);
@@ -1333,18 +1351,6 @@ function buildJudgmentEvidence(
       usage: false,
     },
   };
-}
-
-export function buildCompactJevJudgmentState(input: {
-  readonly signals?: JevRequestSignals;
-  readonly evidence: JevOptionEvidence;
-  readonly replyDescriptors: readonly JevReplyDescriptor[];
-}): string {
-  return buildCompactJevState({
-    ...(input.signals ? { signals: input.signals } : {}),
-    rows: [input.evidence],
-    replyDescriptors: input.replyDescriptors,
-  });
 }
 
 interface JudgmentDecodeResult {
@@ -1470,9 +1476,9 @@ export async function judgeJevReply(input: JevReplyJudgmentRequest): Promise<Jev
   }
   const descriptors = input.replyDescriptors;
   const evidence = buildJudgmentEvidence(input.requestState, input.selectedCandidateId);
-  const state = buildCompactJevJudgmentState({
+  const state = buildCompactJevState({
     ...(input.requestState?.signals ? { signals: input.requestState.signals } : {}),
-    evidence,
+    rows: [evidence],
     replyDescriptors: descriptors,
   });
   const options = [...JEV_REPLY_JUDGMENT_OPTIONS];

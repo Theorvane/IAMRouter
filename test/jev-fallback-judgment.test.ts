@@ -1036,3 +1036,750 @@ test('configured Jev custody judgeReply sends exact three-key gateway body and c
   assert.equal(second?.outcome, 'unknown');
   assert.equal(second?.httpStatus, 200);
 });
+
+test('HTTP 200 service-error wrappers with nested vetoes never retry and make one provider contact', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:wrapper-veto', ALLOW_ALL);
+    let primaryBody = '';
+    const calls: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.example.com',
+      decide: async ({ candidates }) => ({
+        outcome: 'selected',
+        choice: candidates[0]?.id ?? null,
+        fallbackStrategy: 'priority',
+      }),
+    };
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        if (model === 'org/primary') return { status: 200, body: primaryBody };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'backup',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'backup answer' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    for (const body of [
+      JSON.stringify({ error: { usage: { total_tokens: 0 } } }),
+      JSON.stringify({ error: { billing: { amount: 0 } } }),
+      JSON.stringify({ error: { generated_output: 'partial' } }),
+      JSON.stringify({ error: { success: true } }),
+      JSON.stringify({ error: { status: 200 } }),
+      '{"error":{"message":"service"},"error":{"message":"service"}}',
+      '{"error":{"usage":{"total_tokens":0},"usage":{"total_tokens":0}}}',
+    ]) {
+      primaryBody = body;
+      calls.length = 0;
+      const result = await runtime.playground(
+        principal,
+        { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-wrapper-veto-${testSeq++}`,
+      );
+      assert.notEqual(result.status, 200, body);
+      assert.deepEqual(calls, ['org/primary'], body);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('compatible 404 nested payment, stream, and success evidence stops with one contact', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/priority',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:404-nested', ALLOW_ALL);
+    let primaryBody = '';
+    const calls: string[] = [];
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        if (model === 'org/primary') return { status: 404, body: primaryBody };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'backup',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    for (const body of [
+      JSON.stringify({ meta: { paid: true } }),
+      JSON.stringify({ meta: { stream: true, chunks: ['partial'] } }),
+      JSON.stringify({ meta: { success: true } }),
+    ]) {
+      primaryBody = body;
+      calls.length = 0;
+      const result = await runtime.playground(
+        principal,
+        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-404-nested-${testSeq++}`,
+      );
+      assert.notEqual(result.status, 200, body);
+      assert.deepEqual(calls, ['org/primary'], body);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('Jev collision labels never leak private account identifiers into serialized body', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'tenant-private' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/model-a' },
+        { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'other/model-a' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'm-one', priority: 0, weight: 1 },
+            { modelId: 'm-two', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const { createConfiguredJevChoiceClient } = await import(
+      '../src/gateway/builtin-management-jev-custody.ts'
+    );
+    let serialized = '';
+    let seenOptions: string[] = [];
+    const jevChoice = createConfiguredJevChoiceClient({
+      endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+      resolveToken: async () => 'synthetic-token',
+      fetcher: async (_input, init) => {
+        serialized = String(init?.body ?? '');
+        const parsed = JSON.parse(serialized) as { options: string[] };
+        seenOptions = parsed.options;
+        return Response.json({
+          license: 'CC-BY-NC-4.0',
+          commercial_use_authorized: false,
+          action_authorization: false,
+          probabilities_calibrated: false,
+          truncated: false,
+          index: 0,
+          choice: parsed.options[0],
+          probabilities: parsed.options.map((_option, index) =>
+            index === 0 ? 0.95 : 0.05 / Math.max(1, parsed.options.length - 1),
+          ),
+        });
+      },
+    });
+    const principal = await f.principal('user:collision', ALLOW_ALL);
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'r',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    const result = await runtime.playground(
+      principal,
+      { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      `req-collision-${testSeq++}`,
+    );
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(seenOptions.length, 2);
+    assert.equal(new Set(seenOptions).size, 2);
+    assert.equal(serialized.includes('tenant-private'), false);
+    assert.equal(serialized.includes('m-one'), false);
+    assert.equal(serialized.includes('m-two'), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('benign vendor 404 code/reason/status still walks to backup while strict OpenRouter remains closed', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/priority',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:benign-404', ALLOW_ALL);
+    let primaryBody = '';
+    const calls: string[] = [];
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        if (model === 'org/primary') return { status: 404, body: primaryBody };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'backup',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    for (const body of [
+      JSON.stringify({
+        error: { code: 'deployment_not_found', message: 'Deployment not found' },
+      }),
+      JSON.stringify({
+        error: {
+          code: 'deployment_not_found',
+          reason: 'deployment_not_found',
+          status: 'deployment_not_found',
+          message: 'Deployment not found',
+        },
+      }),
+    ]) {
+      primaryBody = body;
+      calls.length = 0;
+      const result = await runtime.playground(
+        principal,
+        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-benign-404-${testSeq++}`,
+      );
+      assert.equal(result.status, 200, body);
+      assert.deepEqual(calls, ['org/primary', 'org/backup'], body);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('429 distinguishes transient short-window quota pressure from exhausted credits or hard limits', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/priority',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:429-split', ALLOW_ALL);
+    let primaryBody = '';
+    const calls: string[] = [];
+    const makeRuntime = () =>
+      createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(({ body }) => {
+          const model = (JSON.parse(body) as { model: string }).model;
+          calls.push(model);
+          if (model === 'org/primary') return { status: 429, body: primaryBody };
+          return {
+            status: 200,
+            body: JSON.stringify({
+              id: 'backup',
+              object: 'chat.completion',
+              created: 1,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'ok' },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }),
+          };
+        }),
+      });
+    primaryBody = JSON.stringify({
+      error: {
+        message: 'Quota exceeded for requests per minute. Retry in 5 seconds.',
+        type: 'rate_limit_error',
+      },
+    });
+    assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(primaryBody), true), false);
+    calls.length = 0;
+    const transient = await makeRuntime().playground(
+      principal,
+      { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      `req-429-transient-${testSeq++}`,
+    );
+    assert.equal(transient.status, 200, JSON.stringify(transient.body));
+    assert.deepEqual(calls, ['org/primary', 'org/backup']);
+    for (const hardBody of [
+      JSON.stringify({
+        error: {
+          message: 'Your credits are exhausted. Add funds to continue.',
+          code: 'insufficient_quota',
+        },
+      }),
+      JSON.stringify({
+        error: { message: 'You have reached your billing hard limit.' },
+      }),
+    ]) {
+      primaryBody = hardBody;
+      assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(hardBody), true), true);
+      calls.length = 0;
+      const hard = await makeRuntime().playground(
+        principal,
+        { model: 'router/priority', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-429-hard-${testSeq++}`,
+      );
+      assert.notEqual(hard.status, 200, hardBody);
+      assert.deepEqual(calls, ['org/primary'], hardBody);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('descriptor extraction rejects prototype names and non-ASCII substantive text without judging or crashing', async () => {
+  assert.equal(mapJevReplyDescriptors('constructor'), undefined);
+  assert.equal(mapJevReplyDescriptors('Service unavailable. 정답은 서울입니다.'), undefined);
+  assert.deepEqual(mapJevReplyDescriptors('Service unavailable.'), ['unavailable', 'service']);
+
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:descriptor-text', ALLOW_ALL);
+    let primaryContent = '';
+    let judgeCalls = 0;
+    const calls: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.example.com',
+      decide: async ({ candidates }) => ({
+        outcome: 'selected',
+        choice: candidates[0]?.id ?? null,
+        fallbackStrategy: 'priority',
+      }),
+      judgeReply: async () => {
+        judgeCalls++;
+        return {
+          outcome: 'service_error_only',
+          selectedProbability: 0.96,
+          margin: 0.94,
+          minProbability: 0.9,
+          minMargin: 0.8,
+        };
+      },
+    };
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      allowSemanticNonAnswerRetry: true,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'r',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: primaryContent },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    for (const content of ['constructor', 'Service unavailable. 정답은 서울입니다.']) {
+      primaryContent = content;
+      calls.length = 0;
+      const result = await runtime.playground(
+        principal,
+        { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
+        new AbortController().signal,
+        `req-descriptor-${testSeq++}`,
+      );
+      assert.equal(result.status, 200, `${content}: ${JSON.stringify(result.body)}`);
+      assert.equal(judgeCalls, 0, content);
+      assert.deepEqual(calls, ['org/primary'], content);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('optional judgment reserves route headroom, preserves valid 200 on timeout, and records actual latency', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          totalTimeoutMs: 500,
+          candidates: [
+            { modelId: 'primary', priority: 0, weight: 1 },
+            { modelId: 'backup', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:judgment-deadline', ALLOW_ALL);
+    const calls: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.example.com',
+      decide: async ({ candidates }) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return {
+          outcome: 'selected',
+          choice: candidates[0]?.id ?? null,
+          fallbackStrategy: 'priority',
+        };
+      },
+      judgeReply: () => new Promise(() => {}),
+    };
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => Date.now(),
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'r',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'Sorry, the service is temporarily unavailable.',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    const result = await runtime.playground(
+      principal,
+      { model: 'router/jev', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      `req-judgment-deadline-${testSeq++}`,
+    );
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(calls, ['org/primary']);
+    const trace = (
+      result.body as {
+        trace?: {
+          attempts?: readonly {
+            jevJudgment?: { outcome?: string; latencyMs?: number };
+          }[];
+        };
+      }
+    ).trace;
+    const judgment = trace?.attempts?.[0]?.jevJudgment;
+    assert.equal(judgment?.outcome, 'unknown');
+    assert.ok((judgment?.latencyMs ?? 0) > 0, JSON.stringify(judgment));
+  } finally {
+    await f.close();
+  }
+});
+
+test('low-confidence selection carries selectedProbability through strategy, trace, and audit', async () => {
+  const response = {
+    license: 'CC-BY-NC-4.0',
+    commercial_use_authorized: false,
+    action_authorization: false,
+    probabilities_calibrated: false,
+    truncated: false,
+    index: 0,
+    choice: 'cand-a',
+    probabilities: [0.55, 0.45],
+  };
+  const { decodeSanhouseResearchDecision } = await import('../src/routing/sanhouse-choice.ts');
+  const decoded = decodeSanhouseResearchDecision(response, ['cand-a', 'cand-b'], {
+    minProbability: 0.7,
+    minMargin: 0.2,
+  });
+  assert.equal(decoded.outcome, 'low-confidence');
+  assert.equal(decoded.choice, null);
+  assert.equal(decoded.selectedProbability, 0.55);
+
+  const { createRoutingTraceStore } = await import('../src/routing/routing-trace.ts');
+  const { invokeOwnedRoute } = await import('../src/routing/owned-route.ts');
+  const traceStore = createRoutingTraceStore();
+  const audits: ReturnType<typeof projectGatewayAuditEvent>[] = [];
+  const candidates = [
+    {
+      id: 'cand-a',
+      registrationId: 'p1',
+      providerId: 'p1',
+      upstreamModelId: 'm-a',
+      priority: 0,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+    {
+      id: 'cand-b',
+      registrationId: 'p1',
+      providerId: 'p1',
+      upstreamModelId: 'm-b',
+      priority: 1,
+      capabilityEligible: true,
+      healthy: true,
+      quotaEligible: true,
+    },
+  ];
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    decodeDecision: (body, options) =>
+      decodeSanhouseResearchDecision(body, options, { minProbability: 0.7, minMargin: 0.2 }),
+    fetchDecision: async () => response,
+  });
+  const strategyResult = await strategy.selectDetailed?.(candidates);
+  assert.equal(strategyResult?.candidateId, undefined);
+  assert.equal(strategyResult?.jevDecision?.outcome, 'low-confidence');
+  assert.equal(strategyResult?.jevDecision?.choice, null);
+  assert.equal(strategyResult?.jevDecision?.selectedProbability, 0.55);
+  const result = await invokeOwnedRoute<string>({
+    principalId: 'user-1',
+    credentialId: 'cred-1',
+    policyVersions: [{ id: 'p1', version: 'v1' }],
+    requestId: 'req-low-confidence',
+    routeVersion: 'v1',
+    modelAlias: 'router/jev',
+    principalActive: true,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    registrations: [{ id: 'p1', providerId: 'p1', kind: 'direct' }],
+    candidates,
+    strategy,
+    routeStrategy: 'jev',
+    traceStore,
+    ports: {
+      now: () => 1000,
+      reserve: async () => ({ complete: async () => {} }),
+      writeAudit: async (event) => {
+        audits.push(projectGatewayAuditEvent(event, 1000));
+      },
+      writeUsage: async () => {},
+      invokeDirect: async () => 'ok',
+    },
+  });
+  assert.equal(result.status, 'invoked');
+  assert.equal(traceStore.get('req-low-confidence')?.jev?.selectedProbability, 0.55);
+  const selection = audits.find((event) => event.kind === 'owned-selection');
+  assert.equal(
+    selection && typeof selection.details.selectedProbability === 'number'
+      ? selection.details.selectedProbability
+      : undefined,
+    0.55,
+  );
+});
