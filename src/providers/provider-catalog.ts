@@ -128,6 +128,22 @@ export function isFreeCatalogOnlyProviderKind(value: unknown): boolean {
 
 export const REVIEWED_FREE_MODEL_PATH = /^(?:\/[A-Za-z0-9_-]+)+$/u;
 
+function matchesReviewedFreeModelPair(
+  pair: ReviewedFreeModelEntry,
+  providerKind: string,
+  catalogEntry: ProviderCatalogEntry,
+  modality: string,
+): boolean {
+  return (
+    pair.providerKind === providerKind &&
+    pair.modality === modality &&
+    pair.origin === catalogEntry.defaultOrigin &&
+    REVIEWED_FREE_MODEL_PATH.test(pair.basePath) &&
+    pair.catalogRevision.trim() !== '' &&
+    pair.recordedAt.trim() !== ''
+  );
+}
+
 export function isVerifiedFreeModelPair(
   providerKind: string,
   upstreamModelId: string,
@@ -141,15 +157,39 @@ export function isVerifiedFreeModelPair(
   if (!catalogEntry) return false;
   return entries.some(
     (pair) =>
-      pair.providerKind === kind &&
+      matchesReviewedFreeModelPair(pair, kind, catalogEntry, modality) &&
       pair.upstreamModelId === upstreamModelId &&
-      pair.basePath === basePath &&
-      REVIEWED_FREE_MODEL_PATH.test(pair.basePath) &&
-      pair.modality === modality &&
-      pair.origin === catalogEntry.defaultOrigin &&
-      pair.catalogRevision.trim() !== '' &&
-      pair.recordedAt.trim() !== '',
+      pair.basePath === basePath,
   );
+}
+
+export function verifiedFreeModelPath(
+  providerKind: string,
+  upstreamModelId: string,
+  modality: string,
+  entries: readonly ReviewedFreeModelEntry[] = REVIEWED_FREE_MODEL_CATALOG,
+): string | undefined {
+  const kind = normalizedProviderKind(providerKind);
+  if (kind === undefined) return undefined;
+  const catalogEntry = STORED_CATALOG_BY_KIND.get(kind);
+  if (!catalogEntry) return undefined;
+  return entries.find(
+    (pair) =>
+      matchesReviewedFreeModelPair(pair, kind, catalogEntry, modality) &&
+      pair.upstreamModelId === upstreamModelId,
+  )?.basePath;
+}
+
+export function verifiedFreeProviderBasePath(
+  providerKind: string,
+  entries: readonly ReviewedFreeModelEntry[] = REVIEWED_FREE_MODEL_CATALOG,
+): string | undefined {
+  const kind = normalizedProviderKind(providerKind);
+  if (kind === undefined) return undefined;
+  const catalogEntry = STORED_CATALOG_BY_KIND.get(kind);
+  if (!catalogEntry) return undefined;
+  return entries.find((pair) => matchesReviewedFreeModelPair(pair, kind, catalogEntry, 'chat'))
+    ?.basePath;
 }
 
 export const PROVIDER_AUTH_MECHANISMS = [
@@ -837,14 +877,8 @@ function hasVerifiedSupportedFreePairs(kind: string): boolean {
   if (!['openai', 'openai_compat', 'google', 'cloudflare_compat'].includes(entry.protocol)) {
     return false;
   }
-  return REVIEWED_FREE_MODEL_CATALOG.some(
-    (pair) =>
-      pair.providerKind === kind &&
-      pair.origin === entry.defaultOrigin &&
-      REVIEWED_FREE_MODEL_PATH.test(pair.basePath) &&
-      pair.modality === 'chat' &&
-      pair.catalogRevision.trim() !== '' &&
-      pair.recordedAt.trim() !== '',
+  return REVIEWED_FREE_MODEL_CATALOG.some((pair) =>
+    matchesReviewedFreeModelPair(pair, kind, entry, 'chat'),
   );
 }
 

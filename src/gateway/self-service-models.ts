@@ -33,6 +33,8 @@ import {
   isClosedProviderKind,
   isFreeCatalogOnlyProviderKind,
   isVerifiedFreeModelPair,
+  verifiedFreeModelPath,
+  verifiedFreeProviderBasePath,
 } from '../providers/provider-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
 import type {
@@ -1212,7 +1214,13 @@ export function createSelfServiceModels(
             accountId,
             eligible: true as const,
             // Other protocols have one fixed path that no definition can change.
-            ...(found.dialect === 'openai' ? { basePath: found.defaultBasePath } : {}),
+            ...(found.dialect === 'openai'
+              ? {
+                  basePath: isFreeCatalogOnlyProviderKind(found.providerKind)
+                    ? (verifiedFreeProviderBasePath(found.providerKind) ?? found.defaultBasePath)
+                    : found.defaultBasePath,
+                }
+              : {}),
             // Calls stay refused until the administrator sets a limit that can be enforced.
             ...(found.quotaLimit !== null && isUnmeasurableQuota(found.quotaUnit)
               ? { notice: 'account_quota_unmeasurable' as const }
@@ -1302,23 +1310,29 @@ export function createSelfServiceModels(
   ) {
     const account = await requireAccount(accountId);
     const policy = await readDiscoveryPolicy(connection, account);
+    const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
     const allowedEntries = entries.filter(
       (entry): entry is CatalogEntry =>
         'modality' in entry &&
-        (!isFreeCatalogOnlyProviderKind(account.providerKind) ||
-          isVerifiedFreeModelPair(
-            account.providerKind,
-            entry.id,
-            account.defaultBasePath,
-            entry.modality,
-          )),
+        (!freeOnly ||
+          verifiedFreeModelPath(account.providerKind, entry.id, entry.modality) !== undefined),
     );
     const selected = new Set(
       selectDiscoveryCandidates(policy.effective, allowedEntries).map((entry) => entry.id),
     );
     return {
       policy,
-      data: entries.map((entry) => ({ ...entry, recommended: selected.has(entry.id) })),
+      data: entries.map((entry) => {
+        const basePath =
+          freeOnly && 'modality' in entry
+            ? verifiedFreeModelPath(account.providerKind, entry.id, entry.modality)
+            : undefined;
+        return {
+          ...entry,
+          recommended: selected.has(entry.id),
+          ...(basePath === undefined ? {} : { basePath }),
+        };
+      }),
     };
   }
   /** Add-only chat inventory refresh: discovery grants neither enablement nor router membership. */
@@ -1346,11 +1360,14 @@ export function createSelfServiceModels(
               policy.effective,
               entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
             );
+      const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
       const selected = new Set(
         policyEntries
-          .filter((entry) =>
-            isAllowedCatalogModel(account.providerKind, entry.id, account.defaultBasePath),
-          )
+          .filter((entry) => {
+            if (!freeOnly) return true;
+            const modality = 'modality' in entry ? entry.modality : 'chat';
+            return verifiedFreeModelPath(account.providerKind, entry.id, modality) !== undefined;
+          })
           .map((entry) => entry.id),
       );
       const existing = await listModels(tx);
@@ -1367,6 +1384,10 @@ export function createSelfServiceModels(
             ? entry.modality === 'chat'
             : entry.chat !== false && classifyModel(accountId, entry.id).modality === 'chat';
         if (!isChat || known.has(entry.id)) continue;
+        const basePath = freeOnly
+          ? verifiedFreeModelPath(account.providerKind, entry.id, 'chat')
+          : account.defaultBasePath;
+        if (basePath === undefined) continue;
         known.add(entry.id);
         const natural = `model/${accountId}/${entry.id.replace(/^@/u, '')}`;
         const modelId =
@@ -1381,7 +1402,7 @@ export function createSelfServiceModels(
             accountId,
             upstreamModelId: entry.id,
             enabled: false,
-            basePath: account.defaultBasePath,
+            basePath,
           }),
         );
       }

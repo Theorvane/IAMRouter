@@ -96,6 +96,94 @@ test('populated reviewed catalog keeps one immutable snapshot across catalog end
   }
 });
 
+test('verified nondefault path flows from eligibility through discovery and sync to activation', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'kilo-console',
+      providerKind: 'kilo',
+      origin: 'https://api.kilo.ai',
+      credential: 'synthetic-kilo-key',
+    });
+    const eligible = (await f.service.listAccountEligibility()).find(
+      (entry) => entry.accountId === 'kilo-console',
+    );
+    assert.equal(eligible?.eligible, true);
+    assert.equal(eligible?.basePath, verifiedPair.basePath);
+
+    const discovered = await f.service.discoveryCandidates('kilo-console', [
+      {
+        id: verifiedPair.upstreamModelId,
+        freeEvidence: true as const,
+        modality: 'chat' as const,
+        supportedEndpoints: ['/v1/chat/completions'] as const,
+        classificationSource: 'provider' as const,
+      },
+      {
+        id: 'kilo/unverified-chat',
+        freeEvidence: true as const,
+        modality: 'chat' as const,
+        supportedEndpoints: ['/v1/chat/completions'] as const,
+        classificationSource: 'provider' as const,
+      },
+    ]);
+    const matched = discovered.data.find((entry) => entry.id === verifiedPair.upstreamModelId);
+    const sibling = discovered.data.find((entry) => entry.id === 'kilo/unverified-chat');
+    assert.equal(matched?.recommended, true);
+    assert.equal(matched?.basePath, verifiedPair.basePath);
+    assert.ok(sibling);
+    assert.equal(sibling.recommended, false);
+    assert.equal('basePath' in sibling, false);
+
+    const synchronized = await f.service.synchronizeModels(actor, 'kilo-console', discovered.data);
+    assert.equal(synchronized.added, 1);
+    const synced = (await f.service.listModels()).find(
+      (model) => model.upstreamModelId === verifiedPair.upstreamModelId,
+    );
+    assert.ok(synced);
+    assert.equal(synced.basePath, verifiedPair.basePath);
+    assert.equal(synced.enabled, false);
+
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [
+        {
+          id: 'kilo-console-model',
+          accountId: 'kilo-console',
+          upstreamModelId: verifiedPair.upstreamModelId,
+          basePath: verifiedPair.basePath,
+        },
+      ],
+    });
+    const activated = (await f.service.listModels()).find(
+      (model) => model.id === 'kilo-console-model',
+    );
+    assert.equal(activated?.enabled, true);
+    assert.equal(activated?.basePath, verifiedPair.basePath);
+
+    for (const model of [
+      {
+        id: 'kilo-wrong-path',
+        accountId: 'kilo-console',
+        upstreamModelId: verifiedPair.upstreamModelId,
+        basePath: '/different',
+      },
+      {
+        id: 'kilo-omitted-path',
+        accountId: 'kilo-console',
+        upstreamModelId: verifiedPair.upstreamModelId,
+      },
+    ]) {
+      await assert.rejects(
+        f.service.writeModel(actor, { action: 'activate', models: [model] }),
+        (error: unknown) => error instanceof Error && 'status' in error && error.status === 400,
+      );
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 test('path-only and default-path updates cannot save an unverified B-only binding while disable and remove succeed', async () => {
   const f = await selfServiceFixture();
   try {

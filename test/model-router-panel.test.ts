@@ -1837,6 +1837,30 @@ test('activation and manual entry save the API path of the provider account', as
   );
 });
 
+test('a discovered verified path overrides the account default for activation and manual entry', async () => {
+  const p = panel('models', {
+    accounts: [{ accountId: 'kilo', providerKind: 'kilo', label: 'Kilo', enabled: true }],
+    eligibility: [{ accountId: 'kilo', eligible: true, basePath: '/api/gateway/v1' }],
+    discover: () => ({
+      status: 200,
+      body: {
+        data: [
+          { id: 'kilo/verified-chat', recommended: true, basePath: '/verified-path' },
+          { id: 'kilo/manual-verified', recommended: true, basePath: '/verified-path' },
+        ],
+      },
+    }),
+  });
+  await settle();
+  await p.press('kilo/verified-chat on');
+  assert.equal(item(p.writes('registered-models/write')[0], 'models').basePath, '/verified-path');
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'kilo/manual-verified');
+  await p.press('Turn on model');
+  assert.equal(item(p.writes('registered-models/write')[1], 'models').basePath, '/verified-path');
+  p.controller.dispose();
+});
+
 test('a settings draft, its focus and text selection survive background renders', async () => {
   const slow = held<Reply>();
   const p = panel('models', {

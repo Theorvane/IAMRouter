@@ -129,6 +129,7 @@ interface SettingsDraft {
 interface CatalogEntryDto {
   id: string;
   recommended?: boolean;
+  basePath?: string;
   chat: boolean;
   modality: ModelModality;
   subModality?: string;
@@ -152,6 +153,7 @@ interface ModelRow {
   account: Account | undefined;
   accountId: string;
   upstreamId: string;
+  basePath?: string;
   chat: boolean;
   modality: ModelModality;
   subModality?: string;
@@ -493,6 +495,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         upstreamId: string;
         slug: string;
         modality: ModelModality;
+        basePath?: string;
         classificationSource?: 'provider' | 'heuristic' | 'unknown';
       }
     | undefined;
@@ -1128,6 +1131,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         (row) =>
           (row.chat === undefined || typeof row.chat === 'boolean') &&
           (row.recommended === undefined || typeof row.recommended === 'boolean') &&
+          (row.basePath === undefined || isPath(row.basePath)) &&
           (row.modality === undefined ||
             (typeof row.modality === 'string' && modalitySet.has(row.modality))) &&
           optional(row.subModality) &&
@@ -1149,6 +1153,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         return {
           id: str(row.id),
           ...(typeof row.recommended === 'boolean' ? { recommended: row.recommended } : {}),
+          ...(typeof row.basePath === 'string' ? { basePath: row.basePath } : {}),
           chat,
           modality,
           ...(typeof row.subModality === 'string' ? { subModality: row.subModality } : {}),
@@ -1721,6 +1726,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             accountId: account.id,
             upstreamId: entry.id,
             ...(entry.recommended === undefined ? {} : { recommended: entry.recommended }),
+            ...(entry.basePath === undefined ? {} : { basePath: entry.basePath }),
             chat: entry.chat && entry.modality === 'chat',
             modality: entry.modality,
             ...(entry.subModality ? { subModality: entry.subModality } : {}),
@@ -1766,7 +1772,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       accountId: row.accountId,
       upstreamModelId: row.upstreamId,
       ...(providerSlug ? { providerSlug } : {}),
-      ...(row.account?.basePath === undefined ? {} : { basePath: row.account.basePath }),
+      ...(row.account?.basePath === undefined && row.basePath === undefined
+        ? {}
+        : { basePath: row.basePath ?? row.account?.basePath }),
     };
   }
   async function finalProviders(accountId: string, modelId: string): Promise<string[]> {
@@ -3599,6 +3607,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                     upstreamId,
                     slug,
                     modality,
+                    ...(discovered?.basePath ? { basePath: discovered.basePath } : {}),
                     ...(classificationSource ? { classificationSource } : {}),
                   };
                   nextFocus = 'manual:confirm';
@@ -3610,6 +3619,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   account,
                   accountId,
                   upstreamId,
+                  ...(discovered?.basePath ? { basePath: discovered.basePath } : {}),
                   chat: true,
                   modality: 'chat',
                   ...(classificationSource ? { classificationSource } : {}),
@@ -3668,6 +3678,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                       account,
                       accountId: pending.accountId,
                       upstreamId: pending.upstreamId,
+                      ...(pending.basePath ? { basePath: pending.basePath } : {}),
                       chat: false,
                       modality: pending.modality,
                       ...(pending.classificationSource
