@@ -44,6 +44,13 @@ import {
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
 import { readDiscoveryPolicy, writeDiscoveryPolicy } from './discovery-policy-store.ts';
+import {
+  type FreePlanSnapshot,
+  FreePlanStoreError,
+  readFreePlan,
+  saveFreePlanGlobal,
+  saveFreePlanOverride,
+} from './free-plan-store.ts';
 import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 const id = z
@@ -463,6 +470,35 @@ const saveSchema = z.strictObject({
     .max(Number.MAX_SAFE_INTEGER - 1),
   routers: z.array(savedRouterSchema).max(128),
 });
+const freePlanRevisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const freePlanGlobalSchema = z.strictObject({
+  action: z.literal('free-plan'),
+  expectedRevision: freePlanRevisionSchema,
+  defaultOn: z.boolean(),
+});
+const freePlanOverrideSchema = z.strictObject({
+  action: z.literal('free-plan'),
+  expectedRevision: freePlanRevisionSchema,
+  accountId: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u),
+  enabled: z.boolean().nullable(),
+});
+const freePlanMutationSchema = z.union([freePlanGlobalSchema, freePlanOverrideSchema]);
+export type FreePlanMutationInput =
+  | {
+      readonly action: 'free-plan';
+      readonly expectedRevision: number;
+      readonly defaultOn: boolean;
+    }
+  | {
+      readonly action: 'free-plan';
+      readonly expectedRevision: number;
+      readonly accountId: string;
+      readonly enabled: boolean | null;
+    };
 const healthMutationSchema = z.strictObject({
   id,
   expectedRevision: modelRevisionSchema,
@@ -1055,7 +1091,10 @@ export function createSelfServiceModels(
       healthStorage: health.status,
     };
   }
-  async function listRouters(client: Pick<MigrationTransaction, 'query'> = connection) {
+  async function listRouters(
+    client: Pick<MigrationTransaction, 'query'> = connection,
+    includeFreePlan = true,
+  ) {
     const result = await client.query(
       'SELECT generation::text,routers,ARRAY(SELECT model_id FROM self_service_registered_models) AS model_ids FROM self_service_router_configuration WHERE singleton=true',
       [],
@@ -1065,6 +1104,7 @@ export function createSelfServiceModels(
     return {
       generation: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(row.generation),
       routers: readStoredRouters(row.routers, z.array(z.string()).parse(row.model_ids)),
+      ...(includeFreePlan ? { freePlan: await readFreePlan(client) } : {}),
     };
   }
   async function lock(tx: MigrationTransaction) {
@@ -1331,7 +1371,7 @@ export function createSelfServiceModels(
       const aliases = added.map((model) => model.id);
       const occupied = new Set([
         ...existing.map((model) => model.id),
-        ...(await listRouters(tx)).routers.map((router) => router.id),
+        ...(await listRouters(tx, false)).routers.map((router) => router.id),
       ]);
       if (aliases.some((alias) => occupied.has(alias)) || new Set(aliases).size !== aliases.length)
         throw new SelfServiceError(409);
@@ -1358,7 +1398,7 @@ export function createSelfServiceModels(
     return durable.transaction(async (tx) => {
       await lock(tx);
       await collision(tx, ids);
-      const { routers } = await listRouters(tx);
+      const { routers } = await listRouters(tx, false);
       if (routers.some((router) => ids.includes(router.id))) throw new SelfServiceError(409);
       const existing = new Map((await listModels(tx)).map((model) => [model.id, model]));
       if (existing.size + ids.filter((modelId) => !existing.has(modelId)).length > MODEL_LIMIT)
@@ -1440,7 +1480,7 @@ export function createSelfServiceModels(
     return durable.transaction(async (tx) => {
       // Router saves take the same lock, so no model can be ranked while it is being removed.
       await lock(tx);
-      requireUnranked((await listRouters(tx)).routers, ids);
+      requireUnranked((await listRouters(tx, false)).routers, ids);
       const removed = await tx.query(
         'DELETE FROM self_service_registered_models WHERE model_id=ANY($1::text[]) RETURNING model_id',
         [ids],
@@ -1471,7 +1511,7 @@ export function createSelfServiceModels(
       const revoking =
         mutation.action === 'delete' || (mutation.action === 'set-enabled' && !mutation.enabled);
       if (!revoking) await collision(tx, [modelId]);
-      const routers = await listRouters(tx);
+      const routers = await listRouters(tx, false);
       if (!revoking && routers.routers.some((r) => r.id === modelId))
         throw new SelfServiceError(409);
       const models = await listModels(tx);
@@ -1801,13 +1841,64 @@ export function createSelfServiceModels(
       };
     });
   }
+  function saveRouters(
+    context: ProviderAccountAuditContext,
+    input: FreePlanMutationInput,
+  ): Promise<{ readonly freePlan: FreePlanSnapshot }>;
+  function saveRouters(
+    context: ProviderAccountAuditContext,
+    input: unknown,
+  ): Promise<{ readonly generation: number; readonly routers: RouterModel[] }>;
   async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
+    if (
+      typeof input === 'object' &&
+      input !== null &&
+      !Array.isArray(input) &&
+      (input as Record<string, unknown>).action === 'free-plan'
+    ) {
+      const mutation = freePlanMutationSchema.safeParse(input);
+      if (!mutation.success) throw new SelfServiceError(400);
+      try {
+        return await durable.transaction(async (tx) => {
+          const auditWrites = async (metadata: {
+            readonly operation: string;
+            readonly resourceId: string | null;
+          }) => {
+            await audit(tx, context, metadata.operation, metadata.resourceId, 'allowed');
+          };
+          const freePlan =
+            'defaultOn' in mutation.data
+              ? await saveFreePlanGlobal(tx, {
+                  expectedRevision: mutation.data.expectedRevision,
+                  defaultOn: mutation.data.defaultOn,
+                  now: now(),
+                  audit: auditWrites,
+                })
+              : await saveFreePlanOverride(tx, {
+                  expectedRevision: mutation.data.expectedRevision,
+                  accountId: mutation.data.accountId,
+                  enabled: mutation.data.enabled,
+                  now: now(),
+                  audit: auditWrites,
+                });
+          return { freePlan };
+        });
+      } catch (error) {
+        if (error instanceof FreePlanStoreError) {
+          if (error.status === 409) throw new SelfServiceError(409);
+          if (error.status === 404) throw new SelfServiceError(404, 'account_not_found');
+          if (error.status === 400) throw new SelfServiceError(400);
+          throw new SelfServiceError(503);
+        }
+        throw error;
+      }
+    }
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const { expectedGeneration } = parsed.data;
     return durable.transaction(async (tx) => {
       await lock(tx);
-      const current = await listRouters(tx);
+      const current = await listRouters(tx, false);
       if (current.generation !== expectedGeneration) throw new SelfServiceError(409);
       const previousById = new Map(current.routers.map((router) => [router.id, router]));
       // Old editors omit purpose: preserve a stored non-chat router purpose rather than
