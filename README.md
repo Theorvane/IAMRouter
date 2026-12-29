@@ -162,3 +162,7 @@ For an explicit deployment-owned bootstrap, validated listener settings and boun
 ### Codex device OAuth (operator authentication only)
 
 See [Codex OAuth setup](docs/guides/codex-oauth.md) for isolated official-CLI login/status/logout. Subscription-backed model inference through the gateway is not implemented by this command.
+
+## License
+
+IAMRouter is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.
