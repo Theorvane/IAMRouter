@@ -1,3 +1,4 @@
+import { roundRobinByAccount } from './account-diversity.ts';
 import {
   fitsJevPromptBudget,
   isValidJevOption,
@@ -388,20 +389,36 @@ function selectCompactJevShortlist(
       return { ok: false, reason: 'invalid-options' };
     seen.add(candidate.id);
   }
-  const ordered = administratorOrder(candidates);
+  const labeled = candidates.flatMap((candidate) => {
+    const base = compactBaseLabel(candidate);
+    return base === undefined ? [] : [{ providerId: candidate.providerId, candidate, base }];
+  });
+  labeled.sort(
+    (a, b) =>
+      (a.candidate.fallbackTier ?? 2) - (b.candidate.fallbackTier ?? 2) ||
+      a.candidate.priority - b.candidate.priority ||
+      (a.candidate.id < b.candidate.id ? -1 : a.candidate.id > b.candidate.id ? 1 : 0),
+  );
+  const tierGroups = new Map<number, typeof labeled>();
+  for (const row of labeled) {
+    const tier = row.candidate.fallbackTier ?? 2;
+    const group = tierGroups.get(tier) ?? [];
+    group.push(row);
+    tierGroups.set(tier, group);
+  }
+  const roundRobin: typeof labeled = [];
+  for (const group of tierGroups.values()) {
+    roundRobin.push(...roundRobinByAccount(group));
+  }
   const picked: StrategyCandidate[] = [];
   const pickedLabels: string[] = [];
   const usedLabels = new Set<string>();
-  let invalidOptionCount = 0;
+  let invalidOptionCount = candidates.length - labeled.length;
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
   let finalState = '';
-  for (const candidate of ordered) {
-    const base = compactBaseLabel(candidate);
-    if (!base) {
-      invalidOptionCount++;
-      continue;
-    }
+  for (const row of roundRobin) {
+    const { candidate, base } = row;
     const label = uniqueCompactLabel(base, candidate, usedLabels);
     if (!label) {
       invalidOptionCount++;
@@ -456,7 +473,7 @@ function selectCompactJevShortlist(
     return {
       ok: false,
       reason:
-        invalidOptionCount > 0 && ordered.length - invalidOptionCount < MIN_JEV_OPTIONS
+        invalidOptionCount > 0 && candidates.length - invalidOptionCount < MIN_JEV_OPTIONS
           ? 'invalid-options'
           : 'state-limit',
       ...(shortlist ? { shortlist } : {}),

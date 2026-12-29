@@ -33,6 +33,10 @@ interface AuditBase extends AuditAttribution {
 }
 
 export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'timeout' | 'other';
+export interface SoftCooldownObservation {
+  readonly durationMs: number;
+  readonly observedAt: number;
+}
 export type AttemptAbortCause = 'client-abort' | 'deadline' | 'attempt-timeout';
 export type AttemptDiagnosticReason = (typeof AUDIT_ATTEMPT_DIAGNOSTIC_REASONS)[number];
 export type AttemptRetryBlockedBy = (typeof AUDIT_ATTEMPT_RETRY_BLOCKED_BY)[number];
@@ -56,6 +60,10 @@ export class DirectProviderFailure extends Error {
   readonly clientAborted: boolean;
   readonly diagnosticReason?: Http404DiagnosticReason;
   abortCause?: AttemptAbortCause;
+  /** True only when the self-service runtime actually dispatched an outbound request. */
+  requestStarted?: boolean;
+  /** Pending runtime soft-cooldown observation, committed only after usage and attempt audit succeed. */
+  softCooldown?: SoftCooldownObservation;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
   readonly httpStatus?: number;
@@ -195,6 +203,13 @@ export interface JevManagedRoutePorts<T> extends UsageHandoff {
   readonly beforeAttempt?: (
     candidate: RouteCandidate,
   ) => ManagedAttemptAdmission | Promise<ManagedAttemptAdmission>;
+  /** Optional flex-tier group lookup by candidate id; enables bounded in-request account deferral. */
+  readonly candidateGroup?: (candidateId: string) => string | number | undefined;
+  /** Commits a pending soft-cooldown observation only after usage handoff and attempt audit succeed. */
+  readonly commitSoftCooldown?: (
+    candidate: RouteCandidate,
+    observation: SoftCooldownObservation,
+  ) => void;
   readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
   readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
 }
@@ -337,11 +352,40 @@ export async function invokeManagedRoute<T>(
     selection.candidate,
     ...eligible.filter((candidate) => candidate.id !== selection.candidate.id),
   ];
+  const pending = [...attempts];
+  const sentAccounts = new Set<string>();
+  const deferredAccounts = new Set<string>();
+  const consecutiveNonUsage404 = new Map<string, number>();
+  const deferAccount = (accountId: string, groupKey: string | number) => {
+    deferredAccounts.add(accountId);
+    const groupOf = input.ports.candidateGroup;
+    if (!groupOf) return;
+    const grouped: { readonly position: number; readonly rank: number }[] = [];
+    for (let position = 0; position < pending.length; position++) {
+      const entry = pending[position];
+      if (!entry || groupOf(entry.id) !== groupKey) continue;
+      const rank = deferredAccounts.has(entry.providerId)
+        ? 2
+        : sentAccounts.has(entry.providerId)
+          ? 1
+          : 0;
+      grouped.push({ position, rank });
+    }
+    const rearranged = [...grouped]
+      .sort((a, b) => a.rank - b.rank || a.position - b.position)
+      .map((entry) => pending[entry.position]);
+    grouped.forEach((entry, index) => {
+      const next = rearranged[index];
+      if (next) pending[entry.position] = next;
+    });
+  };
   let earlierAttemptPossiblyBilled = false;
   let executedAttemptNumber = 0;
   let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | undefined;
   const nowMs = () => input.ports.now?.() ?? Date.now();
-  for (const [index, candidate] of attempts.entries()) {
+  for (let index = 0; index < attempts.length; index++) {
+    const candidate = pending.shift();
+    if (!candidate) break;
     // The initial attempt is governed by admission. The route budget vetoes retries.
     if (
       index > 0 &&
@@ -365,6 +409,7 @@ export async function invokeManagedRoute<T>(
       continue;
     }
     const attemptNumber = ++executedAttemptNumber;
+    const candidateId = candidate.id;
     const startedAt = nowMs();
     async function usageUnavailable(outcome: 'succeeded' | 'failed', possiblyBilled: boolean) {
       try {
@@ -372,7 +417,7 @@ export async function invokeManagedRoute<T>(
           ...base,
           kind: 'usage-handoff-failed',
           attemptId: `${input.requestId}/managed/${attemptNumber}`,
-          candidateId: candidate.id,
+          candidateId,
           outcome,
           possiblyBilled,
         });
@@ -492,6 +537,19 @@ export async function invokeManagedRoute<T>(
       } catch {
         return { status: 'failed', reason: 'outcome-audit-unavailable', possiblyBilled: true };
       }
+      if (
+        failure?.softCooldown &&
+        !deadlineExceeded &&
+        !clientAborted &&
+        !input.clientSignal?.aborted &&
+        !hardQuotaOrPayment &&
+        failure.contentDelivered !== true &&
+        failure.abortCause !== 'deadline' &&
+        failure.abortCause !== 'client-abort' &&
+        (input.deadlineAtMs === undefined || nowMs() < input.deadlineAtMs)
+      ) {
+        input.ports.commitSoftCooldown?.(candidate, failure.softCooldown);
+      }
       input.ports.onAttemptOutcome?.({
         attemptNumber,
         candidate,
@@ -530,6 +588,30 @@ export async function invokeManagedRoute<T>(
             : {}),
           ...(earlierAttemptPossiblyBilled ? { possiblyBilled: true } : {}),
         };
+      }
+      if (failure) {
+        const started =
+          failure.requestStarted === true ||
+          (failure.requestStarted === undefined && failure.responseStarted === true);
+        if (started) sentAccounts.add(candidate.providerId);
+        if (started) {
+          const accountId = candidate.providerId;
+          const groupKey = input.ports.candidateGroup?.(candidate.id);
+          if (
+            failure.nonUsageHttp404Fallback === true ||
+            failure.verifiedNonbillableModelMissing === true
+          ) {
+            const next = (consecutiveNonUsage404.get(accountId) ?? 0) + 1;
+            consecutiveNonUsage404.set(accountId, next);
+            if (next >= 2 && groupKey !== undefined) deferAccount(accountId, groupKey);
+          } else {
+            consecutiveNonUsage404.set(accountId, 0);
+            const attemptTimeout =
+              failure.abortCause === 'attempt-timeout' ||
+              failure.classificationCategory === 'timeout';
+            if (attemptTimeout && groupKey !== undefined) deferAccount(accountId, groupKey);
+          }
+        }
       }
       continue;
     }

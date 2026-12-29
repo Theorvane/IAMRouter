@@ -624,3 +624,222 @@ test('Jev outage begins with the authorized first route and still permits provid
   assert.deepEqual(attempted, ['openai', 'anthropic']);
   assert.equal(jevCalls, 1);
 });
+
+function startedTimeoutFailure(started: boolean): DirectProviderFailure {
+  const failure = new DirectProviderFailure('timeout', false, true);
+  failure.abortCause = 'attempt-timeout';
+  (failure as { requestStarted?: boolean }).requestStarted = started;
+  return failure;
+}
+
+function nonUsage404Failure(): DirectProviderFailure {
+  const failure = new DirectProviderFailure(
+    'other',
+    true,
+    true,
+    undefined,
+    404,
+    false,
+    false,
+    false,
+    true,
+  );
+  (failure as { requestStarted?: boolean }).requestStarted = true;
+  return failure;
+}
+
+function verifiedNonbillable404Failure(): DirectProviderFailure {
+  const failure = new DirectProviderFailure(
+    'other',
+    true,
+    false,
+    undefined,
+    404,
+    false,
+    false,
+    true,
+    false,
+    'openai-model-not-found',
+  );
+  (failure as { requestStarted?: boolean }).requestStarted = true;
+  return failure;
+}
+
+function serverFailure(): DirectProviderFailure {
+  const failure = new DirectProviderFailure('server-error', true, true, undefined, 503, false);
+  (failure as { requestStarted?: boolean }).requestStarted = true;
+  return failure;
+}
+
+async function runDeferral(input: {
+  readonly ids: string[];
+  readonly providerByIndex: (index: number) => string;
+  readonly groupByIndex?: (index: number) => string;
+  readonly failureFor: (id: string, index: number) => DirectProviderFailure;
+}) {
+  const attempted: string[] = [];
+  const outcomes: string[] = [];
+  const candidates = input.ids.map((id, index) => ({
+    id,
+    kind: 'managed' as const,
+    upstreamModelId: `model-${index}`,
+    providerId: input.providerByIndex(index),
+  }));
+  const groups = new Map(
+    input.ids.map((id, index) => [id, input.groupByIndex?.(index) ?? 'tier-0']),
+  );
+  const result = await invokeJevManagedRoute({
+    ...baseWithoutJev,
+    statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+    candidates,
+    ports: {
+      checkLimit: async () => true,
+      resolveSecret: async () => undefined,
+      writeAudit: async () => {},
+      writeUsage: async () => {},
+      candidateGroup: (candidateId) => groups.get(candidateId),
+      invokeDirect: async (candidate) => {
+        const index = input.ids.indexOf(candidate.id);
+        attempted.push(candidate.id);
+        throw input.failureFor(candidate.id, index);
+      },
+      onAttemptOutcome: (outcome) => {
+        outcomes.push(`${outcome.candidate.id}:${outcome.status}:${outcome.attemptNumber}`);
+      },
+    },
+  });
+  return { result, attempted, outcomes };
+}
+
+test('managed invocation defers a timed-out account behind untried peers within the same tier group', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'b1', 'c1', 'a2', 'b2', 'a3'],
+    providerByIndex: (index) => ['a', 'b', 'c', 'a', 'b', 'a'][index] ?? 'a',
+    failureFor: (_id, index) => (index === 0 ? startedTimeoutFailure(true) : serverFailure()),
+  });
+  assert.equal(run.result.status, 'failed');
+  assert.deepEqual(run.attempted, ['a1', 'b1', 'c1', 'b2', 'a2', 'a3']);
+  assert.deepEqual(run.outcomes, [
+    'a1:failed:1',
+    'b1:failed:2',
+    'c1:failed:3',
+    'b2:failed:4',
+    'a2:failed:5',
+    'a3:failed:6',
+  ]);
+  assert.equal(
+    run.outcomes.some((entry) => entry.includes(':skipped:')),
+    false,
+  );
+});
+
+test('managed invocation defers only the failing account rows inside its own tier group', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'b1', 'x1', 'a2'],
+    providerByIndex: (index) => ['a', 'b', 'x', 'a'][index] ?? 'a',
+    groupByIndex: (index) => (index === 2 ? 'tier-1' : 'tier-0'),
+    failureFor: (_id, index) => (index === 0 ? startedTimeoutFailure(true) : serverFailure()),
+  });
+  assert.deepEqual(run.attempted, ['a1', 'b1', 'x1', 'a2']);
+});
+
+test('managed invocation defers on two consecutive non-usage 404s; other accounts do not reset the streak', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'b1', 'a2', 'a3', 'b2', 'c1'],
+    providerByIndex: (index) => ['a', 'b', 'a', 'a', 'b', 'c'][index] ?? 'a',
+    failureFor: (id, _index) =>
+      ['a1', 'a2', 'a3'].includes(id) ? nonUsage404Failure() : serverFailure(),
+  });
+  assert.deepEqual(run.attempted, ['a1', 'b1', 'a2', 'c1', 'b2', 'a3']);
+});
+
+test('managed invocation resets a same-account 404 streak on another sent outcome', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'a2', 'a3', 'a4', 'b1'],
+    providerByIndex: (index) => ['a', 'a', 'a', 'a', 'b'][index] ?? 'a',
+    failureFor: (_id, index) =>
+      index === 0 || index === 2 ? nonUsage404Failure() : serverFailure(),
+  });
+  assert.deepEqual(run.attempted, ['a1', 'a2', 'a3', 'a4', 'b1']);
+});
+
+test('managed invocation never defers when the timeout did not start or a hard veto fired', async () => {
+  const notStarted = await runDeferral({
+    ids: ['a1', 'a2', 'a3', 'b1'],
+    providerByIndex: (index) => (index === 3 ? 'b' : 'a'),
+    failureFor: (_id, index) => (index === 0 ? startedTimeoutFailure(false) : serverFailure()),
+  });
+  assert.deepEqual(notStarted.attempted, ['a1', 'a2', 'a3', 'b1']);
+
+  for (const failure of [
+    (() => {
+      const item = new DirectProviderFailure(
+        'other',
+        true,
+        true,
+        undefined,
+        429,
+        false,
+        false,
+        false,
+        false,
+        undefined,
+        false,
+        true,
+      );
+      (item as { requestStarted?: boolean }).requestStarted = true;
+      return item;
+    })(),
+    (() => {
+      const item = startedTimeoutFailure(true);
+      item.abortCause = 'deadline';
+      return item;
+    })(),
+    (() => {
+      const item = new DirectProviderFailure('server-error', true, true, undefined, 200, true);
+      (item as { requestStarted?: boolean }).requestStarted = true;
+      return item;
+    })(),
+    (() => {
+      const item = startedTimeoutFailure(true);
+      item.abortCause = 'client-abort';
+      return item;
+    })(),
+  ]) {
+    const attempted: string[] = [];
+    const result = await invokeJevManagedRoute({
+      ...baseWithoutJev,
+      statements: [{ effect: 'Allow', actions: ['llm:*'], resources: ['*'] }],
+      candidates: ['a1', 'a2', 'b1'].map((id) => ({
+        id,
+        kind: 'managed' as const,
+        upstreamModelId: id,
+        providerId: id.startsWith('a') ? 'a' : 'b',
+      })),
+      ports: {
+        checkLimit: async () => true,
+        resolveSecret: async () => undefined,
+        writeAudit: async () => {},
+        writeUsage: async () => {},
+        candidateGroup: () => 'tier-0',
+        invokeDirect: async (candidate) => {
+          attempted.push(candidate.id);
+          if (candidate.id === 'a1') throw failure;
+          return { content: 'unexpected' };
+        },
+      },
+    });
+    assert.equal(result.status, 'failed');
+    assert.deepEqual(attempted, ['a1']);
+  }
+});
+
+test('managed invocation defers after two interleaved verified-nonbillable 404s and keeps the tail row last', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'b1', 'a2', 'b2', 'a3', 'b3'],
+    providerByIndex: (index) => (index % 2 === 0 ? 'a' : 'b'),
+    failureFor: (id) => (id.startsWith('a') ? verifiedNonbillable404Failure() : serverFailure()),
+  });
+  assert.equal(run.result.status, 'failed');
+  assert.deepEqual(run.attempted, ['a1', 'b1', 'a2', 'b2', 'b3', 'a3']);
+});

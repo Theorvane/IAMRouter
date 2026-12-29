@@ -2028,7 +2028,7 @@ for (const phase of ['second attempt', 'management audit'] as const) {
     let calls = 0;
     const runtime = f.runtime({
       httpsRequest: syntheticHttps(() => {
-        if (++calls === 2 && phase === 'second attempt') t.mock.timers.tick(17_000);
+        if (++calls === 2 && phase === 'second attempt') t.mock.timers.tick(25_000);
         return { status: 503, body: 'private upstream text' };
       }),
     });
@@ -2039,7 +2039,7 @@ for (const phase of ['second attempt', 'management audit'] as const) {
           ...f.service,
           audit: async (...args) => {
             if (args[1] === 'playground-test' && phase === 'management audit')
-              t.mock.timers.tick(17_000);
+              t.mock.timers.tick(25_000);
             await f.service.audit(...args);
             if (args[1] === 'playground-test') finish();
           },
@@ -3567,9 +3567,13 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       credential: 'synthetic-nvidia-secret',
     });
     for (const entry of [
-      { id: 'oa-missing', accountId: 'openai-direct', upstreamModelId: 'gpt-retired' },
+      { id: 'oa-missing', accountId: 'openai-direct', upstreamModelId: 'gpt-4o-retired' },
       { id: 'oa-backup', accountId: 'openai-direct', upstreamModelId: 'gpt-4o-mini' },
-      { id: 'nv-missing', accountId: 'nvidia-nim', upstreamModelId: 'bigcode/starcoder2-15b' },
+      {
+        id: 'nv-missing',
+        accountId: 'nvidia-nim',
+        upstreamModelId: 'nvidia/llama-3.1-8b-instruct',
+      },
     ]) {
       await f.service.writeModel(actor, {
         action: 'create',
@@ -3606,7 +3610,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
     // 1. OpenAI direct structured invalid_request_error + model_not_found -> fails over with possiblyBilled=false
     const openaiModelNotFound = JSON.stringify({
       error: {
-        message: 'The model `gpt-retired` does not exist or you do not have access to it.',
+        message: 'The model `gpt-4o-retired` does not exist or you do not have access to it.',
         type: 'invalid_request_error',
         param: 'model',
         code: 'model_not_found',
@@ -3615,7 +3619,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
     const okRuntime = f.runtime({
       httpsRequest: syntheticHttps((wire) => {
         const model = (JSON.parse(wire) as { model: string }).model;
-        if (model === 'gpt-retired') return { status: 404, body: openaiModelNotFound };
+        if (model === 'gpt-4o-retired') return { status: 404, body: openaiModelNotFound };
         return { status: 200, body: f.completion(model) };
       }),
     });
@@ -3647,8 +3651,8 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
 
     const missing = { type: 'invalid_request_error', code: 'model_not_found' };
     for (const [route, primary, prefix] of [
-      ['router/openai-404', 'gpt-retired', 'gpt-'],
-      ['router/nvidia-404', 'bigcode/starcoder2-15b', 'org/'],
+      ['router/openai-404', 'gpt-4o-retired', 'gpt-'],
+      ['router/nvidia-404', 'nvidia/llama-3.1-8b-instruct', 'org/'],
     ] as const) {
       for (const envelope of [
         { error: { ...missing, reason: 'amount_paid: EUR 0.02' } },
@@ -3770,7 +3774,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       '404 page not found',
       JSON.stringify({
         error: {
-          message: 'The model `gpt-retired` does not exist',
+          message: 'The model `gpt-4o-retired` does not exist',
           type: 'invalid_request_error',
           code: null,
         },
@@ -3884,7 +3888,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       });
       const stopRes = await f.invoke(stopRuntime, 'router/openai-404');
       assert.equal(stopRes.status, 502);
-      assert.deepEqual(calls, ['gpt-retired']);
+      assert.deepEqual(calls, ['gpt-4o-retired']);
       const stopTrace = (
         stopRes.body as {
           trace: {
@@ -3932,7 +3936,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       const faultRuntime = f.runtime({ httpsRequest: faultHttps });
       const faultRes = await f.invoke(faultRuntime, 'router/openai-404');
       assert.equal(faultRes.status, 502);
-      assert.deepEqual(faultCalls, ['gpt-retired']);
+      assert.deepEqual(faultCalls, ['gpt-4o-retired']);
       const faultTrace = (
         faultRes.body as {
           trace: {
@@ -3970,13 +3974,13 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
         httpsRequest: syntheticHttps((wire) => {
           const model = (JSON.parse(wire) as { model: string }).model;
           nvidiaCalls.push(model);
-          if (model === 'bigcode/starcoder2-15b') return { status: 404, body: retryableBody };
+          if (model === 'nvidia/llama-3.1-8b-instruct') return { status: 404, body: retryableBody };
           return { status: 200, body: f.completion(model) };
         }),
       });
       const nvidiaRes = await f.invoke(nvidiaRuntime, 'router/nvidia-404');
       assert.equal(nvidiaRes.status, 200, JSON.stringify(nvidiaRes.body));
-      assert.deepEqual(nvidiaCalls, ['bigcode/starcoder2-15b', 'gpt-4o-mini']);
+      assert.deepEqual(nvidiaCalls, ['nvidia/llama-3.1-8b-instruct', 'gpt-4o-mini']);
       const nvBody = nvidiaRes.body as {
         selectedModel: string;
         trace: {
@@ -4117,7 +4121,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       assert.equal(blockedRes.status, 502);
       assert.deepEqual(
         blockedCalls,
-        ['bigcode/starcoder2-15b'],
+        ['nvidia/llama-3.1-8b-instruct'],
         `${body} ${JSON.stringify(blockedRes.body)}`,
       );
       const blockedTrace = (
@@ -4168,7 +4172,7 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       const faultRuntime = f.runtime({ httpsRequest: faultHttps });
       const faultRes = await f.invoke(faultRuntime, 'router/nvidia-404');
       assert.equal(faultRes.status, 502);
-      assert.deepEqual(faultCalls, ['bigcode/starcoder2-15b']);
+      assert.deepEqual(faultCalls, ['nvidia/llama-3.1-8b-instruct']);
       const faultTrace = (
         faultRes.body as {
           trace: {

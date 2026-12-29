@@ -248,7 +248,7 @@ for (const first of ['deadline', 'client-abort'] as const) {
       upstream: () => {
         sends++;
         if (!deadlineFirst) client.abort();
-        t.mock.timers.tick(16_000);
+        t.mock.timers.tick(24_000);
         if (deadlineFirst) client.abort();
         return { hang: true };
       },
@@ -348,7 +348,7 @@ test('Playground maps internal expiry to structured 504 with no post-deadline se
       const model = (JSON.parse(body) as { model: string }).model;
       calls.push(model);
       if (model === 'a') {
-        f.clock.value += 16_000;
+        f.clock.value += 24_000;
         return { status: 503, body: '' };
       }
       return { status: 200, body: chatCompletion(model) };
@@ -405,7 +405,7 @@ test('Playground deadline aborts a stalled send without blaming the caller or re
     timeoutMs: 30_000,
     upstream: () => {
       sends++;
-      t.mock.timers.tick(16_000);
+      t.mock.timers.tick(24_000);
       return { hang: true };
     },
   });
@@ -622,5 +622,38 @@ test('unauthenticated management uploads share a 16 MiB reservation cap and rele
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await Promise.allSettled(held.map((entry) => entry.response));
+  }
+});
+
+test('Playground uses a 24s deadline, 25s response guard, and 7s per-attempt cap', async () => {
+  const runtime = await import('../src/gateway/self-service-runtime.ts');
+  assert.equal(runtime.PLAYGROUND_DEADLINE_MS, 24_000);
+  assert.equal(runtime.PLAYGROUND_RESPONSE_GUARD_MS, 25_000);
+  assert.equal(runtime.PLAYGROUND_RESPONSE_GUARD_MS, runtime.PLAYGROUND_DEADLINE_MS + 1_000);
+  assert.equal(runtime.PLAYGROUND_ATTEMPT_TIMEOUT_MS, 7_000);
+});
+
+test('Playground keeps a 20s failed attempt under the 24s deadline before the 25s guard', async () => {
+  const f = await playgroundFixture(['a', 'b'], {
+    upstream: ({ body }) => {
+      const model = (JSON.parse(body) as { model: string }).model;
+      if (model === 'a') {
+        f.clock.value += 20_000;
+        return { status: 503, body: '{}' };
+      }
+      return { status: 503, body: '{}' };
+    },
+  });
+  try {
+    const result = await f.ask('req-20s-failure');
+    assert.equal(result.status, 502, JSON.stringify(result.body));
+    const body = result.body as PlaygroundFailure;
+    assert.equal(failureCode(body), 'upstream_failed');
+    assert.deepEqual(
+      body.trace?.attempts.map((attempt) => attempt.candidateId),
+      ['a', 'b'],
+    );
+  } finally {
+    await f.close();
   }
 });

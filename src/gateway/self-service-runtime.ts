@@ -34,6 +34,7 @@ import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   type AttemptAbortCause,
   DirectProviderFailure,
+  type SoftCooldownObservation,
 } from '../routing/invoke-jev-managed-route.ts';
 import {
   buildJevRequestState,
@@ -355,8 +356,8 @@ interface ProbeCapture {
   upstream?: ModelHealthProbeTransportResult;
   localDenial?: SelfServiceError;
 }
-export const PLAYGROUND_DEADLINE_MS = 16_000;
-export const PLAYGROUND_RESPONSE_GUARD_MS = 17_000;
+export const PLAYGROUND_DEADLINE_MS = 24_000;
+export const PLAYGROUND_RESPONSE_GUARD_MS = PLAYGROUND_DEADLINE_MS + 1_000;
 export function playgroundTimeout(requestId: string, trace?: ReturnType<RoutingTraceStore['get']>) {
   return {
     error: {
@@ -367,7 +368,141 @@ export function playgroundTimeout(requestId: string, trace?: ReturnType<RoutingT
     ...(trace ? { trace } : {}),
   };
 }
-const PLAYGROUND_ATTEMPT_TIMEOUT_MS = 7_000;
+export const PLAYGROUND_ATTEMPT_TIMEOUT_MS = 7_000;
+export const MAX_SOFT_COOLDOWNS = 1024;
+export const SOFT_COOLDOWN_404_MS = 300_000;
+export const SOFT_COOLDOWN_TIMEOUT_MS = 30_000;
+export interface SoftCooldownEntry {
+  readonly observedAt: number;
+  readonly until: number;
+}
+export interface SoftCooldownStore {
+  /** Order health observations before any asynchronous persistence or handoff. */
+  observe(): number;
+  isCooled(accountId: string, upstreamModelId: string, nowMs: number): boolean;
+  record(
+    accountId: string,
+    upstreamModelId: string,
+    durationMs: number,
+    nowMs: number,
+    observationSequence?: number,
+  ): void;
+  clear(
+    accountId: string,
+    upstreamModelId: string,
+    observationSequence?: number,
+    runtimeOkAtMs?: number,
+  ): void;
+  reconcileDurable(
+    accountId: string,
+    upstreamModelId: string,
+    record:
+      | { readonly status: string; readonly lastSource: string; readonly lastCheckedAtMs: number }
+      | undefined,
+  ): void;
+  clearAll(): void;
+  size(): number;
+}
+interface SoftCooldownOrder {
+  readonly highestSeq: number;
+  readonly runtimeOkAtMs?: number;
+  // DB reads only supersede failures at or before the durable check time.
+  readonly dbClear?: { readonly seq: number; readonly atMs: number };
+}
+/** Process-local bounded soft cooldown; keys are digests and no raw bodies or secrets are retained. */
+export function createSoftCooldownStore(): SoftCooldownStore {
+  const entries = new Map<string, SoftCooldownEntry>();
+  const ordering = new Map<string, SoftCooldownOrder>();
+  let sequence = 0;
+  let evictedFloor = 0;
+  const keyOf = (accountId: string, upstreamModelId: string) =>
+    digest([accountId, upstreamModelId]);
+  const stale = (seq: number, previous: SoftCooldownOrder | undefined) =>
+    seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0);
+  const keepOrder = (key: string, guard: SoftCooldownOrder) => {
+    ordering.delete(key);
+    ordering.set(key, guard);
+    while (ordering.size > MAX_SOFT_COOLDOWNS) {
+      const oldest = ordering.entries().next().value;
+      if (!oldest) break;
+      ordering.delete(oldest[0]);
+      evictedFloor = Math.max(evictedFloor, oldest[1].highestSeq, oldest[1].dbClear?.seq ?? 0);
+    }
+  };
+  const lookup = (accountId: string, upstreamModelId: string, nowMs: number) => {
+    const key = keyOf(accountId, upstreamModelId);
+    const value = entries.get(key);
+    if (!value) return undefined;
+    if (nowMs >= value.until) {
+      entries.delete(key);
+      return undefined;
+    }
+    return value;
+  };
+  return {
+    observe() {
+      return ++sequence;
+    },
+    isCooled(accountId, upstreamModelId, nowMs) {
+      return lookup(accountId, upstreamModelId, nowMs) !== undefined;
+    },
+    record(accountId, upstreamModelId, durationMs, nowMs, observationSequence) {
+      if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(nowMs)) return;
+      const key = keyOf(accountId, upstreamModelId);
+      const seq = observationSequence ?? ++sequence;
+      const previous = ordering.get(key);
+      if (stale(seq, previous)) return;
+      const clear = previous?.dbClear;
+      if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
+      keepOrder(key, { ...previous, highestSeq: seq });
+      entries.delete(key);
+      entries.set(key, { observedAt: nowMs, until: nowMs + durationMs });
+      while (entries.size > MAX_SOFT_COOLDOWNS) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    clear(accountId, upstreamModelId, observationSequence, runtimeOkAtMs) {
+      const key = keyOf(accountId, upstreamModelId);
+      const seq = observationSequence ?? ++sequence;
+      const previous = ordering.get(key);
+      if (stale(seq, previous)) return;
+      entries.delete(key);
+      keepOrder(key, {
+        ...previous,
+        highestSeq: seq,
+        ...(runtimeOkAtMs !== undefined ? { runtimeOkAtMs } : {}),
+      });
+    },
+    reconcileDurable(accountId, upstreamModelId, record) {
+      if (!record) return;
+      if (record.status !== 'ok' && record.lastSource !== 'manual_reset') return;
+      const key = keyOf(accountId, upstreamModelId);
+      const entry = entries.get(key);
+      if (entry && record.lastCheckedAtMs < entry.observedAt) return;
+      const previous = ordering.get(key);
+      // Reading our own 200 is not a new success, even when a later failure shares its clock tick.
+      if (record.lastSource === 'runtime' && record.lastCheckedAtMs === previous?.runtimeOkAtMs)
+        return;
+      if (previous?.dbClear && record.lastCheckedAtMs < previous.dbClear.atMs) return;
+      entries.delete(key);
+      keepOrder(key, {
+        ...previous,
+        highestSeq: previous?.highestSeq ?? 0,
+        dbClear: { seq: ++sequence, atMs: record.lastCheckedAtMs },
+      });
+    },
+    clearAll() {
+      entries.clear();
+      ordering.clear();
+      evictedFloor = Math.max(evictedFloor, ++sequence);
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
 interface PlaygroundDeadline {
   readonly deadlineAtMs: number;
   readonly signal: AbortSignal;
@@ -526,6 +661,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     readonly latencyMs?: number;
   }
   const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
+  const softCooldowns = createSoftCooldownStore();
+  const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
+  let durableHealthObserved = false;
   const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
     const existing = recentOutcomes.get(key) ?? [];
     const next = [...existing, outcome].slice(-5);
@@ -886,6 +1024,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     async function persistHealth(
       model: RegisteredModel,
       stamp: number,
+      observedSeq: number,
       classification: ReturnType<typeof classifyModelHealthFailure>,
       httpStatus: number | null,
     ): Promise<void> {
@@ -903,6 +1042,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           checkedAtMs: stamp,
           source: 'runtime',
         });
+        softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq);
       } catch {
         durableHealth = false;
       }
@@ -1423,8 +1563,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           latencyMs: Math.max(0, now() - attemptStartedAt),
         });
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
-        if (!probing && completionHealth.status === 'ok')
-          await persistHealth(model, now(), completionHealth, 200);
+        if (!probing && completionHealth.status === 'ok') {
+          const observedAt = now();
+          const observedSeq = softCooldowns.observe();
+          softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq, observedAt);
+          await persistHealth(model, observedAt, observedSeq, completionHealth, 200);
+        }
         completions.set(model.id, completion);
         return completion;
       } catch (error) {
@@ -1504,6 +1648,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         } else if (abortCause && !started && !(effectiveError instanceof OpenRouterChatFailure)) {
           effectiveError = abortedAttemptFailure(abortCause);
         }
+        if (effectiveError instanceof DirectProviderFailure)
+          effectiveError.requestStarted = started;
         if (started || observedStatus !== undefined) {
           const failureShape = observedBody
             ? compactShapeOf(
@@ -1646,12 +1792,45 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               ...(captured400Message !== undefined ? { errorMessage: captured400Message } : {}),
               consecutiveTransientFailures: priorStreak,
             });
+            const observedAt = now();
+            const observedSeq = softCooldowns.observe();
             await persistHealth(
               model,
-              now(),
+              observedAt,
+              observedSeq,
               failureHealth,
               observedErrorStatus !== undefined ? observedErrorStatus : null,
             );
+            const provenNoUsage404 = nonUsageHttp404Fallback || verifiedNonbillableModelMissing;
+            const attemptTimeout =
+              effectiveError instanceof DirectProviderFailure
+                ? effectiveError.classificationCategory === 'timeout'
+                : effectiveError.category === 'timeout';
+            const pendingSoftCooldownMs = provenNoUsage404
+              ? SOFT_COOLDOWN_404_MS
+              : attemptTimeout
+                ? SOFT_COOLDOWN_TIMEOUT_MS
+                : undefined;
+            if (
+              pendingSoftCooldownMs !== undefined &&
+              !durableHealth &&
+              state.retryable === true &&
+              !deadlineHit &&
+              !input.signal.aborted &&
+              abortCause !== 'client-abort' &&
+              abortCause !== 'deadline' &&
+              !hardQuotaOrPayment &&
+              !effectiveError.contentDelivered &&
+              !errorBody404Incomplete &&
+              effectiveError instanceof DirectProviderFailure
+            ) {
+              const observation: SoftCooldownObservation = {
+                durationMs: pendingSoftCooldownMs,
+                observedAt,
+              };
+              softObservationSequences.set(observation, observedSeq);
+              effectiveError.softCooldown = observation;
+            }
           }
         }
         throw effectiveError;
@@ -1666,6 +1845,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (!probing) {
         healthMode = await probeHealthMode();
         durableHealth = healthMode === 'read-write';
+        if (durableHealth) {
+          if (!durableHealthObserved) {
+            softCooldowns.clearAll();
+            durableHealthObserved = true;
+          }
+        } else {
+          durableHealthObserved = false;
+        }
         if (healthMode !== 'unavailable') {
           try {
             healthMap = await healthStore.getHealthMap([
@@ -1673,6 +1860,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ]);
           } catch {
             healthMap = undefined;
+          }
+          if (healthMap) {
+            for (const model of capable) {
+              softCooldowns.reconcileDurable(
+                model.accountId,
+                model.upstreamModelId,
+                healthMap.get(modelHealthKey(model.accountId, model.upstreamModelId)),
+              );
+            }
           }
           if (durableHealth) {
             for (const model of capable) {
@@ -1797,6 +1993,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const rankingByModelId = new Map(
         router.candidates.map((candidate) => [candidate.modelId, candidate]),
       );
+      const flexiblePool = router.strategy === 'priority' || router.strategy === 'jev';
       if (deadlineExpired()) throw new SelfServiceError(503);
       const result = await invokeOwnedRoute<ChatCompletion>({
         principalId: principal.id,
@@ -1808,6 +2005,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         principalActive: principal.active,
         statements: principal.statements,
         routeStrategy: router.strategy,
+        accountDiversity: flexiblePool,
         ...(strategy ? { strategy } : {}),
         maxAttempts: router.maxAttempts,
         totalTimeoutMs: playground
@@ -1822,6 +2020,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           const healthKey = modelHealthKey(m.accountId, m.upstreamModelId);
           const healthy = probing || isHealthSelectable(healthMap?.get(healthKey), now());
           const verified = verifiedModelKeys.has(healthKey);
+          const cooled =
+            !probing &&
+            flexiblePool &&
+            softCooldowns.isCooled(m.accountId, m.upstreamModelId, now());
           return {
             id: m.id,
             registrationId: m.accountId,
@@ -1831,7 +2033,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             priority: rankingByModelId.get(m.id)?.priority ?? 0,
             fallbackTier:
               chatFallbackTier(models.classifyModel(m.accountId, m.upstreamModelId)) +
-              (verified ? 0 : 4),
+              (verified ? 0 : 4) +
+              (cooled ? 8 : 0),
             weight: rankingByModelId.get(m.id)?.weight ?? 1,
             capabilityEligible: true,
             healthy,
@@ -1880,6 +2083,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             return audit.append(event);
           },
           attemptJudgment: (candidate) => judgments.get(candidate.id),
+          commitSoftCooldown: (
+            candidate: { readonly id: string },
+            observation: SoftCooldownObservation,
+          ) => {
+            if (probing || durableHealth || input.signal.aborted || deadlineExpired()) return;
+            const model = resolvedById.get(candidate.id);
+            if (!model) return;
+            softCooldowns.record(
+              model.accountId,
+              model.upstreamModelId,
+              observation.durationMs,
+              observation.observedAt,
+              softObservationSequences.get(observation),
+            );
+          },
           durableHealth: () => probing || durableHealth,
           reserve: async ({ candidates }) => {
             if (deadlineExpired()) return undefined;
@@ -1939,12 +2157,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!probing && healthMode !== 'unavailable') {
               try {
                 const latest = await healthStore.getHealthMap([model.accountId]);
-                if (
-                  !isHealthSelectable(
-                    latest.get(modelHealthKey(model.accountId, model.upstreamModelId)),
-                    now(),
-                  )
-                )
+                const latestRecord = latest.get(
+                  modelHealthKey(model.accountId, model.upstreamModelId),
+                );
+                softCooldowns.reconcileDurable(
+                  model.accountId,
+                  model.upstreamModelId,
+                  latestRecord,
+                );
+                if (!isHealthSelectable(latestRecord, now()))
                   return { allowed: false as const, reason: 'cooldown' as const };
               } catch {
                 // Unreadable health storage falls back to legacy routing.

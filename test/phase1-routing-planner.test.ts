@@ -1222,3 +1222,95 @@ test('review 6525512379 P2: equal latency scores break ties by verified-chat fal
     ['c-verified-chat', 'a-unknown'],
   );
 });
+
+test('account-diverse planning spreads flexible self-service priority/Jev routes across distinct accounts within each tier', () => {
+  const rows = [
+    { id: 'nv-0', stage: 0, providerId: 'nvidia', fallbackTier: 0 },
+    { id: 'nv-1', stage: 1, providerId: 'nvidia', fallbackTier: 0 },
+    { id: 'nv-2', stage: 2, providerId: 'nvidia', fallbackTier: 0 },
+    { id: 'nv-3', stage: 3, providerId: 'nvidia', fallbackTier: 0 },
+    { id: 'rw-4', stage: 4, providerId: 'routeway', fallbackTier: 0 },
+    { id: 'co-5', stage: 5, providerId: 'cohere', fallbackTier: 0 },
+    { id: 'nv-tier4', stage: 0, providerId: 'nvidia', fallbackTier: 4 },
+    { id: 'ba-tier0', stage: 6, providerId: 'backup', fallbackTier: 0 },
+  ].map((row) => ({
+    ...row,
+    transportProviderId: row.providerId,
+    upstreamModelId: `vendor/${row.id}`,
+  }));
+  const authorizedIds = new Set(rows.map((row) => row.id));
+  const diverse = planRoute({
+    candidates: rows,
+    authorizedIds,
+    strategy: 'priority',
+    accountDiversity: true,
+    maxAttempts: 6,
+    now: 1_000,
+  });
+  assert.deepEqual(
+    diverse.attempts.map((row) => row.id),
+    ['nv-0', 'rw-4', 'co-5', 'ba-tier0', 'nv-1', 'nv-2'],
+  );
+  assert.ok(
+    diverse.excluded.some(
+      (row) => row.candidateId === 'nv-tier4' && row.reason === 'attempt-limit',
+    ),
+  );
+
+  const strict = planRoute({
+    candidates: rows,
+    authorizedIds,
+    strategy: 'priority',
+    maxAttempts: 4,
+    now: 1_000,
+  });
+  assert.deepEqual(
+    strict.attempts.map((row) => row.id),
+    ['nv-0', 'nv-tier4', 'nv-1', 'nv-2'],
+  );
+
+  const weighted = planRoute({
+    candidates: rows,
+    authorizedIds,
+    strategy: 'weighted',
+    accountDiversity: true,
+    random: () => 0,
+    maxAttempts: 2,
+    now: 1_000,
+  });
+  assert.equal(weighted.attempts.length, 2);
+  assert.ok(weighted.attempts.some((row) => row.id === 'nv-tier4' || row.id === 'nv-0'));
+});
+
+test('account-diverse Jev keeps the winner first, removes it, and seeds its account at occurrence 1', () => {
+  const rows = [
+    { id: 'a-0', stage: 0, providerId: 'alpha' },
+    { id: 'a-1', stage: 1, providerId: 'alpha' },
+    { id: 'a-2', stage: 2, providerId: 'alpha' },
+    { id: 'b-3', stage: 3, providerId: 'beta' },
+    { id: 'c-4', stage: 4, providerId: 'gamma' },
+  ].map((row) => ({
+    ...row,
+    fallbackTier: 0,
+    transportProviderId: row.providerId,
+    upstreamModelId: `vendor/${row.id}`,
+  }));
+  const authorizedIds = new Set(rows.map((row) => row.id));
+  const plan = planRoute({
+    candidates: rows,
+    authorizedIds,
+    strategy: 'jev',
+    accountDiversity: true,
+    jevDecision: {
+      outcome: 'selected',
+      choice: 'a-0',
+      fallbackStrategy: 'priority',
+      thresholds: { minProbability: 0.7, minMargin: 0.2 },
+    },
+    now: 1_000,
+  });
+  assert.deepEqual(
+    plan.attempts.map((row) => row.id),
+    ['a-0', 'b-3', 'c-4', 'a-1', 'a-2'],
+  );
+});

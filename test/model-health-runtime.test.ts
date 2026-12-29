@@ -5,6 +5,7 @@ import type { ManagementJevChoicePort } from '../src/gateway/builtin-management-
 import { SelfServiceError } from '../src/gateway/self-service-models.ts';
 import {
   createSelfServiceRuntime,
+  createSoftCooldownStore,
   type SelfServiceRuntimePorts,
 } from '../src/gateway/self-service-runtime.ts';
 import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
@@ -800,7 +801,7 @@ test('manual reset clears durable cooldown and durable ok resets an older local 
   }
 });
 
-test('verified HTTP 200 ranking requires numeric 200, current routeVersion and readable indexed audit; explicit priority wins', async () => {
+test('verified HTTP 200 ranking requires numeric 200, current routeVersion and readable indexed audit; flexible priority ranks within fallbackTier', async () => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -928,7 +929,7 @@ test('verified HTTP 200 ranking requires numeric 200, current routeVersion and r
     await chat(runtime, principal, 'router/rank');
     assert.deepEqual(calls, ['beta']);
 
-    // Explicit priority wins over verified history.
+    // Flexible self-service priority treats saved priority as within-account order while preserving verified tier separation.
     const priorityFirst = await chat(runtime, principal, 'router/priority');
     assert.equal(priorityFirst.status, 200, JSON.stringify(priorityFirst.body));
     const priorityTrace = (priorityFirst.body as { trace?: { routeVersion?: string } }).trace
@@ -952,7 +953,7 @@ test('verified HTTP 200 ranking requires numeric 200, current routeVersion and r
     );
     calls.length = 0;
     await chat(runtime, principal, 'router/priority');
-    assert.deepEqual(calls, ['alpha']);
+    assert.deepEqual(calls, ['beta']);
   } finally {
     await f.close();
   }
@@ -1417,6 +1418,1164 @@ test('local HTTP 200 response-size and malformed-body rejections write no health
     const succeeded = successAudit.filter((row) => row.details.outcome === 'succeeded');
     assert.equal(succeeded.length, 1);
     assert.equal(succeeded[0]?.details.httpStatus, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bounded soft cooldown records 300s for complete non-usage 404, sinks cooled rows, expires, retains fallback, and clears on 200', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/soft',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let alphaReply: UpstreamReply = {
+      status: 404,
+      body: JSON.stringify({ detail: 'Not Found' }),
+    };
+    let betaReply: UpstreamReply = { body: okCompletion('beta') };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha' ? alphaReply : betaReply;
+      },
+      { now: () => clock },
+    );
+    const first = await chat(runtime, principal, 'router/soft');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    calls.length = 0;
+    const second = await chat(runtime, principal, 'router/soft');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.deepEqual(calls, ['beta']);
+    const secondTrace = (
+      second.body as {
+        trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+      }
+    ).trace;
+    assert.deepEqual(
+      secondTrace?.plannedCandidates?.map((candidate) => candidate.candidateId),
+      ['beta', 'alpha'],
+    );
+
+    // At the 300s boundary the entry has expired and alpha is fresh again.
+    clock += 300_000;
+    alphaReply = { body: okCompletion('alpha') };
+    calls.length = 0;
+    const expired = await chat(runtime, principal, 'router/soft');
+    assert.equal(expired.status, 200, JSON.stringify(expired.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    // Re-learn, then verify cooled fallback still works when the fresh peer fails and 200 clears it.
+    alphaReply = { status: 404, body: JSON.stringify({ detail: 'Not Found' }) };
+    betaReply = { status: 503, body: '{}' };
+    calls.length = 0;
+    const failed = await chat(runtime, principal, 'router/soft');
+    assert.equal(failed.status, 502, JSON.stringify(failed.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    alphaReply = { body: okCompletion('alpha') };
+    calls.length = 0;
+    const fallback = await chat(runtime, principal, 'router/soft');
+    assert.equal(fallback.status, 200, JSON.stringify(fallback.body));
+    assert.deepEqual(calls, ['beta', 'alpha']);
+
+    betaReply = { body: okCompletion('beta') };
+    calls.length = 0;
+    const cleared = await chat(runtime, principal, 'router/soft');
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+    assert.deepEqual(calls, ['alpha']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bounded soft cooldown records 30s for a classified retryable attempt timeout', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [{ ...model('alpha', 'one'), timeoutMs: 500 }, model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/timeout',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-timeout', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let alphaHangs = true;
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        if (modelId === 'alpha' && alphaHangs) return { hang: true };
+        return { body: okCompletion(modelId) };
+      },
+      { now: () => clock },
+    );
+    const first = await chat(runtime, principal, 'router/timeout');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    clock += 29_999;
+    calls.length = 0;
+    const cooled = await chat(runtime, principal, 'router/timeout');
+    assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+    assert.deepEqual(calls, ['beta']);
+
+    // At 30s the entry expires; alpha becomes eligible first again.
+    clock += 1;
+    alphaHangs = false;
+    calls.length = 0;
+    const expired = await chat(runtime, principal, 'router/timeout');
+    assert.equal(expired.status, 200, JSON.stringify(expired.body));
+    assert.deepEqual(calls, ['alpha']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('bounded soft cooldown isolates the same upstream model on distinct accounts', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { id: 'alpha', accountId: 'one', upstreamModelId: 'shared/model' },
+        { id: 'beta', accountId: 'two', upstreamModelId: 'shared/model' },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/shared',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-shared', ALLOW_ALL);
+    let contacts = 0;
+    const runtime = runtimeFor(f, () => {
+      contacts++;
+      return contacts === 1
+        ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
+        : { body: okCompletion('shared/model') };
+    });
+    const first = await chat(runtime, principal, 'router/shared');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(contacts, 2);
+    const second = await chat(runtime, principal, 'router/shared');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    const trace = (
+      second.body as unknown as { trace?: { attempts?: readonly { candidateId: string }[] } }
+    ).trace;
+    assert.equal(trace?.attempts?.[0]?.candidateId, 'beta');
+  } finally {
+    await f.close();
+  }
+});
+
+test('durable read-only DB ok and manual_reset clear newer soft cooldown entries', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/readonly-soft',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    await installHealth(f);
+    const principal = await f.principal('user:soft-readonly', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    const role = `soft_reader_${Date.now()}_${Math.floor(Math.random() * 10_000)}`;
+    await f.exec(`
+      CREATE ROLE ${role};
+      GRANT USAGE ON SCHEMA public TO ${role};
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role};
+      GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO ${role};
+      REVOKE INSERT, UPDATE, DELETE ON model_health_state FROM ${role};
+    `);
+    const readOnlyConnection: SelfServiceRuntimePorts['connection'] = {
+      query: (sql, params) =>
+        f.connection.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${role}`);
+          return tx.query(sql, params);
+        }),
+      transaction: (callback) =>
+        f.connection.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${role}`);
+          return callback(tx);
+        }),
+    };
+    let alphaReply: UpstreamReply = {
+      status: 404,
+      body: JSON.stringify({ detail: 'Not Found' }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha' ? alphaReply : { body: okCompletion(modelId) };
+      },
+      { now: () => clock, connection: readOnlyConnection },
+    );
+    const first = await chat(runtime, principal, 'router/readonly-soft');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    calls.length = 0;
+    const cooled = await chat(runtime, principal, 'router/readonly-soft');
+    assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+    assert.deepEqual(calls, ['beta']);
+
+    const healthStore = createModelHealthStore(f.connection);
+    await healthStore.recordHealthResult({
+      accountId: 'one',
+      modelId: 'alpha',
+      status: 'ok',
+      cooldownKind: 'none',
+      cooldownUntilMs: null,
+      httpStatus: 200,
+      reasonCode: 'http_200',
+      checkedAtMs: clock + 10,
+      source: 'runtime',
+    });
+    clock += 10;
+    alphaReply = { body: okCompletion('alpha') };
+    calls.length = 0;
+    const dbOk = await chat(runtime, principal, 'router/readonly-soft');
+    assert.equal(dbOk.status, 200, JSON.stringify(dbOk.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    alphaReply = { status: 404, body: JSON.stringify({ detail: 'Not Found' }) };
+    calls.length = 0;
+    const relearned = await chat(runtime, principal, 'router/readonly-soft');
+    assert.equal(relearned.status, 200, JSON.stringify(relearned.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+    await healthStore.resetHealth('one', 'alpha', clock + 50);
+    clock += 50;
+    alphaReply = { body: okCompletion('alpha') };
+    calls.length = 0;
+    const manualReset = await chat(runtime, principal, 'router/readonly-soft');
+    assert.equal(manualReset.status, 200, JSON.stringify(manualReset.body));
+    assert.deepEqual(calls, ['alpha']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('failed durable health writes fall back cleanly to bounded soft cooldown', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/db-fail',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    await installHealth(f);
+    const principal = await f.principal('user:soft-dbfail', ALLOW_ALL);
+    const clock = 1_750_000_000_000;
+    const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+      query: (sql, params) =>
+        sql.includes('INSERT INTO model_health_state')
+          ? Promise.reject(new Error('durable write failed'))
+          : f.connection.query(sql, params),
+      transaction: (callback) =>
+        f.connection.transaction(async (tx) => {
+          const wrappedTx: typeof tx = {
+            exec: (sql) => tx.exec(sql),
+            query: (sql, params) =>
+              sql.includes('INSERT INTO model_health_state')
+                ? Promise.reject(new Error('durable write failed'))
+                : tx.query(sql, params),
+            ...(tx.optional
+              ? {
+                  optional: (inner) =>
+                    tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                }
+              : {}),
+          };
+          return callback(wrappedTx);
+        }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha'
+          ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
+          : { body: okCompletion(modelId) };
+      },
+      { now: () => clock, connection: wrappedConnection },
+    );
+    const first = await chat(runtime, principal, 'router/db-fail');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    calls.length = 0;
+    const second = await chat(runtime, principal, 'router/db-fail');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.deepEqual(calls, ['beta']);
+    const trace = (
+      second.body as unknown as {
+        trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+      }
+    ).trace;
+    assert.equal(trace?.plannedCandidates?.[0]?.candidateId, 'beta');
+  } finally {
+    await f.close();
+  }
+});
+
+test('soft cooldown never learns from deadline, abort, partial 2xx, 429, or transient 429', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/no-learn',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-veto', ALLOW_ALL);
+
+    async function assertAlphaFresh(
+      firstFailure: (
+        calls: string[],
+        setClock: (value: number) => void,
+        abort: () => void,
+      ) => UpstreamReply,
+      options: { readonly deadline?: boolean; readonly advanceAfter?: number } = {},
+    ) {
+      let clock = 1_750_000_000_000;
+      let first = true;
+      let controller = new AbortController();
+      const calls: string[] = [];
+      const runtime = runtimeFor(
+        f,
+        (modelId) => {
+          if (first && modelId === 'alpha') {
+            first = false;
+            return firstFailure(
+              calls,
+              (value) => {
+                clock = value;
+              },
+              () => controller.abort(),
+            );
+          }
+          calls.push(modelId);
+          return { body: okCompletion(modelId) };
+        },
+        { now: () => clock },
+      );
+      controller = new AbortController();
+      const requestBody = {
+        model: 'router/no-learn',
+        messages: [{ role: 'user', content: 'Hello' }],
+      };
+      if (options.deadline) {
+        await runtime.playground(
+          principal,
+          requestBody,
+          controller.signal,
+          `soft-veto-deadline-${Math.random()}`,
+          clock + 1_000,
+        );
+      } else {
+        await runtime.playground(
+          principal,
+          requestBody,
+          controller.signal,
+          `soft-veto-${Math.random()}`,
+        );
+      }
+      if (options.advanceAfter !== undefined) clock += options.advanceAfter;
+      const next = await runtime.playground(
+        principal,
+        requestBody,
+        new AbortController().signal,
+        `soft-veto-next-${Math.random()}`,
+      );
+      assert.equal(next.status, 200, JSON.stringify(next.body));
+      const trace = (
+        next.body as unknown as { trace?: { attempts?: readonly { candidateId: string }[] } }
+      ).trace;
+      assert.equal(trace?.attempts?.[0]?.candidateId, 'alpha');
+    }
+
+    await assertAlphaFresh(
+      (_calls, setClock) => {
+        setClock(1_750_000_002_500);
+        return { status: 503, body: '{}' };
+      },
+      { deadline: true },
+    );
+    await assertAlphaFresh((_calls, _setClock, abort) => {
+      abort();
+      return { status: 503, body: '{}' };
+    });
+    await assertAlphaFresh(() => ({
+      status: 200,
+      body: okCompletion('alpha'),
+      closeBeforeEnd: true,
+    }));
+    await assertAlphaFresh(() => ({
+      status: 429,
+      body: JSON.stringify({ error: { code: 'rate_limit_exceeded' } }),
+      closeBeforeEnd: true,
+    }));
+    await assertAlphaFresh(
+      () => ({
+        status: 429,
+        body: JSON.stringify({ error: { code: 'rate_limit_exceeded' } }),
+      }),
+      { advanceAfter: 30_001 },
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('runtime propagates started timeout to defer remaining account rows while keeping the planned trace original', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        { ...model('alpha-0', 'one'), timeoutMs: 500 },
+        model('alpha-1', 'one'),
+        model('alpha-2', 'one'),
+        model('beta-0', 'two'),
+        model('beta-1', 'two'),
+        model('beta-2', 'two'),
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/defer',
+          strategy: 'priority',
+          maxAttempts: 6,
+          candidates: [
+            { modelId: 'alpha-0', priority: 0, weight: 1 },
+            { modelId: 'alpha-1', priority: 1, weight: 1 },
+            { modelId: 'alpha-2', priority: 2, weight: 1 },
+            { modelId: 'beta-0', priority: 3, weight: 1 },
+            { modelId: 'beta-1', priority: 4, weight: 1 },
+            { modelId: 'beta-2', priority: 5, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:defer-runtime', ALLOW_ALL);
+    const calls: string[] = [];
+    const runtime = runtimeFor(f, (modelId) => {
+      calls.push(modelId);
+      if (modelId === 'alpha-0') return { hang: true };
+      if (modelId === 'beta-0') return { status: 503, body: '{}' };
+      return { body: okCompletion(modelId) };
+    });
+    const result = await chat(runtime, principal, 'router/defer');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(calls, ['alpha-0', 'beta-0', 'beta-1']);
+    const trace = (
+      result.body as {
+        trace?: {
+          readonly plannedCandidates?: readonly { readonly candidateId: string }[];
+          readonly attempts?: readonly { readonly candidateId: string }[];
+        };
+      }
+    ).trace;
+    assert.deepEqual(
+      trace?.plannedCandidates?.map((candidate) => candidate.candidateId),
+      ['alpha-0', 'beta-0', 'alpha-1', 'beta-1', 'alpha-2', 'beta-2'],
+    );
+    assert.deepEqual(
+      trace?.attempts?.map((attempt) => attempt.candidateId),
+      ['alpha-0', 'beta-0', 'beta-1'],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('soft cooldown store is bounded to 1024 insertion-ordered digest keys with refresh, eviction, and lazy TTL', () => {
+  const store = createSoftCooldownStore();
+  for (let index = 0; index < 1024; index++) {
+    store.record(`account-${index}`, 'shared/model', 300_000, 1_000);
+  }
+  assert.equal(store.size(), 1024);
+  assert.equal(store.isCooled('account-0', 'shared/model', 1_000), true);
+  store.record('account-0', 'shared/model', 300_000, 1_001);
+  store.record('account-overflow', 'shared/model', 300_000, 1_002);
+  assert.equal(store.size(), 1024);
+  assert.equal(store.isCooled('account-0', 'shared/model', 1_002), true);
+  assert.equal(store.isCooled('account-1', 'shared/model', 1_002), false);
+  assert.equal(store.isCooled('account-2', 'shared/model', 1_002), true);
+  assert.equal(store.isCooled('account-2', 'shared/model', 301_000), false);
+  assert.equal(store.size(), 1023);
+
+  store.record('durable', 'model', 300_000, 2_000);
+  store.reconcileDurable('durable', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 1_999,
+  });
+  assert.equal(store.isCooled('durable', 'model', 2_000), true);
+  store.reconcileDurable('durable', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 2_000,
+  });
+  assert.equal(store.isCooled('durable', 'model', 2_000), false);
+
+  store.record('manual', 'model', 300_000, 2_000);
+  store.reconcileDurable('manual', 'model', {
+    status: 'unverified',
+    lastSource: 'manual_reset',
+    lastCheckedAtMs: 2_000,
+  });
+  assert.equal(store.isCooled('manual', 'model', 2_000), false);
+});
+
+test('durable health taking over clears older bounded soft cooldown state', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/takeover',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-takeover', ALLOW_ALL);
+    let alphaReply: UpstreamReply = {
+      status: 404,
+      body: JSON.stringify({ detail: 'Not Found' }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha' ? alphaReply : { body: okCompletion(modelId) };
+      },
+      { now: () => 1_750_000_000_000 },
+    );
+    const first = await chat(runtime, principal, 'router/takeover');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    await installHealth(f);
+    alphaReply = { body: okCompletion('alpha') };
+    calls.length = 0;
+    const takenOver = await chat(runtime, principal, 'router/takeover');
+    assert.equal(takenOver.status, 200, JSON.stringify(takenOver.body));
+    assert.deepEqual(calls, ['alpha']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('failed usage or attempt-audit handoff never records a soft cooldown for a non-usage 404', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/soft-handoff',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-handoff', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let failUsage = false;
+    let failAttemptAudit = false;
+    const shouldFail = (sql: string, params: readonly unknown[]) =>
+      (failUsage && sql.includes('INSERT INTO usage_records')) ||
+      (failAttemptAudit &&
+        sql.includes('INSERT INTO gateway_audit_events') &&
+        params[1] === 'attempt');
+    const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+      query: (sql, params) =>
+        shouldFail(sql, params)
+          ? Promise.reject(new Error('handoff failed'))
+          : f.connection.query(sql, params),
+      transaction: (callback) =>
+        f.connection.transaction(async (tx) => {
+          const wrappedTx: typeof tx = {
+            exec: (sql) => tx.exec(sql),
+            query: (sql, params) =>
+              shouldFail(sql, params)
+                ? Promise.reject(new Error('handoff failed'))
+                : tx.query(sql, params),
+            ...(tx.optional
+              ? {
+                  optional: (inner) =>
+                    tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                }
+              : {}),
+          };
+          return callback(wrappedTx);
+        }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha'
+          ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
+          : { body: okCompletion(modelId) };
+      },
+      { now: () => clock, connection: wrappedConnection },
+    );
+
+    failUsage = true;
+    calls.length = 0;
+    const failedUsage = await chat(runtime, principal, 'router/soft-handoff');
+    assert.notEqual(failedUsage.status, 200, JSON.stringify(failedUsage.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    failUsage = false;
+    calls.length = 0;
+    const afterUsage = await chat(runtime, principal, 'router/soft-handoff');
+    assert.equal(afterUsage.status, 200, JSON.stringify(afterUsage.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    clock += 300_000;
+    failAttemptAudit = true;
+    calls.length = 0;
+    const failedAudit = await chat(runtime, principal, 'router/soft-handoff');
+    assert.notEqual(failedAudit.status, 200, JSON.stringify(failedAudit.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    failAttemptAudit = false;
+    calls.length = 0;
+    const afterAudit = await chat(runtime, principal, 'router/soft-handoff');
+    assert.equal(afterAudit.status, 200, JSON.stringify(afterAudit.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('verified-nonbillable direct OpenAI 404 records 300s soft cooldown while preserving billing guarantee', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'openai-direct',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'OpenAI Direct',
+      enabled: true,
+      credential: 'synthetic-openai-secret',
+    });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'openai-direct', 'gpt-4o-mini'), model('beta', 'two', 'gpt-4o')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/oa-soft',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:oa-soft', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let alphaReply: UpstreamReply = {
+      status: 404,
+      body: JSON.stringify({
+        error: {
+          message: 'The model `gpt-4o-mini` does not exist or you do not have access to it.',
+          type: 'invalid_request_error',
+          param: 'model',
+          code: 'model_not_found',
+        },
+      }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'gpt-4o-mini' ? alphaReply : { body: okCompletion(modelId) };
+      },
+      { now: () => clock },
+    );
+    const first = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['gpt-4o-mini', 'gpt-4o']);
+    const firstAttempt = (
+      first.body as {
+        trace?: {
+          attempts?: readonly {
+            possiblyBilled?: boolean;
+            billingGuarantee?: string;
+            diagnosticReason?: string;
+            disposition?: string;
+          }[];
+        };
+      }
+    ).trace?.attempts?.[0];
+    assert.equal(firstAttempt?.possiblyBilled, false);
+    assert.equal(firstAttempt?.billingGuarantee, 'verified-nonbillable');
+    assert.equal(firstAttempt?.diagnosticReason, 'openai-model-not-found');
+    assert.equal(firstAttempt?.disposition, 'failover');
+
+    alphaReply = { body: okCompletion('gpt-4o-mini') };
+    calls.length = 0;
+    const second = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.deepEqual(calls, ['gpt-4o']);
+    const secondTrace = (
+      second.body as {
+        trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+      }
+    ).trace;
+    assert.equal(secondTrace?.plannedCandidates?.[0]?.candidateId, 'beta');
+
+    clock += 300_000;
+    calls.length = 0;
+    const expired = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(expired.status, 200, JSON.stringify(expired.body));
+    assert.deepEqual(calls, ['gpt-4o-mini']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('soft cooldown clear epochs reject stale observations across 200, DB ok/manual_reset clears, and bounded clear-map eviction', () => {
+  const store = createSoftCooldownStore();
+  const staleBy200 = store.observe();
+  store.clear('race-a', 'model');
+  store.record('race-a', 'model', 300_000, 1_000, staleBy200);
+  assert.equal(store.isCooled('race-a', 'model', 1_000), false);
+  const freshAfter200 = store.observe();
+  store.record('race-a', 'model', 300_000, 1_000, freshAfter200);
+  assert.equal(store.isCooled('race-a', 'model', 1_000), true);
+
+  const staleByDbOk = store.observe();
+  store.reconcileDurable('race-b', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('race-b', 'model', 300_000, 1_000, staleByDbOk);
+  assert.equal(store.isCooled('race-b', 'model', 1_000), false);
+  const freshAfterDbOk = store.observe();
+  store.record('race-b', 'model', 300_000, 1_000, freshAfterDbOk);
+  assert.equal(store.isCooled('race-b', 'model', 1_000), true);
+
+  const staleByManualReset = store.observe();
+  store.reconcileDurable('race-c', 'model', {
+    status: 'unverified',
+    lastSource: 'manual_reset',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('race-c', 'model', 300_000, 1_000, staleByManualReset);
+  assert.equal(store.isCooled('race-c', 'model', 1_000), false);
+
+  const olderDbObservation = store.observe();
+  store.reconcileDurable('race-d', 'model', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 999,
+  });
+  store.record('race-d', 'model', 300_000, 1_000, olderDbObservation);
+  assert.equal(store.isCooled('race-d', 'model', 1_000), true);
+
+  const staleBeforeEviction = store.observe();
+  for (let index = 0; index < 1025; index++) {
+    store.clear(`evict-${index}`, 'model');
+  }
+  store.record('evicted-key', 'model', 300_000, 1_000, staleBeforeEviction);
+  assert.equal(store.isCooled('evicted-key', 'model', 1_000), false);
+  const freshAfterEviction = store.observe();
+  store.record('evicted-key', 'model', 300_000, 1_000, freshAfterEviction);
+  assert.equal(store.isCooled('evicted-key', 'model', 1_000), true);
+});
+
+test('delayed health acknowledgments neither fence newer failures nor weaken newer clears', () => {
+  const store = createSoftCooldownStore();
+  const old = store.observe();
+  store.clear('one', 'alpha', old, 1_000);
+  const pending = store.observe();
+  store.clear('one', 'alpha', old);
+  store.reconcileDurable('one', 'alpha', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('one', 'alpha', 30_000, 1_000, pending);
+  assert.equal(store.isCooled('one', 'alpha', 1_000), true);
+  store.reconcileDurable('one', 'alpha', {
+    status: 'unverified',
+    lastSource: 'manual_reset',
+    lastCheckedAtMs: 1_000,
+  });
+  assert.equal(store.isCooled('one', 'alpha', 1_000), false);
+  const delayed = store.observe();
+  store.clear('one', 'alpha');
+  store.clear('one', 'alpha', old);
+  store.record('one', 'alpha', 30_000, 1_001, delayed);
+  assert.equal(store.isCooled('one', 'alpha', 1_001), false);
+});
+
+test('expired soft cooldown still rejects older and repeated failure sequences', () => {
+  const store = createSoftCooldownStore();
+  const older = store.observe();
+  const newest = store.observe();
+  store.record('one', 'alpha', 30_000, 1_000, newest);
+  assert.equal(store.isCooled('one', 'alpha', 31_000), false);
+  for (const seq of [older, newest]) {
+    store.record('one', 'alpha', 300_000, 1_000, seq);
+    assert.equal(store.isCooled('one', 'alpha', 31_000), false);
+  }
+});
+
+test('stale DB snapshots cannot weaken a newer soft cooldown clear', () => {
+  for (const clear of [
+    { status: 'ok', lastSource: 'runtime' },
+    { status: 'unverified', lastSource: 'manual_reset' },
+  ]) {
+    const store = createSoftCooldownStore();
+    const delayed = store.observe();
+    store.reconcileDurable('one', 'alpha', { ...clear, lastCheckedAtMs: 1_002 });
+    store.reconcileDurable('one', 'alpha', { ...clear, lastCheckedAtMs: 999 });
+    store.record('one', 'alpha', 300_000, 1_000, delayed);
+    assert.equal(store.isCooled('one', 'alpha', 1_003), false);
+  }
+});
+
+test('delayed failure handoff respects the newest soft cooldown observation', async (t) => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [{ ...model('alpha', 'one'), timeoutMs: 500 }, model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/race',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-race', ALLOW_ALL);
+    const replies = {
+      missing: { status: 404, body: JSON.stringify({ detail: 'Not Found' }) },
+      timeout: { hang: true },
+      ok: { body: okCompletion('alpha') },
+    };
+    async function race(
+      mode: 'usage' | 'audit' | 'health',
+      first: keyof typeof replies,
+      second: keyof typeof replies,
+      gapMs: number,
+    ) {
+      let clock = 1_750_000_000_000;
+      const secondAt = clock + gapMs;
+      if (mode === 'health') await f.exec('DELETE FROM model_health_state');
+      let alphaReply: UpstreamReply = replies[first];
+      const calls: string[] = [];
+      const id = `${mode}-${first}-${second}-${gapMs}`;
+      const heldRequestId = `race-slow-${id}`;
+      let releaseHold = () => {};
+      const holdGate = new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+      let markHeld = () => {};
+      const held = new Promise<void>((resolve) => {
+        markHeld = resolve;
+      });
+      const shouldHold = (sql: string, params: readonly unknown[]) =>
+        mode === 'usage'
+          ? sql.includes('INSERT INTO usage_records') && params[1] === heldRequestId
+          : mode === 'audit' &&
+            sql.includes('INSERT INTO gateway_audit_events') &&
+            params[1] === 'attempt' &&
+            params[2] === heldRequestId;
+      const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+        query: async (sql, params) => {
+          if (
+            mode === 'health' &&
+            sql.includes('INSERT INTO model_health_state') &&
+            params[0] === 'one'
+          ) {
+            if ((params[2] === 'ok') === (first === 'ok')) {
+              markHeld();
+              await holdGate;
+            }
+            if (params[2] !== 'ok') throw new Error('durable write failed');
+          }
+          if (shouldHold(sql, params)) {
+            markHeld();
+            await holdGate;
+          }
+          return f.connection.query(sql, params);
+        },
+        transaction: (callback) =>
+          f.connection.transaction(async (tx) => {
+            const wrappedTx: typeof tx = {
+              exec: (sql) => tx.exec(sql),
+              query: async (sql, params) => {
+                if (shouldHold(sql, params)) {
+                  markHeld();
+                  await holdGate;
+                }
+                return tx.query(sql, params);
+              },
+              ...(tx.optional
+                ? {
+                    optional: (inner) =>
+                      tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                  }
+                : {}),
+            };
+            return callback(wrappedTx);
+          }),
+      };
+      const runtime = runtimeFor(
+        f,
+        (modelId) => {
+          calls.push(modelId);
+          return modelId === 'alpha' ? alphaReply : { body: okCompletion(modelId) };
+        },
+        { now: () => clock, connection: wrappedConnection },
+      );
+      const body = {
+        model: 'router/race',
+        messages: [{ role: 'user', content: 'Hello' }],
+      };
+      let slow: ReturnType<typeof runtime.playground>;
+      try {
+        slow = runtime.playground(principal, body, new AbortController().signal, heldRequestId);
+        await Promise.race([
+          held,
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`timed out waiting for ${mode} hold`)),
+              5_000,
+            );
+            timer.unref?.();
+          }),
+        ]);
+        clock = secondAt;
+        alphaReply = replies[second];
+        calls.length = 0;
+        const fast = await runtime.playground(
+          principal,
+          body,
+          new AbortController().signal,
+          `race-fast-${id}`,
+        );
+        assert.equal(fast.status, 200, JSON.stringify(fast.body));
+        assert.deepEqual(calls, second === 'ok' ? ['alpha'] : ['alpha', 'beta']);
+        clock += 10;
+      } finally {
+        releaseHold();
+      }
+      assert.equal((await slow).status, 200);
+      alphaReply = replies.ok;
+      if (first === 'ok') {
+        const expiry = secondAt + (second === 'missing' ? 300_000 : 30_000);
+        for (const instant of [clock + 1, expiry - 1, expiry]) {
+          clock = instant;
+          calls.length = 0;
+          const result = await chat(runtime, principal, 'router/race');
+          assert.equal(result.status, 200, JSON.stringify(result.body));
+          assert.deepEqual(calls, [instant < expiry ? 'beta' : 'alpha']);
+        }
+        return;
+      }
+      if (second !== 'ok') clock += 30_001;
+      const expected = second === 'missing' ? 'beta' : 'alpha';
+      calls.length = 0;
+      const third = await runtime.playground(
+        principal,
+        body,
+        new AbortController().signal,
+        `race-third-${id}`,
+      );
+      assert.equal(third.status, 200, JSON.stringify(third.body));
+      assert.deepEqual(calls, [expected]);
+      const trace = (
+        third.body as {
+          trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+        }
+      ).trace;
+      assert.equal(trace?.plannedCandidates?.[0]?.candidateId, expected);
+    }
+    for (const mode of ['usage', 'audit'] as const) {
+      await t.test(`${mode} across valid 200`, () => race(mode, 'missing', 'ok', 0));
+      for (const gap of [0, 10]) {
+        await t.test(`${mode} timeout then 404 at +${gap}ms`, () =>
+          race(mode, 'timeout', 'missing', gap),
+        );
+        await t.test(`${mode} 404 then timeout at +${gap}ms`, () =>
+          race(mode, 'missing', 'timeout', gap),
+        );
+      }
+    }
+    await installHealth(f);
+    for (const first of ['missing', 'timeout'] as const) {
+      await t.test(`failed ${first} health write across valid 200`, () =>
+        race('health', first, 'ok', 10),
+      );
+      for (const gap of [0, 10]) {
+        await t.test(`delayed successful health write across ${first} at +${gap}ms`, () =>
+          race('health', 'ok', first, gap),
+        );
+      }
+    }
   } finally {
     await f.close();
   }
