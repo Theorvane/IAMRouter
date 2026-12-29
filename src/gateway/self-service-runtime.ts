@@ -377,7 +377,7 @@ export interface SoftCooldownEntry {
   readonly until: number;
 }
 export interface SoftCooldownStore {
-  /** Stamps a pending failure observation with a monotonic sequence without recording a cooldown yet. */
+  /** Order health observations before any asynchronous persistence or handoff. */
   observe(): number;
   isCooled(accountId: string, upstreamModelId: string, nowMs: number): boolean;
   record(
@@ -387,7 +387,12 @@ export interface SoftCooldownStore {
     nowMs: number,
     observationSequence?: number,
   ): void;
-  clear(accountId: string, upstreamModelId: string): void;
+  clear(
+    accountId: string,
+    upstreamModelId: string,
+    observationSequence?: number,
+    runtimeOkAtMs?: number,
+  ): void;
   reconcileDurable(
     accountId: string,
     upstreamModelId: string,
@@ -400,6 +405,7 @@ export interface SoftCooldownStore {
 }
 interface SoftCooldownOrder {
   readonly highestSeq: number;
+  readonly runtimeOkAtMs?: number;
   // DB reads only supersede failures at or before the durable check time.
   readonly dbClear?: { readonly seq: number; readonly atMs: number };
 }
@@ -411,6 +417,8 @@ export function createSoftCooldownStore(): SoftCooldownStore {
   let evictedFloor = 0;
   const keyOf = (accountId: string, upstreamModelId: string) =>
     digest([accountId, upstreamModelId]);
+  const stale = (seq: number, previous: SoftCooldownOrder | undefined) =>
+    seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0);
   const keepOrder = (key: string, guard: SoftCooldownOrder) => {
     ordering.delete(key);
     ordering.set(key, guard);
@@ -443,7 +451,7 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       const key = keyOf(accountId, upstreamModelId);
       const seq = observationSequence ?? ++sequence;
       const previous = ordering.get(key);
-      if (seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0)) return;
+      if (stale(seq, previous)) return;
       const clear = previous?.dbClear;
       if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
       keepOrder(key, { ...previous, highestSeq: seq });
@@ -455,10 +463,17 @@ export function createSoftCooldownStore(): SoftCooldownStore {
         entries.delete(oldest);
       }
     },
-    clear(accountId, upstreamModelId) {
+    clear(accountId, upstreamModelId, observationSequence, runtimeOkAtMs) {
       const key = keyOf(accountId, upstreamModelId);
+      const seq = observationSequence ?? ++sequence;
+      const previous = ordering.get(key);
+      if (stale(seq, previous)) return;
       entries.delete(key);
-      keepOrder(key, { ...ordering.get(key), highestSeq: ++sequence });
+      keepOrder(key, {
+        ...previous,
+        highestSeq: seq,
+        ...(runtimeOkAtMs !== undefined ? { runtimeOkAtMs } : {}),
+      });
     },
     reconcileDurable(accountId, upstreamModelId, record) {
       if (!record) return;
@@ -467,9 +482,13 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       const entry = entries.get(key);
       if (entry && record.lastCheckedAtMs < entry.observedAt) return;
       const previous = ordering.get(key);
+      // Reading our own 200 is not a new success, even when a later failure shares its clock tick.
+      if (record.lastSource === 'runtime' && record.lastCheckedAtMs === previous?.runtimeOkAtMs)
+        return;
       if (previous?.dbClear && record.lastCheckedAtMs < previous.dbClear.atMs) return;
       entries.delete(key);
       keepOrder(key, {
+        ...previous,
         highestSeq: previous?.highestSeq ?? 0,
         dbClear: { seq: ++sequence, atMs: record.lastCheckedAtMs },
       });
@@ -1005,6 +1024,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     async function persistHealth(
       model: RegisteredModel,
       stamp: number,
+      observedSeq: number,
       classification: ReturnType<typeof classifyModelHealthFailure>,
       httpStatus: number | null,
     ): Promise<void> {
@@ -1022,7 +1042,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           checkedAtMs: stamp,
           source: 'runtime',
         });
-        softCooldowns.clear(model.accountId, model.upstreamModelId);
+        softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq);
       } catch {
         durableHealth = false;
       }
@@ -1527,8 +1547,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         await tryJudgeBufferedReply(model, completion, observedStatus, responseEvidence);
         await fresh(playground !== undefined);
         const successStatus = observedStatus ?? 200;
-        if (!probing && successStatus === 200)
-          softCooldowns.clear(model.accountId, model.upstreamModelId);
         if (probeCapture) probeCapture.upstream = { httpStatus: successStatus };
         if (observedStatus !== undefined) observedHttpStatus.set(model.id, observedStatus);
         recordRecentOutcome(`${requestScope.resolved.fingerprint}\0${model.id}`, {
@@ -1545,8 +1563,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           latencyMs: Math.max(0, now() - attemptStartedAt),
         });
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
-        if (!probing && completionHealth.status === 'ok')
-          await persistHealth(model, now(), completionHealth, 200);
+        if (!probing && completionHealth.status === 'ok') {
+          const observedAt = now();
+          const observedSeq = softCooldowns.observe();
+          softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq, observedAt);
+          await persistHealth(model, observedAt, observedSeq, completionHealth, 200);
+        }
         completions.set(model.id, completion);
         return completion;
       } catch (error) {
@@ -1775,6 +1797,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             await persistHealth(
               model,
               observedAt,
+              observedSeq,
               failureHealth,
               observedErrorStatus !== undefined ? observedErrorStatus : null,
             );

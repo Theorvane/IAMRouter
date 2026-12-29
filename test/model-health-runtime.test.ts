@@ -2333,6 +2333,32 @@ test('soft cooldown clear epochs reject stale observations across 200, DB ok/man
   assert.equal(store.isCooled('evicted-key', 'model', 1_000), true);
 });
 
+test('delayed health acknowledgments neither fence newer failures nor weaken newer clears', () => {
+  const store = createSoftCooldownStore();
+  const old = store.observe();
+  store.clear('one', 'alpha', old, 1_000);
+  const pending = store.observe();
+  store.clear('one', 'alpha', old);
+  store.reconcileDurable('one', 'alpha', {
+    status: 'ok',
+    lastSource: 'runtime',
+    lastCheckedAtMs: 1_000,
+  });
+  store.record('one', 'alpha', 30_000, 1_000, pending);
+  assert.equal(store.isCooled('one', 'alpha', 1_000), true);
+  store.reconcileDurable('one', 'alpha', {
+    status: 'unverified',
+    lastSource: 'manual_reset',
+    lastCheckedAtMs: 1_000,
+  });
+  assert.equal(store.isCooled('one', 'alpha', 1_000), false);
+  const delayed = store.observe();
+  store.clear('one', 'alpha');
+  store.clear('one', 'alpha', old);
+  store.record('one', 'alpha', 30_000, 1_001, delayed);
+  assert.equal(store.isCooled('one', 'alpha', 1_001), false);
+});
+
 test('expired soft cooldown still rejects older and repeated failure sequences', () => {
   const store = createSoftCooldownStore();
   const older = store.observe();
@@ -2391,11 +2417,13 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
     };
     async function race(
       mode: 'usage' | 'audit' | 'health',
-      first: 'missing' | 'timeout',
+      first: keyof typeof replies,
       second: keyof typeof replies,
       gapMs: number,
     ) {
       let clock = 1_750_000_000_000;
+      const secondAt = clock + gapMs;
+      if (mode === 'health') await f.exec('DELETE FROM model_health_state');
       let alphaReply: UpstreamReply = replies[first];
       const calls: string[] = [];
       const id = `${mode}-${first}-${second}-${gapMs}`;
@@ -2411,7 +2439,8 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
       const shouldHold = (sql: string, params: readonly unknown[]) =>
         mode === 'usage'
           ? sql.includes('INSERT INTO usage_records') && params[1] === heldRequestId
-          : sql.includes('INSERT INTO gateway_audit_events') &&
+          : mode === 'audit' &&
+            sql.includes('INSERT INTO gateway_audit_events') &&
             params[1] === 'attempt' &&
             params[2] === heldRequestId;
       const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
@@ -2419,11 +2448,13 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
           if (
             mode === 'health' &&
             sql.includes('INSERT INTO model_health_state') &&
-            params[2] !== 'ok'
+            params[0] === 'one'
           ) {
-            markHeld();
-            await holdGate;
-            throw new Error('durable write failed');
+            if ((params[2] === 'ok') === (first === 'ok')) {
+              markHeld();
+              await holdGate;
+            }
+            if (params[2] !== 'ok') throw new Error('durable write failed');
           }
           if (shouldHold(sql, params)) {
             markHeld();
@@ -2477,7 +2508,7 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
             timer.unref?.();
           }),
         ]);
-        clock += gapMs;
+        clock = secondAt;
         alphaReply = replies[second];
         calls.length = 0;
         const fast = await runtime.playground(
@@ -2494,6 +2525,17 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
       }
       assert.equal((await slow).status, 200);
       alphaReply = replies.ok;
+      if (first === 'ok') {
+        const expiry = secondAt + (second === 'missing' ? 300_000 : 30_000);
+        for (const instant of [clock + 1, expiry - 1, expiry]) {
+          clock = instant;
+          calls.length = 0;
+          const result = await chat(runtime, principal, 'router/race');
+          assert.equal(result.status, 200, JSON.stringify(result.body));
+          assert.deepEqual(calls, [instant < expiry ? 'beta' : 'alpha']);
+        }
+        return;
+      }
       if (second !== 'ok') clock += 30_001;
       const expected = second === 'missing' ? 'beta' : 'alpha';
       calls.length = 0;
@@ -2528,6 +2570,11 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
       await t.test(`failed ${first} health write across valid 200`, () =>
         race('health', first, 'ok', 10),
       );
+      for (const gap of [0, 10]) {
+        await t.test(`delayed successful health write across ${first} at +${gap}ms`, () =>
+          race('health', 'ok', first, gap),
+        );
+      }
     }
   } finally {
     await f.close();

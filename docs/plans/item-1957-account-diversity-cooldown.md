@@ -80,3 +80,8 @@
 
 - Reproduce delayed failed health writes across a valid 200, both orders of 404 and timeout across usage and audit waits (including clock ties), and stale DB snapshots following a newer clear.
 - Capture failure time and sequence before health persistence. Commit only after successful handoffs, retaining the latest accepted failure or clear sequence in the bounded ordering map even after TTL expiry. Preserve the maximum DB clear timestamp so older reads cannot weaken it.
+
+## Round 4 review fix (review 6543506153)
+
+- Hold a successful runtime health write across a newer 404 or timeout whose write fails. Check routing immediately after release, just before expiry and at the exact 300s or 30s boundary, including tied clocks.
+- Use the original observation order for durable acknowledgments. Treat a read of the same local runtime success as a repeat, preserving later cooldowns and clears while retaining independent DB resets and the bounded eviction floor.
