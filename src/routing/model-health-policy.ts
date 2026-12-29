@@ -650,10 +650,10 @@ function classifyMetadata(
 }
 
 const OTHER_SPECIALIZED_ID =
-  /(?:^|[^a-z])(?:gliner[0-9]*|pii|ner|moderation|omni-moderation|llama-?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard|sora|veo|kling|runway|midjourney|text-to-video|video-gen)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:gliner[0-9]*|pii|ner|moderation|omni-moderation|llama-?guard|nemoguard|safety[-_]?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard|decision|decider|riva[-_]?translate|ising[-_]?calibration|sora|veo|kling|runway|midjourney|text-to-video|video-gen)(?:[^a-z]|$)/iu;
 const RERANK_ID = /(?:^|[^a-z])rerank(?:er|qa)?(?:[^a-z]|$)/iu;
 const EMBEDDING_ID =
-  /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|text-embedding|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge-(?:large|base|small|m3|multilingual)|e5-(?:large|base|small|mistral)|gte-(?:large|base|small)|mxbai-embed|nv-embed)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|text-embedding|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge-(?:large|base|small|m3|multilingual)|e5-(?:large|base|small|mistral)|gte-(?:large|base|small)|mxbai-embed|nv-embed|nvclip)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
   /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|text-to-image|image-gen)(?:[^a-z]|$)/iu;
 const STT_ID =
