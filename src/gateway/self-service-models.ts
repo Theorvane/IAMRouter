@@ -848,7 +848,15 @@ export function createSelfServiceModels(
       const upstreamModelId = row.upstream_model_id;
       if (typeof accountId !== 'string' || typeof upstreamModelId !== 'string') continue;
       const parsed = parseMetadataRow(row);
-      if (parsed) cacheClassification(accountId, upstreamModelId, parsed);
+      if (parsed) {
+        // Stored heuristic/unknown rows may predate newer ID heuristics; keep provider
+        // declarations authoritative and recompute only non-provider classifications.
+        cacheClassification(
+          accountId,
+          upstreamModelId,
+          parsed.classificationSource === 'provider' ? parsed : classifyModelId(upstreamModelId),
+        );
+      }
     }
   }
   function classifyModel(accountId: string, upstreamModelId: string): ModelClassification {

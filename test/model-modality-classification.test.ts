@@ -5,6 +5,7 @@ import {
   chatFallbackTier,
   classifyCatalogEntry,
   classifyModelId,
+  isModelChatEligible,
 } from '../src/providers/model-modality.ts';
 
 test('OpenRouter provider-declared modalities classify chat, dual-output image/video, embeddings, audio, rerank, and moderation', () => {
@@ -520,6 +521,48 @@ test('P1-2: chat-style model IDs classify as chat without false non-chat blocks'
     assert.equal(result.modality, 'chat', `${id} should classify as chat`);
     assert.deepEqual(result.supportedEndpoints, ['/v1/chat/completions'], id);
   }
+});
+
+test('specialist non-chat catalog IDs stay visible but are excluded from default chat eligibility', () => {
+  const cases: readonly [string, string, string | undefined][] = [
+    ['nvidia/nvclip', 'embeddings', undefined],
+    ['nvidia/riva-translate-4b-instruct-v2', 'unknown', undefined],
+    ['nvidia/llama-3.1-nemoguard-8b-topic-control', 'moderation', undefined],
+    ['nvidia/llama-3.1-nemotron-safety-guard-8b-v3', 'moderation', undefined],
+    ['nvidia/nemotron-3.5-decision-8b', 'moderation', 'decision'],
+    ['nvidia/ising-calibration-1.5-31b', 'unknown', undefined],
+    ['perplexity-ai/pplx-decider-v1.3', 'moderation', 'decision'],
+  ];
+  const catalog = parseModelCatalog('openai', {
+    data: cases.map(([id]) => ({ id })),
+  });
+  assert.ok(catalog);
+  assert.equal(catalog.skipped, 0);
+  const byId = new Map(catalog.models.map((entry) => [entry.id, entry]));
+  for (const [id, expectedModality, expectedSubModality] of cases) {
+    const entry = byId.get(id);
+    assert.ok(entry, `${id} must remain visible in discovery`);
+    assert.equal(entry.modality, expectedModality, id);
+    assert.equal(entry.subModality, expectedSubModality, id);
+    assert.equal(entry.classificationSource, 'heuristic', id);
+    assert.equal(entry.chat, false, id);
+    assert.deepEqual(entry.supportedEndpoints, [], id);
+    assert.equal(isModelChatEligible(entry, id), false, id);
+    assert.equal(isModelChatEligible(entry, id, true), true, id);
+  }
+
+  for (const id of [
+    'meta/llama-3.3-70b-instruct',
+    'google/gemma-3-12b-it',
+    'nvidia/nemotron-ultra-253b-instruct',
+    'openai/gpt-4o-mini',
+  ]) {
+    const classification = classifyModelId(id);
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
+  }
+  const reasoning = classifyModelId('nvidia/cosmos-reason2-8b');
+  assert.equal(isModelChatEligible(reasoning, 'nvidia/cosmos-reason2-8b'), true);
 });
 
 test('P2-2: modality labels enforce closed-set allow-list and drop credentials or control chars', () => {
