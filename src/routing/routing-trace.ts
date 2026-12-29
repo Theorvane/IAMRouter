@@ -1,4 +1,4 @@
-import { MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
+import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
 
 export type ExcludeReason =
   | 'iam-denied'
@@ -49,6 +49,28 @@ export interface JevDecisionSummary {
   readonly mode?: 'live' | 'simulated';
   /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
   readonly shortlist?: JevShortlistSummary;
+  readonly topProbability?: number;
+  readonly selectedProbability?: number;
+  readonly minProbability?: number;
+  readonly minMargin?: number;
+  readonly budgetCap?: JevBudgetCap;
+  readonly firstRejectedCount?: number;
+}
+
+export interface JevJudgmentSummary {
+  readonly outcome: 'answered' | 'service_error_only' | 'unknown';
+  readonly reason?: string;
+  readonly topProbability?: number;
+  readonly selectedProbability?: number;
+  readonly margin?: number;
+  readonly minProbability?: number;
+  readonly minMargin?: number;
+  readonly latencyMs?: number;
+  readonly httpStatus?: number;
+  readonly retryEnabled?: boolean;
+  readonly retryTriggered?: boolean;
+  readonly descriptorCount?: number;
+  readonly budgetCap?: JevBudgetCap;
 }
 
 export interface PlannedExclusion {
@@ -77,6 +99,7 @@ export interface RoutingAttemptTrace {
   readonly billingGuarantee?: 'verified-nonbillable' | 'unverified';
   readonly diagnosticReason?: string;
   readonly contentDelivered: boolean;
+  readonly jevJudgment?: JevJudgmentSummary;
 }
 
 export interface RoutingTraceRecord {
@@ -122,8 +145,77 @@ function safeInt(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
 }
 
+function boundedProbability(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? Number(value.toFixed(4))
+    : undefined;
+}
+
+function boundedMargin(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= -1 && value <= 1
+    ? Number(value.toFixed(4))
+    : undefined;
+}
+
+function validHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined;
+}
+
+function sanitizeJevJudgment(
+  value: JevJudgmentSummary | undefined,
+): JevJudgmentSummary | undefined {
+  if (!value) return undefined;
+  const outcome =
+    value.outcome === 'answered' ||
+    value.outcome === 'service_error_only' ||
+    value.outcome === 'unknown'
+      ? value.outcome
+      : 'unknown';
+  const topProbability = boundedProbability(value.topProbability);
+  const selectedProbability = boundedProbability(value.selectedProbability);
+  const margin = boundedMargin(value.margin);
+  const minProbability = boundedProbability(value.minProbability);
+  const minMargin = boundedProbability(value.minMargin);
+  const httpStatus = validHttpStatus(value.httpStatus);
+  return Object.freeze({
+    outcome,
+    ...(typeof value.reason === 'string' && value.reason.length > 0
+      ? { reason: safeId(value.reason).slice(0, 64) }
+      : {}),
+    ...(topProbability !== undefined ? { topProbability } : {}),
+    ...(selectedProbability !== undefined ? { selectedProbability } : {}),
+    ...(margin !== undefined ? { margin } : {}),
+    ...(minProbability !== undefined ? { minProbability } : {}),
+    ...(minMargin !== undefined ? { minMargin } : {}),
+    ...(typeof value.latencyMs === 'number' && Number.isFinite(value.latencyMs)
+      ? { latencyMs: safeInt(value.latencyMs) }
+      : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(typeof value.retryEnabled === 'boolean' ? { retryEnabled: value.retryEnabled } : {}),
+    ...(typeof value.retryTriggered === 'boolean' ? { retryTriggered: value.retryTriggered } : {}),
+    ...(typeof value.descriptorCount === 'number' &&
+    Number.isSafeInteger(value.descriptorCount) &&
+    value.descriptorCount >= 0 &&
+    value.descriptorCount <= 8
+      ? { descriptorCount: value.descriptorCount }
+      : {}),
+    ...(value.budgetCap === 'state-chars' ||
+    value.budgetCap === 'head' ||
+    value.budgetCap === 'rendered' ||
+    value.budgetCap === 'options'
+      ? { budgetCap: value.budgetCap }
+      : {}),
+  });
+}
+
 /** Explicit allowlist projection: never retains prompts, response bodies, tokens, or provider keys. */
 export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRecord {
+  const jevTopProbability = boundedProbability(trace.jev?.topProbability);
+  const jevSelectedProbability = boundedProbability(trace.jev?.selectedProbability);
+  const jevMinProbability = boundedProbability(trace.jev?.minProbability);
+  const jevMinMargin = boundedProbability(trace.jev?.minMargin);
   const jev: JevDecisionSummary | undefined = trace.jev
     ? Object.freeze({
         outcome: trace.jev.outcome,
@@ -216,6 +308,24 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
                 : {};
             })()
           : {}),
+        ...(jevTopProbability !== undefined ? { topProbability: jevTopProbability } : {}),
+        ...(jevSelectedProbability !== undefined
+          ? { selectedProbability: jevSelectedProbability }
+          : {}),
+        ...(jevMinProbability !== undefined ? { minProbability: jevMinProbability } : {}),
+        ...(jevMinMargin !== undefined ? { minMargin: jevMinMargin } : {}),
+        ...(trace.jev.budgetCap === 'state-chars' ||
+        trace.jev.budgetCap === 'head' ||
+        trace.jev.budgetCap === 'rendered' ||
+        trace.jev.budgetCap === 'options'
+          ? { budgetCap: trace.jev.budgetCap }
+          : {}),
+        ...(typeof trace.jev.firstRejectedCount === 'number' &&
+        Number.isSafeInteger(trace.jev.firstRejectedCount) &&
+        trace.jev.firstRejectedCount >= 0 &&
+        trace.jev.firstRejectedCount <= 1_000_000
+          ? { firstRejectedCount: trace.jev.firstRejectedCount }
+          : {}),
       })
     : undefined;
 
@@ -257,8 +367,9 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
     ),
     ...(jev === undefined ? {} : { jev }),
     attempts: Object.freeze(
-      trace.attempts.slice(0, 32).map((a) =>
-        Object.freeze({
+      trace.attempts.slice(0, 32).map((a) => {
+        const attemptJudgment = sanitizeJevJudgment(a.jevJudgment);
+        return Object.freeze({
           attemptNumber: a.status === 'skipped' ? 0 : Math.max(1, safeInt(a.attemptNumber)),
           stage: Math.trunc(a.stage),
           candidateId: safeId(a.candidateId),
@@ -281,8 +392,9 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
             ? {}
             : { diagnosticReason: safeId(a.diagnosticReason) }),
           contentDelivered: Boolean(a.contentDelivered),
-        }),
-      ),
+          ...(attemptJudgment === undefined ? {} : { jevJudgment: attemptJudgment }),
+        });
+      }),
     ),
     ...(trace.finalCandidateId === undefined
       ? {}

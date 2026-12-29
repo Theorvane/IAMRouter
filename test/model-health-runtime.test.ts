@@ -1385,7 +1385,10 @@ test('local HTTP 200 response-size and malformed-body rejections write no health
     assert.equal((await healthStore.getHealthMap(['one'])).get(healthKey), undefined);
     const oversizedAudit = await readAudit();
     assert.ok(!oversizedAudit.some((row) => row.details.outcome === 'succeeded'));
-    assert.ok(!oversizedAudit.some((row) => row.details.httpStatus !== undefined));
+    assert.equal(
+      oversizedAudit.find((row) => row.details.outcome === 'failed')?.details.httpStatus,
+      200,
+    );
 
     // Small malformed HTTP 200 response rejected locally during validation: no durable cooldown.
     await f.connection.query('DELETE FROM gateway_audit_events', []);
@@ -1397,7 +1400,10 @@ test('local HTTP 200 response-size and malformed-body rejections write no health
     assert.equal((await healthStore.getHealthMap(['one'])).get(healthKey), undefined);
     const malformedAudit = await readAudit();
     assert.ok(!malformedAudit.some((row) => row.details.outcome === 'succeeded'));
-    assert.ok(!malformedAudit.some((row) => row.details.httpStatus !== undefined));
+    assert.equal(
+      malformedAudit.find((row) => row.details.outcome === 'failed')?.details.httpStatus,
+      200,
+    );
 
     // A validated completion still records ok health and the successful attempt marker.
     await f.connection.query('DELETE FROM gateway_audit_events', []);

@@ -14,6 +14,7 @@ import {
   type ManagedAttemptAdmission,
   type ManagedRouteAuditEvent,
 } from './invoke-jev-managed-route.ts';
+import type { JevBudgetCap } from './jev-limits.ts';
 import {
   administratorOrder,
   administratorPriorityStrategy,
@@ -27,6 +28,7 @@ import {
 } from './plan-route.ts';
 import type {
   JevDecisionSummary,
+  JevJudgmentSummary,
   JevShortlistSummary,
   RoutingAttemptTrace,
   RoutingTraceStore,
@@ -84,6 +86,14 @@ export type OwnedAuditEvent =
       readonly shortlist?: JevShortlistSummary;
       readonly jevFallbackReason?: OwnedJevFallbackReason;
       readonly jevHttpStatus?: number;
+      readonly topProbability?: number;
+      readonly selectedProbability?: number;
+      readonly margin?: number | null;
+      readonly minProbability?: number;
+      readonly minMargin?: number;
+      readonly latencyMs?: number;
+      readonly firstRejectedCount?: number;
+      readonly budgetCap?: JevBudgetCap;
       readonly reason?: 'no-candidates' | 'configuration' | 'reservation';
     });
 
@@ -100,6 +110,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly jevFallbackStrategy?: StageFallbackStrategy;
   readonly maxAttempts?: number;
   readonly totalTimeoutMs?: number;
+  /** Caller abort signal propagated to managed failover classification. */
+  readonly clientSignal?: AbortSignal;
   readonly random?: () => number;
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
@@ -116,6 +128,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly writeUsage: (record: UsageRecord) => Promise<void>;
     readonly writeAudit: (event: OwnedAuditEvent) => Promise<void>;
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
+    /** Optional bounded attempt-level Jev reply judgment telemetry. */
+    readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
     /** True only while runtime durably records health outcomes; false falls back to local breaker. */
     readonly durableHealth?: () => boolean;
     readonly invokeOpenRouter?: (
@@ -406,6 +420,40 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       jevDecision.httpStatus <= 599
         ? jevDecision.httpStatus
         : undefined;
+    const finiteUnit = (value: number | undefined): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        ? value
+        : undefined;
+    const finiteMargin = (value: number | null | undefined): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= -1 && value <= 1
+        ? value
+        : undefined;
+    const topProbability = finiteUnit(jevDecision?.topProbability);
+    const selectedProbability = finiteUnit(jevDecision?.selectedProbability);
+    const margin = finiteMargin(jevDecision?.margin);
+    const minProbability = finiteUnit(
+      jevDecision?.minProbability ?? jevDecision?.thresholds?.minProbability,
+    );
+    const minMargin = finiteUnit(jevDecision?.minMargin ?? jevDecision?.thresholds?.minMargin);
+    const latencyMs =
+      jevDecision?.latencyMs !== undefined &&
+      Number.isFinite(jevDecision.latencyMs) &&
+      jevDecision.latencyMs >= 0
+        ? Math.round(jevDecision.latencyMs)
+        : undefined;
+    const firstRejectedCount =
+      jevDecision?.firstRejectedCount !== undefined &&
+      Number.isSafeInteger(jevDecision.firstRejectedCount) &&
+      jevDecision.firstRejectedCount >= 0
+        ? jevDecision.firstRejectedCount
+        : undefined;
+    const budgetCap =
+      jevDecision?.budgetCap === 'state-chars' ||
+      jevDecision?.budgetCap === 'head' ||
+      jevDecision?.budgetCap === 'rendered' ||
+      jevDecision?.budgetCap === 'options'
+        ? jevDecision.budgetCap
+        : undefined;
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection',
@@ -418,6 +466,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ...(jevDecision?.shortlist ? { shortlist: jevDecision.shortlist } : {}),
       ...(jevFallbackReason !== undefined ? { jevFallbackReason } : {}),
       ...(jevHttpStatus !== undefined ? { jevHttpStatus } : {}),
+      ...(topProbability !== undefined ? { topProbability } : {}),
+      ...(selectedProbability !== undefined ? { selectedProbability } : {}),
+      ...(margin !== undefined ? { margin } : {}),
+      ...(minProbability !== undefined ? { minProbability } : {}),
+      ...(minMargin !== undefined ? { minMargin } : {}),
+      ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
+      ...(budgetCap !== undefined ? { budgetCap } : {}),
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));
@@ -430,6 +486,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         statements,
         captureUnbilledFailures: true,
         ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+        ...(input.clientSignal === undefined ? {} : { clientSignal: input.clientSignal }),
         candidates: ordered.map((candidate) => ({
           id: candidate.id,
           kind: 'managed',
@@ -441,6 +498,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           resolveSecret: async () => undefined,
           writeAudit: ports.writeAudit,
           writeUsage: ports.writeUsage,
+          ...(ports.attemptJudgment ? { attemptJudgment: ports.attemptJudgment } : {}),
           ...(ports.now ? { now: ports.now } : {}),
           ...(input.targetStateStore || ports.beforeAttempt
             ? {
@@ -553,6 +611,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
               ...(outcome.classification?.diagnosticReason === undefined
                 ? {}
                 : { diagnosticReason: outcome.classification.diagnosticReason }),
+              ...(outcome.jevJudgment === undefined ? {} : { jevJudgment: outcome.jevJudgment }),
               contentDelivered: outcome.contentDelivered,
             });
           },

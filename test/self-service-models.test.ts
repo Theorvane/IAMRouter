@@ -2235,7 +2235,7 @@ test('review P3 Retry-After survives the fetch bridge, null-body statuses are ha
       'null-status',
     );
     assert.equal(nullStatus.status, 502);
-    assert.equal(noBody.trace('null-status')?.attempts[0]?.errorClass, 'content-delivered');
+    assert.equal(noBody.trace('null-status')?.attempts[0]?.errorClass, 'other');
     await f.accounts.write(actor, {
       action: 'rotate-credential',
       accountId: 'synthetic',
@@ -3976,14 +3976,11 @@ test('THE-263 / e23045: verified OpenAI 404 is nonbillable failover; non-OpenAI 
       [JSON.stringify({ error: { code: 'billing:disabled' } }), 'billing-or-quota-error'],
       [
         JSON.stringify({ error: { message: 'not found' }, unexpected_receipt: { n: 1 } }),
-        'unrecognized-envelope',
+        'usage-present',
       ],
-      [JSON.stringify({ error: { status: 'QUOTA_EXCEEDED' } }), 'unrecognized-envelope'],
-      [
-        JSON.stringify({ error: { metadata: { generated_output: 'partial' } } }),
-        'unrecognized-envelope',
-      ],
-      [JSON.stringify({ error: { metadata: { unexpected_receipt: 1 } } }), 'unrecognized-envelope'],
+      [JSON.stringify({ error: { status: 'QUOTA_EXCEEDED' } }), 'billing-or-quota-error'],
+      [JSON.stringify({ error: { metadata: { generated_output: 'partial' } } }), 'content-present'],
+      [JSON.stringify({ error: { metadata: { unexpected_receipt: 1 } } }), 'usage-present'],
       [
         JSON.stringify({ status: 200, object: 'chat.completion', message: 'partial' }),
         'unrecognized-envelope',

@@ -7,7 +7,11 @@ import {
   assertExecutableProviderDestination,
   isExecutableProviderDestination,
 } from '../providers/destination-policy.ts';
-import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
+import {
+  type ChatCompletion,
+  createDirectChatInvoker,
+  isExplicitHardQuotaOrPaymentBody,
+} from '../providers/direct-chat.ts';
 import { parseDiscoveryJson } from '../providers/discovery-policy.ts';
 import {
   type CatalogEntry,
@@ -28,7 +32,11 @@ import {
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
-import { buildJevRequestState, isToolContinuationRequest } from '../routing/jev-request-state.ts';
+import {
+  buildJevRequestState,
+  isToolContinuationRequest,
+  type JevOptionEvidence,
+} from '../routing/jev-request-state.ts';
 import { classifyModelHealthFailure, isHealthSelectable } from '../routing/model-health-policy.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
 import type {
@@ -36,7 +44,12 @@ import type {
   StrategyCandidate,
   StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
-import { createRoutingTraceStore, type RoutingTraceStore } from '../routing/routing-trace.ts';
+import { mapJevReplyDescriptors } from '../routing/owned-strategy.ts';
+import {
+  createRoutingTraceStore,
+  type JevJudgmentSummary,
+  type RoutingTraceStore,
+} from '../routing/routing-trace.ts';
 import {
   createRoutingTargetStateStore,
   type RoutingTargetStateStore,
@@ -111,6 +124,8 @@ export interface SelfServiceRuntimePorts {
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
   readonly jevChoice?: ManagementJevChoicePort;
+  /** Explicit owner opt-in (default false) for retrying a judged service-error 200 under unverified liability. */
+  readonly allowSemanticNonAnswerRetry?: boolean;
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -264,6 +279,57 @@ function retryBlockedByOf(
   return 'other';
 }
 
+function compactShapeOf(shape: DiagnosticBodyShape): string {
+  switch (shape) {
+    case 'empty':
+      return 'empty';
+    case 'json_object':
+      return 'obj';
+    case 'json_array':
+      return 'arr';
+    case 'json_scalar':
+      return 'scalar';
+    case 'plain_text':
+      return 'text';
+    case 'event_stream':
+      return 'sse';
+    case 'invalid_json':
+      return 'invalid';
+    case 'duplicate_json_key':
+      return 'dup';
+    case 'oversized':
+      return 'big';
+    case 'incomplete':
+      return 'partial';
+    default:
+      return 'other';
+  }
+}
+
+function compactMimeOf(value: DiagnosticContentTypeClass): string {
+  switch (value) {
+    case 'json':
+      return 'json';
+    case 'text':
+      return 'text';
+    case 'event_stream':
+      return 'sse';
+    case 'missing':
+      return 'missing';
+    default:
+      return 'other';
+  }
+}
+
+function compactFinishOf(finish: unknown): string {
+  return finish === 'stop' ||
+    finish === 'length' ||
+    finish === 'content_filter' ||
+    finish === 'tool_calls'
+    ? finish
+    : 'other';
+}
+
 function extractBounded400ErrorMessage(body: Uint8Array): string | undefined {
   if (body.byteLength === 0 || body.byteLength > 16384) return undefined;
   try {
@@ -414,6 +480,29 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     resolveEvidence: async () => undefined,
   });
   const active = new Map<string, number>();
+  interface RecentOutcome {
+    readonly at: number;
+    readonly status?: number;
+    readonly shape?: string;
+    readonly mime?: string;
+    readonly finish?: string;
+    readonly usage?: boolean;
+    readonly ok200: boolean;
+    readonly failed: boolean;
+    readonly latencyMs?: number;
+  }
+  const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
+  const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
+    const existing = recentOutcomes.get(key) ?? [];
+    const next = [...existing, outcome].slice(-5);
+    recentOutcomes.delete(key);
+    recentOutcomes.set(key, next);
+    while (recentOutcomes.size > 1024) {
+      const oldest = recentOutcomes.keys().next().value;
+      if (oldest === undefined) break;
+      recentOutcomes.delete(oldest);
+    }
+  };
   /** Independent per-principal windows: catalogue loading and live tests never share capacity. */
   function admissionWindow(limit: number) {
     const windows = new Map<string, { start: number; count: number }>();
@@ -656,8 +745,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       canonical(input.principal) !== canonical(scope.principal)
     )
       throw new SelfServiceError(503);
+    const requestScope = scope;
     const { principal, requestId, request } = input;
-    const { router } = scope.resolved;
+    const { router } = requestScope.resolved;
     const probing = scope.probe !== undefined;
     const probeCapture = scope.probe;
     const denial = async (reason: 'no-candidates' | 'limit') => {
@@ -707,15 +797,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (running >= 4) return denial('limit');
     active.set(principal.id, running + 1);
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(router.totalTimeoutMs)]);
+    const routeDeadlineAt = now() + router.totalTimeoutMs;
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
     const completions = new Map<string, ChatCompletion>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
+    const judgments = new Map<string, JevJudgmentSummary>();
+    let replyJudgmentUsed = false;
     let attemptNumber = 0;
     let healthMode: HealthMode = 'unavailable';
     let healthMap: Awaited<ReturnType<typeof healthStore.getHealthMap>> | undefined;
     let durableHealth = false;
+    let auditAvailable = false;
+    const auditSuccessAt = new Map<string, number>();
     const verifiedModelKeys = new Set<string>();
     async function fresh() {
       if (signal.aborted) throw new SelfServiceError(503);
@@ -748,6 +843,335 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         durableHealth = false;
       }
     }
+    function buildEvidenceFor(
+      candidateId: string,
+      responseOverride?: NonNullable<JevOptionEvidence['response']>,
+    ): JevOptionEvidence {
+      const model = resolvedById.get(candidateId);
+      if (!model) {
+        return {
+          quota: { status: 'unk' },
+          ages: {},
+          ...(responseOverride ? { response: responseOverride } : {}),
+        };
+      }
+      const routeFingerprint = requestScope.resolved.fingerprint;
+      const recentKey = `${routeFingerprint}\0${model.id}`;
+      const memory = recentOutcomes.get(recentKey) ?? [];
+      const stateKey = `self-service/${digest([model.id, routeFingerprint])}`;
+      const target = targets.getState(stateKey, now());
+      const health = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
+      const auditLast = auditSuccessAt.get(modelHealthKey(model.accountId, model.upstreamModelId));
+      const currentTime = now();
+      const okOutcomes = memory.filter((entry) => entry.ok200);
+      const failedOutcomes = memory.filter((entry) => entry.failed);
+      let streak = 0;
+      for (let index = memory.length - 1; index >= 0; index--) {
+        if (memory[index]?.failed === true) streak++;
+        else break;
+      }
+      const latencies = memory
+        .map((entry) => entry.latencyMs)
+        .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const latencyMs =
+        target.latencyEmaMs !== null
+          ? target.latencyEmaMs
+          : latencies.length > 0
+            ? Math.round(latencies.reduce((sum, value) => sum + value, 0) / latencies.length)
+            : null;
+      const lastMemory = memory.at(-1);
+      const usedAt = lastMemory?.at ?? health?.lastCheckedAtMs ?? null;
+      const okCandidates: number[] = [];
+      for (const entry of memory) if (entry.ok200) okCandidates.push(entry.at);
+      if (health?.lastOkAtMs != null) okCandidates.push(health.lastOkAtMs);
+      if (auditLast !== undefined) okCandidates.push(auditLast);
+      const okAt = okCandidates.length > 0 ? Math.max(...okCandidates) : undefined;
+      const badCandidates: number[] = [];
+      for (const entry of memory) if (entry.failed) badCandidates.push(entry.at);
+      if (
+        health &&
+        health.status !== 'ok' &&
+        health.status !== 'unverified' &&
+        health.lastCheckedAtMs !== null
+      )
+        badCandidates.push(health.lastCheckedAtMs);
+      const badAt = badCandidates.length > 0 ? Math.max(...badCandidates) : undefined;
+      const lastStatus = lastMemory?.status ?? health?.httpStatus ?? undefined;
+      let quotaStatus: 'ok' | 'lim' | 'unk' = 'unk';
+      if (
+        health?.status === 'rate_limited' ||
+        (target.circuit === 'open' && target.reason === 'rate-limit') ||
+        lastStatus === 429
+      )
+        quotaStatus = 'lim';
+      else if (health?.status === 'ok' || lastMemory?.ok200 === true) quotaStatus = 'ok';
+      const cooldownUntil =
+        target.circuit === 'open' && target.blockedUntilMs !== null
+          ? target.blockedUntilMs
+          : (health?.cooldownUntilMs ?? null);
+      const cooldownMs =
+        cooldownUntil !== null
+          ? Math.max(0, cooldownUntil - currentTime)
+          : health !== undefined || memory.length > 0
+            ? 0
+            : undefined;
+      const previousResponse: JevOptionEvidence['response'] | undefined = lastMemory
+        ? {
+            ...(lastMemory.status !== undefined ? { status: lastMemory.status } : {}),
+            ...(lastMemory.shape !== undefined ? { shape: lastMemory.shape } : {}),
+            ...(lastMemory.mime !== undefined ? { mime: lastMemory.mime } : {}),
+            ...(lastMemory.finish !== undefined ? { finish: lastMemory.finish } : {}),
+            ...(lastMemory.usage !== undefined ? { usage: lastMemory.usage } : {}),
+          }
+        : health?.httpStatus != null
+          ? { status: health.httpStatus }
+          : undefined;
+      const response = responseOverride ?? previousResponse;
+      return {
+        ...(latencyMs !== null ? { latencyMs } : {}),
+        ok200: okOutcomes.length,
+        tries: memory.length,
+        streak,
+        failures: failedOutcomes.length,
+        quota: {
+          status: quotaStatus,
+          ...(cooldownMs !== undefined ? { cooldownMs } : {}),
+        },
+        ages: {
+          ...(usedAt !== null ? { usedMs: Math.max(0, currentTime - usedAt) } : {}),
+          usedKnown: usedAt !== null,
+          ...(okAt !== undefined ? { okMs: Math.max(0, currentTime - okAt) } : {}),
+          okKnown: okAt !== undefined,
+          okNever: okAt === undefined && auditAvailable && health?.status !== 'ok',
+          ...(badAt !== undefined ? { badMs: Math.max(0, currentTime - badAt) } : {}),
+          badKnown: badAt !== undefined,
+        },
+        ...(response ? { response } : {}),
+      };
+    }
+
+    async function loadResearchJevClient(
+      decisionSignal: AbortSignal,
+    ): Promise<ManagementJevChoicePort | undefined> {
+      if (ports.loadJevChoice)
+        return await waitForStreamOperation(ports.loadJevChoice(decisionSignal), decisionSignal);
+      const store = createPostgresBuiltinJevConfigStore({
+        connection,
+        wrappingKeyFile: ports.wrappingKeyFile,
+        now,
+      });
+      const schema = await connection.query(
+        "SELECT to_regclass('management_jev_config') IS NOT NULL AS exists",
+        [],
+      );
+      const config = (schema.rows[0] as { exists?: boolean } | undefined)?.exists
+        ? await waitForStreamOperation(store.get(), decisionSignal)
+        : undefined;
+      if (!config) return ports.jevChoice;
+      if (config.enabled && config.tokenConfigured)
+        return createConfiguredJevChoiceClient({
+          ...config,
+          resolveToken: () =>
+            connection.transaction(async (tx) => {
+              await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+              const bound = createPostgresBuiltinJevConfigStore({
+                connection: { transaction: (callback) => callback(tx) },
+                wrappingKeyFile: ports.wrappingKeyFile,
+                now,
+              });
+              const current = await bound.get();
+              if (decisionSignal.aborted || canonical(current) !== canonical(config))
+                throw new SelfServiceError(503);
+              const token = await bound.resolveToken();
+              if (decisionSignal.aborted) throw new SelfServiceError(503);
+              return token;
+            }),
+          ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
+          ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
+        });
+      return undefined;
+    }
+
+    async function tryJudgeBufferedReply(
+      model: RegisteredModel,
+      completion: ChatCompletion,
+      observedStatus: number | undefined,
+      responseEvidence: NonNullable<JevOptionEvidence['response']>,
+    ): Promise<void> {
+      if (probing || router.strategy !== 'jev' || replyJudgmentUsed) return;
+      if (isToolContinuationRequest(request)) return;
+      if ((request as { readonly stream?: unknown }).stream === true) return;
+      if (attemptNumber >= router.maxAttempts) return;
+      if (!capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id)))
+        return;
+      if (observedStatus !== 200) return;
+      if (completion.choices[0]?.finish_reason !== 'stop') return;
+      if (completion.usage !== undefined) return;
+      const message = completion.choices[0].message;
+      if (message.tool_calls !== undefined && message.tool_calls.length > 0) return;
+      if (typeof message.refusal === 'string' && message.refusal.trim().length > 0) return;
+      if (typeof message.reasoning === 'string' && message.reasoning.trim().length > 0) return;
+      if (message.reasoning_details !== undefined && message.reasoning_details.length > 0) return;
+      if (typeof message.content !== 'string') return;
+      const trimmed = message.content.trim();
+      if (trimmed.length === 0 || [...trimmed].length > 160) return;
+      const descriptors = mapJevReplyDescriptors(trimmed);
+      if (!descriptors || descriptors.length === 0) return;
+      const lowerReply = trimmed.toLowerCase();
+      if (lowerReply.length >= 4) {
+        const echoed = request.messages.some((message) => {
+          if (typeof message.content === 'string')
+            return message.content.toLowerCase().includes(lowerReply);
+          if (Array.isArray(message.content)) {
+            return message.content.some(
+              (part) =>
+                typeof part === 'object' &&
+                part !== null &&
+                typeof (part as { text?: unknown }).text === 'string' &&
+                (part as { text: string }).text.toLowerCase().includes(lowerReply),
+            );
+          }
+          return false;
+        });
+        if (echoed) return;
+      }
+      const remainingMs = routeDeadlineAt - now();
+      if (remainingMs <= 0 || input.signal.aborted || signal.aborted) return;
+      replyJudgmentUsed = true;
+      const judgeBudgetMs = Math.max(1, Math.min(250, remainingMs));
+      const judgeSignal = AbortSignal.any([
+        signal,
+        input.signal,
+        AbortSignal.timeout(judgeBudgetMs),
+      ]);
+      let client: ManagementJevChoicePort | undefined;
+      try {
+        client = await waitForStreamOperation(loadResearchJevClient(judgeSignal), judgeSignal);
+      } catch {
+        client = undefined;
+      }
+      if (!client || typeof client.judgeReply !== 'function') return;
+      const baseState = buildJevRequestState({ request, sharePrompt: false });
+      const judgmentRequestState = {
+        signals: baseState.signals,
+        evidence: {
+          [model.id]: buildEvidenceFor(model.id, responseEvidence),
+        },
+      };
+      let summary: JevJudgmentSummary;
+      try {
+        summary = await waitForStreamOperation(
+          client.judgeReply({
+            route: {
+              id: router.id,
+              alias: router.id,
+              strategy: 'jev',
+              candidates: [],
+              research: { enabled: true, sharePrompt: false },
+            },
+            requestState: judgmentRequestState,
+            selectedCandidateId: model.id,
+            replyDescriptors: descriptors,
+            signal: judgeSignal,
+            now,
+          }),
+          judgeSignal,
+        );
+      } catch {
+        summary = {
+          outcome: 'unknown',
+          reason: judgeSignal.aborted ? 'timeout' : 'jev-error',
+          latencyMs: 0,
+          minProbability: 0.9,
+          minMargin: 0.8,
+          descriptorCount: descriptors.length,
+        };
+      }
+      const safeSummary: JevJudgmentSummary =
+        summary && typeof summary === 'object'
+          ? summary
+          : { outcome: 'unknown', reason: 'jev-error' };
+      const retryEnabled = ports.allowSemanticNonAnswerRetry === true;
+      const confidence =
+        typeof safeSummary.selectedProbability === 'number'
+          ? safeSummary.selectedProbability
+          : safeSummary.topProbability;
+      const confident =
+        safeSummary.outcome === 'service_error_only' &&
+        typeof confidence === 'number' &&
+        confidence >= 0.9 &&
+        typeof safeSummary.margin === 'number' &&
+        safeSummary.margin >= 0.8;
+      const aborted = input.signal.aborted || signal.aborted || now() >= routeDeadlineAt;
+      const retryTriggered = retryEnabled && confident && !aborted;
+      const boundedProbability = (value: unknown): number | undefined =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+          ? value
+          : undefined;
+      const boundedMargin = (value: unknown): number | undefined =>
+        typeof value === 'number' && Number.isFinite(value) && value >= -1 && value <= 1
+          ? value
+          : undefined;
+      const topProbability = boundedProbability(safeSummary.topProbability);
+      const selectedProbability = boundedProbability(safeSummary.selectedProbability);
+      const margin = boundedMargin(safeSummary.margin);
+      const minProbability = boundedProbability(safeSummary.minProbability);
+      const minMargin = boundedProbability(safeSummary.minMargin);
+      const recorded: JevJudgmentSummary = {
+        outcome:
+          safeSummary.outcome === 'answered' || safeSummary.outcome === 'service_error_only'
+            ? safeSummary.outcome
+            : 'unknown',
+        ...(typeof safeSummary.reason === 'string' &&
+        safeSummary.reason.length > 0 &&
+        safeSummary.reason.length <= 64 &&
+        !/[\p{Cc}]/u.test(safeSummary.reason)
+          ? { reason: safeSummary.reason }
+          : {}),
+        ...(topProbability !== undefined ? { topProbability } : {}),
+        ...(selectedProbability !== undefined ? { selectedProbability } : {}),
+        ...(margin !== undefined ? { margin } : {}),
+        ...(minProbability !== undefined ? { minProbability } : {}),
+        ...(minMargin !== undefined ? { minMargin } : {}),
+        ...(typeof safeSummary.latencyMs === 'number' &&
+        Number.isFinite(safeSummary.latencyMs) &&
+        safeSummary.latencyMs >= 0
+          ? { latencyMs: Math.round(safeSummary.latencyMs) }
+          : {}),
+        ...(typeof safeSummary.httpStatus === 'number' &&
+        Number.isSafeInteger(safeSummary.httpStatus) &&
+        safeSummary.httpStatus >= 100 &&
+        safeSummary.httpStatus <= 599
+          ? { httpStatus: safeSummary.httpStatus }
+          : {}),
+        ...(safeSummary.budgetCap === 'state-chars' ||
+        safeSummary.budgetCap === 'head' ||
+        safeSummary.budgetCap === 'rendered' ||
+        safeSummary.budgetCap === 'options'
+          ? { budgetCap: safeSummary.budgetCap }
+          : {}),
+        descriptorCount: descriptors.length,
+        retryEnabled,
+        retryTriggered,
+      };
+      judgments.set(model.id, recorded);
+      if (retryTriggered) {
+        throw new DirectProviderFailure(
+          'other',
+          true,
+          true,
+          undefined,
+          observedStatus,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          true,
+        );
+      }
+    }
+
     /** One pinned upstream exchange, shared by every adapter so custody and classification agree. */
     async function invokeModel(
       modelId: string,
@@ -777,6 +1201,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       let observedBodyComplete = true;
       let captured400Message: string | undefined;
       let started = false;
+      const attemptStartedAt = now();
       const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
       try {
         const completion = await send(model, account, {
@@ -842,6 +1267,25 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attemptSignal.aborted ? 'aborted' : 'read-error',
               );
             }
+            if (
+              response.status === 429 &&
+              isExplicitHardQuotaOrPaymentBody(response.body, response.errorBodyComplete !== false)
+            ) {
+              throw new DirectProviderFailure(
+                'other',
+                true,
+                true,
+                undefined,
+                429,
+                false,
+                false,
+                false,
+                false,
+                undefined,
+                false,
+                true,
+              );
+            }
             return new Response(
               [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
               {
@@ -864,16 +1308,46 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           text.includes(account.credentialRef)
         )
           throw new DirectProviderFailure('other', true, true);
+        const responseEvidence: NonNullable<JevOptionEvidence['response']> = {
+          status: observedStatus ?? 200,
+          shape: 'obj',
+          mime: observedContentType
+            ? compactMimeOf(contentTypeClassOf(observedContentType))
+            : 'json',
+          finish: compactFinishOf(completion.choices[0]?.finish_reason),
+          usage: completion.usage !== undefined,
+        };
+        await tryJudgeBufferedReply(model, completion, observedStatus, responseEvidence);
         await fresh();
         const successStatus = observedStatus ?? 200;
         if (probeCapture) probeCapture.upstream = { httpStatus: successStatus };
         if (observedStatus !== undefined) observedHttpStatus.set(model.id, observedStatus);
+        recordRecentOutcome(`${requestScope.resolved.fingerprint}\0${model.id}`, {
+          at: now(),
+          ...(observedStatus !== undefined ? { status: observedStatus } : {}),
+          shape: 'obj',
+          mime: observedContentType
+            ? compactMimeOf(contentTypeClassOf(observedContentType))
+            : 'json',
+          finish: compactFinishOf(completion.choices[0]?.finish_reason),
+          usage: completion.usage !== undefined,
+          ok200: observedStatus === 200,
+          failed: false,
+          latencyMs: Math.max(0, now() - attemptStartedAt),
+        });
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
         if (!probing && completionHealth.status === 'ok')
           await persistHealth(model, now(), completionHealth, 200);
         completions.set(model.id, completion);
         return completion;
       } catch (error) {
+        if (
+          typeof observedStatus === 'number' &&
+          Number.isSafeInteger(observedStatus) &&
+          observedStatus >= 100 &&
+          observedStatus <= 599
+        )
+          observedHttpStatus.set(model.id, observedStatus);
         const effectiveError =
           (observed404OnErrorRead || errorBody404Incomplete) &&
           error instanceof DirectProviderFailure &&
@@ -891,6 +1365,23 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attemptSignal.aborted ? 'aborted' : 'read-error',
               )
             : error;
+        if (started || observedStatus !== undefined) {
+          const failureShape = observedBody
+            ? compactShapeOf(
+                bodyShapeOf(observedBody, observedBodyComplete, observedContentType, 'read-error'),
+              )
+            : undefined;
+          recordRecentOutcome(`${requestScope.resolved.fingerprint}\0${model.id}`, {
+            at: now(),
+            ...(observedStatus !== undefined ? { status: observedStatus } : {}),
+            ...(failureShape !== undefined ? { shape: failureShape } : {}),
+            mime: compactMimeOf(contentTypeClassOf(observedContentType)),
+            usage: false,
+            failed: true,
+            ok200: false,
+            latencyMs: Math.max(0, now() - attemptStartedAt),
+          });
+        }
         if (probeCapture) {
           if (!started) {
             probeCapture.localDenial ??=
@@ -946,6 +1437,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             effectiveError instanceof DirectProviderFailure &&
             effectiveError.nonUsageHttp404Fallback === true &&
             !errorBody404Incomplete;
+          const nonAnswer =
+            effectiveError instanceof DirectProviderFailure && effectiveError.nonAnswer === true;
+          const hardQuotaOrPayment =
+            effectiveError instanceof DirectProviderFailure &&
+            effectiveError.hardQuotaOrPayment === true;
           state.retryable =
             classifyRoutingFailure({
               category,
@@ -953,10 +1449,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               networkError: effectiveError.networkError,
               contentDelivered: effectiveError.contentDelivered,
               retryAfterSeconds: effectiveError.retryAfterSeconds,
-              clientAborted: signal.aborted,
+              clientAborted: input.signal.aborted || signal.aborted,
               possiblyBilled: effectiveError.possiblyBilled,
               verifiedNonbillableModelMissing,
               nonUsageHttp404Fallback,
+              nonAnswer,
+              hardQuotaOrPayment,
               ...(effectiveError instanceof DirectProviderFailure &&
               effectiveError.diagnosticReason !== undefined
                 ? { diagnosticReason: effectiveError.diagnosticReason }
@@ -1024,25 +1522,28 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (!probing) {
         healthMode = await probeHealthMode();
         durableHealth = healthMode === 'read-write';
-      }
-      if (!probing && healthMode !== 'unavailable') {
-        try {
-          healthMap = await healthStore.getHealthMap([...new Set(capable.map((m) => m.accountId))]);
-        } catch {
-          healthMap = undefined;
-        }
-        if (durableHealth) {
-          for (const model of capable) {
-            const record = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
-            if (record && (record.status === 'ok' || record.lastSource === 'manual_reset')) {
-              targets.reset(
-                `self-service/${digest([model.id, scope.resolved.fingerprint])}`,
-                now(),
-              );
+        if (healthMode !== 'unavailable') {
+          try {
+            healthMap = await healthStore.getHealthMap([
+              ...new Set(capable.map((m) => m.accountId)),
+            ]);
+          } catch {
+            healthMap = undefined;
+          }
+          if (durableHealth) {
+            for (const model of capable) {
+              const record = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
+              if (record && (record.status === 'ok' || record.lastSource === 'manual_reset')) {
+                targets.reset(
+                  `self-service/${digest([model.id, scope.resolved.fingerprint])}`,
+                  now(),
+                );
+              }
             }
           }
         }
         if (capable.length >= 2 && (await auditVerificationAvailable())) {
+          auditAvailable = true;
           const candidateTargets = new Map<
             string,
             { readonly accountId: string; readonly modelId: string }
@@ -1076,8 +1577,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             });
             for (const row of verified) {
-              if (row.accountId !== null && row.modelId !== null)
-                verifiedModelKeys.add(modelHealthKey(row.accountId, row.modelId));
+              if (row.accountId !== null && row.modelId !== null) {
+                const key = modelHealthKey(row.accountId, row.modelId);
+                verifiedModelKeys.add(key);
+                auditSuccessAt.set(key, row.lastSuccessAtMs);
+              }
             }
           } catch {
             // Unreadable audit verification remains unverified.
@@ -1102,51 +1606,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   return { jevDecision: { ...fallback, outcome: 'tool-continuation' } };
                 try {
                   const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
-                  let client: ManagementJevChoicePort | undefined;
-                  if (ports.loadJevChoice)
-                    client = await waitForStreamOperation(
-                      ports.loadJevChoice(decisionSignal),
-                      decisionSignal,
-                    );
-                  else {
-                    const store = createPostgresBuiltinJevConfigStore({
-                      connection,
-                      wrappingKeyFile: ports.wrappingKeyFile,
-                      now,
-                    });
-                    const schema = await connection.query(
-                      "SELECT to_regclass('management_jev_config') IS NOT NULL AS exists",
-                      [],
-                    );
-                    const config = (schema.rows[0] as { exists?: boolean } | undefined)?.exists
-                      ? await waitForStreamOperation(store.get(), decisionSignal)
-                      : undefined;
-                    if (!config) client = ports.jevChoice;
-                    if (config?.enabled && config.tokenConfigured)
-                      client = createConfiguredJevChoiceClient({
-                        ...config,
-                        resolveToken: () =>
-                          connection.transaction(async (tx) => {
-                            await tx.exec(
-                              'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
-                            );
-                            const bound = createPostgresBuiltinJevConfigStore({
-                              connection: { transaction: (callback) => callback(tx) },
-                              wrappingKeyFile: ports.wrappingKeyFile,
-                              now,
-                            });
-                            const current = await bound.get();
-                            if (decisionSignal.aborted || canonical(current) !== canonical(config))
-                              throw new SelfServiceError(503);
-                            const token = await bound.resolveToken();
-                            if (decisionSignal.aborted) throw new SelfServiceError(503);
-                            return token;
-                          }),
-                        ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
-                        ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
-                      });
-                  }
+                  const client = await loadResearchJevClient(decisionSignal);
                   if (!client) return { jevDecision: fallback };
+                  const baseState = buildJevRequestState({
+                    request,
+                    sharePrompt: router.sharePrompt,
+                  });
+                  const evidence: Record<string, JevOptionEvidence> = {};
+                  for (const candidate of candidates) {
+                    evidence[candidate.id] = buildEvidenceFor(candidate.id);
+                  }
                   const decision = await waitForStreamOperation(
                     client.decide({
                       route: {
@@ -1157,10 +1626,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                         research: { enabled: true, sharePrompt: router.sharePrompt },
                       },
                       candidates,
-                      requestState: buildJevRequestState({
-                        request,
-                        sharePrompt: router.sharePrompt,
-                      }),
+                      requestState: { ...baseState, evidence },
+                      compact: true,
                       signal: decisionSignal,
                       now,
                     }),
@@ -1196,6 +1663,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ...(strategy ? { strategy } : {}),
         maxAttempts: router.maxAttempts,
         totalTimeoutMs: router.totalTimeoutMs,
+        clientSignal: input.signal,
         traceStore: traces,
         targetStateStore: probing ? createRoutingTargetStateStore() : targets,
         ...(ports.random ? { random: ports.random } : {}),
@@ -1229,18 +1697,38 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           now,
           writeAudit: async (event) => {
             if (event.kind === 'attempt') {
-              if (
-                event.outcome === 'succeeded' &&
-                observedHttpStatus.get(event.candidateId) === 200
-              )
-                return audit.append({ ...event, httpStatus: 200 });
-              if (event.outcome === 'failed') {
+              const judgment = judgments.get(event.candidateId);
+              const observed = observedHttpStatus.get(event.candidateId);
+              const validObserved =
+                typeof observed === 'number' &&
+                Number.isSafeInteger(observed) &&
+                observed >= 100 &&
+                observed <= 599
+                  ? observed
+                  : undefined;
+              if (event.outcome === 'succeeded') {
+                if (validObserved === 200)
+                  return audit.append({
+                    ...event,
+                    httpStatus: 200,
+                    ...(judgment ? { jevJudgment: judgment } : {}),
+                  });
+                if (judgment) return audit.append({ ...event, jevJudgment: judgment });
+              } else if (event.outcome === 'failed') {
                 const diagnostics = attempt404Diagnostics.get(event.candidateId);
-                if (diagnostics) return audit.append({ ...event, ...diagnostics });
+                return audit.append({
+                  ...event,
+                  ...(validObserved !== undefined ? { httpStatus: validObserved } : {}),
+                  ...(diagnostics && (validObserved === 404 || validObserved === undefined)
+                    ? diagnostics
+                    : {}),
+                  ...(judgment ? { jevJudgment: judgment } : {}),
+                });
               }
             }
             return audit.append(event);
           },
+          attemptJudgment: (candidate) => judgments.get(candidate.id),
           durableHealth: () => probing || durableHealth,
           reserve: async ({ candidates }) => {
             await fresh();
@@ -1402,6 +1890,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   account.origin === 'https://api.openai.com' &&
                   account.dialect === 'openai'
                 ),
+                allowNonAnswerFailover: true,
                 resolveSecret: transport.resolveSecret,
                 fetcher: transport.fetch,
               })(candidate, bounded),

@@ -48,6 +48,10 @@ export interface ClassifyRoutingFailureInput {
   readonly verifiedNonbillableModelMissing?: boolean | undefined;
   /** True only for a non-OpenAI HTTP 404 proven free of usage and generated content/stream data (owner e23045). */
   readonly nonUsageHttp404Fallback?: boolean | undefined;
+  /** True for a complete 2xx response proven to carry no answer content or a proven service-error wrapper. */
+  readonly nonAnswer?: boolean | undefined;
+  /** True when a 429 response explicitly reports hard quota/payment exhaustion rather than transient pressure. */
+  readonly hardQuotaOrPayment?: boolean | undefined;
   readonly diagnosticReason?: Http404DiagnosticReason | undefined;
 }
 
@@ -58,6 +62,7 @@ export interface ClassifiedRoutingFailure {
   readonly retryAfterSeconds?: number;
   readonly httpStatus?: number;
   readonly billingGuarantee?: BillingGuarantee;
+  readonly nonAnswer?: boolean;
   readonly diagnosticReason?: Http404DiagnosticReason;
 }
 
@@ -110,6 +115,26 @@ export function classifyRoutingFailure(
       healthSignal: serverOrTimeout ? 'circuit-failure' : 'none',
       ...(httpStatus === undefined ? {} : { httpStatus }),
       ...(input.diagnosticReason === undefined ? {} : { diagnosticReason: input.diagnosticReason }),
+    };
+  }
+
+  if (input.hardQuotaOrPayment === true) {
+    return {
+      disposition: 'stop',
+      cause: 'other',
+      healthSignal: 'none',
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+  }
+
+  if (input.nonAnswer === true) {
+    return {
+      disposition: 'failover',
+      cause: 'other',
+      healthSignal: 'none',
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+      billingGuarantee: 'unverified',
+      nonAnswer: true,
     };
   }
 

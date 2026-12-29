@@ -16,9 +16,49 @@ export interface JevRequestSignals {
   readonly requestedMaxOutput?: number;
 }
 
+export interface JevOptionResponseEvidence {
+  readonly status?: number;
+  readonly shape?: string;
+  readonly mime?: string;
+  readonly finish?: string;
+  readonly usage?: boolean;
+}
+
+export interface JevOptionAgeEvidence {
+  readonly usedMs?: number | null;
+  readonly okMs?: number | null;
+  readonly badMs?: number | null;
+  readonly usedKnown?: boolean;
+  readonly okKnown?: boolean;
+  readonly badKnown?: boolean;
+  readonly usedNever?: boolean;
+  readonly okNever?: boolean;
+  readonly badNever?: boolean;
+}
+
+export interface JevOptionQuotaEvidence {
+  readonly status: 'ok' | 'lim' | 'unk';
+  readonly left?: number | null;
+  readonly resetMs?: number | null;
+  readonly cooldownMs?: number | null;
+}
+
+export interface JevOptionEvidence {
+  readonly latencyMs?: number | null;
+  readonly ok200?: number;
+  readonly tries?: number;
+  readonly streak?: number;
+  readonly failures?: number;
+  readonly quota?: JevOptionQuotaEvidence;
+  readonly ages?: JevOptionAgeEvidence;
+  readonly response?: JevOptionResponseEvidence;
+}
+
 export interface JevRequestState {
   readonly signals: JevRequestSignals;
   readonly messages?: readonly JevRequestMessage[];
+  /** Bounded per-candidate routing evidence; never prompt/response text. */
+  readonly evidence?: Readonly<Record<string, JevOptionEvidence>>;
 }
 
 interface JevMessageLike {
