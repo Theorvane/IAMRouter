@@ -29,6 +29,9 @@ export type {
   QuotaUnit,
 };
 
+/** Serializes provider-account lifecycle writes with self-service model and ranking writes. */
+export const PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL = 'SELECT pg_advisory_xact_lock(1284, 1)';
+
 export interface RedactedProviderAccount {
   readonly accountId: string;
   readonly providerKind: ProviderAccountKind;

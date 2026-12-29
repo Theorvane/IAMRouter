@@ -2677,6 +2677,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(403);
     const account = await models.requireAccount(current.model.accountId);
+    if (
+      isFreeCatalogOnlyProviderKind(account.providerKind) &&
+      !isVerifiedFreeModelPair(
+        account.providerKind,
+        current.model.upstreamModelId,
+        current.model.basePath,
+        'chat',
+      )
+    )
+      throw new SelfServiceError(400);
     return { current, account };
   }
   async function buildProbeScope(

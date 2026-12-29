@@ -47,8 +47,15 @@ import {
   modelHealthKey as modelHealthKeyFor,
 } from '../storage/model-health-store.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
-import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
-import { readDiscoveryPolicy, writeDiscoveryPolicy } from './discovery-policy-store.ts';
+import {
+  PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL,
+  type ProviderAccountAuditContext,
+} from './builtin-management-provider-accounts.ts';
+import {
+  DiscoveryPolicyAccountError,
+  readDiscoveryPolicy,
+  writeDiscoveryPolicy,
+} from './discovery-policy-store.ts';
 import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 const id = z
@@ -1102,6 +1109,7 @@ export function createSelfServiceModels(
     };
   }
   async function lock(tx: MigrationTransaction) {
+    await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
     await tx.query(
       'SELECT singleton FROM self_service_router_configuration WHERE singleton=true FOR UPDATE',
       [],
@@ -1515,7 +1523,18 @@ export function createSelfServiceModels(
     const mutation = parsed.data;
     if (mutation.action === 'discovery-policy') {
       return durable.transaction(async (tx) => {
-        await writeDiscoveryPolicy(tx, mutation.accountId, mutation.policy, now());
+        await lock(tx);
+        try {
+          await writeDiscoveryPolicy(tx, mutation.accountId, mutation.policy, now());
+        } catch (error) {
+          if (error instanceof DiscoveryPolicyAccountError) {
+            if (error.reason === 'not_found') throw new SelfServiceError(404, 'account_not_found');
+            if (error.reason === 'origin_unsupported')
+              throw new SelfServiceError(400, 'account_origin_unsupported');
+            throw new SelfServiceError(400, 'account_provider_retired');
+          }
+          throw error;
+        }
         await audit(tx, context, 'discovery-policy:write', mutation.accountId, 'allowed');
         return { accountId: mutation.accountId, policy: mutation.policy };
       });
@@ -1956,7 +1975,7 @@ export function createSelfServiceModels(
         }
         for (const target of validationTargets) {
           const account = accountById.get(target.accountId);
-          if (!account) continue;
+          if (!account) throw new SelfServiceError(400, 'account_provider_retired');
           if (isClosedProviderIdentity(account.provider_kind, account.origin))
             throw new SelfServiceError(400, 'account_provider_retired');
           if (

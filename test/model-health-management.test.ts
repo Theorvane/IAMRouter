@@ -14,6 +14,7 @@ import {
   type SelfServiceRuntimePorts,
 } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
+import { REVIEWED_FREE_MODEL_CATALOG } from '../src/providers/provider-catalog.ts';
 import { createModelHealthStore, modelHealthKey } from '../src/storage/model-health-store.ts';
 import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
 import {
@@ -1181,6 +1182,103 @@ test('probe maps local quota exhaustion to 429 without health writes while upstr
     );
     assert.deepEqual(upstreamEvents.rows[0], { status: 'rate_limited', reason_code: 'http_429' });
   } finally {
+    await f.close();
+  }
+});
+
+test('probe preflight rejects an unverified B-only sibling before DNS when one verified pair exists', async () => {
+  const f = await fixture();
+  const originalCatalog = [...REVIEWED_FREE_MODEL_CATALOG];
+  try {
+    const pair = {
+      providerKind: 'kilo' as const,
+      upstreamModelId: 'kilo/verified-chat',
+      basePath: '/api/gateway/v1',
+      modality: 'chat' as const,
+      origin: 'https://api.kilo.ai',
+      catalogRevision: 'v0.16.91',
+      recordedAt: '2026-12-29T09:22:43Z',
+    };
+    REVIEWED_FREE_MODEL_CATALOG.splice(0, REVIEWED_FREE_MODEL_CATALOG.length, pair);
+    await f.addAccount({
+      accountId: 'kilo-reviewed',
+      providerKind: 'kilo',
+      origin: 'https://api.kilo.ai',
+      credential: 'synthetic-kilo-key',
+    });
+    const verified = (await f.models.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: {
+        id: 'verified-model',
+        accountId: 'kilo-reviewed',
+        upstreamModelId: pair.upstreamModelId,
+        enabled: true,
+      },
+    })) as { id: string; revision: string };
+    assert.match(verified.revision, /^[0-9a-f]{64}$/u);
+    await f.connection.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,1000)',
+      [
+        'unverified-sibling',
+        'kilo-reviewed',
+        JSON.stringify({
+          id: 'unverified-sibling',
+          accountId: 'kilo-reviewed',
+          upstreamModelId: 'kilo/unverified-chat',
+          basePath: '/api/gateway/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+      ],
+    );
+    const siblingRevision = await revisionOf(f, 'unverified-sibling');
+    let dns = 0;
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.models,
+      wrappingKeyFile: f.keyFile,
+      now: () => f.clock(),
+      resolveHost: async () => {
+        dns++;
+        return [{ address: '8.8.8.8', family: 4 }];
+      },
+      httpsRequest: syntheticUpstream(() => {
+        contacts++;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'response',
+            object: 'chat.completion',
+            created: 1,
+            model: 'kilo/unverified-chat',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'unexpected' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    const session = await f.session(runtime);
+    const response = await session.post('/management/v1/registered-models/probe', {
+      id: 'unverified-sibling',
+      expectedRevision: siblingRevision,
+      confirmBillingRisk: true,
+    });
+    assert.equal(response.status, 400);
+    assert.equal(dns, 0);
+    assert.equal(contacts, 0);
+  } finally {
+    REVIEWED_FREE_MODEL_CATALOG.splice(0, REVIEWED_FREE_MODEL_CATALOG.length, ...originalCatalog);
     await f.close();
   }
 });

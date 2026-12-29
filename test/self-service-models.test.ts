@@ -6882,3 +6882,131 @@ test('an OpenAI-compatible active account with a non-canonical stored origin is 
     await f.close();
   }
 });
+
+test('deleted account bindings cannot be reused or republished until explicit unrank and remove cleanup', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'reused-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-reused-secret',
+    });
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: {
+        id: 'legacy-alias',
+        accountId: 'reused-account',
+        upstreamModelId: 'legacy-upstream',
+        enabled: true,
+      },
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/legacy',
+          strategy: 'priority',
+          candidates: [{ modelId: 'legacy-alias' }],
+        },
+      ],
+    });
+    const principal = await f.principal('user:reuse-review', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{}' };
+      }),
+    });
+    assert.equal(
+      (await f.accounts.write(actor, { action: 'delete', accountId: 'reused-account' })).status,
+      'ok',
+    );
+    // (a) The deleted account keeps its surviving registered model, but publishes nothing.
+    assert.deepEqual(
+      (await f.service.listModels()).map((model) => model.id),
+      ['legacy-alias'],
+    );
+    assert.equal(await f.service.account('reused-account'), undefined);
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const beforeRouters = await f.service.listRouters();
+    // (b) New ranking that references the missing account is rejected.
+    await assert.rejects(
+      f.service.saveRouters(actor, {
+        expectedGeneration: beforeRouters.generation,
+        routers: [
+          ...beforeRouters.routers,
+          {
+            id: 'router/new-orphan',
+            strategy: 'priority',
+            candidates: [{ modelId: 'legacy-alias' }],
+          },
+        ],
+      }),
+      (error: unknown) => error instanceof SelfServiceError && error.status === 400,
+    );
+    assert.deepEqual(await f.service.listRouters(), beforeRouters);
+    // (c) Reusing the deleted ID with canonical OpenAI credentials is rejected while bindings survive.
+    const recreated = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'reused-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(recreated.status, 'conflict');
+    assert.equal(
+      (await f.accounts.list(actor)).some((account) => account.accountId === 'reused-account'),
+      false,
+    );
+    // (d) Historical alias and existing/newly ranked routers are not republished onto a replacement.
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const direct = await runtime.playground(
+      principal,
+      { model: 'legacy-alias', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'deleted-direct-alias',
+    );
+    assert.notEqual(direct.status, 200);
+    const routed = await runtime.playground(
+      principal,
+      { model: 'router/legacy', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'deleted-legacy-router',
+    );
+    assert.notEqual(routed.status, 200);
+    assert.equal(contacts, 0);
+    // (e) Explicit unrank and remove cleanup succeeds and releases the ID for reuse.
+    const cleaned = await f.service.saveRouters(actor, {
+      expectedGeneration: beforeRouters.generation,
+      routers: [],
+    });
+    assert.equal(cleaned.routers.length, 0);
+    await f.service.writeModel(actor, { action: 'remove', ids: ['legacy-alias'] });
+    assert.deepEqual(await f.service.listModels(), []);
+    const reused = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'reused-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(reused.status, 'ok');
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+  } finally {
+    await f.close();
+  }
+});

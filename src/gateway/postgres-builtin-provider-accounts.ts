@@ -14,6 +14,7 @@ import { createEncryptedProviderStore } from '../storage/encrypted-provider-stor
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import {
   type BuiltinManagementProviderAccountsPort,
+  PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL,
   type ProviderAccountAuditContext,
   type ProviderAccountWriteAction,
   type ProviderAccountWriteResult,
@@ -244,8 +245,11 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
       return await durable.transaction(async (tx) => {
         const nowMs = currentTime();
         if (mutation.action === 'create') {
+          await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
+          const catalog = getProviderCatalogEntry(mutation.providerKind);
           if (
-            !getProviderCatalogEntry(mutation.providerKind) ||
+            !catalog ||
+            mutation.origin !== catalog.defaultOrigin ||
             !isExecutableProviderDestination(mutation.providerKind, mutation.origin)
           ) {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
@@ -259,6 +263,20 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'conflict');
             return { status: 'conflict' };
           }
+          const modelTable = await tx.query(
+            "SELECT to_regclass('self_service_registered_models') IS NOT NULL AS present",
+            [],
+          );
+          if (asRow(modelTable.rows[0] ?? {}).present === true) {
+            const bound = await tx.query(
+              'SELECT 1 FROM self_service_registered_models WHERE account_id=$1 LIMIT 1',
+              [mutation.accountId],
+            );
+            if (bound.rows.length > 0) {
+              await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'conflict');
+              return { status: 'conflict' };
+            }
+          }
           const secretToStore = encodeCredentialForStorage({
             providerKind: mutation.providerKind,
             credential: mutation.credential,
@@ -269,7 +287,6 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             await appendAudit(tx, nowMs, context, 'create', mutation.accountId, 'invalid');
             return { status: 'invalid' };
           }
-          const catalog = getProviderCatalogEntry(mutation.providerKind);
           const isKeylessAnonymous =
             mutation.keyless === true &&
             catalog?.keylessAllowed === true &&
@@ -321,6 +338,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           return { status: 'ok', account: mapAccountRow(inserted.rows[0]) };
         }
 
+        await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
         const existing = await tx.query(
           `SELECT ${selectColumns}, credential_ref
            FROM management_provider_accounts WHERE account_id = $1 FOR UPDATE`,

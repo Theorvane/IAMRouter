@@ -445,3 +445,59 @@ test('historical closed-account model write keeps auth/csrf and IAM boundaries',
     await f.close();
   }
 });
+
+test('PostgreSQL provider-account create rejects a noncanonical catalog origin before custody', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const beforeAccounts = await f.connection.query(
+      'SELECT * FROM management_provider_accounts ORDER BY account_id',
+      [],
+    );
+    const beforeEnvelopes = await f.connection.query(
+      'SELECT * FROM provider_credential_envelopes ORDER BY credential_ref',
+      [],
+    );
+    const accounts = createPostgresBuiltinProviderAccountsPort({
+      connection: f.connection,
+      wrappingKeyFile: '/nonexistent/synthetic-invalid-origin-custody',
+      now: () => 1000,
+    });
+    const result = await accounts.write(actor, {
+      action: 'create',
+      accountId: 'bad-canonical',
+      providerKind: 'openai',
+      label: 'Bad Canonical Origin',
+      origin: 'https://example.test',
+      enabled: true,
+      credential: 'synthetic-invalid-origin-secret',
+    });
+    assert.equal(result.status, 'invalid');
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          'SELECT * FROM management_provider_accounts ORDER BY account_id',
+          [],
+        )
+      ).rows,
+      beforeAccounts.rows,
+    );
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          'SELECT * FROM provider_credential_envelopes ORDER BY credential_ref',
+          [],
+        )
+      ).rows,
+      beforeEnvelopes.rows,
+    );
+    const audit = await f.connection.query(
+      "SELECT operation, account_id, outcome FROM management_provider_account_audit WHERE account_id='bad-canonical' ORDER BY event_id DESC LIMIT 1",
+      [],
+    );
+    assert.deepEqual(audit.rows, [
+      { operation: 'create', account_id: 'bad-canonical', outcome: 'invalid' },
+    ]);
+  } finally {
+    await f.close();
+  }
+});

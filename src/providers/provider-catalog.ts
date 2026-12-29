@@ -133,7 +133,7 @@ export interface ReviewedFreeModelEntry {
   readonly recordedAt: string;
 }
 
-export const REVIEWED_FREE_MODEL_CATALOG: readonly ReviewedFreeModelEntry[] = Object.freeze([]);
+export const REVIEWED_FREE_MODEL_CATALOG: ReviewedFreeModelEntry[] = [];
 
 export function isVerifiedFreeModelPair(
   providerKind: string,
@@ -866,10 +866,6 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze(
   STORED_PROVIDER_CATALOG_ENTRIES.filter((entry) => isSelectableProviderKind(entry.kind)),
 );
 
-const CATALOG_BY_KIND = new Map<string, ProviderCatalogEntry>(
-  PROVIDER_CATALOG.map((entry) => [entry.kind, entry]),
-);
-
 export function getStoredProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {
   const normalized = normalizedProviderKind(kind);
   return normalized === undefined ? undefined : STORED_CATALOG_BY_KIND.get(normalized);
@@ -880,15 +876,20 @@ export function isProviderAccountKind(value: unknown): value is ProviderAccountK
 }
 
 export function getProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {
-  return CATALOG_BY_KIND.get(kind.trim().toLowerCase());
+  const normalized = normalizedProviderKind(kind);
+  if (normalized === undefined || !isSelectableProviderKind(normalized)) return undefined;
+  return STORED_CATALOG_BY_KIND.get(normalized);
 }
 
 export function listProviderCatalog(options?: {
   readonly category?: ProviderCatalogEntry['category'];
   readonly freeOnly?: boolean;
 }): readonly ProviderCatalogEntry[] {
-  if (!options) return PROVIDER_CATALOG;
-  return PROVIDER_CATALOG.filter((entry) => {
+  const active = STORED_PROVIDER_CATALOG_ENTRIES.filter((entry) =>
+    isSelectableProviderKind(entry.kind),
+  );
+  if (!options) return active;
+  return active.filter((entry) => {
     if (options.category && entry.category !== options.category) return false;
     if (options.freeOnly && entry.billingTier !== 'free' && entry.billingTier !== 'account') {
       return false;
@@ -898,7 +899,7 @@ export function listProviderCatalog(options?: {
 }
 
 export function resolveProviderDefaultOrigin(kind: ProviderAccountKind): string {
-  return CATALOG_BY_KIND.get(kind)?.defaultOrigin ?? '';
+  return getProviderCatalogEntry(kind)?.defaultOrigin ?? '';
 }
 
 function getPacificOffsetMs(nowMs: number): number {
