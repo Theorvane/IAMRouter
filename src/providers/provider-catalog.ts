@@ -1,3 +1,11 @@
+import {
+  REVIEWED_FREE_MODEL_CATALOG,
+  type ReviewedFreeModelEntry,
+} from './reviewed-free-catalog.ts';
+
+export type { ReviewedFreeModelEntry };
+export { REVIEWED_FREE_MODEL_CATALOG };
+
 export const PROVIDER_ACCOUNT_KINDS = [
   'openai',
   'anthropic',
@@ -118,22 +126,7 @@ export function isFreeCatalogOnlyProviderKind(value: unknown): boolean {
   return kind !== undefined && FREE_CATALOG_ONLY_KINDS.has(kind);
 }
 
-/**
- * Reviewed signed-catalog entries only. The signed freellmapi.co roster is not bundled in Git;
- * entries require recorded revision/date, exact provider + upstream ID, supported modality,
- * pinned origin and path. An empty catalog keeps every B-only provider inactive.
- */
-export interface ReviewedFreeModelEntry {
-  readonly providerKind: ProviderAccountKind;
-  readonly upstreamModelId: string;
-  readonly basePath: string;
-  readonly modality: 'chat' | 'image' | 'video' | 'audio' | 'embeddings' | 'rerank' | 'moderation';
-  readonly origin: string;
-  readonly catalogRevision: string;
-  readonly recordedAt: string;
-}
-
-export const REVIEWED_FREE_MODEL_CATALOG: ReviewedFreeModelEntry[] = [];
+export const REVIEWED_FREE_MODEL_PATH = /^(?:\/[A-Za-z0-9_-]+)+$/u;
 
 export function isVerifiedFreeModelPair(
   providerKind: string,
@@ -151,9 +144,9 @@ export function isVerifiedFreeModelPair(
       pair.providerKind === kind &&
       pair.upstreamModelId === upstreamModelId &&
       pair.basePath === basePath &&
+      REVIEWED_FREE_MODEL_PATH.test(pair.basePath) &&
       pair.modality === modality &&
       pair.origin === catalogEntry.defaultOrigin &&
-      pair.basePath === catalogEntry.apiBasePath &&
       pair.catalogRevision.trim() !== '' &&
       pair.recordedAt.trim() !== '',
   );
@@ -848,7 +841,7 @@ function hasVerifiedSupportedFreePairs(kind: string): boolean {
     (pair) =>
       pair.providerKind === kind &&
       pair.origin === entry.defaultOrigin &&
-      pair.basePath === entry.apiBasePath &&
+      REVIEWED_FREE_MODEL_PATH.test(pair.basePath) &&
       pair.modality === 'chat' &&
       pair.catalogRevision.trim() !== '' &&
       pair.recordedAt.trim() !== '',
@@ -866,6 +859,10 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze(
   STORED_PROVIDER_CATALOG_ENTRIES.filter((entry) => isSelectableProviderKind(entry.kind)),
 );
 
+const CATALOG_BY_KIND = new Map<string, ProviderCatalogEntry>(
+  PROVIDER_CATALOG.map((entry) => [entry.kind, entry]),
+);
+
 export function getStoredProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {
   const normalized = normalizedProviderKind(kind);
   return normalized === undefined ? undefined : STORED_CATALOG_BY_KIND.get(normalized);
@@ -876,20 +873,15 @@ export function isProviderAccountKind(value: unknown): value is ProviderAccountK
 }
 
 export function getProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {
-  const normalized = normalizedProviderKind(kind);
-  if (normalized === undefined || !isSelectableProviderKind(normalized)) return undefined;
-  return STORED_CATALOG_BY_KIND.get(normalized);
+  return CATALOG_BY_KIND.get(kind.trim().toLowerCase());
 }
 
 export function listProviderCatalog(options?: {
   readonly category?: ProviderCatalogEntry['category'];
   readonly freeOnly?: boolean;
 }): readonly ProviderCatalogEntry[] {
-  const active = STORED_PROVIDER_CATALOG_ENTRIES.filter((entry) =>
-    isSelectableProviderKind(entry.kind),
-  );
-  if (!options) return active;
-  return active.filter((entry) => {
+  if (!options) return PROVIDER_CATALOG;
+  return PROVIDER_CATALOG.filter((entry) => {
     if (options.category && entry.category !== options.category) return false;
     if (options.freeOnly && entry.billingTier !== 'free' && entry.billingTier !== 'account') {
       return false;
@@ -899,7 +891,7 @@ export function listProviderCatalog(options?: {
 }
 
 export function resolveProviderDefaultOrigin(kind: ProviderAccountKind): string {
-  return getProviderCatalogEntry(kind)?.defaultOrigin ?? '';
+  return CATALOG_BY_KIND.get(kind)?.defaultOrigin ?? '';
 }
 
 function getPacificOffsetMs(nowMs: number): number {

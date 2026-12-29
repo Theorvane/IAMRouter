@@ -1655,12 +1655,17 @@ export function createSelfServiceModels(
             mutation.action === 'update' && existing !== undefined && !rebinding;
           const enablingTransition =
             mutation.action === 'update' && existing?.enabled === false && mutation.model.enabled;
+          const effectiveBasePath = mutation.model.basePath ?? account.defaultBasePath;
+          const pathChanged =
+            mutation.action === 'update' &&
+            existing !== undefined &&
+            effectiveBasePath !== existing.basePath;
           if (mutation.action === 'create' || rebinding || enablingTransition) {
             if (
               !isAllowedCatalogModel(
                 account.providerKind,
                 mutation.model.upstreamModelId,
-                mutation.model.basePath ?? account.defaultBasePath,
+                effectiveBasePath,
               )
             )
               throw new SelfServiceError(400);
@@ -1669,6 +1674,22 @@ export function createSelfServiceModels(
               mutation.model.upstreamModelId,
               mutation.allowUnclassified,
             );
+          } else if (pathChanged) {
+            if (
+              !isAllowedCatalogModel(
+                account.providerKind,
+                mutation.model.upstreamModelId,
+                effectiveBasePath,
+              )
+            )
+              throw new SelfServiceError(400);
+            if (
+              mutation.model.enabled &&
+              isHardBlockedModality(
+                classifyModel(mutation.model.accountId, mutation.model.upstreamModelId),
+              )
+            )
+              throw new SelfServiceError(400, 'model_modality_unsupported');
           } else if (mutation.model.enabled) {
             // Settings edit on an already-enabled row: keep working without allowUnclassified,
             // while still refusing provider-declared non-chat models.
@@ -1684,7 +1705,7 @@ export function createSelfServiceModels(
             (confirmedUnclassified || (sameBindingUpdate && existing.chatOptIn === true));
           written = {
             ...mutation.model,
-            basePath: mutation.model.basePath ?? account.defaultBasePath,
+            basePath: effectiveBasePath,
             ...(chatOptIn ? { chatOptIn: true as const } : {}),
           };
         }

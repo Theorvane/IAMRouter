@@ -269,7 +269,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           );
           if (asRow(modelTable.rows[0] ?? {}).present === true) {
             const bound = await tx.query(
-              'SELECT 1 FROM self_service_registered_models WHERE account_id=$1 LIMIT 1',
+              "SELECT 1 FROM self_service_registered_models WHERE account_id=$1 OR definition->>'accountId'=$1 LIMIT 1",
               [mutation.accountId],
             );
             if (bound.rows.length > 0) {

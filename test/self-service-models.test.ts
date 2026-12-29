@@ -7010,3 +7010,114 @@ test('deleted account bindings cannot be reused or republished until explicit un
     await f.close();
   }
 });
+
+test('account reuse checks JSON model bindings when relational and JSON account ids diverge', async () => {
+  const f = await baseSelfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'holder-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-holder-secret',
+    });
+    await f.addAccount({
+      accountId: 'target-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      credential: 'synthetic-target-secret',
+    });
+    await f.connection.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,1000)',
+      [
+        'mismatched-alias',
+        'holder-account',
+        JSON.stringify({
+          id: 'mismatched-alias',
+          accountId: 'target-account',
+          upstreamModelId: 'mismatched-upstream',
+          basePath: '/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+      ],
+    );
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/mismatched',
+          strategy: 'priority',
+          candidates: [{ modelId: 'mismatched-alias' }],
+        },
+      ],
+    });
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET provider_kind='custom',origin='https://legacy.example.com' WHERE account_id='target-account'",
+      [],
+    );
+    assert.equal(
+      (await f.accounts.write(actor, { action: 'delete', accountId: 'target-account' })).status,
+      'ok',
+    );
+    let contacts = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticHttps(() => {
+        contacts++;
+        return { status: 200, body: '{}' };
+      }),
+    });
+    const principal = await f.principal('user:mismatched-reuse', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    const recreated = await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'target-account',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'Replacement OpenAI',
+      enabled: true,
+      credential: 'synthetic-replacement-secret',
+    });
+    assert.equal(recreated.status, 'conflict');
+    assert.equal(
+      (await f.accounts.list(actor)).some((account) => account.accountId === 'target-account'),
+      false,
+    );
+    assert.equal(
+      (
+        await f.connection.query(
+          "SELECT 1 FROM provider_credential_envelopes WHERE credential_ref='provider-account:target-account'",
+          [],
+        )
+      ).rows.length,
+      0,
+    );
+    assert.deepEqual(await runtime.listPublishedModels(principal), []);
+    const direct = await runtime.playground(
+      principal,
+      { model: 'mismatched-alias', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'mismatched-direct',
+    );
+    assert.notEqual(direct.status, 200);
+    const routed = await runtime.playground(
+      principal,
+      { model: 'router/mismatched', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'mismatched-router',
+    );
+    assert.notEqual(routed.status, 200);
+    assert.equal(contacts, 0);
+  } finally {
+    await f.close();
+  }
+});
