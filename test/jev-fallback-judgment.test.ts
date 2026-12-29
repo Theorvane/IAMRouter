@@ -15,7 +15,8 @@ import {
   DirectProviderFailure,
   invokeManagedRoute,
 } from '../src/routing/invoke-jev-managed-route.ts';
-import { measureJevPromptBudget } from '../src/routing/jev-limits.ts';
+import { estimateJevCompactTokens, measureJevPromptBudget } from '../src/routing/jev-limits.ts';
+import type { JevOptionEvidence } from '../src/routing/jev-request-state.ts';
 import {
   createJevStrategy,
   JEV_REPLY_JUDGMENT_INSTRUCTION,
@@ -610,7 +611,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
   }
 });
 
-test('compact Jev labels and 4-signal state pack 2,751 candidates within 384/512 with exact ID mapping and cap telemetry', async () => {
+test('compact Jev labels and 4-signal state shortlist 2,751 candidates within compact 350/400 headroom with exact ID mapping and cap telemetry', async () => {
   const candidates: StrategyCandidate[] = Array.from({ length: 2751 }, (_, i) => ({
     id: `model/account-${i % 20}/org/model-${String(i).padStart(4, '0')}-instruct`,
     priority: i,
@@ -684,20 +685,25 @@ test('compact Jev labels and 4-signal state pack 2,751 candidates within 384/512
   assert.equal(stateLines.length, options.length + 2);
   assert.ok(seen.state.length <= 1200);
   assert.equal(seen.state.endsWith('\n'), false);
+  assert.equal(options.length, 5);
+  assert.ok(!options.includes(selected.candidateId ?? ''));
   const budget = measureJevPromptBudget({
     stateJson: seen.state,
     instruction: seen.instruction,
     options,
     maxWireStateChars: 1200,
     maxOptions: 8,
+    compact: true,
   });
   assert.equal(budget.ok, true);
-  assert.ok(budget.headTokens <= 384);
-  assert.ok(budget.renderedTokens <= 512);
+  assert.ok(budget.headTokens <= 350);
+  assert.ok(budget.renderedTokens <= 400);
   assert.equal(selected.jevDecision?.shortlist?.eligibleCount, 2751);
-  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, options.length);
-  assert.equal(selected.jevDecision?.budgetCap, 'options');
-  assert.equal(selected.jevDecision?.firstRejectedCount, options.length + 1);
+  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, 5);
+  assert.equal(selected.jevDecision?.shortlist?.omittedCount, 2746);
+  assert.equal(selected.jevDecision?.shortlist?.reason, 'candidate-and-state-limit');
+  assert.equal(selected.jevDecision?.budgetCap, 'rendered');
+  assert.equal(selected.jevDecision?.firstRejectedCount, 6);
 
   // Never trust raw returned IDs: raw candidate id is not an option label and must be rejected.
   const rawIdStrategy = createJevStrategy({
@@ -711,6 +717,308 @@ test('compact Jev labels and 4-signal state pack 2,751 candidates within 384/512
   assert.equal(rawResult?.candidateId, undefined);
   assert.equal(rawResult?.jevDecision?.outcome, 'error');
   assert.equal(rawResult?.jevDecision?.fallbackReason, 'invalid-response');
+});
+
+test('compact Jev stress estimator charges letter runs, every other ASCII char, and UTF-8 bytes', () => {
+  assert.equal(estimateJevCompactTokens(''), 0);
+  assert.equal(estimateJevCompactTokens('model'), 2);
+  assert.equal(estimateJevCompactTokens('model-0000'), 7);
+  assert.equal(estimateJevCompactTokens('a 1-2/x=y,z\n'), 12);
+  assert.equal(estimateJevCompactTokens('é中😀'), 9);
+});
+
+test('compact Jev budget measurement reports exact caps and keeps legacy defaults unchanged', () => {
+  const eight = Array.from({ length: 8 }, (_, i) => `m${i}`);
+  const nine = [...eight, 'm8'];
+  const base = { instruction: '', maxWireStateChars: 1200, maxOptions: 8 };
+  const stateChars = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(1201),
+    options: eight,
+    compact: true,
+  });
+  assert.equal(stateChars.ok, false);
+  assert.equal(stateChars.cap, 'state-chars');
+  const head = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(311),
+    options: eight,
+    compact: true,
+  });
+  assert.equal(head.ok, false);
+  assert.equal(head.cap, 'head');
+  assert.equal(head.headTokens, 351);
+  const longLabels = eight.map((label) => `${label}-${'x'.repeat(40)}`);
+  const rendered = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(300),
+    options: longLabels,
+    compact: true,
+  });
+  assert.equal(rendered.ok, false);
+  assert.equal(rendered.cap, 'rendered');
+  assert.equal(rendered.headTokens, 340);
+  const eightFit = measureJevPromptBudget({
+    ...base,
+    stateJson: '1',
+    options: eight,
+    compact: true,
+  });
+  assert.equal(eightFit.ok, true);
+  const ninthRejected = measureJevPromptBudget({
+    ...base,
+    stateJson: '1',
+    options: nine,
+    compact: true,
+  });
+  assert.equal(ninthRejected.ok, false);
+  assert.equal(ninthRejected.cap, 'options');
+  assert.equal(ninthRejected.optionCount, 9);
+  const legacy = measureJevPromptBudget({
+    ...base,
+    stateJson: '1'.repeat(311),
+    options: eight,
+  });
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.headTokens, 118);
+});
+
+async function runCompactShortlist(
+  evidence: JevOptionEvidence | undefined,
+  labelSuffix: string,
+  candidateCount = 9,
+) {
+  const candidates: StrategyCandidate[] = Array.from({ length: candidateCount }, (_, i) => ({
+    id: `candidate-${i}`,
+    priority: i,
+    providerId: `provider-${i}`,
+    upstreamModelId: `org/model-${String(i).padStart(4, '0')}${labelSuffix}`,
+  }));
+  const evidenceMap: Record<string, JevOptionEvidence> = {};
+  if (evidence !== undefined) {
+    for (const candidate of candidates) evidenceMap[candidate.id] = evidence;
+  }
+  let seenWire:
+    | {
+        options: readonly string[];
+        state: string;
+        instruction: string;
+      }
+    | undefined;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    compactChoice: true,
+    requestState: {
+      signals: {
+        hasTools: false,
+        hasImage: false,
+        messageCount: 1,
+        estimatedContextTokens: 12,
+        isToolContinuation: false,
+        requestedMaxOutput: 512,
+      },
+      evidence: evidenceMap,
+    },
+    decode: (_body, options) => options.at(-1),
+    fetchDecision: async (request) => {
+      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as {
+        options: readonly string[];
+        state: string;
+        instruction: string;
+      };
+      seenWire = wire;
+      return {};
+    },
+  });
+  const selected = await strategy.selectDetailed?.(candidates);
+  assert.ok(seenWire);
+  assert.equal(seenWire.state.split('\n').length, seenWire.options.length + 2);
+  const budget = measureJevPromptBudget({
+    stateJson: seenWire.state,
+    instruction: seenWire.instruction,
+    options: seenWire.options,
+    maxWireStateChars: 1200,
+    maxOptions: 8,
+    compact: true,
+  });
+  assert.equal(budget.ok, true);
+  assert.ok(budget.headTokens <= 350);
+  assert.ok(budget.renderedTokens <= 400);
+  return { candidates, selected, seenWire };
+}
+
+test('compact Jev shortlist admits dense, mixed, cold, and long-suffix whole prefixes with exact caps and ID mapping', async () => {
+  const dense: JevOptionEvidence = {
+    latencyMs: 966,
+    ok200: 3,
+    tries: 5,
+    streak: 2,
+    failures: 2,
+    quota: { status: 'ok', left: 900, resetMs: 720000, cooldownMs: 300000 },
+    ages: {
+      usedMs: 420000,
+      okMs: 420000,
+      badMs: 720000,
+      usedKnown: true,
+      okKnown: true,
+      badKnown: true,
+    },
+    response: { status: 200, shape: 'obj', mime: 'json', finish: 'stop', usage: true },
+  };
+  const mixed: JevOptionEvidence = {
+    latencyMs: 154,
+    ok200: 2,
+    tries: 3,
+    streak: 1,
+    failures: 1,
+    quota: { status: 'ok', left: 90, resetMs: 720000 },
+    ages: { usedMs: 45000, okMs: 45000, usedKnown: true, okKnown: true },
+    response: { status: 200, shape: 'obj', mime: 'json', finish: 'stop', usage: true },
+  };
+  const denseDigits: JevOptionEvidence = {
+    latencyMs: 123456789,
+    ok200: 12345,
+    tries: 12345,
+    streak: 1234,
+    failures: 1234,
+    quota: { status: 'lim', left: 123456789, resetMs: 987654321, cooldownMs: 123456789 },
+    ages: {
+      usedMs: 123456789,
+      okMs: 123456789,
+      badMs: 123456789,
+      usedKnown: true,
+      okKnown: true,
+      badKnown: true,
+    },
+    response: {
+      status: 422,
+      shape: 'invalid',
+      mime: 'json',
+      finish: 'content_filter',
+      usage: true,
+    },
+  };
+
+  const denseRun = await runCompactShortlist(dense, '');
+  assert.deepEqual(denseRun.seenWire.options, [
+    'model-0000',
+    'model-0001',
+    'model-0002',
+    'model-0003',
+  ]);
+  assert.equal(denseRun.selected?.candidateId, denseRun.candidates[3]?.id);
+  assert.equal(denseRun.selected?.jevDecision?.budgetCap, 'head');
+  assert.equal(denseRun.selected?.jevDecision?.firstRejectedCount, 5);
+  assert.deepEqual(denseRun.selected?.jevDecision?.shortlist, {
+    eligibleCount: 9,
+    shortlistedCount: 4,
+    omittedCount: 5,
+    reason: 'candidate-and-state-limit',
+  });
+
+  const mixedRun = await runCompactShortlist(mixed, '');
+  assert.deepEqual(mixedRun.seenWire.options, [
+    'model-0000',
+    'model-0001',
+    'model-0002',
+    'model-0003',
+  ]);
+  assert.equal(mixedRun.selected?.candidateId, mixedRun.candidates[3]?.id);
+  assert.equal(mixedRun.selected?.jevDecision?.budgetCap, 'head');
+  assert.equal(mixedRun.selected?.jevDecision?.firstRejectedCount, 5);
+
+  const coldRun = await runCompactShortlist(undefined, '');
+  assert.deepEqual(coldRun.seenWire.options, [
+    'model-0000',
+    'model-0001',
+    'model-0002',
+    'model-0003',
+    'model-0004',
+  ]);
+  assert.equal(coldRun.selected?.candidateId, coldRun.candidates[4]?.id);
+  assert.equal(coldRun.selected?.jevDecision?.budgetCap, 'rendered');
+  assert.equal(coldRun.selected?.jevDecision?.firstRejectedCount, 6);
+  assert.deepEqual(coldRun.selected?.jevDecision?.shortlist, {
+    eligibleCount: 9,
+    shortlistedCount: 5,
+    omittedCount: 4,
+    reason: 'candidate-and-state-limit',
+  });
+
+  const digitsRun = await runCompactShortlist(denseDigits, '');
+  assert.deepEqual(digitsRun.seenWire.options, ['model-0000', 'model-0001']);
+  assert.equal(digitsRun.selected?.candidateId, digitsRun.candidates[1]?.id);
+  assert.equal(digitsRun.selected?.jevDecision?.budgetCap, 'head');
+  assert.equal(digitsRun.selected?.jevDecision?.firstRejectedCount, 3);
+
+  const suffix = `-${'x'.repeat(70)}`;
+  const suffixRun = await runCompactShortlist(undefined, suffix);
+  assert.deepEqual(
+    suffixRun.seenWire.options,
+    ['model-0000', 'model-0001', 'model-0002'].map((label) => `${label}${suffix}`),
+  );
+  assert.equal(suffixRun.selected?.candidateId, suffixRun.candidates[2]?.id);
+  assert.equal(suffixRun.selected?.jevDecision?.budgetCap, 'rendered');
+  assert.equal(suffixRun.selected?.jevDecision?.firstRejectedCount, 4);
+});
+
+test('compact Jev skips before network when fewer than two whole rows fit the stress budget', async () => {
+  const huge: JevOptionEvidence = {
+    latencyMs: Number.MAX_VALUE,
+    ok200: Number.MAX_SAFE_INTEGER,
+    tries: Number.MAX_SAFE_INTEGER,
+    streak: Number.MAX_SAFE_INTEGER,
+    failures: Number.MAX_SAFE_INTEGER,
+    quota: { status: 'lim', left: Number.MAX_SAFE_INTEGER, resetMs: Number.MAX_VALUE },
+    ages: {
+      usedMs: Number.MAX_VALUE,
+      okMs: Number.MAX_VALUE,
+      badMs: Number.MAX_VALUE,
+      usedKnown: true,
+      okKnown: true,
+      badKnown: true,
+    },
+    response: {
+      status: 422,
+      shape: 'invalid',
+      mime: 'json',
+      finish: 'content_filter',
+      usage: true,
+    },
+  };
+  let fetchCalls = 0;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    compactChoice: true,
+    requestState: {
+      signals: {
+        hasTools: false,
+        hasImage: false,
+        messageCount: 1,
+        estimatedContextTokens: 12,
+        isToolContinuation: false,
+        requestedMaxOutput: 512,
+      },
+      evidence: { a: huge, b: huge },
+    },
+    decode: (_body, options) => options[0],
+    fetchDecision: async () => {
+      fetchCalls++;
+      return {};
+    },
+  });
+  const skipped = await strategy.selectDetailed?.([
+    { id: 'a', priority: 0, providerId: 'p0', upstreamModelId: 'org/model-a' },
+    { id: 'b', priority: 1, providerId: 'p1', upstreamModelId: 'org/model-b' },
+  ]);
+  assert.equal(skipped?.candidateId, undefined);
+  assert.equal(skipped?.jevDecision?.outcome, 'error');
+  assert.equal(skipped?.jevDecision?.fallbackReason, 'state-limit');
+  assert.equal(skipped?.jevDecision?.budgetCap, 'head');
+  assert.equal(skipped?.jevDecision?.firstRejectedCount, 1);
+  assert.equal(fetchCalls, 0);
 });
 
 test('compact decodeDecision remaps sorted score labels to exact candidate IDs', async () => {

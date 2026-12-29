@@ -4,6 +4,8 @@ export const MAX_JEV_OPTIONS = 8;
 export const MAX_JEV_OPTION_CHARS = 160;
 export const MAX_JEV_MAX_RENDERED_TOKENS = 512;
 export const MAX_JEV_HEAD_LEN = 384;
+export const MAX_JEV_COMPACT_HEAD_TOKENS = 350;
+export const MAX_JEV_COMPACT_RENDERED_TOKENS = 400;
 export const JEV_TEMPLATE_OVERHEAD_TOKENS = 40;
 /** Conservative character cap aligned with the 512 rendered-token / 384 head-token budget. */
 export const MAX_JEV_WIRE_STATE_CHARS = 1200;
@@ -61,6 +63,39 @@ export function estimateJevTokens(text: string): number {
     }
     tokens += Math.ceil((end - i) * 0.75);
     i = end;
+  }
+  return tokens;
+}
+
+/**
+ * Compact-only conservative token estimator for Jev `/v1/decisions` wire prompts:
+ * - ASCII letter runs `[A-Za-z]+`: ceil(len / 4) tokens.
+ * - Every other ASCII character (digits, spaces, LF, punctuation, `/`, `-`, `=`, `,`): 1 token.
+ * - Non-ASCII code points: UTF-8 byte length tokens.
+ */
+export function estimateJevCompactTokens(text: string): number {
+  let tokens = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.codePointAt(i) ?? 0;
+    if (code > 0x7f) {
+      tokens += code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+      i += code > 0xffff ? 2 : 1;
+      continue;
+    }
+    if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      let end = i + 1;
+      while (end < text.length) {
+        const next = text.charCodeAt(end);
+        if ((next >= 0x41 && next <= 0x5a) || (next >= 0x61 && next <= 0x7a)) end++;
+        else break;
+      }
+      tokens += Math.ceil((end - i) / 4);
+      i = end;
+      continue;
+    }
+    tokens += 1;
+    i++;
   }
   return tokens;
 }
@@ -133,21 +168,24 @@ export function measureJevPromptBudget(input: {
   readonly options: readonly string[];
   readonly maxWireStateChars?: number;
   readonly maxOptions?: number;
+  readonly compact?: boolean;
 }): JevPromptBudgetMeasurement {
+  const compact = input.compact === true;
+  const estimate = compact ? estimateJevCompactTokens : estimateJevTokens;
+  const maxHeadTokens = compact ? MAX_JEV_COMPACT_HEAD_TOKENS : MAX_JEV_HEAD_LEN;
+  const maxRenderedTokens = compact ? MAX_JEV_COMPACT_RENDERED_TOKENS : MAX_JEV_MAX_RENDERED_TOKENS;
   const stateCap = input.maxWireStateChars ?? MAX_JEV_WIRE_STATE_CHARS;
   const maxOptions = input.maxOptions ?? MAX_JEV_OPTIONS;
   const stateChars = input.stateJson.length;
   const headTokens =
-    JEV_TEMPLATE_OVERHEAD_TOKENS +
-    estimateJevTokens(input.instruction) +
-    estimateJevTokens(input.stateJson);
-  const renderedTokens = headTokens + estimateJevTokens(JSON.stringify(input.options));
+    JEV_TEMPLATE_OVERHEAD_TOKENS + estimate(input.instruction) + estimate(input.stateJson);
+  const renderedTokens = headTokens + estimate(JSON.stringify(input.options));
   const optionCount = input.options.length;
   if (stateChars > stateCap)
     return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'state-chars' };
-  if (headTokens > MAX_JEV_HEAD_LEN)
+  if (headTokens > maxHeadTokens)
     return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'head' };
-  if (renderedTokens > MAX_JEV_MAX_RENDERED_TOKENS)
+  if (renderedTokens > maxRenderedTokens)
     return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'rendered' };
   if (optionCount > maxOptions)
     return { ok: false, stateChars, headTokens, renderedTokens, optionCount, cap: 'options' };
@@ -161,6 +199,7 @@ export function fitsJevPromptBudget(input: {
   readonly options: readonly string[];
   readonly maxWireStateChars?: number;
   readonly maxOptions?: number;
+  readonly compact?: boolean;
 }): boolean {
   return measureJevPromptBudget(input).ok;
 }
