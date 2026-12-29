@@ -191,15 +191,23 @@ async function fixture(kind: 'kind' | 'origin', entry: 'writer' | 'http') {
 
 for (const kind of ['kind', 'origin'] as const)
   for (const entry of ['writer', 'http'] as const) {
-    test(`${kind}/${entry}: historical account and model metadata edits preserve inert state`, async () => {
+    test(`${kind}/${entry}: historical account rows stay readable, disableable and deletable while writes stay closed`, async () => {
       const f = await fixture(kind, entry);
       try {
-        const envelopes = await f.raw('provider_credential_envelopes'),
-          routers = await f.service.listRouters();
+        const envelopes = await f.raw('provider_credential_envelopes');
+        const accountsBefore = await f.raw('management_provider_accounts');
+        const modelsBefore = await f.service.listModels();
+        const routersBefore = await f.service.listRouters();
+        const listed = (await f.accounts.list(actor)).find((r) => r.accountId === 'retired');
+        assert.equal(listed?.providerKind, kind === 'kind' ? 'openrouter' : 'custom');
+        assert.equal(listed?.enabled, true);
+        assert.equal(listed?.origin, 'https://openrouter.ai');
+
         for (const extra of [
           {},
           { origin: 'https://openrouter.ai' },
           { quotaUnit: 'RPD', quotaLimit: 77, quotaResetPolicy: 'midnight_utc' },
+          { enabled: false },
         ]) {
           assert.equal(
             await f.accountWrite({
@@ -209,110 +217,17 @@ for (const kind of ['kind', 'origin'] as const)
               enabled: true,
               ...extra,
             }),
-            200,
+            400,
           );
-          const row = (await f.accounts.list(actor)).find((r) => r.accountId === 'retired');
-          assert.equal(row?.enabled, true);
-          assert.equal(row?.origin, 'https://openrouter.ai');
-          assert.equal(row?.label, 'Renamed saved account');
         }
-        assert.equal(
-          await f.accountWrite({ action: 'set-enabled', accountId: 'retired', enabled: true }),
-          200,
-        );
-        const before = (await f.service.listModels()).find((m) => m.id === 'retired');
-        assert.ok(before);
-        assert.equal(
-          await f.modelWrite({ action: 'set-enabled', id: 'retired', enabled: true }),
-          200,
-        );
-        assert.equal(
-          await f.modelWrite({
-            action: 'update',
-            model: { ...before, basePath: undefined, timeoutMs: 8000 },
-          }),
-          200,
-        );
-        assert.equal(
-          await f.modelWrite({ action: 'update', model: { ...before, timeoutMs: 9000 } }),
-          200,
-        );
-        assert.deepEqual(
-          (await f.service.listModels()).find((m) => m.id === 'retired'),
-          { ...before, timeoutMs: 9000 },
-        );
-        assert.deepEqual(await f.raw('provider_credential_envelopes'), envelopes);
-        assert.deepEqual(await f.service.listRouters(), routers);
-        assert.equal(await f.service.account('retired'), undefined);
-        const api = createChatHandler({
-          newRequestId: () => 'settings-test',
-          authenticate: async () => f.principal,
-          resolveRoute: f.runtime.resolveRoute,
-          listPublishedModels: f.runtime.listPublishedModels,
-          checkLimit: async () => assert.fail('retired quota'),
-          resolveSecret: async () => assert.fail('retired secret'),
-          writeAudit: async () => {},
-          writeUsage: async () => assert.fail('retired usage'),
-          invokeDirect: async () => assert.fail('retired dispatch'),
-          invokeOwned: f.runtime.invokeOwned,
-        });
-        for (const base of ['/v1', '/api/v1']) {
-          const r = await api(
-            new Request(`https://gateway.synthetic.test${base}/chat/completions`, {
-              method: 'POST',
-              headers: { authorization: 'Bearer synthetic', 'content-type': 'application/json' },
-              body: JSON.stringify({
-                model: 'retired',
-                messages: [{ role: 'user', content: 'synthetic' }],
-              }),
-            }),
-          );
-          assert.equal(r.status, 403);
-        }
-        assert.deepEqual(f.counts(), { dns: 0, connect: 0 });
-        assert.deepEqual(await f.raw('self_service_attempt_liabilities'), []);
-        const unauthenticated = await f.request('/management/v1/registered-models/write', {
-          action: 'update',
-          model: { ...before, timeoutMs: 10000 },
-        });
-        assert.equal(unauthenticated.status, 401);
-        const denied = await f.request(
-          '/management/v1/registered-models/write',
-          { action: 'update', model: { ...before, timeoutMs: 10000 } },
-          { ...f.session, csrf: 'invalid' },
-        );
-        assert.equal(denied.status, 403);
-        await f.connection.query(
-          'UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id=$2',
-          [
-            JSON.stringify([
-              { effect: 'Allow', actions: ['*'], resources: ['*'] },
-              { effect: 'Deny', actions: ['routing:WriteConfiguration'], resources: ['*'] },
-            ]),
-            'user:review',
-          ],
-        );
-        const policyDenied = await f.request(
-          '/management/v1/registered-models/write',
-          { action: 'update', model: { ...before, timeoutMs: 10000 } },
-          f.session,
-        );
-        assert.equal(policyDenied.status, 403);
-        assert.equal(
-          (await f.service.listModels()).find((m) => m.id === 'retired')?.timeoutMs,
-          9000,
-        );
-      } finally {
-        await f.close();
-      }
-    });
-    test(`${kind}/${entry}: activation rotation registration and rebinding remain denied before custody`, async () => {
-      const f = await fixture(kind, entry);
-      try {
-        const envelopes = await f.raw('provider_credential_envelopes'),
-          routers = await f.service.listRouters();
         for (const body of [
           { action: 'rotate-credential', accountId: 'retired', credential: 'synthetic-new-key' },
+          { action: 'set-enabled', accountId: 'retired', enabled: true },
+          {
+            action: 'set-cooldown',
+            accountId: 'retired',
+            cooldownUntilMs: 90000,
+          },
           {
             action: 'update',
             accountId: 'retired',
@@ -330,53 +245,49 @@ for (const kind of ['kind', 'origin'] as const)
             credential: 'synthetic-new-key',
           },
         ])
-          assert.equal(await f.accountWrite(body), 400);
-        await f.connection.query(
-          "UPDATE management_provider_accounts SET enabled=false WHERE account_id='retired'",
-          [],
-        );
-        for (const body of [
-          { action: 'set-enabled', accountId: 'retired', enabled: true },
-          { action: 'update', accountId: 'retired', label: 'activation', enabled: true },
-        ])
-          assert.equal(await f.accountWrite(body), 400);
+          assert.equal(await f.accountWrite(body), 400, JSON.stringify(body));
+
+        assert.deepEqual(await f.raw('provider_credential_envelopes'), envelopes);
+        assert.deepEqual(await f.service.listRouters(), routersBefore);
+
+        const before = modelsBefore.find((m) => m.id === 'retired');
+        assert.ok(before);
         assert.equal(
-          await f.accountWrite({
+          await f.modelWrite({
             action: 'update',
-            accountId: 'retired',
-            label: 'Disabled saved account',
-            enabled: false,
+            model: { ...before, basePath: undefined, timeoutMs: 8000 },
           }),
           200,
         );
         assert.equal(
-          await f.accountWrite({
-            action: 'update',
-            accountId: 'healthy',
-            label: 'Unsafe destination',
-            enabled: true,
-            origin: 'https://openrouter.ai',
-          }),
-          400,
+          await f.modelWrite({ action: 'update', model: { ...before, timeoutMs: 9000 } }),
+          200,
         );
-        const healthy = (await f.service.listModels()).find((m) => m.id === 'healthy');
+        assert.equal(
+          await f.modelWrite({ action: 'set-enabled', id: 'retired', enabled: true }),
+          200,
+        );
+        const healthy = modelsBefore.find((m) => m.id === 'healthy');
         assert.ok(healthy);
         assert.equal(
           await f.modelWrite({ action: 'update', model: { ...healthy, accountId: 'retired' } }),
           400,
         );
-        const old = (await f.service.listModels()).find((m) => m.id === 'retired');
-        assert.ok(old);
         for (const patch of [
           { accountId: 'healthy' },
           { upstreamModelId: 'other' },
           { basePath: '/other' },
-          { providerSlug: 'other' },
           { capabilities: ['text', 'tools'] },
         ])
-          assert.equal(await f.modelWrite({ action: 'update', model: { ...old, ...patch } }), 400);
+          assert.equal(
+            await f.modelWrite({
+              action: 'update',
+              model: { ...before, timeoutMs: 9000, ...patch },
+            }),
+            400,
+          );
         assert.equal(
-          await f.modelWrite({ action: 'create', model: { ...old, id: 'new-retired' } }),
+          await f.modelWrite({ action: 'create', model: { ...before, id: 'new-retired' } }),
           400,
         );
         await f.connection.query(
@@ -394,9 +305,105 @@ for (const kind of ['kind', 'origin'] as const)
           { action: 'update', model: { ...disabled, enabled: true } },
           { action: 'activate', models: [disabled] },
         ])
-          assert.equal(await f.modelWrite(body), 400);
+          assert.equal(await f.modelWrite(body), 400, JSON.stringify(body));
+
+        // Historical runtime and discovery stay closed before any secret, DNS or network work.
+        assert.equal(await f.service.account('retired'), undefined);
+        await assert.rejects(f.service.requireAccount('retired'));
+        await assert.rejects(f.service.synchronizeModels(actor, 'retired', [{ id: 'chat-new' }]));
+        await assert.rejects(f.runtime.discover('retired'));
+        const api = createChatHandler({
+          newRequestId: () => 'settings-test',
+          authenticate: async () => f.principal,
+          resolveRoute: f.runtime.resolveRoute,
+          listPublishedModels: f.runtime.listPublishedModels,
+          checkLimit: async () => assert.fail('closed quota'),
+          resolveSecret: async () => assert.fail('closed secret'),
+          writeAudit: async () => {},
+          writeUsage: async () => assert.fail('closed usage'),
+          invokeDirect: async () => assert.fail('closed dispatch'),
+          invokeOwned: f.runtime.invokeOwned,
+        });
+        for (const base of ['/v1', '/api/v1']) {
+          const r = await api(
+            new Request(`https://gateway.synthetic.test${base}/chat/completions`, {
+              method: 'POST',
+              headers: { authorization: 'Bearer synthetic', 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: 'retired',
+                messages: [{ role: 'user', content: 'synthetic' }],
+              }),
+            }),
+          );
+          assert.equal(r.status, 403);
+        }
+        assert.deepEqual(f.counts(), { dns: 0, connect: 0 });
+        assert.deepEqual(await f.raw('self_service_attempt_liabilities'), []);
+
+        // Historical account disable and delete are the only account writes allowed.
+        assert.equal(
+          await f.accountWrite({
+            action: 'set-enabled',
+            accountId: 'retired',
+            enabled: false,
+          }),
+          200,
+        );
+        assert.equal(
+          await f.accountWrite({
+            action: 'set-enabled',
+            accountId: 'retired',
+            enabled: true,
+          }),
+          400,
+        );
+        assert.equal(await f.accountWrite({ action: 'delete', accountId: 'retired' }), 200);
+        assert.equal(
+          (await f.accounts.list(actor)).some((r) => r.accountId === 'retired'),
+          false,
+        );
+        assert.equal(
+          (await f.raw('provider_credential_envelopes')).some(
+            (row) =>
+              (row as { credential_ref?: unknown }).credential_ref === 'provider-account:retired',
+          ),
+          false,
+        );
+        const accountsAfter = await f.raw('management_provider_accounts');
+        assert.equal(
+          accountsAfter.filter((row) => (row as { account_id?: unknown }).account_id === 'retired')
+            .length,
+          0,
+        );
+        assert.equal(
+          accountsBefore.filter((row) => (row as { account_id?: unknown }).account_id === 'retired')
+            .length,
+          1,
+        );
+      } finally {
+        await f.close();
+      }
+    });
+
+    test(`${kind}/${entry}: required audit failure rolls back closed-account disable and delete`, async () => {
+      const f = await fixture(kind, entry);
+      try {
+        const accounts = await f.raw('management_provider_accounts');
+        const envelopes = await f.raw('provider_credential_envelopes');
+        f.failAudit(true);
+        const disable = {
+          action: 'set-enabled',
+          accountId: 'retired',
+          enabled: false,
+        };
+        if (entry === 'writer') await assert.rejects(f.accountWrite(disable));
+        else assert.equal(await f.accountWrite(disable), 503);
+        const remove = { action: 'delete', accountId: 'retired' };
+        if (entry === 'writer') await assert.rejects(f.accountWrite(remove));
+        else assert.equal(await f.accountWrite(remove), 503);
+        f.failAudit(false);
+        assert.deepEqual(await f.raw('management_provider_accounts'), accounts);
         assert.deepEqual(await f.raw('provider_credential_envelopes'), envelopes);
-        assert.deepEqual(await f.service.listRouters(), routers);
         assert.deepEqual(f.counts(), { dns: 0, connect: 0 });
       } finally {
         await f.close();
@@ -404,35 +411,37 @@ for (const kind of ['kind', 'origin'] as const)
     });
   }
 
-for (const kind of ['kind', 'origin'] as const)
-  for (const entry of ['writer', 'http'] as const)
-    test(`${kind}/${entry}: required audit failure rolls back non-activating settings`, async () => {
-      const f = await fixture(kind, entry);
-      try {
-        const accounts = await f.raw('management_provider_accounts');
-        const models = await f.service.listModels();
-        const envelopes = await f.raw('provider_credential_envelopes');
-        const model = models.find((row) => row.id === 'retired');
-        assert.ok(model);
-        f.failAudit(true);
-        const rename = {
-          action: 'update',
-          accountId: 'retired',
-          label: 'Must roll back',
-          enabled: true,
-        };
-        if (entry === 'writer') await assert.rejects(f.accountWrite(rename));
-        else assert.equal(await f.accountWrite(rename), 503);
-        assert.equal(
-          await f.modelWrite({ action: 'update', model: { ...model, timeoutMs: 9000 } }),
-          503,
-        );
-        f.failAudit(false);
-        assert.deepEqual(await f.raw('management_provider_accounts'), accounts);
-        assert.deepEqual(await f.service.listModels(), models);
-        assert.deepEqual(await f.raw('provider_credential_envelopes'), envelopes);
-        assert.deepEqual(f.counts(), { dns: 0, connect: 0 });
-      } finally {
-        await f.close();
-      }
+test('historical closed-account model write keeps auth/csrf and IAM boundaries', async () => {
+  const f = await fixture('kind', 'http');
+  try {
+    const model = (await f.service.listModels()).find((row) => row.id === 'retired');
+    assert.ok(model);
+    const unauthenticated = await f.request('/management/v1/registered-models/write', {
+      action: 'update',
+      model: { ...model, timeoutMs: 10000 },
     });
+    assert.equal(unauthenticated.status, 401);
+    const denied = await f.request(
+      '/management/v1/registered-models/write',
+      { action: 'update', model: { ...model, timeoutMs: 10000 } },
+      { ...f.session, csrf: 'invalid' },
+    );
+    assert.equal(denied.status, 403);
+    await f.connection.query('UPDATE iam_policies SET statements=$1::jsonb WHERE policy_id=$2', [
+      JSON.stringify([
+        { effect: 'Allow', actions: ['*'], resources: ['*'] },
+        { effect: 'Deny', actions: ['routing:WriteConfiguration'], resources: ['*'] },
+      ]),
+      'user:review',
+    ]);
+    const policyDenied = await f.request(
+      '/management/v1/registered-models/write',
+      { action: 'update', model: { ...model, timeoutMs: 10000 } },
+      f.session,
+    );
+    assert.equal(policyDenied.status, 403);
+    assert.equal((await f.service.listModels()).find((m) => m.id === 'retired')?.timeoutMs, 30000);
+  } finally {
+    await f.close();
+  }
+});

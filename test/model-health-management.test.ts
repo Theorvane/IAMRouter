@@ -610,7 +610,7 @@ test('probe endpoint enforces CSRF/origin/strict confirmation, captures upstream
     assert.equal(sent.model, 'upstream-m1');
     assert.equal(sent.max_tokens, 1);
     assert.deepEqual(sent.messages, [{ role: 'user', content: 'ping' }]);
-    assert.equal(f.upstream.calls[0]!.servername, 'provider.example.com');
+    assert.equal(f.upstream.calls[0]!.servername, 'api.cerebras.ai');
     const exported = JSON.stringify(body);
     assert.ok(!exported.includes('synthetic-provider-secret'));
     assert.ok(!exported.includes('api.example.com'));

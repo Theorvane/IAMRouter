@@ -7,10 +7,12 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { createBuiltinManagementHandler } from '../src/gateway/builtin-management-http.ts';
 import { createBuiltinManagementServer } from '../src/gateway/builtin-management-server.ts';
+import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { createBuiltinManagementStore } from '../src/identity/postgres-builtin-management.ts';
 import type { PostgresConnection } from '../src/storage/postgres-connection.ts';
 import type { MigrationTransaction } from '../src/storage/postgres-migrations.ts';
+import { actor, selfServiceFixture } from './helpers/self-service-fixture.ts';
 
 const origin = 'https://management.synthetic.test';
 const password = 'isolated synthetic account password';
@@ -1064,5 +1066,139 @@ test('Phase 3 health management routes fail closed when self-service is not wire
     }
   } finally {
     await f.db.close();
+  }
+});
+
+test('removed free-plan action is 400 without mutation and router-models has no freePlan snapshot', async () => {
+  for (const legacyTables of [false, true]) {
+    const f = await selfServiceFixture();
+    try {
+      if (legacyTables)
+        await f.exec(
+          `CREATE TABLE self_service_free_plan(id integer primary key, default_on boolean);
+           CREATE TABLE self_service_free_plan_override(account_id text primary key, enabled boolean);
+           CREATE TABLE self_service_model_price(account_id text, upstream_model_id text, price_class text);`,
+        );
+      await f.addAccount({
+        accountId: 'active',
+        providerKind: 'openai',
+        origin: 'https://api.openai.com',
+      });
+      const runtime = createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+      });
+      await f.connection.query(
+        "INSERT INTO iam_principals(principal_id,kind,active) VALUES('user:admin','human',true)",
+        [],
+      );
+      await f.connection.query(
+        "INSERT INTO iam_policies(policy_id,version,statements) VALUES('admin','v1',$1::jsonb)",
+        [JSON.stringify([{ effect: 'Allow', actions: ['*'], resources: ['*'] }])],
+      );
+      await f.connection.query(
+        "INSERT INTO iam_principal_policies(principal_id,policy_id) VALUES('user:admin','admin')",
+        [],
+      );
+      await f.connection.query(
+        "INSERT INTO management_credentials(account_name,principal_id,password_record,revision,enabled) VALUES('admin','user:admin',$1,'r1',true)",
+        [await hashManagementPassword('StrongPass!2026#Review')],
+      );
+      const origin = 'https://management.example.com';
+      const handler = createBuiltinManagementHandler({
+        client: f.connection,
+        connection: f.connection,
+        origin,
+        now: () => 1000,
+        providerAccounts: f.accounts,
+        selfService: { models: f.service, runtime },
+      });
+      const headers = {
+        host: 'management.example.com',
+        origin,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'same-origin',
+        'sec-fetch-dest': 'empty',
+        'x-iamrouter-management': '1',
+        accept: 'application/json',
+      };
+      const bootstrap = await handler(
+        new Request(`${origin}/management/auth/bootstrap`, { headers }),
+      );
+      const boot = (await bootstrap.json()) as { csrf: string };
+      const login = await handler(
+        new Request(`${origin}/management/auth/login`, {
+          method: 'POST',
+          headers: {
+            ...headers,
+            cookie: bootstrap.headers.getSetCookie()[0]?.split(';')[0] ?? '',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            account: 'admin',
+            password: 'StrongPass!2026#Review',
+            csrf: boot.csrf,
+          }),
+        }),
+      );
+      assert.equal(login.status, 200);
+      const session = (await login.json()) as { csrf: string };
+      const auth = {
+        ...headers,
+        cookie: login.headers.getSetCookie()[0]?.split(';')[0] ?? '',
+        'x-csrf-token': session.csrf,
+        'content-type': 'application/json',
+      };
+      const before = await f.service.listRouters();
+      const auditsBefore = await f.connection.query(
+        'SELECT operation,resource_id,outcome FROM self_service_management_audit ORDER BY event_id',
+        [],
+      );
+      const listed = await handler(
+        new Request(`${origin}/management/v1/router-models`, { headers: auth }),
+      );
+      assert.equal(listed.status, 200);
+      const body = (await listed.json()) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(body).sort(), ['generation', 'routers']);
+      assert.equal('freePlan' in body, false);
+      const rejected = await handler(
+        new Request(`${origin}/management/v1/router-models/save`, {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({
+            action: 'free-plan',
+            expectedRevision: 0,
+            defaultOn: true,
+          }),
+        }),
+      );
+      assert.equal(rejected.status, 400);
+      const after = await f.service.listRouters();
+      assert.deepEqual(after, before);
+      const auditsAfter = await f.connection.query(
+        'SELECT operation,resource_id,outcome FROM self_service_management_audit ORDER BY event_id',
+        [],
+      );
+      assert.ok(
+        auditsAfter.rows.every(
+          (row) => !String((row as { operation?: unknown }).operation).startsWith('free-plan'),
+        ),
+      );
+      assert.ok(auditsAfter.rows.length >= auditsBefore.rows.length);
+      if (legacyTables) {
+        for (const table of [
+          'self_service_free_plan',
+          'self_service_free_plan_override',
+          'self_service_model_price',
+        ]) {
+          const rows = await f.connection.query(`SELECT * FROM ${table}`, []);
+          assert.deepEqual(rows.rows, []);
+        }
+      }
+    } finally {
+      await f.close();
+    }
   }
 });

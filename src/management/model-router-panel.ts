@@ -827,10 +827,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         '공급자 및 키에서 켜세요.',
       ],
       account_provider_retired: [
-        'Retired provider destination',
-        'Saved records are preserved. This destination cannot discover or execute models.',
-        '지원이 종료된 공급자 대상',
-        '저장된 기록은 유지됩니다. 이 대상에서는 모델을 검색하거나 실행할 수 없습니다.',
+        'Unavailable provider',
+        'Saved records are preserved. This provider cannot discover or execute models.',
+        '사용 불가 공급자',
+        '저장된 기록은 유지됩니다. 이 공급자에서는 모델을 검색하거나 실행할 수 없습니다.',
       ],
       final_provider_required: [
         'Choose a provider',
@@ -3454,7 +3454,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               { value: 'all', label: tr('All discovered candidates', '발견된 모든 후보') },
               {
                 value: 'reviewed',
-                label: tr('Reviewed / free-evidenced candidates', '검토됨 / 무료 근거가 있는 후보'),
+                label: tr('Reviewed candidates', '검토된 후보'),
               },
             ],
             (value) =>

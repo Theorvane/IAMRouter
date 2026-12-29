@@ -3264,10 +3264,7 @@ for (const locale of ['en', 'ko'] as const)
     });
     await settle();
     await p.press(locale === 'ko' ? '세부 정보' : 'Details');
-    assert.match(
-      p.text(),
-      locale === 'ko' ? /지원이 종료된 공급자 대상/u : /Retired provider destination/u,
-    );
+    assert.match(p.text(), locale === 'ko' ? /사용 불가 공급자/u : /Unavailable provider/u);
     assert.match(
       p.text(),
       locale === 'ko' ? /저장된 기록은 유지됩니다/u : /Saved records are preserved/u,

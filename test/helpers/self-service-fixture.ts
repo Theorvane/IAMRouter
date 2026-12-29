@@ -122,8 +122,8 @@ export async function selfServiceFixture(database?: MigrationTestDatabase) {
       const result = await accounts.write(actor, {
         action: 'create',
         accountId: input.accountId,
-        providerKind: input.providerKind ?? 'custom',
-        origin: input.origin ?? 'https://provider.example.com',
+        providerKind: input.providerKind ?? 'cerebras',
+        origin: input.origin ?? 'https://api.cerebras.ai',
         label: input.accountId,
         enabled: input.enabled ?? true,
         credential: input.credential ?? 'synthetic-provider-secret',

@@ -487,11 +487,11 @@ test('shadcn UsageQuotaHeroCard and ProvidersView SSR cleanly in en/ko with zero
   assert.match(enHtml, /OpenAI Daily Cap/u);
   // List-first /providers UX: shows toolbar CTAs, filter pills, rows, and zero 42-card catalog wall on main surface
   assert.match(enHtml, /\+ Add Provider/u);
-  assert.match(enHtml, /\+ Custom Provider/u);
+  assert.doesNotMatch(enHtml, /\+ Custom Provider|Custom \(/u);
   assert.match(enHtml, /Groq Primary/u);
   assert.match(enHtml, /Encrypted · wk-1/u);
   assert.match(enHtml, /My vLLM/u);
-  assert.match(enHtml, /Keyless/u);
+  assert.match(enHtml, /Unavailable/u);
   assert.match(enHtml, /Settings/u);
   assert.doesNotMatch(enHtml, /Native provider catalog/u);
   assert.doesNotMatch(
@@ -509,9 +509,9 @@ test('shadcn UsageQuotaHeroCard and ProvidersView SSR cleanly in en/ko with zero
   assert.match(koHtml, /쿨다운/u);
   assert.match(koHtml, /주의/u);
   assert.match(koHtml, /\+ 공급자 추가/u);
-  assert.match(koHtml, /\+ 커스텀 공급자/u);
+  assert.doesNotMatch(koHtml, /\+ 커스텀 공급자|커스텀 \(/u);
   assert.match(koHtml, /암호화됨 · wk-1/u);
-  assert.match(koHtml, /키 불필요/u);
+  assert.match(koHtml, /사용 불가/u);
   assert.match(koHtml, /설정/u);
   assert.doesNotMatch(koHtml, /네이티브 공급자 카탈로그/u);
   assert.doesNotMatch(koHtml, /FreeLLMAPI 가져오기|Import from FreeLLMAPI/iu);
@@ -762,7 +762,7 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
     credential: 'synthetic-cf-new-token',
   });
 
-  // Open + Add Provider modal and verify all 42 catalog providers render without truncation
+  // Open + Add Provider modal and verify supported catalog providers render without truncation
   const openCatModalBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-open-catalog');
   assert.ok(openCatModalBtn);
   openCatModalBtn.fire('click');
@@ -771,24 +771,35 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
     (n.attributes['data-action'] ?? '').startsWith('pa-catalog-connect:'),
   );
   assert.equal(catalogConnectBtns.length, PROVIDER_CATALOG.length);
+  assert.equal(catalogConnectBtns.length, 12);
+  assert.equal(
+    all(root).some((n) => n.attributes['data-action'] === 'pa-catalog-connect:kilo'),
+    false,
+  );
 
-  // P3: Toggling keyless checkbox on Kilo preserves unsaved typed inputs without full re-render wipe
-  const kiloBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-catalog-connect:kilo');
-  assert.ok(kiloBtn);
-  kiloBtn.fire('click');
+  // Selecting a supported provider prefills its pinned origin and has no keyless/custom flow.
+  const groqBtn = all(root).find((n) => n.attributes['data-action'] === 'pa-catalog-connect:groq');
+  assert.ok(groqBtn);
+  groqBtn.fire('click');
   await flush();
   const labelInput = all(root).find((n) => n.attributes['data-field'] === 'pa-label');
   const quotaInput = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
   const keylessBox = all(root).find((n) => n.attributes['data-field'] === 'pa-keyless');
   const createForm = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
-  assert.ok(labelInput && quotaInput && keylessBox && createForm);
-  labelInput.value = 'My Custom Kilo Label';
+  assert.ok(labelInput && quotaInput && createForm);
+  assert.equal(keylessBox, undefined);
+  assert.equal(
+    all(root).find((n) => n.attributes['data-field'] === 'pa-origin')?.value,
+    'https://api.groq.com',
+  );
+  labelInput.value = 'My Groq Label';
   labelInput.fire('input');
-  keylessBox.fire('change');
-  keylessBox.fire('change');
-  assert.equal(labelInput.value, 'My Custom Kilo Label');
+  assert.equal(labelInput.value, 'My Groq Label');
+  const secretInput = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
+  assert.ok(secretInput);
 
   // P2-4: Invalid quota limit ("0") shows validation error and aborts submit
+  secretInput.value = 'synthetic-groq-key';
   quotaInput.value = '0';
   quotaInput.fire('input');
   createForm.fire('submit');
@@ -798,10 +809,12 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
 
   // P2-4: Blank quota limit on create sends explicit quotaLimit: null
   const quotaInputAfter = all(root).find((n) => n.attributes['data-field'] === 'pa-quota-limit');
+  const secretInputAfter = all(root).find((n) => n.attributes['data-field'] === 'pa-credential');
   const createFormAfter = all(root).find((n) => n.attributes['data-form'] === 'pa-create');
-  assert.ok(quotaInputAfter && createFormAfter);
+  assert.ok(quotaInputAfter && secretInputAfter && createFormAfter);
   quotaInputAfter.value = '';
   quotaInputAfter.fire('input');
+  secretInputAfter.value = 'synthetic-groq-key';
   createFormAfter.fire('submit');
   await flush();
   assert.equal(writes.length, 2);
@@ -809,4 +822,6 @@ test('review 6405761728 P2/P3 built-in dashboard regressions: v6 stacked bar wit
   assert.equal(blankQuotaPayload.quotaLimit, null);
   assert.equal(blankQuotaPayload.quotaUnit, null);
   assert.equal(blankQuotaPayload.quotaResetPolicy, null);
+  assert.equal(blankQuotaPayload.providerKind, 'groq');
+  assert.equal(blankQuotaPayload.origin, 'https://api.groq.com');
 });

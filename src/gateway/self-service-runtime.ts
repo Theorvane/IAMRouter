@@ -21,6 +21,10 @@ import {
 import { chatFallbackTier, isModelChatEligible } from '../providers/model-modality.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
+  isFreeCatalogOnlyProviderKind,
+  isVerifiedFreeModelPair,
+} from '../providers/provider-catalog.ts';
+import {
   bindAdapterRequest,
   type HttpsRequestPort,
   MAX_CATALOG_BYTES,
@@ -826,6 +830,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           model.providerSlug === undefined
         ) {
           if (
+            isFreeCatalogOnlyProviderKind(account.providerKind) &&
+            !isVerifiedFreeModelPair(
+              account.providerKind,
+              model.upstreamModelId,
+              model.basePath,
+              'chat',
+            )
+          )
+            continue;
+          if (
             router.purpose !== 'chat' ||
             !isModelChatEligible(
               models.classifyModel(model.accountId, model.upstreamModelId),
@@ -1402,6 +1416,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const account = await models.account(model.accountId);
       const state = attempts.get(model.id);
       if (!account || !state) throw new SelfServiceError(503);
+      if (
+        isFreeCatalogOnlyProviderKind(account.providerKind) &&
+        !isVerifiedFreeModelPair(
+          account.providerKind,
+          model.upstreamModelId,
+          model.basePath,
+          'chat',
+        )
+      )
+        throw new SelfServiceError(503);
       let pin: Awaited<ReturnType<typeof resolvePublicEndpoint>> | undefined;
       let stored: string | undefined;
       let key: string | undefined;

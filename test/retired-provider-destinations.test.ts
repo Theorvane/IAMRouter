@@ -133,7 +133,7 @@ test('generic adapter denies retired aliases and known custom origins before sec
     'https://openrouter.ai.example',
     'https://generic.example',
   ]) {
-    assert.doesNotThrow(() =>
+    assert.throws(() =>
       createOpenAiCompatibleProviderAdapter({
         providerKind: 'custom',
         origin,
@@ -166,8 +166,8 @@ test('pinned endpoint syntax and DNS boundary deny known origins without resolvi
 test('unrelated generic transport executes without attribution headers or label-based host blocking', async () => {
   const urls: string[] = [];
   const adapter = createOpenAiCompatibleProviderAdapter({
-    providerKind: 'custom',
-    origin: 'https://openrouter.ai.example',
+    providerKind: 'groq',
+    origin: 'https://api.groq.com',
     credentialRef: 'synthetic',
     resolveSecret: async () => 'synthetic',
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
@@ -198,7 +198,7 @@ test('unrelated generic transport executes without attribution headers or label-
     messages: request.messages,
   });
   assert.equal(result.completion.model, 'local-alias');
-  assert.deepEqual(urls, ['https://openrouter.ai.example/v1/chat/completions']);
+  assert.deepEqual(urls, ['https://api.groq.com/openai/v1/chat/completions']);
 });
 
 test('configured decision transports reject known destinations before token, DNS and fetch', async () => {
@@ -395,7 +395,7 @@ test('legacy account/model/router metadata reads preserve every row and order wh
     assert.equal(
       (await noCustody.write(actor, { action: 'set-enabled', accountId: 'retired', enabled: true }))
         .status,
-      'ok',
+      'invalid',
     );
     assert.deepEqual(await f.service.listModels(), modelsBefore);
     assert.deepEqual(await f.service.listRouters(), routersBefore);

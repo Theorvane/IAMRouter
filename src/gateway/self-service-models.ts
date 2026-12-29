@@ -28,7 +28,12 @@ import {
   routerPurposeFor,
   sanitizeIoModalityList,
 } from '../providers/model-modality.ts';
-import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
+import {
+  getProviderCatalogEntry,
+  isClosedProviderKind,
+  isFreeCatalogOnlyProviderKind,
+  isVerifiedFreeModelPair,
+} from '../providers/provider-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
 import type {
   HealthModelModality,
@@ -44,13 +49,6 @@ import {
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import type { ProviderAccountAuditContext } from './builtin-management-provider-accounts.ts';
 import { readDiscoveryPolicy, writeDiscoveryPolicy } from './discovery-policy-store.ts';
-import {
-  type FreePlanSnapshot,
-  FreePlanStoreError,
-  readFreePlan,
-  saveFreePlanGlobal,
-  saveFreePlanOverride,
-} from './free-plan-store.ts';
 import { optionalModelMetadata } from './optional-model-metadata.ts';
 
 const id = z
@@ -470,35 +468,6 @@ const saveSchema = z.strictObject({
     .max(Number.MAX_SAFE_INTEGER - 1),
   routers: z.array(savedRouterSchema).max(128),
 });
-const freePlanRevisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const freePlanGlobalSchema = z.strictObject({
-  action: z.literal('free-plan'),
-  expectedRevision: freePlanRevisionSchema,
-  defaultOn: z.boolean(),
-});
-const freePlanOverrideSchema = z.strictObject({
-  action: z.literal('free-plan'),
-  expectedRevision: freePlanRevisionSchema,
-  accountId: z
-    .string()
-    .min(1)
-    .max(64)
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u),
-  enabled: z.boolean().nullable(),
-});
-const freePlanMutationSchema = z.union([freePlanGlobalSchema, freePlanOverrideSchema]);
-export type FreePlanMutationInput =
-  | {
-      readonly action: 'free-plan';
-      readonly expectedRevision: number;
-      readonly defaultOn: boolean;
-    }
-  | {
-      readonly action: 'free-plan';
-      readonly expectedRevision: number;
-      readonly accountId: string;
-      readonly enabled: boolean | null;
-    };
 const healthMutationSchema = z.strictObject({
   id,
   expectedRevision: modelRevisionSchema,
@@ -526,6 +495,27 @@ export interface SelfServiceModelPorts {
 /** Provider-side units that no request or token count can bound; a limit in them fails closed. */
 export function isUnmeasurableQuota(unit: unknown): boolean {
   return unit === 'CREDITS' || unit === 'NEURONS_DAY';
+}
+
+/** Closed/custom/non-live identities stay readable but never executable. */
+function isClosedProviderIdentity(providerKind: unknown, origin: unknown): boolean {
+  if (
+    isRetiredProviderKind(providerKind) ||
+    isClosedProviderKind(providerKind) ||
+    isKnownRetiredDestination(origin)
+  )
+    return true;
+  const catalog = getProviderCatalogEntry(String(providerKind ?? ''));
+  return !catalog || typeof origin !== 'string' || origin !== catalog.defaultOrigin;
+}
+
+function isAllowedCatalogModel(
+  providerKind: string,
+  upstreamModelId: string,
+  basePath: string,
+): boolean {
+  if (!isFreeCatalogOnlyProviderKind(providerKind)) return true;
+  return isVerifiedFreeModelPair(providerKind, upstreamModelId, basePath, 'chat');
 }
 export function createSelfServiceModels(
   ports: Omit<SelfServiceModelPorts, 'connection'> & {
@@ -1099,10 +1089,7 @@ export function createSelfServiceModels(
       healthStorage: health.status,
     };
   }
-  async function listRouters(
-    client: Pick<MigrationTransaction, 'query'> = connection,
-    includeFreePlan = true,
-  ) {
+  async function listRouters(client: Pick<MigrationTransaction, 'query'> = connection) {
     const result = await client.query(
       'SELECT generation::text,routers,ARRAY(SELECT model_id FROM self_service_registered_models) AS model_ids FROM self_service_router_configuration WHERE singleton=true',
       [],
@@ -1112,7 +1099,6 @@ export function createSelfServiceModels(
     return {
       generation: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(row.generation),
       routers: readStoredRouters(row.routers, z.array(z.string()).parse(row.model_ids)),
-      ...(includeFreePlan ? { freePlan: await readFreePlan(client) } : {}),
     };
   }
   async function lock(tx: MigrationTransaction) {
@@ -1121,7 +1107,7 @@ export function createSelfServiceModels(
       [],
     );
   }
-  async function isRetiredStoredAccount(
+  async function isClosedStoredAccount(
     accountId: string,
     client: Pick<MigrationTransaction, 'query'>,
   ): Promise<boolean> {
@@ -1132,7 +1118,7 @@ export function createSelfServiceModels(
     if (result.rows.length === 0) return false;
     if (result.rows.length !== 1) throw new SelfServiceError(503);
     const row = selfServiceRow(result.rows[0]);
-    return isRetiredProviderKind(row.provider_kind) || isKnownRetiredDestination(row.origin);
+    return isClosedProviderIdentity(row.provider_kind, row.origin);
   }
   async function requireAccount(
     accountId: string,
@@ -1144,7 +1130,11 @@ export function createSelfServiceModels(
     );
     if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
     const row = selfServiceRow(result.rows[0]);
-    if (isRetiredProviderKind(row.provider_kind) || isKnownRetiredDestination(row.origin))
+    if (
+      isRetiredProviderKind(row.provider_kind) ||
+      isClosedProviderKind(row.provider_kind) ||
+      isKnownRetiredDestination(row.origin)
+    )
       throw new SelfServiceError(400, 'account_provider_retired');
     if (row.enabled !== true) throw new SelfServiceError(400, 'account_disabled');
     if (typeof row.origin !== 'string' || !isSafePublicHttpsOrigin(row.origin))
@@ -1154,9 +1144,9 @@ export function createSelfServiceModels(
     const providerKind = String(row.provider_kind);
     const catalog = getProviderCatalogEntry(providerKind);
     const dialect = selfServiceDialect(providerKind);
-    if (!catalog || !dialect) throw new SelfServiceError(400, 'account_protocol_unsupported');
-    // These adapters speak to one fixed host only.
-    if (dialect !== 'openai' && row.origin !== catalog.defaultOrigin)
+    if (!catalog) throw new SelfServiceError(400, 'account_provider_retired');
+    if (!dialect) throw new SelfServiceError(400, 'account_protocol_unsupported');
+    if (row.origin !== catalog.defaultOrigin)
       throw new SelfServiceError(400, 'account_origin_unsupported');
     if (
       row.credential_configured !== true &&
@@ -1304,11 +1294,19 @@ export function createSelfServiceModels(
   ) {
     const account = await requireAccount(accountId);
     const policy = await readDiscoveryPolicy(connection, account);
+    const allowedEntries = entries.filter(
+      (entry): entry is CatalogEntry =>
+        'modality' in entry &&
+        (!isFreeCatalogOnlyProviderKind(account.providerKind) ||
+          isVerifiedFreeModelPair(
+            account.providerKind,
+            entry.id,
+            account.defaultBasePath,
+            entry.modality,
+          )),
+    );
     const selected = new Set(
-      selectDiscoveryCandidates(
-        policy.effective,
-        entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
-      ).map((entry) => entry.id),
+      selectDiscoveryCandidates(policy.effective, allowedEntries).map((entry) => entry.id),
     );
     return {
       policy,
@@ -1333,14 +1331,19 @@ export function createSelfServiceModels(
       await lock(tx);
       const account = await requireAccount(accountId, tx);
       const policy = await readDiscoveryPolicy(connection, account, tx);
-      const selected = new Set(
-        (policy.effective === 'all'
+      const policyEntries =
+        policy.effective === 'all'
           ? entries
           : selectDiscoveryCandidates(
               policy.effective,
               entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
-            )
-        ).map((entry) => entry.id),
+            );
+      const selected = new Set(
+        policyEntries
+          .filter((entry) =>
+            isAllowedCatalogModel(account.providerKind, entry.id, account.defaultBasePath),
+          )
+          .map((entry) => entry.id),
       );
       const existing = await listModels(tx);
       const known = new Set(
@@ -1379,7 +1382,7 @@ export function createSelfServiceModels(
       const aliases = added.map((model) => model.id);
       const occupied = new Set([
         ...existing.map((model) => model.id),
-        ...(await listRouters(tx, false)).routers.map((router) => router.id),
+        ...(await listRouters(tx)).routers.map((router) => router.id),
       ]);
       if (aliases.some((alias) => occupied.has(alias)) || new Set(aliases).size !== aliases.length)
         throw new SelfServiceError(409);
@@ -1406,7 +1409,7 @@ export function createSelfServiceModels(
     return durable.transaction(async (tx) => {
       await lock(tx);
       await collision(tx, ids);
-      const { routers } = await listRouters(tx, false);
+      const { routers } = await listRouters(tx);
       if (routers.some((router) => ids.includes(router.id))) throw new SelfServiceError(409);
       const existing = new Map((await listModels(tx)).map((model) => [model.id, model]));
       if (existing.size + ids.filter((modelId) => !existing.has(modelId)).length > MODEL_LIMIT)
@@ -1436,6 +1439,14 @@ export function createSelfServiceModels(
         };
         const account = accounts.get(next.accountId) ?? (await requireAccount(next.accountId, tx));
         accounts.set(next.accountId, account);
+        if (
+          !isAllowedCatalogModel(
+            account.providerKind,
+            next.upstreamModelId,
+            next.basePath ?? account.defaultBasePath,
+          )
+        )
+          throw new SelfServiceError(400);
         requireFinalProvider(next, account);
         const confirmed = requireWriteModality(
           next.accountId,
@@ -1488,7 +1499,7 @@ export function createSelfServiceModels(
     return durable.transaction(async (tx) => {
       // Router saves take the same lock, so no model can be ranked while it is being removed.
       await lock(tx);
-      requireUnranked((await listRouters(tx, false)).routers, ids);
+      requireUnranked((await listRouters(tx)).routers, ids);
       const removed = await tx.query(
         'DELETE FROM self_service_registered_models WHERE model_id=ANY($1::text[]) RETURNING model_id',
         [ids],
@@ -1519,7 +1530,7 @@ export function createSelfServiceModels(
       const revoking =
         mutation.action === 'delete' || (mutation.action === 'set-enabled' && !mutation.enabled);
       if (!revoking) await collision(tx, [modelId]);
-      const routers = await listRouters(tx, false);
+      const routers = await listRouters(tx);
       if (!revoking && routers.routers.some((r) => r.id === modelId))
         throw new SelfServiceError(409);
       const models = await listModels(tx);
@@ -1588,11 +1599,11 @@ export function createSelfServiceModels(
       let written: RegisteredModel | undefined;
       let confirmedUnclassified = false;
       if ('model' in mutation) {
-        const editingRetired =
+        const editingClosed =
           mutation.action === 'update' &&
           existing !== undefined &&
-          (await isRetiredStoredAccount(existing.accountId, tx));
-        if (editingRetired && existing) {
+          (await isClosedStoredAccount(existing.accountId, tx));
+        if (editingClosed && existing) {
           const basePath = mutation.model.basePath ?? existing.basePath;
           const sameBinding =
             basePath === existing.basePath &&
@@ -1626,6 +1637,14 @@ export function createSelfServiceModels(
           const enablingTransition =
             mutation.action === 'update' && existing?.enabled === false && mutation.model.enabled;
           if (mutation.action === 'create' || rebinding || enablingTransition) {
+            if (
+              !isAllowedCatalogModel(
+                account.providerKind,
+                mutation.model.upstreamModelId,
+                mutation.model.basePath ?? account.defaultBasePath,
+              )
+            )
+              throw new SelfServiceError(400);
             confirmedUnclassified = requireWriteModality(
               mutation.model.accountId,
               mutation.model.upstreamModelId,
@@ -1676,11 +1695,16 @@ export function createSelfServiceModels(
           if (!mutation.enabled) {
             model = { ...withoutOptIn, enabled: false };
           } else {
-            const unchangedRetired =
-              existing?.enabled === true && (await isRetiredStoredAccount(existing.accountId, tx));
+            const unchangedClosed =
+              existing?.enabled === true && (await isClosedStoredAccount(existing.accountId, tx));
             let chatOptIn = existing?.chatOptIn === true;
-            if (!unchangedRetired) {
-              requireFinalProvider(model, await requireAccount(model.accountId, tx));
+            if (!unchangedClosed) {
+              const account = await requireAccount(model.accountId, tx);
+              if (
+                !isAllowedCatalogModel(account.providerKind, model.upstreamModelId, model.basePath)
+              )
+                throw new SelfServiceError(400);
+              requireFinalProvider(model, account);
               confirmedUnclassified = requireWriteModality(
                 model.accountId,
                 model.upstreamModelId,
@@ -1695,7 +1719,10 @@ export function createSelfServiceModels(
             };
           }
         } else if (model.enabled && mutation.action !== 'update') {
-          requireFinalProvider(model, await requireAccount(model.accountId, tx));
+          const account = await requireAccount(model.accountId, tx);
+          if (!isAllowedCatalogModel(account.providerKind, model.upstreamModelId, model.basePath))
+            throw new SelfServiceError(400);
+          requireFinalProvider(model, account);
         }
         const eventId = await audit(
           tx,
@@ -1799,6 +1826,15 @@ export function createSelfServiceModels(
       await loadClassifications([current.model], tx, true);
       const classification = classifyModel(current.model.accountId, current.model.upstreamModelId);
       if (parsed.data.enabled) {
+        const account = await requireAccount(current.model.accountId, tx);
+        if (
+          !isAllowedCatalogModel(
+            account.providerKind,
+            current.model.upstreamModelId,
+            current.model.basePath,
+          )
+        )
+          throw new SelfServiceError(400);
         if (isHardBlockedModality(classification) || !requiresOperatorConfirmation(classification))
           throw new SelfServiceError(400, 'model_modality_unsupported');
       }
@@ -1849,64 +1885,16 @@ export function createSelfServiceModels(
       };
     });
   }
-  function saveRouters(
-    context: ProviderAccountAuditContext,
-    input: FreePlanMutationInput,
-  ): Promise<{ readonly freePlan: FreePlanSnapshot }>;
-  function saveRouters(
+  async function saveRouters(
     context: ProviderAccountAuditContext,
     input: unknown,
-  ): Promise<{ readonly generation: number; readonly routers: RouterModel[] }>;
-  async function saveRouters(context: ProviderAccountAuditContext, input: unknown) {
-    if (
-      typeof input === 'object' &&
-      input !== null &&
-      !Array.isArray(input) &&
-      (input as Record<string, unknown>).action === 'free-plan'
-    ) {
-      const mutation = freePlanMutationSchema.safeParse(input);
-      if (!mutation.success) throw new SelfServiceError(400);
-      try {
-        return await durable.transaction(async (tx) => {
-          const auditWrites = async (metadata: {
-            readonly operation: string;
-            readonly resourceId: string | null;
-          }) => {
-            await audit(tx, context, metadata.operation, metadata.resourceId, 'allowed');
-          };
-          const freePlan =
-            'defaultOn' in mutation.data
-              ? await saveFreePlanGlobal(tx, {
-                  expectedRevision: mutation.data.expectedRevision,
-                  defaultOn: mutation.data.defaultOn,
-                  now: now(),
-                  audit: auditWrites,
-                })
-              : await saveFreePlanOverride(tx, {
-                  expectedRevision: mutation.data.expectedRevision,
-                  accountId: mutation.data.accountId,
-                  enabled: mutation.data.enabled,
-                  now: now(),
-                  audit: auditWrites,
-                });
-          return { freePlan };
-        });
-      } catch (error) {
-        if (error instanceof FreePlanStoreError) {
-          if (error.status === 409) throw new SelfServiceError(409);
-          if (error.status === 404) throw new SelfServiceError(404, 'account_not_found');
-          if (error.status === 400) throw new SelfServiceError(400);
-          throw new SelfServiceError(503);
-        }
-        throw error;
-      }
-    }
+  ): Promise<{ readonly generation: number; readonly routers: RouterModel[] }> {
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
     const { expectedGeneration } = parsed.data;
     return durable.transaction(async (tx) => {
       await lock(tx);
-      const current = await listRouters(tx, false);
+      const current = await listRouters(tx);
       if (current.generation !== expectedGeneration) throw new SelfServiceError(409);
       const previousById = new Map(current.routers.map((router) => [router.id, router]));
       // Old editors omit purpose: preserve a stored non-chat router purpose rather than
@@ -1957,19 +1945,29 @@ export function createSelfServiceModels(
       ];
       if (validationTargets.length) {
         const accounts = await tx.query(
-          'SELECT provider_kind,origin FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
+          'SELECT account_id,provider_kind,origin FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
           [[...new Set(validationTargets.map((target) => target.accountId))]],
         );
-        if (
-          accounts.rows.some((value) => {
-            const account = selfServiceRow(value);
-            return (
-              isRetiredProviderKind(account.provider_kind) ||
-              isKnownRetiredDestination(account.origin)
-            );
-          })
-        )
-          throw new SelfServiceError(400, 'account_provider_retired');
+        const accountById = new Map<string, Record<string, unknown>>();
+        for (const value of accounts.rows) {
+          const account = selfServiceRow(value);
+          if (typeof account.account_id !== 'string') continue;
+          accountById.set(account.account_id, account);
+        }
+        for (const target of validationTargets) {
+          const account = accountById.get(target.accountId);
+          if (!account) continue;
+          if (isClosedProviderIdentity(account.provider_kind, account.origin))
+            throw new SelfServiceError(400, 'account_provider_retired');
+          if (
+            !isAllowedCatalogModel(
+              String(account.provider_kind),
+              target.upstreamModelId,
+              target.basePath,
+            )
+          )
+            throw new SelfServiceError(400);
+        }
       }
       await loadClassifications(validationTargets, tx, true);
       // Validate additions and purpose changes per router. Existing same-purpose legacy
@@ -2026,6 +2024,8 @@ export function createSelfServiceModels(
       const provider = await account(model.accountId, client);
       // Attested route editing understands direct OpenAI-compatible destinations only.
       if (provider?.dialect !== 'openai') continue;
+      if (!isAllowedCatalogModel(provider.providerKind, model.upstreamModelId, model.basePath))
+        continue;
       providers.set(provider.id, {
         id: provider.id,
         origin: provider.origin,

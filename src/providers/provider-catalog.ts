@@ -45,6 +45,120 @@ export const PROVIDER_ACCOUNT_KINDS = [
 
 export type ProviderAccountKind = (typeof PROVIDER_ACCOUNT_KINDS)[number];
 
+/** A — major general API providers (2). */
+export const GENERAL_API_PROVIDER_KINDS = ['openai', 'anthropic'] as const;
+
+/** A+B — general API providers also eligible for verified free pairs (10). */
+export const GENERAL_AND_FREE_PROVIDER_KINDS = [
+  'google',
+  'groq',
+  'cerebras',
+  'nvidia',
+  'mistral',
+  'cohere',
+  'cloudflare',
+  'huggingface',
+  'ollama',
+  'zhipu',
+] as const;
+
+/** B — FreeLLMAPI free offering only, gated by transport + verified exact pairs (21). */
+export const FREE_CATALOG_ONLY_PROVIDER_KINDS = [
+  'pollinations',
+  'kilo',
+  'ovh',
+  'aihorde',
+  'llm7',
+  'routeway',
+  'requesty',
+  'navy',
+  'xkiro',
+  'sealion',
+  'longcat',
+  'modelscope',
+  'unorouter',
+  'orcarouter',
+  'cheapllm',
+  'llmkiwi',
+  'powertokens',
+  'bazaarlink',
+  'typhoon',
+  'zro',
+  'electronhub',
+] as const;
+
+/** C — closed to registration and execution, including historical rows (8). */
+export const CLOSED_PROVIDER_KINDS = [
+  'puter',
+  'iteracompute',
+  'onomeo',
+  'siliconflow',
+  'aion',
+  'opencode',
+  'codex',
+  'custom',
+] as const;
+
+const GENERAL_API_KINDS = new Set<string>(GENERAL_API_PROVIDER_KINDS);
+const GENERAL_AND_FREE_KINDS = new Set<string>(GENERAL_AND_FREE_PROVIDER_KINDS);
+const FREE_CATALOG_ONLY_KINDS = new Set<string>(FREE_CATALOG_ONLY_PROVIDER_KINDS);
+const CLOSED_KINDS = new Set<string>(CLOSED_PROVIDER_KINDS);
+
+function normalizedProviderKind(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+}
+
+export function isClosedProviderKind(value: unknown): boolean {
+  const kind = normalizedProviderKind(value);
+  return kind !== undefined && CLOSED_KINDS.has(kind);
+}
+
+export function isFreeCatalogOnlyProviderKind(value: unknown): boolean {
+  const kind = normalizedProviderKind(value);
+  return kind !== undefined && FREE_CATALOG_ONLY_KINDS.has(kind);
+}
+
+/**
+ * Reviewed signed-catalog entries only. The signed freellmapi.co roster is not bundled in Git;
+ * entries require recorded revision/date, exact provider + upstream ID, supported modality,
+ * pinned origin and path. An empty catalog keeps every B-only provider inactive.
+ */
+export interface ReviewedFreeModelEntry {
+  readonly providerKind: ProviderAccountKind;
+  readonly upstreamModelId: string;
+  readonly basePath: string;
+  readonly modality: 'chat' | 'image' | 'video' | 'audio' | 'embeddings' | 'rerank' | 'moderation';
+  readonly origin: string;
+  readonly catalogRevision: string;
+  readonly recordedAt: string;
+}
+
+export const REVIEWED_FREE_MODEL_CATALOG: readonly ReviewedFreeModelEntry[] = Object.freeze([]);
+
+export function isVerifiedFreeModelPair(
+  providerKind: string,
+  upstreamModelId: string,
+  basePath: string,
+  modality: string,
+  entries: readonly ReviewedFreeModelEntry[] = REVIEWED_FREE_MODEL_CATALOG,
+): boolean {
+  const kind = normalizedProviderKind(providerKind);
+  if (kind === undefined) return false;
+  const catalogEntry = STORED_CATALOG_BY_KIND.get(kind);
+  if (!catalogEntry) return false;
+  return entries.some(
+    (pair) =>
+      pair.providerKind === kind &&
+      pair.upstreamModelId === upstreamModelId &&
+      pair.basePath === basePath &&
+      pair.modality === modality &&
+      pair.origin === catalogEntry.defaultOrigin &&
+      pair.basePath === catalogEntry.apiBasePath &&
+      pair.catalogRevision.trim() !== '' &&
+      pair.recordedAt.trim() !== '',
+  );
+}
+
 export const PROVIDER_AUTH_MECHANISMS = [
   'api_key',
   'oauth_token',
@@ -121,7 +235,7 @@ export interface ProviderCatalogEntry {
   readonly colorSlot: number;
 }
 
-export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
+const STORED_PROVIDER_CATALOG_ENTRIES: readonly ProviderCatalogEntry[] = Object.freeze([
   {
     kind: 'openai',
     name: 'OpenAI',
@@ -702,29 +816,64 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
   },
 ]);
 
-/** Historical defaults only; never included in new-account choices or execution admission. */
-export type StoredProviderDefaults = Pick<
-  ProviderCatalogEntry,
-  'kind' | 'name' | 'billingTier' | 'authMechanism' | 'defaultQuota' | 'colorSlot'
->;
-const RETIRED_PROVIDER_DEFAULTS: StoredProviderDefaults = {
+/** Historical stored metadata; never included in new-account choices or execution admission. */
+export type StoredProviderDefaults = ProviderCatalogEntry;
+const RETIRED_PROVIDER_DEFAULTS: ProviderCatalogEntry = {
   kind: 'openrouter',
   name: 'OpenRouter',
+  category: 'standard',
   billingTier: 'free',
+  protocol: 'openai_compat',
+  defaultOrigin: 'https://openrouter.ai',
+  apiBasePath: '/api/v1',
+  signupUrl: 'https://openrouter.ai',
   authMechanism: 'api_key',
+  keylessAllowed: false,
   defaultQuota: { unit: 'RPD', limit: 50, rpm: 20, resetPolicy: 'midnight_utc' },
   colorSlot: 3,
 };
 
-export function getStoredProviderCatalogEntry(kind: string): StoredProviderDefaults | undefined {
-  return kind.trim().toLowerCase() === 'openrouter'
-    ? RETIRED_PROVIDER_DEFAULTS
-    : getProviderCatalogEntry(kind);
+const STORED_CATALOG_BY_KIND = new Map<string, ProviderCatalogEntry>([
+  ...STORED_PROVIDER_CATALOG_ENTRIES.map((entry) => [entry.kind, entry] as const),
+  ['openrouter', RETIRED_PROVIDER_DEFAULTS],
+]);
+
+function hasVerifiedSupportedFreePairs(kind: string): boolean {
+  const entry = STORED_CATALOG_BY_KIND.get(kind);
+  if (!entry) return false;
+  if (!['openai', 'openai_compat', 'google', 'cloudflare_compat'].includes(entry.protocol)) {
+    return false;
+  }
+  return REVIEWED_FREE_MODEL_CATALOG.some(
+    (pair) =>
+      pair.providerKind === kind &&
+      pair.origin === entry.defaultOrigin &&
+      pair.basePath === entry.apiBasePath &&
+      pair.modality === 'chat' &&
+      pair.catalogRevision.trim() !== '' &&
+      pair.recordedAt.trim() !== '',
+  );
 }
+
+export function isSelectableProviderKind(value: unknown): value is ProviderAccountKind {
+  const kind = normalizedProviderKind(value);
+  if (kind === undefined) return false;
+  if (GENERAL_API_KINDS.has(kind) || GENERAL_AND_FREE_KINDS.has(kind)) return true;
+  return FREE_CATALOG_ONLY_KINDS.has(kind) && hasVerifiedSupportedFreePairs(kind);
+}
+
+export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze(
+  STORED_PROVIDER_CATALOG_ENTRIES.filter((entry) => isSelectableProviderKind(entry.kind)),
+);
 
 const CATALOG_BY_KIND = new Map<string, ProviderCatalogEntry>(
   PROVIDER_CATALOG.map((entry) => [entry.kind, entry]),
 );
+
+export function getStoredProviderCatalogEntry(kind: string): ProviderCatalogEntry | undefined {
+  const normalized = normalizedProviderKind(kind);
+  return normalized === undefined ? undefined : STORED_CATALOG_BY_KIND.get(normalized);
+}
 
 export function isProviderAccountKind(value: unknown): value is ProviderAccountKind {
   return typeof value === 'string' && (PROVIDER_ACCOUNT_KINDS as readonly string[]).includes(value);

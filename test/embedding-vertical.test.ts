@@ -596,3 +596,60 @@ test('identical embedding model fallback is precontact-only, and provider denial
     await f.close();
   }
 });
+
+test('embedding account admission keeps exact OpenAI kind and pinned canonical origin through models.account', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.connection.transaction(async (tx) =>
+      tx.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+          'utf8',
+        ),
+      ),
+    );
+    await f.addAccount({
+      accountId: 'groq-exact',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.addAccount({
+      accountId: 'openai-pinned',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+    });
+    await f.addAccount({
+      accountId: 'openai-tampered',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+    });
+    await f.connection.query(
+      "UPDATE management_provider_accounts SET origin='https://evil.example.com' WHERE account_id='openai-tampered'",
+      [],
+    );
+    const configuration = createEmbeddingConfiguration({
+      connection: f.connection,
+      models: f.service,
+      now: () => 1000,
+      enabled: true,
+    });
+    await assert.rejects(
+      configuration.requireAccount('groq-exact'),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+    await assert.rejects(
+      configuration.requireAccount('openai-tampered'),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+    assert.equal(
+      (await configuration.requireAccount('openai-pinned')).origin,
+      'https://api.openai.com',
+    );
+    await assert.rejects(
+      configuration.writeModel(actor, { accountId: 'groq-exact', enabled: true }),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+  } finally {
+    await f.close();
+  }
+});

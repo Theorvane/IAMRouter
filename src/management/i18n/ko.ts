@@ -2002,7 +2002,7 @@ export const ko: LocaleDictionary = {
   // Native Provider Catalog, Account Connection & Quota Caps
   'providers.catalogTitle': '네이티브 공급자 카탈로그 및 빠른 연결',
   'providers.catalogSubtitle':
-    '내장 무료 티어, OAuth/계정 세션 또는 표준 공급자를 선택하면 HTTPS 오리진, 온보딩 가이드 및 기본 할당량이 자동 입력됩니다.',
+    '지원되는 공급자를 선택하면 고정 HTTPS 오리진, 온보딩 안내 및 기본 할당량이 자동 입력됩니다.',
   'providers.catalogFilterAll': '전체 ({{count}})',
   'providers.catalogFilterFree': '무료 티어 ({{count}})',
   'providers.catalogFilterAccount': '계정 · OAuth ({{count}})',
@@ -2057,7 +2057,7 @@ export const ko: LocaleDictionary = {
   'providers.reset.weekly_utc': '주간 (UTC)',
   'providers.reset.monthly_utc': '월간 (UTC)',
   'providers.shadcnSubtitle':
-    '무료 티어, OAuth/계정 세션 및 종량제 공급자를 암호화된 자격 증명 보관 및 계정별 할당량 상한과 함께 연결합니다.',
+    '지원되는 공급자를 암호화된 자격 증명 보관 및 계정별 할당량 상한과 함께 연결합니다.',
   'providers.noAccountsTitle': '연결된 공급자 계정이 없습니다',
   'providers.registerCardTitle': '공급자 계정 연결',
   'providers.errAccountIdentifierRequired': '공급자 계정 ID와 API 토큰을 모두 입력하세요.',
@@ -2071,6 +2071,7 @@ export const ko: LocaleDictionary = {
   'providers.colKeyStatus': '키 상태',
   'providers.colQuotaCap': '할당량 한도',
   'providers.colEnabled': '활성',
+  'providers.typeBadgeUnavailable': '사용 불가',
   'providers.typeBadgeFree': '무료',
   'providers.typeBadgeCustom': '커스텀',
   'providers.typeBadgePayg': '종량제',
@@ -2104,7 +2105,7 @@ export const ko: LocaleDictionary = {
   'providers.customAddSubmit': '커스텀 공급자 추가',
   'providers.catalogModalTitle': '공급자 추가',
   'providers.catalogModalSubtitle':
-    '기본 제공 공급자를 선택해 공식 HTTPS 오리진과 기본 할당량을 자동 입력하거나 커스텀 엔드포인트를 추가하세요.',
+    '지원되는 공급자를 선택하면 고정 HTTPS 오리진과 기본 할당량이 자동 입력됩니다.',
   'providers.backToCatalog': '카탈로그로 돌아가기',
   'providers.switchToKeylessLabel': '키 없는 모드로 전환 (API 키 불필요)',
   'providers.toggleEnabledAria': '{{accountId}} 활성 상태 전환',

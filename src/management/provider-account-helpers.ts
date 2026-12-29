@@ -1,6 +1,8 @@
+import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
+
 /**
  * Browser-safe pure helpers shared by the built-in management dashboard and
- * the shadcn workspace for list-first /providers management and custom provider flows.
+ * the shadcn workspace for list-first /providers management and historical rows.
  */
 
 const CLOUDFLARE_IDENT_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u;
@@ -127,7 +129,7 @@ export function isValidPublicHttpsOriginClient(raw: string): boolean {
   return true;
 }
 
-export type ProviderRowTypeBadge = 'custom' | 'keyless' | 'free' | 'payg';
+export type ProviderRowTypeBadge = 'unavailable' | 'keyless' | 'general';
 
 export function classifyProviderRowType(input: {
   readonly providerKind: string;
@@ -135,12 +137,9 @@ export function classifyProviderRowType(input: {
   readonly authMechanism?: string | undefined;
   readonly credentialConfigured: boolean;
 }): ProviderRowTypeBadge {
-  if (input.providerKind === 'custom') return 'custom';
+  if (!getProviderCatalogEntry(input.providerKind)) return 'unavailable';
   if (!input.credentialConfigured && input.authMechanism === 'keyless_or_api_key') {
     return 'keyless';
   }
-  if (input.billingTier === 'free' || input.billingTier === 'account') {
-    return 'free';
-  }
-  return 'payg';
+  return 'general';
 }
