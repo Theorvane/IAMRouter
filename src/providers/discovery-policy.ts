@@ -6,19 +6,25 @@ export function defaultDiscoveryPolicy(providerKind: string): DiscoveryPolicy {
   return ['openai', 'google', 'mistral'].includes(providerKind) ? 'all' : 'reviewed';
 }
 export const REVIEWED_CANDIDATE_LIMIT = 500;
-const roundedZero = Symbol('rounded-json-zero');
+const roundedZeros = new WeakMap<object, Set<string>>();
+export function isRoundedJsonZero(owner: object, key: string): boolean {
+  return roundedZeros.get(owner)?.has(key) ?? false;
+}
 /** Preserve price uncertainty without changing any parsed number or the model-list shape. */
 export function parseDiscoveryJson(text: string): unknown {
   return JSON.parse(
     text,
-    function (this: object, _key: string, value: unknown, context?: { readonly source?: string }) {
+    function (this: object, key: string, value: unknown, context?: { readonly source?: string }) {
       if (
         typeof value === 'number' &&
         value === 0 &&
         (typeof context?.source !== 'string' ||
           !/^-?0(?:\.0+)?(?:e[+-]?\d+)?$/iu.test(context.source))
-      )
-        Object.defineProperty(this, roundedZero, { value: true });
+      ) {
+        const keys = roundedZeros.get(this) ?? new Set<string>();
+        keys.add(key);
+        roundedZeros.set(this, keys);
+      }
       return value;
     },
   );
@@ -34,7 +40,7 @@ export function hasExplicitFreePrice(entry: Record<string, unknown>): boolean {
     const value = entry[key];
     if (typeof value === 'string') return value.trim().toLowerCase() === 'free';
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    if ((value as { readonly [roundedZero]?: true })[roundedZero]) return false;
+    if (roundedZeros.has(value)) return false;
     const prices = value as Record<string, unknown>;
     return zero(prices.prompt) && zero(prices.completion) && Object.values(prices).every(zero);
   });
