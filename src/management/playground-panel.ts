@@ -46,6 +46,7 @@ export interface PlaygroundTrace {
     readonly possiblyBilled?: boolean;
     readonly contentDelivered?: boolean;
     readonly diagnosticReason?: string;
+    readonly retryBlockedBy?: string;
     readonly billingGuarantee?: string;
   }[];
   readonly excluded: readonly {
@@ -104,7 +105,6 @@ export function createPlaygroundSession(scope = '') {
     active() {
       return session.conversations.find((item) => item.id === session.activeId);
     },
-    /** Starts a conversation from the draft; the oldest one is dropped beyond fifty. */
     start(title: string) {
       const conversation: PlaygroundConversation = {
         id: `c${++next}`,
@@ -117,7 +117,6 @@ export function createPlaygroundSession(scope = '') {
       session.activeId = conversation.id;
       return conversation;
     },
-    /** Leaves the open conversation. An unsent new chat is kept; otherwise it starts blank. */
     leave(target: string, systemPrompt = '') {
       session.activeId = '';
       const { input, files, systemPrompt: prompt } = session.draft;
@@ -500,7 +499,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   let state: State = !env.enabled ? 'off' : env.canSend ? 'loading' : 'readonly';
   let targets: Target[] = [];
   let notices: Notice[] = [];
-  /** The last reload failed, so the choices are the last ones that were verified. */
   let stale = false;
   let running:
     | { conversation: PlaygroundConversation; abort: AbortController; startedAt: number }
@@ -583,7 +581,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     node.addEventListener('click', onClick);
     return node;
   };
-  /** Replaces one region and keeps keyboard focus on the same control. */
   const fill = (region: PlaygroundNode, ...children: (PlaygroundNode | undefined)[]) => {
     const focused = env.document.activeElement;
     const key =
@@ -655,7 +652,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         sampling[key] = { on: row.on === true, value: row.value };
       }
     } catch {
-      // Unreadable preferences fall back to the defaults.
+      // Keep defaults.
     }
   }
   /** Preferences only: prompts and answers never reach browser storage. */
@@ -719,8 +716,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           quiet,
           replies.some((reply) => reply.status === 403),
         );
-      // Everything is checked before anything is shown: a list that cannot be read must
-      // never bring back a model that eligibility or IAM had excluded.
+      // Incomplete lists must never restore excluded models.
       const models = readModels(await modelReply.json());
       const routers = readRouters(await routerReply.json());
       const callable = readCallable(await callableReply.json());
@@ -781,7 +777,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     }
     renderAll();
   }
-  /** A failed refresh keeps the last verified choices; a failed first load offers none. */
   function loadFailed(quiet: boolean, denied: boolean) {
     if (quiet && !denied) {
       stale = true;
@@ -860,7 +855,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const rows = rowsOf((value as { data?: unknown }).data, (row) => texts(row, 'id'));
     return new Set((rows as { id: string }[]).map((row) => row.id));
   }
-  /** A saved target can disappear; say so instead of quietly calling a different model. */
   function settleTarget() {
     const owner = settingsOwner();
     const first = targets[0];
@@ -910,7 +904,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       if (sampling[key].on) body[fields[key].wire] = sampling[key].value;
     return body;
   }
-  /** Mirrors the server's own size rule, so an oversized conversation never costs a request. */
   function problem(body: Record<string, unknown>): Notice | undefined {
     const chosen = target();
     if (!chosen) return { key: 'playground.notice.noTarget' };
@@ -1042,7 +1035,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         seconds: Math.floor((env.now() - running.startedAt) / 1000),
       });
   }
-  /** Accepts only the fields it shows; anything unexpected becomes a readable error. */
   function readAnswer(
     status: number,
     payload: unknown,
@@ -1117,7 +1109,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           }),
     };
   }
-  /** Turns a failure into what happened, what to do next and where to do it. */
   function explain(turn: PlaygroundTurn): {
     key: string;
     vars?: Record<string, string | number>;
@@ -1141,6 +1132,8 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     if (turn.status === 502) return error('upstream', rejectedKey ? 'providers' : undefined);
     if (turn.code === 'credential_unavailable') return error('credential', 'providers');
     if (turn.status === 503) return error('unavailable');
+    if (turn.status === 504)
+      return error(turn.code === 'playground_timeout' ? 'timeout' : 'proxyTimeout');
     return error('unexpected');
   }
   function attemptReason(attempt: PlaygroundTrace['attempts'][number]) {
@@ -1195,7 +1188,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   function addFiles(list: ArrayLike<PanelFile> | null | undefined) {
     const incoming = Array.from(list ?? []);
     if (!incoming.length || state !== 'ready') return;
-    // The files belong to the conversation that is open now, whatever is open once they are read.
+    // Bind files before the user can switch chats.
     const owner = settingsOwner();
     const rejected: Notice[] = [];
     for (const item of incoming) {
@@ -1216,7 +1209,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         rejected.push({ key: 'playground.file.size', vars: { name } });
         continue;
       }
-      // Its place is taken before the read starts, so overlapping drops share one limit.
+      // Pending reads count toward the limit.
       const entry: PlaygroundFile = { name, bytes: item.size };
       owner.files.push(entry);
       void readFile(owner, entry, item);
@@ -1233,7 +1226,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     } catch {
       entry.problem = 'unreadable';
     }
-    // Another conversation is open, or the file was removed: nothing on screen changes.
+    // Ignore stale reads.
     if (!alive || owner !== settingsOwner() || !owner.files.includes(entry)) return;
     if (!owner.files.some(pending))
       notices = notices.filter((notice) => notice.key !== 'playground.file.reading');
@@ -1243,7 +1236,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   function pending(item: PlaygroundFile) {
     return item.text === undefined && !item.problem;
   }
-  /** Moves unreadable files of the open conversation from its list to a message. */
   function reportFiles() {
     const owner = settingsOwner();
     for (const { name, problem: reason } of owner.files)
@@ -1525,8 +1517,10 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     else if (top !== undefined) thread.scrollTop = top;
   }
   function turnRow(turn: PlaygroundTurn, index: number, last: boolean) {
+    const proxyTimeout =
+      turn.kind === 'error' && turn.status === 504 && turn.code !== 'playground_timeout';
     const again =
-      last && !running && state === 'ready'
+      last && !running && state === 'ready' && !proxyTimeout
         ? button('retry', t('playground.retry'), retry, { icon: 'retry', kind: 'ghost' })
         : undefined;
     if (turn.role === 'user')
@@ -2445,7 +2439,6 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   reportFiles();
   void load();
   return {
-    /** Repaints labels after a locale change without losing drafts or a running request. */
     refresh: () => renderAll(),
     dispose,
   };

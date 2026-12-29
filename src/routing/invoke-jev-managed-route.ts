@@ -1,6 +1,10 @@
 import type { AuditAttribution } from '../audit/attribution.ts';
 import { validRetryAfterSeconds } from '../providers/retry-after.ts';
 import { snapshotUpstreamStatus, type UpstreamStatus } from '../providers/upstream-status.ts';
+import type {
+  AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
+  AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
+} from '../shared/audit/event-projection.ts';
 import { captureAttemptUsage, type UsageHandoff } from '../usage/capture-attempt.ts';
 import {
   authorizeCandidates,
@@ -29,6 +33,14 @@ interface AuditBase extends AuditAttribution {
 }
 
 export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'timeout' | 'other';
+export type AttemptAbortCause = 'client-abort' | 'deadline' | 'attempt-timeout';
+export type AttemptDiagnosticReason = (typeof AUDIT_ATTEMPT_DIAGNOSTIC_REASONS)[number];
+export type AttemptRetryBlockedBy = (typeof AUDIT_ATTEMPT_RETRY_BLOCKED_BY)[number];
+export interface ManagedAttemptClassification
+  extends Omit<ClassifiedRoutingFailure, 'diagnosticReason'> {
+  readonly diagnosticReason?: Http404DiagnosticReason | AttemptDiagnosticReason;
+  readonly retryBlockedBy?: AttemptRetryBlockedBy;
+}
 
 /** An adapter must classify a failure and report whether an upstream response or content began. */
 export class DirectProviderFailure extends Error {
@@ -43,9 +55,17 @@ export class DirectProviderFailure extends Error {
   readonly hardQuotaOrPayment: boolean;
   readonly clientAborted: boolean;
   readonly diagnosticReason?: Http404DiagnosticReason;
+  abortCause?: AttemptAbortCause;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
   readonly httpStatus?: number;
+
+  get classificationCategory(): DirectProviderFailureCategory {
+    return this.category === 'other' &&
+      (this.abortCause === 'deadline' || this.abortCause === 'attempt-timeout')
+      ? 'timeout'
+      : this.category;
+  }
 
   constructor(
     category: DirectProviderFailureCategory,
@@ -134,6 +154,8 @@ export type ManagedRouteAuditEvent =
       readonly outcome: 'succeeded' | 'failed';
       readonly failureCategory?: DirectProviderFailureCategory;
       readonly possiblyBilled?: boolean;
+      readonly diagnosticReason?: AttemptDiagnosticReason;
+      readonly retryBlockedBy?: AttemptRetryBlockedBy;
       readonly jevJudgment?: JevJudgmentSummary;
     })
   | (AuditBase & {
@@ -151,7 +173,7 @@ export interface ManagedAttemptOutcome {
   readonly latencyMs: number;
   readonly possiblyBilled: boolean;
   readonly contentDelivered: boolean;
-  readonly classification?: ClassifiedRoutingFailure;
+  readonly classification?: ManagedAttemptClassification;
   readonly fallbackReason?: string;
   readonly jevJudgment?: JevJudgmentSummary;
 }
@@ -160,7 +182,7 @@ export type ManagedAttemptAdmission =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'cooldown' | 'circuit-open' | 'quota';
+      readonly reason: 'cooldown' | 'circuit-open' | 'quota' | 'deadline';
       readonly untilMs?: number;
     };
 
@@ -318,9 +340,18 @@ export async function invokeManagedRoute<T>(
   let earlierAttemptPossiblyBilled = false;
   let executedAttemptNumber = 0;
   let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | undefined;
+  const nowMs = () => input.ports.now?.() ?? Date.now();
   for (const [index, candidate] of attempts.entries()) {
+    // The initial attempt is governed by admission. The route budget vetoes retries.
+    if (
+      index > 0 &&
+      (input.clientSignal?.aborted ||
+        (input.deadlineAtMs !== undefined && nowMs() >= input.deadlineAtMs))
+    )
+      break;
     const admission = await input.ports.beforeAttempt?.(candidate);
     if (admission && !admission.allowed) {
+      if (admission.reason === 'deadline') break;
       lastSkipReason = admission.reason;
       input.ports.onAttemptOutcome?.({
         attemptNumber: 0,
@@ -334,7 +365,7 @@ export async function invokeManagedRoute<T>(
       continue;
     }
     const attemptNumber = ++executedAttemptNumber;
-    const startedAt = input.ports.now?.() ?? Date.now();
+    const startedAt = nowMs();
     async function usageUnavailable(outcome: 'succeeded' | 'failed', possiblyBilled: boolean) {
       try {
         await input.ports.writeAudit({
@@ -356,7 +387,10 @@ export async function invokeManagedRoute<T>(
     } catch (error) {
       const failure = error instanceof DirectProviderFailure ? error : undefined;
       const possiblyBilled = failure?.possiblyBilled ?? false;
-      const clientAborted = failure?.clientAborted === true || input.clientSignal?.aborted === true;
+      const clientAborted =
+        failure?.abortCause !== undefined
+          ? failure.abortCause === 'client-abort'
+          : failure?.clientAborted === true || input.clientSignal?.aborted === true;
       const hardQuotaOrPayment = failure?.hardQuotaOrPayment === true;
       if (input.captureUnbilledFailures || !failure || failure.responseStarted || possiblyBilled) {
         try {
@@ -380,23 +414,12 @@ export async function invokeManagedRoute<T>(
         }
       }
       earlierAttemptPossiblyBilled ||= possiblyBilled;
-      try {
-        await input.ports.writeAudit({
-          ...base,
-          kind: 'attempt',
-          candidateId: candidate.id,
-          outcome: 'failed',
-          ...(failure ? { failureCategory: failure.category } : {}),
-          possiblyBilled,
-        });
-      } catch {
-        return { status: 'failed', reason: 'outcome-audit-unavailable', possiblyBilled: true };
-      }
-      const finishedAt = input.ports.now?.() ?? Date.now();
+      const finishedAt = nowMs();
       const latencyMs = Math.max(0, finishedAt - startedAt);
-      const classification: ClassifiedRoutingFailure = failure
+      const abortCause = failure?.abortCause;
+      const baseClassification: ManagedAttemptClassification = failure
         ? classifyRoutingFailure({
-            category: failure.category,
+            category: failure.classificationCategory,
             httpStatus: failure.httpStatus ?? failure.upstreamStatus,
             contentDelivered: failure.contentDelivered,
             retryAfterSeconds: failure.retryAfterSeconds,
@@ -413,18 +436,62 @@ export async function invokeManagedRoute<T>(
           })
         : { disposition: 'stop', cause: 'other', healthSignal: 'none' };
       const budgetExceeded = input.deadlineAtMs !== undefined && finishedAt >= input.deadlineAtMs;
+      const deadlineExceeded = budgetExceeded || abortCause === 'deadline';
       const retryable =
         failure !== undefined &&
-        classification.disposition === 'failover' &&
-        !budgetExceeded &&
+        baseClassification.disposition === 'failover' &&
+        !deadlineExceeded &&
         !clientAborted &&
+        !input.clientSignal?.aborted &&
         !hardQuotaOrPayment &&
         index < attempts.length - 1;
+      let diagnosticReason: AttemptDiagnosticReason | undefined;
+      let retryBlockedBy: AttemptRetryBlockedBy | undefined;
+      if (
+        failure !== undefined &&
+        failure.diagnosticReason === undefined &&
+        (failure.httpStatus ?? failure.upstreamStatus) !== 404
+      ) {
+        if (clientAborted) {
+          diagnosticReason = 'aborted';
+          retryBlockedBy = 'client-abort';
+        } else if (
+          abortCause === 'deadline' ||
+          abortCause === 'attempt-timeout' ||
+          baseClassification.cause === 'timeout'
+        ) {
+          diagnosticReason = 'timeout';
+          retryBlockedBy = deadlineExceeded
+            ? 'deadline'
+            : index === attempts.length - 1 && baseClassification.disposition === 'failover'
+              ? 'attempt-limit'
+              : 'none';
+        }
+      }
+      const classification: ManagedAttemptClassification = {
+        ...baseClassification,
+        ...(diagnosticReason === undefined ? {} : { diagnosticReason }),
+        ...(retryBlockedBy === undefined ? {} : { retryBlockedBy }),
+      };
       const fallbackReason = retryable
         ? classification.cause
-        : budgetExceeded && classification.disposition === 'failover'
+        : deadlineExceeded && classification.disposition === 'failover'
           ? 'deadline-exceeded'
           : classification.cause;
+      try {
+        await input.ports.writeAudit({
+          ...base,
+          kind: 'attempt',
+          candidateId: candidate.id,
+          outcome: 'failed',
+          ...(failure ? { failureCategory: failure.category } : {}),
+          possiblyBilled,
+          ...(diagnosticReason === undefined ? {} : { diagnosticReason }),
+          ...(retryBlockedBy === undefined ? {} : { retryBlockedBy }),
+        });
+      } catch {
+        return { status: 'failed', reason: 'outcome-audit-unavailable', possiblyBilled: true };
+      }
       input.ports.onAttemptOutcome?.({
         attemptNumber,
         candidate,
@@ -433,7 +500,8 @@ export async function invokeManagedRoute<T>(
         possiblyBilled,
         contentDelivered: failure?.contentDelivered ?? false,
         classification:
-          budgetExceeded && classification.disposition === 'failover'
+          (deadlineExceeded || input.clientSignal?.aborted) &&
+          classification.disposition === 'failover'
             ? { ...classification, disposition: 'stop' }
             : classification,
         fallbackReason,

@@ -105,7 +105,10 @@ function fixture(
   const reply = (status: number, body: unknown) => ({
     status,
     ok: status < 400,
-    json: async () => body,
+    json: async () => {
+      if (body instanceof Error) throw body;
+      return body;
+    },
   });
   const session = options.session ?? createPlaygroundSession();
   const controller = (options.mount ?? mountPlaygroundPanel)({
@@ -1775,4 +1778,65 @@ test('#1223: external curl example safely escapes untrusted target IDs and handl
   assert.match(playgroundStylesheet, /\.pg-api-pre\s*\{[^}]*white-space:\s*pre-wrap/u);
   assert.match(playgroundStylesheet, /\.pg-api-pre\s*\{[^}]*overflow-wrap:\s*anywhere/u);
   assert.doesNotMatch(playgroundStylesheet, /#[0-9a-f]{3,8}\b/iu);
+});
+
+test('structured Playground timeout and bare proxy HTTP 504 use distinct EN/KO guidance', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const dictionary = locale === 'en' ? en : ko;
+    const structured = fixture({ locale, routers: [router('router/p', ['one', 'two'])] });
+    await flush();
+    structured.choose('router/p');
+    structured.next(504, {
+      error: {
+        code: 'playground_timeout',
+        message: 'The Playground request exceeded its time limit.',
+      },
+      request_id: 'req-timeout-structured',
+      trace: {
+        requestId: 'req-timeout-structured',
+        strategy: 'priority',
+        maxAttempts: 2,
+        totalTimeoutMs: 16000,
+        totalDurationMs: 16000,
+        excluded: [],
+        attempts: [
+          attempt('one', {
+            status: 'failed',
+            errorClass: 'timeout',
+            disposition: 'stop',
+            fallbackReason: 'deadline-exceeded',
+            diagnosticReason: 'timeout',
+            retryBlockedBy: 'deadline',
+            latencyMs: 7000,
+            contentDelivered: false,
+          }),
+        ],
+      },
+    });
+    await structured.say('Hi');
+    const structuredText = structured.text();
+    assert.ok(structuredText.includes(dictionary['playground.error.timeout']), locale);
+    assert.ok(structuredText.includes(dictionary['playground.error.timeout.next']), locale);
+    assert.ok(structuredText.includes('req-timeout-structured'), locale);
+    assert.ok(structuredText.includes(dictionary['playground.attempt.timeout']), locale);
+    assert.equal(
+      structuredText.includes(dictionary['playground.error.proxyTimeout']),
+      false,
+      locale,
+    );
+    assert.deepEqual(structured.missing, []);
+
+    const bare = fixture({ locale, routers: [router('router/p', ['one', 'two'])] });
+    await flush();
+    bare.choose('router/p');
+    bare.next(504, new Error('<html>504 Gateway Time-out</html>'));
+    await bare.say('Hi');
+    const bareText = bare.text();
+    assert.ok(bareText.includes(dictionary['playground.error.proxyTimeout']), locale);
+    assert.ok(bareText.includes(dictionary['playground.error.proxyTimeout.next']), locale);
+    assert.equal(bareText.includes(dictionary['playground.error.timeout']), false, locale);
+    assert.doesNotMatch(bareText, /Request ID:|req-timeout-structured/iu);
+    assert.equal(bare.find('retry'), undefined, locale);
+    assert.deepEqual(bare.missing, []);
+  }
 });

@@ -1808,6 +1808,11 @@ export const ko: LocaleDictionary = {
   'playground.error.credential.next': '공급자 페이지에서 계정을 확인한 뒤 다시 시도하세요.',
   'playground.error.unavailable': '{{target}}을(를) 일시적으로 사용할 수 없습니다',
   'playground.error.unavailable.next': '잠시 후 다시 시도하거나 다른 대상을 선택하세요.',
+  'playground.error.timeout': '플레이그라운드 요청 시간 초과',
+  'playground.error.timeout.next': '시도 내역을 확인하고 관리자에게 요청 ID를 전달하세요.',
+  'playground.error.proxyTimeout': '프록시 응답 시간 초과',
+  'playground.error.proxyTimeout.next':
+    '요청 ID와 추적 정보가 없습니다. 재시도 전에 사용량과 감사 기록을 확인하세요.',
   'playground.error.unexpected': '요청이 실패했습니다 (HTTP {{status}})',
   'playground.error.unexpected.next':
     '다시 시도하세요. 계속 실패하면 관리자에게 요청 ID를 전달하세요.',

@@ -49,6 +49,11 @@ import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
 import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
 import { MODEL_LIMIT, SelfServiceError } from './self-service-models.ts';
+import {
+  PLAYGROUND_DEADLINE_MS,
+  PLAYGROUND_RESPONSE_GUARD_MS,
+  playgroundTimeout,
+} from './self-service-runtime.ts';
 
 export type { BuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 
@@ -711,12 +716,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     });
   }
 
-  const handle = async (request: Request): Promise<Response> => {
+  const handle = async (
+    request: Request,
+    requestId: string,
+    playground?: {
+      deadlineAtMs: number;
+      timeout: () => Response;
+    },
+  ): Promise<Response> => {
     if (activeRequests >= 64) return error(503);
     activeRequests++;
     let operation: ManagementAuthOperation = 'session';
     let clearLoginOnCatch = false;
-    const requestId = randomUUID();
     const audit = (
       outcome: ManagementAuthOutcome,
       principalId: string | null = null,
@@ -1914,6 +1925,11 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 }
               } else if (domain === 'playground-test') {
                 service.runtime.admitManagement(principalId);
+                if (!playground) throw new SelfServiceError(400);
+                playground.timeout = () =>
+                  commit(
+                    response(504, playgroundTimeout(requestId, service.runtime.trace(requestId))),
+                  );
                 const result = await service.runtime.playground(
                   {
                     id: principalId,
@@ -1925,6 +1941,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   body,
                   request.signal,
                   requestId,
+                  playground.deadlineAtMs,
                 );
                 status = result.status;
                 data = result.body;
@@ -2983,7 +3000,31 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       activeRequests--;
     }
   };
-  return Object.assign(handle, {
+  const dispatch = async (request: Request): Promise<Response> => {
+    const requestId = randomUUID();
+    if (
+      request.method !== 'POST' ||
+      new URL(request.url).pathname !== '/management/v1/playground/test'
+    )
+      return handle(request, requestId);
+    // Cover authentication and final audits too. Only an authorized session can receive a trace.
+    const playground = {
+      deadlineAtMs: now() + PLAYGROUND_DEADLINE_MS,
+      timeout: () => response(504, playgroundTimeout(requestId)),
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const guard = new Promise<Response>((resolve) => {
+      timer = setTimeout(() => resolve(playground.timeout()), PLAYGROUND_RESPONSE_GUARD_MS);
+      timer.unref?.();
+    });
+    try {
+      // The handler retains its admission slot until accounting and audits finish.
+      return await Promise.race([handle(request, requestId, playground), guard]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return Object.assign(dispatch, {
     canCommit: (result: Response) => commitGuards.get(result)?.() ?? true,
   });
 }

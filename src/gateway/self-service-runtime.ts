@@ -31,7 +31,10 @@ import {
 } from '../providers/public-endpoint-network.ts';
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
-import { DirectProviderFailure } from '../routing/invoke-jev-managed-route.ts';
+import {
+  type AttemptAbortCause,
+  DirectProviderFailure,
+} from '../routing/invoke-jev-managed-route.ts';
 import {
   buildJevRequestState,
   isToolContinuationRequest,
@@ -352,10 +355,40 @@ interface ProbeCapture {
   upstream?: ModelHealthProbeTransportResult;
   localDenial?: SelfServiceError;
 }
+export const PLAYGROUND_DEADLINE_MS = 16_000;
+export const PLAYGROUND_RESPONSE_GUARD_MS = 17_000;
+export function playgroundTimeout(requestId: string, trace?: ReturnType<RoutingTraceStore['get']>) {
+  return {
+    error: {
+      code: 'playground_timeout',
+      message: 'The Playground request exceeded its time limit.',
+    },
+    request_id: requestId,
+    ...(trace ? { trace } : {}),
+  };
+}
+const PLAYGROUND_ATTEMPT_TIMEOUT_MS = 7_000;
+interface PlaygroundDeadline {
+  readonly deadlineAtMs: number;
+  readonly signal: AbortSignal;
+  readonly expired: () => boolean;
+  deadlineReached: boolean;
+  firstAbort?: 'client-abort' | 'deadline';
+}
+function abortedAttemptFailure(cause: AttemptAbortCause): DirectProviderFailure {
+  const failure = new DirectProviderFailure(
+    cause === 'client-abort' ? 'other' : 'timeout',
+    false,
+    false,
+  );
+  failure.abortCause = cause;
+  return failure;
+}
 type ProbeScope = {
   resolved: Resolved;
   principal: AuthenticatedPrincipal;
   probe?: ProbeCapture;
+  playground?: PlaygroundDeadline;
 };
 type ProbeRun = {
   readonly accountId: string;
@@ -594,13 +627,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       readonly reserved: ReadonlySet<string>;
       readonly metadataLoaded?: boolean;
     },
+    playground?: PlaygroundDeadline,
   ): Promise<Resolved | undefined> {
+    if (playground?.expired()) throw new SelfServiceError(503);
     const {
       modelById,
       routerById,
       configuration,
       account: loadAccount,
     } = definitions ?? (await loadDefinitions());
+    if (playground?.expired()) throw new SelfServiceError(503);
     const direct = modelById.get(alias);
     const router =
       routerById.get(alias) ??
@@ -633,6 +669,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         }
         await models.loadClassifications(routeModels);
       }
+      if (playground?.expired()) throw new SelfServiceError(503);
       for (const candidate of router.candidates) {
         const model = modelById.get(candidate.modelId);
         if (
@@ -644,6 +681,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         )
           continue;
         const account = await loadAccount(model.accountId);
+        if (playground?.expired()) throw new SelfServiceError(503);
         if (
           account &&
           isExecutableProviderDestination(account.providerKind, account.origin) &&
@@ -726,12 +764,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   async function resolveRoute(
     alias: string,
     principal?: AuthenticatedPrincipal,
+    playground?: PlaygroundDeadline,
   ): Promise<OwnedChatRoute | undefined> {
     if (!principal) return undefined;
-    const resolved = await resolve(alias, principal);
+    const resolved = await resolve(alias, principal, undefined, playground);
     if (!resolved) return undefined;
     const reference = Object.freeze({});
-    scopes.set(reference, { resolved, principal: structuredClone(principal) });
+    scopes.set(reference, {
+      resolved,
+      principal: structuredClone(principal),
+      ...(playground ? { playground } : {}),
+    });
     return { kind: 'owned', reference, version: `self-service/${resolved.fingerprint}` };
   }
   const invokeOwned: NonNullable<ChatHandlerPorts<ChatCompletion>['invokeOwned']> = async (
@@ -749,6 +792,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const requestScope = scope;
     const { principal, requestId, request } = input;
     const { router } = requestScope.resolved;
+    const playground = requestScope.playground;
     const probing = scope.probe !== undefined;
     const probeCapture = scope.probe;
     const denial = async (reason: 'no-candidates' | 'limit') => {
@@ -797,8 +841,26 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const running = active.get(principal.id) ?? 0;
     if (running >= 4) return denial('limit');
     active.set(principal.id, running + 1);
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(router.totalTimeoutMs)]);
     const routeDeadlineAt = now() + router.totalTimeoutMs;
+    const routeTimeout = AbortSignal.timeout(router.totalTimeoutMs);
+    const signal = AbortSignal.any([
+      input.signal,
+      routeTimeout,
+      ...(playground ? [playground.signal] : []),
+    ]);
+    const effectiveDeadlineAt = playground
+      ? Math.min(routeDeadlineAt, playground.deadlineAtMs)
+      : routeDeadlineAt;
+    const deadlineExpired = () => {
+      const expired =
+        routeTimeout.aborted || now() >= routeDeadlineAt || playground?.expired() === true;
+      if (expired && playground) {
+        playground.deadlineReached = true;
+        playground.firstAbort ??= 'deadline';
+      }
+      return expired;
+    };
+    if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
     const completions = new Map<string, ChatCompletion>();
@@ -813,8 +875,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     let auditAvailable = false;
     const auditSuccessAt = new Map<string, number>();
     const verifiedModelKeys = new Set<string>();
-    async function fresh() {
-      if (signal.aborted) throw new SelfServiceError(503);
+    async function fresh(allowExpired = false) {
+      if (input.signal.aborted) throw new SelfServiceError(503);
+      if (!allowExpired && deadlineExpired()) throw new SelfServiceError(503);
       await assertPrincipal(principal);
       if ((await resolve(router.id, principal))?.fingerprint !== scope?.resolved.fingerprint)
         throw new SelfServiceError(503);
@@ -1036,8 +1099,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         });
         if (echoed) return;
       }
-      const remainingMs = routeDeadlineAt - now();
-      if (remainingMs <= JUDGMENT_DEADLINE_HEADROOM_MS || input.signal.aborted || signal.aborted)
+      const remainingMs = effectiveDeadlineAt - now();
+      if (remainingMs <= JUDGMENT_DEADLINE_HEADROOM_MS || input.signal.aborted || deadlineExpired())
         return;
       replyJudgmentUsed = true;
       const judgmentStartedAt = now();
@@ -1113,8 +1176,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       );
       const aborted =
         input.signal.aborted ||
-        signal.aborted ||
-        routeDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
+        deadlineExpired() ||
+        effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
       const retryTriggered = retryEnabled && confident && !aborted;
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
@@ -1189,6 +1252,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         transport: {
           readonly resolveSecret: (reference: string) => Promise<string | undefined>;
           readonly fetch: typeof fetch;
+          readonly timeoutMs: number;
         },
       ) => Promise<ChatCompletion>,
     ): Promise<ChatCompletion> {
@@ -1210,16 +1274,48 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       let captured400Message: string | undefined;
       let started = false;
       const attemptStartedAt = now();
-      const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
+      const attemptTimeoutMs = playground
+        ? Math.max(
+            1,
+            Math.floor(
+              Math.min(
+                PLAYGROUND_ATTEMPT_TIMEOUT_MS,
+                model.timeoutMs,
+                effectiveDeadlineAt - attemptStartedAt,
+              ),
+            ),
+          )
+        : Math.min(model.timeoutMs, router.totalTimeoutMs);
+      const attemptTimeout = AbortSignal.timeout(attemptTimeoutMs);
+      const attemptSignal = AbortSignal.any([signal, attemptTimeout]);
+      // Record the winning signal synchronously. A disconnect can follow before the catch runs.
+      let firstAbort: AttemptAbortCause | undefined;
+      const recordAbort = () => {
+        if (firstAbort) return;
+        if (playground?.firstAbort) firstAbort = playground.firstAbort;
+        else if (input.signal.aborted) firstAbort = 'client-abort';
+        else if (deadlineExpired()) firstAbort = 'deadline';
+        else if (attemptTimeout.aborted || now() - attemptStartedAt >= attemptTimeoutMs)
+          firstAbort = 'attempt-timeout';
+      };
+      attemptSignal.addEventListener('abort', recordAbort, { once: true });
+      const assertAttemptLive = () => {
+        recordAbort();
+        if (firstAbort) throw abortedAttemptFailure(firstAbort);
+      };
       try {
+        assertAttemptLive();
         const completion = await send(model, account, {
+          timeoutMs: attemptTimeoutMs,
           resolveSecret: async (reference) => {
             await fresh();
+            assertAttemptLive();
             const origin = await resolvePublicEndpoint(
               { origin: account.origin, path: '/v1/chat/completions' },
               attemptSignal,
               ports.resolveHost,
             );
+            assertAttemptLive();
             stored = await waitForStreamOperation(resolveSecret(reference), attemptSignal);
             const request =
               stored && chatRequest(account.dialect, model.basePath, model.upstreamModelId, stored);
@@ -1227,12 +1323,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             pin = bindAdapterRequest(origin, { ...request, method: 'POST' });
             key = request.key;
             await fresh();
+            assertAttemptLive();
             return key;
           },
           // The adapter's own URL is ignored: only the pinned host and dialect path are contacted.
           fetch: async (_url, init) => {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
+            assertAttemptLive();
             started = true;
             const response = await sendPinnedJson(
               pin,
@@ -1275,25 +1373,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attemptSignal.aborted ? 'aborted' : 'read-error',
               );
             }
-            if (
-              response.status === 429 &&
-              isExplicitHardQuotaOrPaymentBody(response.body, response.errorBodyComplete !== false)
-            ) {
-              throw new DirectProviderFailure(
-                'other',
-                true,
-                true,
-                undefined,
-                429,
-                false,
-                false,
-                false,
-                false,
-                undefined,
-                false,
-                true,
-              );
-            }
             return new Response(
               [204, 205, 304].includes(response.status) ? null : Buffer.from(response.body),
               {
@@ -1326,7 +1405,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           usage: completion.usage !== undefined,
         };
         await tryJudgeBufferedReply(model, completion, observedStatus, responseEvidence);
-        await fresh();
+        await fresh(playground !== undefined);
         const successStatus = observedStatus ?? 200;
         if (probeCapture) probeCapture.upstream = { httpStatus: successStatus };
         if (observedStatus !== undefined) observedHttpStatus.set(model.id, observedStatus);
@@ -1356,7 +1435,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           observedStatus <= 599
         )
           observedHttpStatus.set(model.id, observedStatus);
-        const effectiveError =
+        let effectiveError: unknown =
           (observed404OnErrorRead || errorBody404Incomplete) &&
           error instanceof DirectProviderFailure &&
           (error.httpStatus ?? error.upstreamStatus) !== 404
@@ -1373,6 +1452,58 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attemptSignal.aborted ? 'aborted' : 'read-error',
               )
             : error;
+        const deadlineHit = deadlineExpired();
+        recordAbort();
+        const abortCause = firstAbort;
+        // The adapter may time out before the buffered fetch settles. Keep observed headers
+        // authoritative for both the reservation handoff and managed retry decision.
+        const incomplete = observedBody === undefined || !observedBodyComplete;
+        if (
+          observedStatus !== undefined &&
+          observedStatus >= 200 &&
+          observedStatus < 300 &&
+          incomplete
+        ) {
+          effectiveError = new DirectProviderFailure(
+            abortCause === 'attempt-timeout' || abortCause === 'deadline' ? 'timeout' : 'other',
+            true,
+            true,
+            undefined,
+            observedStatus,
+            true,
+          );
+        } else if (
+          observedStatus === 429 &&
+          (incomplete || isExplicitHardQuotaOrPaymentBody(observedBody, true))
+        ) {
+          // A truncated body cannot rule out exhausted credits or a payment requirement.
+          effectiveError = new DirectProviderFailure(
+            'other',
+            true,
+            true,
+            undefined,
+            429,
+            false,
+            false,
+            false,
+            false,
+            undefined,
+            false,
+            true,
+          );
+        }
+        if (abortCause && effectiveError instanceof DirectProviderFailure) {
+          if (
+            abortCause === 'client-abort' ||
+            incomplete ||
+            effectiveError.category === 'timeout' ||
+            effectiveError.networkError ||
+            !started
+          )
+            effectiveError.abortCause = abortCause;
+        } else if (abortCause && !started && !(effectiveError instanceof OpenRouterChatFailure)) {
+          effectiveError = abortedAttemptFailure(abortCause);
+        }
         if (started || observedStatus !== undefined) {
           const failureShape = observedBody
             ? compactShapeOf(
@@ -1431,12 +1562,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           effectiveError instanceof DirectProviderFailure ||
           effectiveError instanceof OpenRouterChatFailure
         ) {
-          const category =
-            effectiveError.category === 'rate-limit' ||
-            effectiveError.category === 'server-error' ||
-            effectiveError.category === 'timeout'
-              ? effectiveError.category
-              : 'other';
+          const classificationCategory =
+            effectiveError instanceof DirectProviderFailure
+              ? effectiveError.classificationCategory
+              : effectiveError.category === 'rate-limit' ||
+                  effectiveError.category === 'server-error' ||
+                  effectiveError.category === 'timeout'
+                ? effectiveError.category
+                : 'other';
           const verifiedNonbillableModelMissing =
             effectiveError instanceof DirectProviderFailure &&
             effectiveError.verifiedNonbillableModelMissing === true &&
@@ -1452,12 +1585,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             effectiveError.hardQuotaOrPayment === true;
           state.retryable =
             classifyRoutingFailure({
-              category,
+              category: classificationCategory,
               httpStatus: effectiveError.httpStatus ?? effectiveError.upstreamStatus,
               networkError: effectiveError.networkError,
               contentDelivered: effectiveError.contentDelivered,
               retryAfterSeconds: effectiveError.retryAfterSeconds,
-              clientAborted: input.signal.aborted || signal.aborted,
+              clientAborted: abortCause === 'client-abort',
               possiblyBilled: effectiveError.possiblyBilled,
               verifiedNonbillableModelMissing,
               nonUsageHttp404Fallback,
@@ -1467,7 +1600,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               effectiveError.diagnosticReason !== undefined
                 ? { diagnosticReason: effectiveError.diagnosticReason }
                 : {}),
-            }).disposition === 'failover';
+            }).disposition === 'failover' &&
+            !deadlineHit &&
+            !input.signal.aborted;
           state.uncertain = effectiveError.possiblyBilled;
           if (observedStatus === 404 && effectiveError instanceof DirectProviderFailure) {
             const rawReason = effectiveError.diagnosticReason ?? 'read-error';
@@ -1521,6 +1656,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         }
         throw effectiveError;
       } finally {
+        attemptSignal.removeEventListener('abort', recordAbort);
         stored = undefined;
         key = undefined;
       }
@@ -1614,7 +1750,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   return { jevDecision: { ...fallback, outcome: 'tool-continuation' } };
                 try {
                   const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
-                  const client = await loadResearchJevClient(decisionSignal);
+                  const client = await waitForStreamOperation(
+                    loadResearchJevClient(decisionSignal),
+                    decisionSignal,
+                  );
                   if (!client) return { jevDecision: fallback };
                   const baseState = buildJevRequestState({
                     request,
@@ -1658,6 +1797,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const rankingByModelId = new Map(
         router.candidates.map((candidate) => [candidate.modelId, candidate]),
       );
+      if (deadlineExpired()) throw new SelfServiceError(503);
       const result = await invokeOwnedRoute<ChatCompletion>({
         principalId: principal.id,
         credentialId: principal.credentialId,
@@ -1670,9 +1810,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         routeStrategy: router.strategy,
         ...(strategy ? { strategy } : {}),
         maxAttempts: router.maxAttempts,
-        totalTimeoutMs: router.totalTimeoutMs,
+        totalTimeoutMs: playground
+          ? Math.max(1, effectiveDeadlineAt - now())
+          : router.totalTimeoutMs,
         clientSignal: input.signal,
         traceStore: traces,
+        ...(playground ? { traceDeadlineSignal: playground.signal } : {}),
         targetStateStore: probing ? createRoutingTargetStateStore() : targets,
         ...(ports.random ? { random: ports.random } : {}),
         candidates: capable.map((m) => {
@@ -1739,7 +1882,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           attemptJudgment: (candidate) => judgments.get(candidate.id),
           durableHealth: () => probing || durableHealth,
           reserve: async ({ candidates }) => {
+            if (deadlineExpired()) return undefined;
             await fresh();
+            if (deadlineExpired()) return undefined;
             const policy = await connection.query(
               'SELECT version FROM reservation_principals WHERE principal_id=$1',
               [principal.id],
@@ -1778,10 +1923,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             };
           },
           beforeAttempt: async (candidate) => {
-            await fresh();
+            if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
+            try {
+              await fresh();
+            } catch (error) {
+              if (deadlineExpired())
+                return { allowed: false as const, reason: 'deadline' as const };
+              throw error;
+            }
             const model = resolvedById.get(candidate.id);
             if (!model) throw new SelfServiceError(503);
             const account = await models.account(model.accountId);
+            if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             if (!account) throw new SelfServiceError(503);
             if (!probing && healthMode !== 'unavailable') {
               try {
@@ -1797,8 +1950,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 // Unreadable health storage falls back to legacy routing.
               }
             }
+            if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.
             const admitted = await connection.transaction(async (tx) => {
+              if (deadlineExpired()) return 'deadline' as const;
               // Serialize quota admission across all instances without allowing inference to edit accounts.
               await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
                 model.accountId,
@@ -1848,6 +2003,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 if (!Number.isSafeInteger(units) || units + quotaUnits > current.quotaLimit)
                   return false;
               }
+              if (deadlineExpired()) return 'deadline' as const;
               const attemptId = handle
                 ? await createDurableReservations({
                     connection: { transaction: (callback) => callback(tx) },
@@ -1872,6 +2028,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               );
               return attemptId;
             });
+            if (admitted === 'deadline') return { allowed: false, reason: 'deadline' };
             if (!admitted) return { allowed: false, reason: 'quota' };
             attemptNumber++;
             attempts.set(model.id, { id: admitted, retryable: false, uncertain: false });
@@ -1892,7 +2049,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                       : {}),
                   },
                 ],
-                timeoutMs: Math.min(model.timeoutMs, router.totalTimeoutMs),
+                timeoutMs: transport.timeoutMs,
                 allowNonOpenAi404Fallback: !(
                   account.providerKind === 'openai' &&
                   account.origin === 'https://api.openai.com' &&
@@ -1942,6 +2099,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         };
       return result;
     } finally {
+      if (playground) routeTimeout.removeEventListener('abort', deadlineExpired);
       try {
         if (handle) await reservations.complete(handle);
       } finally {
@@ -2139,51 +2297,87 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     body: unknown,
     signal: AbortSignal,
     requestId: string,
+    deadlineAtMs?: number,
   ) {
-    const handler = createChatHandler<ChatCompletion>({
-      newRequestId: () => requestId,
-      now,
-      authenticate: async () => principal,
-      resolveRoute,
-      listPublishedModels,
-      invokeOwned,
-      writeAudit: audit.append,
-      writeUsage: ledger,
-      checkLimit: async () => false,
-      resolveSecret: async () => undefined,
-      invokeDirect: async () => {
-        throw new SelfServiceError(503);
-      },
-    });
-    const result = await handler(
-      new Request('https://internal.invalid/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer internal-playground',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal,
-      }),
-    );
-    const trace = traces.get(requestId);
-    // A failed request keeps its sanitized attempts so the operator can see what was tried.
-    if (result.status !== 200) {
-      const failure = (await result.json()) as Record<string, unknown>;
-      return { status: result.status, body: { ...failure, ...(trace ? { trace } : {}) } };
-    }
-    const response: unknown = await result.json();
-    return {
-      status: 200,
-      body: {
-        response,
-        trace,
-        selectedModel: trace?.finalCandidateId ?? null,
-        selectedProvider: trace?.finalProviderId ?? null,
-        totalLatencyMs: trace?.totalDurationMs ?? 0,
-        billingStatus: 'unverified',
-      },
+    const deadlineAt = Math.min(deadlineAtMs ?? Infinity, now() + PLAYGROUND_DEADLINE_MS);
+    const deadlineController = new AbortController();
+    const deadline: PlaygroundDeadline = {
+      deadlineAtMs: deadlineAt,
+      signal: deadlineController.signal,
+      expired: () => deadlineController.signal.aborted || now() >= deadlineAt,
+      deadlineReached: false,
     };
+    const clientAbort = () => {
+      deadline.firstAbort ??= 'client-abort';
+    };
+    if (signal.aborted) clientAbort();
+    else signal.addEventListener('abort', clientAbort, { once: true });
+    const deadlineTimer = setTimeout(
+      () => {
+        deadline.firstAbort ??= 'deadline';
+        deadlineController.abort();
+      },
+      Math.max(0, deadlineAt - now()),
+    );
+    deadlineTimer.unref?.();
+    try {
+      const handler = createChatHandler<ChatCompletion>({
+        newRequestId: () => requestId,
+        now,
+        authenticate: async () => principal,
+        resolveRoute: (alias, actor) => resolveRoute(alias, actor, deadline),
+        listPublishedModels,
+        invokeOwned,
+        writeAudit: audit.append,
+        writeUsage: ledger,
+        checkLimit: async () => false,
+        resolveSecret: async () => undefined,
+        invokeDirect: async () => {
+          throw new SelfServiceError(503);
+        },
+      });
+      const result = await handler(
+        new Request('https://internal.invalid/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer internal-playground',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      );
+      const trace = traces.get(requestId);
+      // A failed request keeps its sanitized attempts so the operator can see what was tried.
+      if (result.status !== 200) {
+        const failure = (await result.json()) as Record<string, unknown>;
+        const code = (failure.error as { code?: unknown } | undefined)?.code;
+        if (
+          deadline.firstAbort !== 'client-abort' &&
+          (deadline.expired() || deadline.deadlineReached) &&
+          (code === 'upstream_failed' ||
+            code === 'route_unavailable' ||
+            (code === 'limit_exceeded' && deadline.deadlineReached))
+        )
+          return { status: 504, body: playgroundTimeout(requestId, trace) };
+        return { status: result.status, body: { ...failure, ...(trace ? { trace } : {}) } };
+      }
+      const response: unknown = await result.json();
+      return {
+        status: 200,
+        body: {
+          response,
+          trace,
+          selectedModel: trace?.finalCandidateId ?? null,
+          selectedProvider: trace?.finalProviderId ?? null,
+          totalLatencyMs: trace?.totalDurationMs ?? 0,
+          billingStatus: 'unverified',
+        },
+      };
+    } finally {
+      clearTimeout(deadlineTimer);
+      signal.removeEventListener('abort', clientAbort);
+    }
   }
   const probeRuns = new Map<string, ProbeRun[]>();
   const probeRunKey = (accountId: string, modelId: string) => `${accountId}\0${modelId}`;

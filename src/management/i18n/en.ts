@@ -1837,6 +1837,12 @@ export const en = {
   'playground.error.credential.next': 'Check the account on the Providers page, then retry.',
   'playground.error.unavailable': '{{target}} is temporarily unavailable',
   'playground.error.unavailable.next': 'Retry in a moment, or choose another target.',
+  'playground.error.timeout': 'Playground timed out',
+  'playground.error.timeout.next':
+    'Review any partial trace. Share the request ID with an administrator.',
+  'playground.error.proxyTimeout': 'The proxy timed out',
+  'playground.error.proxyTimeout.next':
+    'No request ID or trace was returned. Check Usage and Audit before retrying.',
   'playground.error.unexpected': 'The request failed (HTTP {{status}})',
   'playground.error.unexpected.next':
     'Retry. If it keeps failing, give the request ID to an administrator.',

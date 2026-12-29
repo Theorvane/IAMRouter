@@ -24,6 +24,9 @@ export interface UpstreamReply {
   readonly status?: number;
   readonly body?: string;
   readonly hang?: boolean;
+  readonly beforeEnd?: () => void;
+  readonly endDelayMs?: number;
+  readonly closeBeforeEnd?: boolean;
   readonly error?: Error;
 }
 
@@ -51,7 +54,10 @@ export function syntheticUpstream(
           res.destroy = () => res;
           receive(res);
           res.emit('data', Buffer.from(result.body ?? ''));
-          res.emit('end');
+          result.beforeEnd?.();
+          if (result.closeBeforeEnd) res.emit('close');
+          else if (result.endDelayMs) setTimeout(() => res.emit('end'), result.endDelayMs);
+          else res.emit('end');
         },
       );
       return req;

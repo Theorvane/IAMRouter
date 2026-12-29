@@ -115,6 +115,7 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly random?: () => number;
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
+  readonly traceDeadlineSignal?: AbortSignal;
   readonly ports: {
     /** Optional atomic local admission before an attempt receives an accounting identity. */
     readonly beforeAttempt?: (candidate: RouteCandidate) => Promise<ManagedAttemptAdmission>;
@@ -322,6 +323,40 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
   let jevDecision: JevDecisionSummary | undefined;
   let finalPlan = prePlan;
   const attemptTraces: RoutingAttemptTrace[] = [];
+  function recordTrace(outcome?: OwnedRouteResult<T>) {
+    input.traceStore?.record({
+      requestId: base.requestId,
+      occurredAtMs: startedAtMs,
+      principalId: base.principalId,
+      modelAlias: base.modelAlias,
+      routeVersion: base.routeVersion,
+      mode: 'live',
+      strategy: normalizedStrategy,
+      outcome:
+        outcome?.status === 'invoked'
+          ? 'succeeded'
+          : outcome?.status === 'denied'
+            ? 'denied'
+            : 'failed',
+      totalDurationMs: Math.max(0, nowFn() - startedAtMs),
+      maxAttempts,
+      ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }),
+      plannedCandidates: finalPlan.attempts.map((c) => ({
+        candidateId: c.id,
+        stage: c.stage,
+        providerId: c.providerId,
+        upstreamModelId: c.upstreamModelId,
+      })),
+      excluded: finalPlan.excluded,
+      ...(jevDecision === undefined ? {} : { jev: jevDecision }),
+      attempts: attemptTraces,
+      finalCandidateId: outcome?.status === 'invoked' ? outcome.candidate.id : null,
+      finalProviderId: outcome?.status === 'invoked' ? outcome.candidate.providerId : null,
+    });
+  }
+  // Capture only completed attempts. Final reconciliation replaces this snapshot by request ID.
+  const recordPartialTrace = () => recordTrace();
+  input.traceDeadlineSignal?.addEventListener('abort', recordPartialTrace, { once: true });
 
   try {
     await ports.writeAudit({
@@ -611,6 +646,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
               ...(outcome.classification?.diagnosticReason === undefined
                 ? {}
                 : { diagnosticReason: outcome.classification.diagnosticReason }),
+              ...(outcome.classification?.retryBlockedBy === undefined
+                ? {}
+                : { retryBlockedBy: outcome.classification.retryBlockedBy }),
               ...(outcome.jevJudgment === undefined ? {} : { jevJudgment: outcome.jevJudgment }),
               contentDelivered: outcome.contentDelivered,
             });
@@ -660,31 +698,8 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     };
   }
 
-  input.traceStore?.record({
-    requestId: base.requestId,
-    occurredAtMs: startedAtMs,
-    principalId: base.principalId,
-    modelAlias: base.modelAlias,
-    routeVersion: base.routeVersion,
-    mode: 'live',
-    strategy: normalizedStrategy,
-    outcome:
-      result.status === 'invoked' ? 'succeeded' : result.status === 'denied' ? 'denied' : 'failed',
-    totalDurationMs: Math.max(0, nowFn() - startedAtMs),
-    maxAttempts,
-    ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }),
-    plannedCandidates: finalPlan.attempts.map((c) => ({
-      candidateId: c.id,
-      stage: c.stage,
-      providerId: c.providerId,
-      upstreamModelId: c.upstreamModelId,
-    })),
-    excluded: finalPlan.excluded,
-    ...(jevDecision === undefined ? {} : { jev: jevDecision }),
-    attempts: attemptTraces,
-    finalCandidateId: result.status === 'invoked' ? result.candidate.id : null,
-    finalProviderId: result.status === 'invoked' ? result.candidate.providerId : null,
-  });
+  input.traceDeadlineSignal?.removeEventListener('abort', recordPartialTrace);
+  recordTrace(result);
 
   try {
     await reservation.complete({ status: result.status, possiblyBilled: attempted });

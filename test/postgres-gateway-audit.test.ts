@@ -242,6 +242,101 @@ test('attempt projection allowlists succeeded httpStatus 200 and failed enum-onl
     });
 });
 
+test('failed attempt projection allowlists narrow abort and timeout diagnostics without body metadata', () => {
+  const base = {
+    ...attribution,
+    kind: 'attempt',
+    requestId: 'request-attempt',
+    routeVersion: 'v1',
+    modelAlias: 'router-chat',
+    candidateId: 'candidate-1',
+  } as const;
+  for (const diagnostics of [
+    { diagnosticReason: 'timeout', retryBlockedBy: 'deadline' },
+    { diagnosticReason: 'timeout', retryBlockedBy: 'attempt-limit' },
+    { diagnosticReason: 'timeout', retryBlockedBy: 'none' },
+    { diagnosticReason: 'aborted', retryBlockedBy: 'client-abort' },
+  ] as const) {
+    const projected = projectGatewayAuditEvent(
+      {
+        ...base,
+        outcome: 'failed',
+        failureCategory: 'timeout',
+        possiblyBilled: true,
+        ...diagnostics,
+      },
+      1_000,
+    );
+    assert.deepEqual(projected.details, {
+      routeVersion: 'v1',
+      modelAlias: 'router-chat',
+      candidateId: 'candidate-1',
+      outcome: 'failed',
+      failureCategory: 'timeout',
+      possiblyBilled: true,
+      ...diagnostics,
+    });
+  }
+  for (const invalid of [
+    {
+      ...base,
+      outcome: 'failed',
+      httpStatus: 404,
+      diagnosticReason: 'timeout',
+      retryBlockedBy: 'deadline',
+    },
+    { ...base, outcome: 'failed', diagnosticReason: 'timeout', retryBlockedBy: 'client-abort' },
+    { ...base, outcome: 'failed', diagnosticReason: 'aborted', retryBlockedBy: 'deadline' },
+    {
+      ...base,
+      outcome: 'succeeded',
+      diagnosticReason: 'timeout',
+      retryBlockedBy: 'deadline',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'timeout',
+      retryBlockedBy: 'deadline',
+      bodyShape: 'empty',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'timeout',
+      retryBlockedBy: 'deadline',
+      contentTypeClass: 'missing',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'timeout',
+      retryBlockedBy: 'usage',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'timeout',
+      retryBlockedBy: undefined,
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'usage-present',
+      retryBlockedBy: 'deadline',
+    },
+    {
+      ...base,
+      outcome: 'failed',
+      diagnosticReason: 'aborted',
+      retryBlockedBy: 'secret',
+    },
+  ])
+    assert.throws(() => projectGatewayAuditEvent(invalid, 1_000), {
+      name: 'InvalidGatewayAuditEvent',
+    });
+});
+
 test('unknown or malformed events fail before SQL without leaking input', async () => {
   const calls: unknown[] = [];
   const store = createPostgresGatewayAuditStore(

@@ -104,6 +104,66 @@ const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModel
 const ranked = (...ids: string[]) => ids.map((modelId, priority) => ({ modelId, priority }));
 const ok = (id: string): UpstreamReply => ({ body: chatCompletion(id) });
 
+test('public /v1/chat/completions stops replay after possible output or an incomplete 429', async (t) => {
+  const transient = {
+    status: 429,
+    body: JSON.stringify({ error: { code: 'rate_limit_exceeded' } }),
+  };
+  for (const [name, primary, retry] of [
+    ['delayed 200 with usage', { ...ok('a'), endDelayMs: 1200 }, false],
+    [
+      'delayed hard quota',
+      {
+        status: 429,
+        body: JSON.stringify({ error: { code: 'insufficient_quota' } }),
+        endDelayMs: 1200,
+      },
+      false,
+    ],
+    ['prematurely closed transient 429', { ...transient, closeBeforeEnd: true }, false],
+    ['complete transient 429', transient, true],
+    ['pre-header stall', { hang: true }, true],
+  ] as const) {
+    await t.test(name, async () => {
+      const f = await selfServiceFixture();
+      try {
+        await f.addAccount({ accountId: 'one' });
+        await f.service.writeModel(actor, {
+          action: 'activate',
+          allowUnclassified: true,
+          models: [{ ...model('a'), timeoutMs: 600 }, model('b')],
+        });
+        await f.service.saveRouters(actor, {
+          expectedGeneration: 0,
+          routers: [{ id: 'router/public', strategy: 'priority', candidates: ranked('a', 'b') }],
+        });
+        const gateway = await externalGateway(f, (id) => (id === 'a' ? primary : ok(id)));
+        const result = await gateway.chat('router/public');
+        assert.deepEqual(result.calls, retry ? ['a', 'b'] : ['a']);
+        if (retry) {
+          assert.equal(result.status, 200);
+          assert.match(result.text, /Answer b/u);
+          return;
+        }
+        assert.equal(result.status, 502);
+        const body = JSON.parse(result.text) as { error: { code: string }; request_id: string };
+        assert.equal(body.error.code, 'upstream_failed');
+        assert.doesNotMatch(
+          result.text,
+          /Answer a|insufficient_quota|rate_limit_exceeded|playground_timeout/u,
+        );
+        const usage = await f.connection.query(
+          'SELECT attempt_id FROM usage_records WHERE request_id=$1',
+          [body.request_id],
+        );
+        assert.deepEqual(usage.rows, [{ attempt_id: `${body.request_id}/managed/1` }]);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+});
+
 test('two routers rank the same activated models differently and execute exactly that order', async () => {
   const f = await selfServiceFixture();
   try {
