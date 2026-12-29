@@ -424,6 +424,7 @@ function selectCompactJevShortlist(
       options: trialLabels,
       maxWireStateChars,
       maxOptions,
+      compact: true,
     });
     if (!measurement.ok) {
       budgetCap = measurement.cap;
@@ -726,6 +727,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
         options,
         maxWireStateChars: MAX_JEV_WIRE_STATE_CHARS,
         maxOptions: MAX_JEV_OPTIONS,
+        compact: true,
       });
       if (!measurement.ok) {
         return {
