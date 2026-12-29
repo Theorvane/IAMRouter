@@ -53,6 +53,14 @@ export const AUDIT_HTTP404_RETRY_BLOCKED_BY = [
   'provider_contract',
   'other',
 ] as const;
+/** Closed-set abort/timeout diagnostics permitted on failed attempt events. */
+export const AUDIT_ATTEMPT_DIAGNOSTIC_REASONS = ['aborted', 'timeout'] as const;
+export const AUDIT_ATTEMPT_RETRY_BLOCKED_BY = [
+  'client-abort',
+  'deadline',
+  'attempt-limit',
+  'none',
+] as const;
 
 /** Exact nonsecret principal references; never normalized or interpreted as patterns. */
 export function validAuditPrincipalReference(value: unknown): value is string {
@@ -132,6 +140,48 @@ function optionalIdentifier(value: unknown): string | undefined {
 
 function optionalBoolean(value: unknown): boolean | undefined {
   return value === undefined ? undefined : boolean(value);
+}
+
+function attemptDiagnostics(event: RecordValue, httpStatus: number | undefined) {
+  const rawReason = event.diagnosticReason;
+  const rawRetry = event.retryBlockedBy;
+  const rawBodyShape = event.bodyShape;
+  const rawContentType = event.contentTypeClass;
+  if (rawReason === 'timeout' || rawRetry === 'client-abort') {
+    if (
+      event.outcome !== 'failed' ||
+      httpStatus === 404 ||
+      rawBodyShape !== undefined ||
+      rawContentType !== undefined ||
+      (rawRetry === 'client-abort' ? rawReason !== 'aborted' : rawReason !== 'timeout')
+    )
+      throw new InvalidGatewayAuditEvent();
+    return {
+      diagnosticReason: oneOf(rawReason, AUDIT_ATTEMPT_DIAGNOSTIC_REASONS),
+      bodyShape: undefined,
+      contentTypeClass: undefined,
+      retryBlockedBy: oneOf(rawRetry, AUDIT_ATTEMPT_RETRY_BLOCKED_BY),
+    };
+  }
+  const diagnosticReason =
+    rawReason === undefined ? undefined : oneOf(rawReason, AUDIT_HTTP404_DIAGNOSTIC_REASONS);
+  const bodyShape =
+    rawBodyShape === undefined ? undefined : oneOf(rawBodyShape, AUDIT_HTTP404_BODY_SHAPES);
+  const contentTypeClass =
+    rawContentType === undefined
+      ? undefined
+      : oneOf(rawContentType, AUDIT_HTTP404_CONTENT_TYPE_CLASSES);
+  const retryBlockedBy =
+    rawRetry === undefined ? undefined : oneOf(rawRetry, AUDIT_HTTP404_RETRY_BLOCKED_BY);
+  if (
+    (diagnosticReason !== undefined ||
+      bodyShape !== undefined ||
+      contentTypeClass !== undefined ||
+      retryBlockedBy !== undefined) &&
+    (event.outcome !== 'failed' || (httpStatus !== undefined && httpStatus !== 404))
+  )
+    throw new InvalidGatewayAuditEvent();
+  return { diagnosticReason, bodyShape, contentTypeClass, retryBlockedBy };
 }
 
 function policyVersions(value: unknown): { id: string; version: string }[] {
@@ -628,30 +678,10 @@ function details(event: RecordValue): RecordValue {
         if (outcome === 'succeeded' && rawHttpStatus !== 200) throw new InvalidGatewayAuditEvent();
         httpStatus = rawHttpStatus;
       }
-      const diagnosticReason =
-        event.diagnosticReason === undefined
-          ? undefined
-          : oneOf(event.diagnosticReason, AUDIT_HTTP404_DIAGNOSTIC_REASONS);
-      const bodyShape =
-        event.bodyShape === undefined
-          ? undefined
-          : oneOf(event.bodyShape, AUDIT_HTTP404_BODY_SHAPES);
-      const contentTypeClass =
-        event.contentTypeClass === undefined
-          ? undefined
-          : oneOf(event.contentTypeClass, AUDIT_HTTP404_CONTENT_TYPE_CLASSES);
-      const retryBlockedBy =
-        event.retryBlockedBy === undefined
-          ? undefined
-          : oneOf(event.retryBlockedBy, AUDIT_HTTP404_RETRY_BLOCKED_BY);
-      if (
-        (diagnosticReason !== undefined ||
-          bodyShape !== undefined ||
-          contentTypeClass !== undefined ||
-          retryBlockedBy !== undefined) &&
-        (outcome !== 'failed' || (httpStatus !== undefined && httpStatus !== 404))
-      )
-        throw new InvalidGatewayAuditEvent();
+      const { diagnosticReason, bodyShape, contentTypeClass, retryBlockedBy } = attemptDiagnostics(
+        event,
+        httpStatus,
+      );
       return {
         routeVersion: identifier(event.routeVersion),
         modelAlias: identifier(event.modelAlias),
@@ -705,30 +735,10 @@ function details(event: RecordValue): RecordValue {
       const httpStatus = event.httpStatus;
       if (httpStatus !== undefined && (outcome !== 'succeeded' || httpStatus !== 200))
         throw new InvalidGatewayAuditEvent();
-      const diagnosticReason =
-        event.diagnosticReason === undefined
-          ? undefined
-          : oneOf(event.diagnosticReason, AUDIT_HTTP404_DIAGNOSTIC_REASONS);
-      const bodyShape =
-        event.bodyShape === undefined
-          ? undefined
-          : oneOf(event.bodyShape, AUDIT_HTTP404_BODY_SHAPES);
-      const contentTypeClass =
-        event.contentTypeClass === undefined
-          ? undefined
-          : oneOf(event.contentTypeClass, AUDIT_HTTP404_CONTENT_TYPE_CLASSES);
-      const retryBlockedBy =
-        event.retryBlockedBy === undefined
-          ? undefined
-          : oneOf(event.retryBlockedBy, AUDIT_HTTP404_RETRY_BLOCKED_BY);
-      if (
-        (diagnosticReason !== undefined ||
-          bodyShape !== undefined ||
-          contentTypeClass !== undefined ||
-          retryBlockedBy !== undefined) &&
-        outcome !== 'failed'
-      )
-        throw new InvalidGatewayAuditEvent();
+      const { diagnosticReason, bodyShape, contentTypeClass, retryBlockedBy } = attemptDiagnostics(
+        event,
+        httpStatus,
+      );
       return {
         routeVersion: identifier(event.routeVersion),
         modelAlias: identifier(event.modelAlias),

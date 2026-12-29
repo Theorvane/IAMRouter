@@ -31,6 +31,200 @@ const base = {
   promptText: 'private content',
 };
 
+const allowBoth = [
+  { effect: 'Allow' as const, actions: ['llm:InvokeModel'], resources: ['model:chat'] },
+  { effect: 'Allow' as const, actions: ['llm:UseProvider'], resources: ['provider:openai'] },
+  { effect: 'Allow' as const, actions: ['llm:UseProvider'], resources: ['provider:backup-1'] },
+];
+const { jev: _jev, ...baseWithoutJev } = base;
+
+test('managed invocation does not admit a retry when the deadline expires during audit', async () => {
+  let clock = 999;
+  const calls: string[] = [];
+  const admissions: string[] = [];
+  const result = await invokeJevManagedRoute({
+    ...baseWithoutJev,
+    statements: [
+      ...allowBoth,
+      { effect: 'Allow', actions: ['llm:UseProvider'], resources: ['provider:anthropic'] },
+    ],
+    deadlineAtMs: 1_000,
+    ports: {
+      now: () => clock,
+      checkLimit: async () => true,
+      resolveSecret: async () => {
+        throw new Error('unexpected secret resolution');
+      },
+      writeAudit: async (event) => {
+        if (event.kind === 'attempt') {
+          calls.push(`audit:${event.candidateId}`);
+          clock = 1000;
+        }
+      },
+      writeUsage: async () => {
+        calls.push('usage');
+      },
+      beforeAttempt: async (candidate) => {
+        admissions.push(candidate.id);
+        return { allowed: true };
+      },
+      invokeDirect: async (candidate) => {
+        calls.push(`provider:${candidate.id}`);
+        throw new DirectProviderFailure('timeout', false, false);
+      },
+    },
+  });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'provider-failed');
+  assert.deepEqual(admissions, ['openai']);
+  assert.deepEqual(calls, ['provider:openai', 'audit:openai']);
+});
+
+test('managed invocation stops cleanly when runtime admission reports a deadline', async () => {
+  const calls: string[] = [];
+  const outcome: string[] = [];
+  const result = await invokeJevManagedRoute({
+    ...baseWithoutJev,
+    statements: allowBoth,
+    deadlineAtMs: 2_000,
+    ports: {
+      now: () => 1_000,
+      checkLimit: async () => true,
+      resolveSecret: async () => {
+        throw new Error('unexpected secret resolution');
+      },
+      writeAudit: async (event) => {
+        if (event.kind === 'attempt') calls.push(`audit:${event.candidateId}`);
+      },
+      writeUsage: async () => {
+        calls.push('usage');
+      },
+      beforeAttempt: async () => ({ allowed: false, reason: 'deadline' }),
+      onAttemptOutcome: (entry) => {
+        outcome.push(`${entry.candidate.id}:${entry.status}`);
+      },
+      invokeDirect: async (candidate) => {
+        calls.push(`provider:${candidate.id}`);
+        return { content: 'unexpected' };
+      },
+    },
+  });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'provider-failed');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(outcome, []);
+});
+
+test('managed invocation projects narrow timeout and abort diagnostics without changing billing or content vetoes', async () => {
+  const cases = [
+    {
+      name: 'attempt-timeout',
+      abortCause: 'attempt-timeout' as const,
+      candidates: 2,
+      reason: 'timeout',
+      blockedBy: 'none',
+      cause: 'timeout',
+      disposition: 'failover',
+    },
+    {
+      name: 'deadline',
+      abortCause: 'deadline' as const,
+      candidates: 2,
+      reason: 'timeout',
+      blockedBy: 'deadline',
+      cause: 'timeout',
+      disposition: 'stop',
+    },
+    {
+      name: 'client-abort',
+      abortCause: 'client-abort' as const,
+      candidates: 2,
+      reason: 'aborted',
+      blockedBy: 'client-abort',
+      cause: 'aborted',
+      disposition: 'stop',
+    },
+    {
+      name: 'attempt-limit',
+      abortCause: 'attempt-timeout' as const,
+      candidates: 1,
+      reason: 'timeout',
+      blockedBy: 'attempt-limit',
+      cause: 'timeout',
+      disposition: 'failover',
+    },
+  ];
+  for (const entry of cases) {
+    const audit: unknown[] = [];
+    const outcomes: {
+      classification?: {
+        diagnosticReason?: string;
+        retryBlockedBy?: string;
+        disposition?: string;
+      };
+    }[] = [];
+    const failure = new DirectProviderFailure(
+      'other',
+      false,
+      true,
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    failure.abortCause = entry.abortCause;
+    const result = await invokeJevManagedRoute({
+      ...baseWithoutJev,
+      statements: allowBoth,
+      deadlineAtMs: 2_000,
+      candidates: Array.from({ length: entry.candidates }, (_, index) => ({
+        id: index === 0 ? 'openai' : `backup-${index}`,
+        kind: 'managed' as const,
+        upstreamModelId: index === 0 ? 'gpt' : `backup-${index}`,
+        providerId: index === 0 ? 'openai' : `backup-${index}`,
+      })),
+      ports: {
+        now: () => 1_000,
+        checkLimit: async () => true,
+        resolveSecret: async () => {
+          throw new Error('unexpected secret resolution');
+        },
+        writeAudit: async (event) => {
+          audit.push(event);
+        },
+        writeUsage: async () => {},
+        invokeDirect: async () => {
+          throw failure;
+        },
+        onAttemptOutcome: (outcome) => {
+          outcomes.push(outcome);
+        },
+      },
+    });
+    assert.equal(result.status, 'failed', entry.name);
+    const attempt = audit.find(
+      (event): event is Record<string, unknown> =>
+        typeof event === 'object' &&
+        event !== null &&
+        (event as { kind?: string }).kind === 'attempt',
+    );
+    assert.ok(attempt, entry.name);
+    assert.equal(attempt.diagnosticReason, entry.reason, entry.name);
+    assert.equal(attempt.retryBlockedBy, entry.blockedBy, entry.name);
+    assert.equal(attempt.failureCategory, 'other', entry.name);
+    assert.equal(attempt.possiblyBilled, true, entry.name);
+    const classification = outcomes[0]?.classification;
+    assert.equal(classification?.diagnosticReason, entry.reason, entry.name);
+    assert.equal(classification?.retryBlockedBy, entry.blockedBy, entry.name);
+    assert.equal(classification?.disposition, entry.disposition, entry.name);
+    assert.equal(
+      (classification as { cause?: string } | undefined)?.cause,
+      entry.cause,
+      entry.name,
+    );
+  }
+});
+
 test('managed invocation checks limits, records decision, then calls only the selected direct adapter', async () => {
   const calls: string[] = [];
   const audit: unknown[] = [];

@@ -1,3 +1,8 @@
+import {
+  AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
+  AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
+  AUDIT_HTTP404_DIAGNOSTIC_REASONS,
+} from '../shared/audit/event-projection.ts';
 import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
 
 export type ExcludeReason =
@@ -98,6 +103,7 @@ export interface RoutingAttemptTrace {
   readonly possiblyBilled: boolean;
   readonly billingGuarantee?: 'verified-nonbillable' | 'unverified';
   readonly diagnosticReason?: string;
+  readonly retryBlockedBy?: (typeof AUDIT_ATTEMPT_RETRY_BLOCKED_BY)[number];
   readonly contentDelivered: boolean;
   readonly jevJudgment?: JevJudgmentSummary;
 }
@@ -388,9 +394,17 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           ...(a.billingGuarantee === 'verified-nonbillable' || a.billingGuarantee === 'unverified'
             ? { billingGuarantee: a.billingGuarantee }
             : {}),
-          ...(a.diagnosticReason === undefined
-            ? {}
-            : { diagnosticReason: safeId(a.diagnosticReason) }),
+          ...(a.status === 'failed' &&
+          a.diagnosticReason !== undefined &&
+          (AUDIT_HTTP404_DIAGNOSTIC_REASONS.some((reason) => reason === a.diagnosticReason) ||
+            AUDIT_ATTEMPT_DIAGNOSTIC_REASONS.some((reason) => reason === a.diagnosticReason))
+            ? { diagnosticReason: a.diagnosticReason }
+            : {}),
+          ...(a.status === 'failed' &&
+          a.retryBlockedBy !== undefined &&
+          AUDIT_ATTEMPT_RETRY_BLOCKED_BY.includes(a.retryBlockedBy)
+            ? { retryBlockedBy: a.retryBlockedBy }
+            : {}),
           contentDelivered: Boolean(a.contentDelivered),
           ...(attemptJudgment === undefined ? {} : { jevJudgment: attemptJudgment }),
         });

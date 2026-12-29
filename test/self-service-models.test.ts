@@ -2018,6 +2018,55 @@ test('review P2 management mutations audit once, audit denials accurately, and l
   }
 });
 
+for (const phase of ['second attempt', 'management audit'] as const) {
+  test(`Playground guard retains completed attempts during ${phase}`, async (t) => {
+    const f = await executionFixture();
+    let finish = () => {};
+    const audited = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let calls = 0;
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps(() => {
+        if (++calls === 2 && phase === 'second attempt') t.mock.timers.tick(17_000);
+        return { status: 503, body: 'private upstream text' };
+      }),
+    });
+    try {
+      const session = await managementFixture(f, {
+        runtime,
+        models: {
+          ...f.service,
+          audit: async (...args) => {
+            if (args[1] === 'playground-test' && phase === 'management audit')
+              t.mock.timers.tick(17_000);
+            await f.service.audit(...args);
+            if (args[1] === 'playground-test') finish();
+          },
+        },
+      });
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const result = await session.post('/management/v1/playground/test', {
+        model: 'router/priority',
+        messages: [{ role: 'user', content: 'private prompt' }],
+      });
+      await audited;
+      assert.equal(result.status, 504);
+      const text = await result.text();
+      assert.doesNotMatch(text, /private upstream text|private prompt/);
+      const body = JSON.parse(text);
+      assert.equal(body.error.code, 'playground_timeout');
+      assert.ok(body.request_id);
+      assert.equal(body.trace?.requestId, body.request_id);
+      assert.equal(body.trace.attempts.length, phase === 'second attempt' ? 1 : 2);
+      assert.equal(body.trace.attempts[0].candidateId, 'a');
+    } finally {
+      t.mock.timers.reset();
+      await f.close();
+    }
+  });
+}
+
 test('a failed Playground request returns its sanitized attempts and reasons', async () => {
   const f = await executionFixture();
   try {
