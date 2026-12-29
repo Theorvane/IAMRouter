@@ -161,6 +161,12 @@ interface ProbeResult {
   readonly status: FreePlanStatus;
 }
 
+// ON CONFLICT can also infer a matching unique key in a different column order.
+const IMMEDIATE_PRIMARY_KEY = `p.contype='p' AND NOT p.condeferrable
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint u
+          WHERE u.conrelid=p.conrelid AND u.contype='u' AND u.condeferrable
+            AND u.conkey @> p.conkey AND u.conkey <@ p.conkey)`;
+
 const PROBE_SQL = `SELECT
   to_regclass('self_service_free_plan') IS NOT NULL AS plan_present,
   to_regclass('self_service_free_plan_override') IS NOT NULL AS override_present,
@@ -221,21 +227,21 @@ const PROBE_SQL = `SELECT
   CASE WHEN to_regclass('self_service_free_plan') IS NOT NULL THEN
     EXISTS (SELECT 1 FROM pg_constraint p
       WHERE p.conrelid=to_regclass('self_service_free_plan')
-        AND p.contype='p'
+        AND ${IMMEDIATE_PRIMARY_KEY}
         AND p.conkey=ARRAY[(SELECT attnum FROM pg_attribute
           WHERE attrelid=p.conrelid AND attname='id')]::smallint[])
   ELSE false END AS plan_pk,
   CASE WHEN to_regclass('self_service_free_plan_override') IS NOT NULL THEN
     EXISTS (SELECT 1 FROM pg_constraint p
       WHERE p.conrelid=to_regclass('self_service_free_plan_override')
-        AND p.contype='p'
+        AND ${IMMEDIATE_PRIMARY_KEY}
         AND p.conkey=ARRAY[(SELECT attnum FROM pg_attribute
           WHERE attrelid=p.conrelid AND attname='account_id')]::smallint[])
   ELSE false END AS override_pk,
   CASE WHEN to_regclass('self_service_model_price') IS NOT NULL THEN
     EXISTS (SELECT 1 FROM pg_constraint p
       WHERE p.conrelid=to_regclass('self_service_model_price')
-        AND p.contype='p'
+        AND ${IMMEDIATE_PRIMARY_KEY}
         AND p.conkey=ARRAY[
           (SELECT attnum FROM pg_attribute
             WHERE attrelid=p.conrelid AND attname='account_id'),

@@ -73,7 +73,13 @@
   - Until the optional tables are provisioned, reads report `unprovisioned` with controls disabled and all saves fail closed with 503; no existing router or model behavior changes.
   - Corrupt or incompatible tables report `unavailable` and saves fail 503; operators repair or drop the optional tables to recover, with no migration-history impact.
   - Runtime enforcement is intentionally absent until PR 2, so toggles are inert for routing until then; this is deliberate and documented for reviewers.
-- Verification evidence to include in the pull request: red/green test output, targeted and full check results, changed-file list limited to the six allowed files, head SHA, PR URL, and remaining risks (PR 2 runtime/UI pending, production SQL provisioning/grants pending).
+- Verification evidence to include in the pull request: red/green test output, targeted and full check results, changed-file list including the Round 2 parser exception, head SHA, PR URL, and remaining risks (PR 2 runtime/UI pending, production SQL provisioning/grants pending).
+
+## Round 2 review follow-up (6542392565)
+
+- Test signed numeric overflow in scalar and component prices and both duplicate orders. Classify overflow as paid through a shared price classifier.
+- Test zero prices with unrelated underflowing metadata and underflowing prices with zero metadata. The catalogue receives parsed objects without raw tokens, so the one additional file, `src/providers/discovery-policy.ts`, must retain rounded field names during JSON parsing. Keep existing discovery filtering semantics.
+- Recreate each required primary key as deferrable and test matching deferrable unique constraints alongside immediate primary keys. Require immediate conflict targets before reporting readiness. Expect unavailable reads and HTTP 503 on saves.
 
 ## Round 1 review follow-up (6542265458)
 

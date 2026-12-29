@@ -437,6 +437,36 @@ test('missing required primary keys report unavailable and reject saves', async 
   }
 });
 
+for (const [table, columns] of [
+  ['self_service_free_plan', 'id'],
+  ['self_service_free_plan_override', 'account_id'],
+  ['self_service_model_price', 'account_id, upstream_model_id'],
+] as const) {
+  for (const key of ['PRIMARY KEY', 'UNIQUE']) {
+    test(`deferrable ${key} on ${table} disables reads and saves`, async () => {
+      const f = await selfServiceFixture();
+      try {
+        await provisionFreePlan(f);
+        if (key === 'PRIMARY KEY') {
+          await f.exec(`ALTER TABLE ${table} DROP CONSTRAINT ${table}_pkey`);
+        }
+        await f.exec(`ALTER TABLE ${table} ADD ${key} (${columns}) DEFERRABLE INITIALLY IMMEDIATE`);
+        assert.equal((await readFreePlan(f.connection)).status, 'unavailable');
+        await assert.rejects(
+          f.service.saveRouters(actor, {
+            action: 'free-plan',
+            expectedRevision: 0,
+            defaultOn: true,
+          }),
+          (error) => (error as { status?: number }).status === 503,
+        );
+      } finally {
+        await f.close();
+      }
+    });
+  }
+}
+
 test('configured but corrupt storage reports unavailable and rejects saves', async () => {
   const f = await selfServiceFixture();
   try {
@@ -455,6 +485,40 @@ test('configured but corrupt storage reports unavailable and rejects saves', asy
     );
   } finally {
     await f.close();
+  }
+});
+
+test('numeric overflow is paid for scalar and component prices in either duplicate order', () => {
+  const free = '{"id":"m","price":0}';
+  for (const amount of ['1e400', '-1e400']) {
+    for (const paid of [
+      `{"id":"m","price":${amount}}`,
+      `{"id":"m","pricing":{"prompt":${amount},"completion":0}}`,
+    ]) {
+      for (const rows of [paid, `${free},${paid}`, `${paid},${free}`]) {
+        const body = parseDiscoveryJson(`[${rows}]`);
+        assert.deepEqual(
+          parseModelCatalog('openai', body)?.models.map((m) => m.priceClass),
+          ['paid'],
+          rows,
+        );
+      }
+    }
+  }
+});
+
+test('only underflow on a price field changes a zero price to paid', () => {
+  for (const key of ['price', 'pricing']) {
+    const body = parseDiscoveryJson(`[
+      {"id":"plain","${key}":0},
+      {"id":"metadata","${key}":0,"score":1e-400},
+      {"id":"tiny","${key}":1e-400,"score":0},
+      {"id":"both","score":1e-400,"${key}":1e-400}
+    ]`);
+    assert.deepEqual(
+      parseModelCatalog('openai', body)?.models.map((m) => m.priceClass),
+      ['free', 'free', 'paid', 'paid'],
+    );
   }
 });
 
