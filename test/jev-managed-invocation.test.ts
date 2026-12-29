@@ -648,6 +648,23 @@ function nonUsage404Failure(): DirectProviderFailure {
   return failure;
 }
 
+function verifiedNonbillable404Failure(): DirectProviderFailure {
+  const failure = new DirectProviderFailure(
+    'other',
+    true,
+    false,
+    undefined,
+    404,
+    false,
+    false,
+    true,
+    false,
+    'openai-model-not-found',
+  );
+  (failure as { requestStarted?: boolean }).requestStarted = true;
+  return failure;
+}
+
 function serverFailure(): DirectProviderFailure {
   const failure = new DirectProviderFailure('server-error', true, true, undefined, 503, false);
   (failure as { requestStarted?: boolean }).requestStarted = true;
@@ -815,4 +832,14 @@ test('managed invocation never defers when the timeout did not start or a hard v
     assert.equal(result.status, 'failed');
     assert.deepEqual(attempted, ['a1']);
   }
+});
+
+test('managed invocation defers after two interleaved verified-nonbillable 404s and keeps the tail row last', async () => {
+  const run = await runDeferral({
+    ids: ['a1', 'b1', 'a2', 'b2', 'a3', 'b3'],
+    providerByIndex: (index) => (index % 2 === 0 ? 'a' : 'b'),
+    failureFor: (id) => (id.startsWith('a') ? verifiedNonbillable404Failure() : serverFailure()),
+  });
+  assert.equal(run.result.status, 'failed');
+  assert.deepEqual(run.attempted, ['a1', 'b1', 'a2', 'b2', 'b3', 'a3']);
 });

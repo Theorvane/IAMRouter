@@ -33,6 +33,10 @@ interface AuditBase extends AuditAttribution {
 }
 
 export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'timeout' | 'other';
+export interface SoftCooldownObservation {
+  readonly durationMs: number;
+  readonly observedAt: number;
+}
 export type AttemptAbortCause = 'client-abort' | 'deadline' | 'attempt-timeout';
 export type AttemptDiagnosticReason = (typeof AUDIT_ATTEMPT_DIAGNOSTIC_REASONS)[number];
 export type AttemptRetryBlockedBy = (typeof AUDIT_ATTEMPT_RETRY_BLOCKED_BY)[number];
@@ -58,6 +62,8 @@ export class DirectProviderFailure extends Error {
   abortCause?: AttemptAbortCause;
   /** True only when the self-service runtime actually dispatched an outbound request. */
   requestStarted?: boolean;
+  /** Pending runtime soft-cooldown observation, committed only after usage and attempt audit succeed. */
+  softCooldown?: SoftCooldownObservation;
   readonly retryAfterSeconds?: number;
   readonly upstreamStatus?: UpstreamStatus;
   readonly httpStatus?: number;
@@ -199,6 +205,11 @@ export interface JevManagedRoutePorts<T> extends UsageHandoff {
   ) => ManagedAttemptAdmission | Promise<ManagedAttemptAdmission>;
   /** Optional flex-tier group lookup by candidate id; enables bounded in-request account deferral. */
   readonly candidateGroup?: (candidateId: string) => string | number | undefined;
+  /** Commits a pending soft-cooldown observation only after usage handoff and attempt audit succeed. */
+  readonly commitSoftCooldown?: (
+    candidate: RouteCandidate,
+    observation: SoftCooldownObservation,
+  ) => void;
   readonly onAttemptOutcome?: (outcome: ManagedAttemptOutcome) => void;
   readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
 }
@@ -526,6 +537,19 @@ export async function invokeManagedRoute<T>(
       } catch {
         return { status: 'failed', reason: 'outcome-audit-unavailable', possiblyBilled: true };
       }
+      if (
+        failure?.softCooldown &&
+        !deadlineExceeded &&
+        !clientAborted &&
+        !input.clientSignal?.aborted &&
+        !hardQuotaOrPayment &&
+        failure.contentDelivered !== true &&
+        failure.abortCause !== 'deadline' &&
+        failure.abortCause !== 'client-abort' &&
+        (input.deadlineAtMs === undefined || nowMs() < input.deadlineAtMs)
+      ) {
+        input.ports.commitSoftCooldown?.(candidate, failure.softCooldown);
+      }
       input.ports.onAttemptOutcome?.({
         attemptNumber,
         candidate,
@@ -573,7 +597,10 @@ export async function invokeManagedRoute<T>(
         if (started) {
           const accountId = candidate.providerId;
           const groupKey = input.ports.candidateGroup?.(candidate.id);
-          if (failure.nonUsageHttp404Fallback === true) {
+          if (
+            failure.nonUsageHttp404Fallback === true ||
+            failure.verifiedNonbillableModelMissing === true
+          ) {
             const next = (consecutiveNonUsage404.get(accountId) ?? 0) + 1;
             consecutiveNonUsage404.set(accountId, next);
             if (next >= 2 && groupKey !== undefined) deferAccount(accountId, groupKey);

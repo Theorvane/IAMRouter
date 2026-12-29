@@ -389,41 +389,36 @@ function selectCompactJevShortlist(
       return { ok: false, reason: 'invalid-options' };
     seen.add(candidate.id);
   }
-  const ordered = administratorOrder(candidates);
-  const validBaseCandidates = ordered.filter(
-    (candidate) => compactBaseLabel(candidate) !== undefined,
-  );
-  const tiered = [...validBaseCandidates].sort(
+  const labeled = candidates.flatMap((candidate) => {
+    const base = compactBaseLabel(candidate);
+    return base === undefined ? [] : [{ providerId: candidate.providerId, candidate, base }];
+  });
+  labeled.sort(
     (a, b) =>
-      (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) ||
-      a.priority - b.priority ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      (a.candidate.fallbackTier ?? 2) - (b.candidate.fallbackTier ?? 2) ||
+      a.candidate.priority - b.candidate.priority ||
+      (a.candidate.id < b.candidate.id ? -1 : a.candidate.id > b.candidate.id ? 1 : 0),
   );
-  const tierGroups = new Map<number, StrategyCandidate[]>();
-  for (const candidate of tiered) {
-    const tier = candidate.fallbackTier ?? 2;
+  const tierGroups = new Map<number, typeof labeled>();
+  for (const row of labeled) {
+    const tier = row.candidate.fallbackTier ?? 2;
     const group = tierGroups.get(tier) ?? [];
-    group.push(candidate);
+    group.push(row);
     tierGroups.set(tier, group);
   }
-  const roundRobin: StrategyCandidate[] = [];
-  for (const tier of [...tierGroups.keys()].sort((a, b) => a - b)) {
-    const group = tierGroups.get(tier);
-    if (group) roundRobin.push(...roundRobinByAccount(group));
+  const roundRobin: typeof labeled = [];
+  for (const group of tierGroups.values()) {
+    roundRobin.push(...roundRobinByAccount(group));
   }
   const picked: StrategyCandidate[] = [];
   const pickedLabels: string[] = [];
   const usedLabels = new Set<string>();
-  let invalidOptionCount = candidates.length - roundRobin.length;
+  let invalidOptionCount = candidates.length - labeled.length;
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
   let finalState = '';
-  for (const candidate of roundRobin) {
-    const base = compactBaseLabel(candidate);
-    if (!base) {
-      invalidOptionCount++;
-      continue;
-    }
+  for (const row of roundRobin) {
+    const { candidate, base } = row;
     const label = uniqueCompactLabel(base, candidate, usedLabels);
     if (!label) {
       invalidOptionCount++;
@@ -478,7 +473,7 @@ function selectCompactJevShortlist(
     return {
       ok: false,
       reason:
-        invalidOptionCount > 0 && ordered.length - invalidOptionCount < MIN_JEV_OPTIONS
+        invalidOptionCount > 0 && candidates.length - invalidOptionCount < MIN_JEV_OPTIONS
           ? 'invalid-options'
           : 'state-limit',
       ...(shortlist ? { shortlist } : {}),

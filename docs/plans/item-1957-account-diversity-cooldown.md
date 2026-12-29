@@ -63,3 +63,10 @@
   - In-request deferral only reorders pending admitted candidates and cannot exceed `maxAttempts`; rollback restores previous order. Soft cooldown is memory-only and disappears on restart; durable DB health stays authoritative.
   - Playground 24s allows more useful 7s attempts under the 60s proxy timeout; rollback restores 16s/17s constants.
 - Verification evidence to include in the pull request: red/green test output, changed files, exact head SHA, checks and remaining risks (no live provider/Jev validation, no SQL migration/scheduler changes).
+
+
+## Round 1 review fixes (review 6542655974)
+
+- Deferred the runtime soft-cooldown observation until after failed-attempt usage capture and attempt audit both succeed, rechecking deadline and abort before committing; failed handoff never learns.
+- Counted both proven no-usage 404 paths (non-usage fallback and verified-nonbillable model-missing) for in-request deferral and 300s soft cooldown while preserving billing guarantees and ambiguous-404 stops.
+- Simplified compact Jev ordering to derive each label once, sort once, keep labels beside rows, iterate tier groups in insertion order, and kept the soft-cooldown lookup private.

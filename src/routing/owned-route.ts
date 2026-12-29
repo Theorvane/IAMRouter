@@ -13,6 +13,7 @@ import {
   type JevManagedRouteResult,
   type ManagedAttemptAdmission,
   type ManagedRouteAuditEvent,
+  type SoftCooldownObservation,
 } from './invoke-jev-managed-route.ts';
 import type { JevBudgetCap } from './jev-limits.ts';
 import {
@@ -133,6 +134,11 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
     /** Optional bounded attempt-level Jev reply judgment telemetry. */
     readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
+    /** Optional commit after usage handoff and attempt audit succeed for runtime soft cooldown. */
+    readonly commitSoftCooldown?: (
+      candidate: RouteCandidate,
+      observation: SoftCooldownObservation,
+    ) => void;
     /** True only while runtime durably records health outcomes; false falls back to local breaker. */
     readonly durableHealth?: () => boolean;
     readonly invokeOpenRouter?: (
@@ -540,6 +546,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           writeAudit: ports.writeAudit,
           writeUsage: ports.writeUsage,
           ...(ports.attemptJudgment ? { attemptJudgment: ports.attemptJudgment } : {}),
+          ...(ports.commitSoftCooldown ? { commitSoftCooldown: ports.commitSoftCooldown } : {}),
           ...(ports.now ? { now: ports.now } : {}),
           ...(input.accountDiversity === true
             ? {

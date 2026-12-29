@@ -34,6 +34,7 @@ import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   type AttemptAbortCause,
   DirectProviderFailure,
+  type SoftCooldownObservation,
 } from '../routing/invoke-jev-managed-route.ts';
 import {
   buildJevRequestState,
@@ -376,7 +377,6 @@ export interface SoftCooldownEntry {
   readonly until: number;
 }
 export interface SoftCooldownStore {
-  entry(accountId: string, upstreamModelId: string, nowMs: number): SoftCooldownEntry | undefined;
   isCooled(accountId: string, upstreamModelId: string, nowMs: number): boolean;
   record(accountId: string, upstreamModelId: string, durationMs: number, nowMs: number): void;
   clear(accountId: string, upstreamModelId: string): void;
@@ -406,7 +406,6 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     return value;
   };
   return {
-    entry: lookup,
     isCooled(accountId, upstreamModelId, nowMs) {
       return lookup(accountId, upstreamModelId, nowMs) !== undefined;
     },
@@ -1731,7 +1730,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               failureHealth,
               observedErrorStatus !== undefined ? observedErrorStatus : null,
             );
+            const provenNoUsage404 = nonUsageHttp404Fallback || verifiedNonbillableModelMissing;
+            const attemptTimeout =
+              effectiveError instanceof DirectProviderFailure
+                ? effectiveError.classificationCategory === 'timeout'
+                : effectiveError.category === 'timeout';
+            const pendingSoftCooldownMs = provenNoUsage404
+              ? SOFT_COOLDOWN_404_MS
+              : attemptTimeout
+                ? SOFT_COOLDOWN_TIMEOUT_MS
+                : undefined;
             if (
+              pendingSoftCooldownMs !== undefined &&
               !durableHealth &&
               state.retryable === true &&
               !deadlineHit &&
@@ -1740,28 +1750,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               abortCause !== 'deadline' &&
               !hardQuotaOrPayment &&
               !effectiveError.contentDelivered &&
-              !errorBody404Incomplete
+              !errorBody404Incomplete &&
+              effectiveError instanceof DirectProviderFailure
             ) {
-              const stamp = now();
-              if (nonUsageHttp404Fallback) {
-                softCooldowns.record(
-                  model.accountId,
-                  model.upstreamModelId,
-                  SOFT_COOLDOWN_404_MS,
-                  stamp,
-                );
-              } else if (
-                effectiveError instanceof DirectProviderFailure
-                  ? effectiveError.classificationCategory === 'timeout'
-                  : effectiveError.category === 'timeout'
-              ) {
-                softCooldowns.record(
-                  model.accountId,
-                  model.upstreamModelId,
-                  SOFT_COOLDOWN_TIMEOUT_MS,
-                  stamp,
-                );
-              }
+              effectiveError.softCooldown = {
+                durationMs: pendingSoftCooldownMs,
+                observedAt: now(),
+              };
             }
           }
         }
@@ -2015,6 +2010,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             return audit.append(event);
           },
           attemptJudgment: (candidate) => judgments.get(candidate.id),
+          commitSoftCooldown: (
+            candidate: { readonly id: string },
+            observation: SoftCooldownObservation,
+          ) => {
+            if (probing || durableHealth || input.signal.aborted || deadlineExpired()) return;
+            const model = resolvedById.get(candidate.id);
+            if (!model) return;
+            softCooldowns.record(
+              model.accountId,
+              model.upstreamModelId,
+              observation.durationMs,
+              observation.observedAt,
+            );
+          },
           durableHealth: () => probing || durableHealth,
           reserve: async ({ candidates }) => {
             if (deadlineExpired()) return undefined;

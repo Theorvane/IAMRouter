@@ -2088,3 +2088,196 @@ test('durable health taking over clears older bounded soft cooldown state', asyn
     await f.close();
   }
 });
+
+test('failed usage or attempt-audit handoff never records a soft cooldown for a non-usage 404', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'one'), model('beta', 'two')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/soft-handoff',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:soft-handoff', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let failUsage = false;
+    let failAttemptAudit = false;
+    const shouldFail = (sql: string, params: readonly unknown[]) =>
+      (failUsage && sql.includes('INSERT INTO usage_records')) ||
+      (failAttemptAudit &&
+        sql.includes('INSERT INTO gateway_audit_events') &&
+        params[1] === 'attempt');
+    const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+      query: (sql, params) =>
+        shouldFail(sql, params)
+          ? Promise.reject(new Error('handoff failed'))
+          : f.connection.query(sql, params),
+      transaction: (callback) =>
+        f.connection.transaction(async (tx) => {
+          const wrappedTx: typeof tx = {
+            exec: (sql) => tx.exec(sql),
+            query: (sql, params) =>
+              shouldFail(sql, params)
+                ? Promise.reject(new Error('handoff failed'))
+                : tx.query(sql, params),
+            ...(tx.optional
+              ? {
+                  optional: (inner) =>
+                    tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                }
+              : {}),
+          };
+          return callback(wrappedTx);
+        }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'alpha'
+          ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
+          : { body: okCompletion(modelId) };
+      },
+      { now: () => clock, connection: wrappedConnection },
+    );
+
+    failUsage = true;
+    calls.length = 0;
+    const failedUsage = await chat(runtime, principal, 'router/soft-handoff');
+    assert.notEqual(failedUsage.status, 200, JSON.stringify(failedUsage.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    failUsage = false;
+    calls.length = 0;
+    const afterUsage = await chat(runtime, principal, 'router/soft-handoff');
+    assert.equal(afterUsage.status, 200, JSON.stringify(afterUsage.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+
+    clock += 300_000;
+    failAttemptAudit = true;
+    calls.length = 0;
+    const failedAudit = await chat(runtime, principal, 'router/soft-handoff');
+    assert.notEqual(failedAudit.status, 200, JSON.stringify(failedAudit.body));
+    assert.deepEqual(calls, ['alpha']);
+
+    failAttemptAudit = false;
+    calls.length = 0;
+    const afterAudit = await chat(runtime, principal, 'router/soft-handoff');
+    assert.equal(afterAudit.status, 200, JSON.stringify(afterAudit.body));
+    assert.deepEqual(calls, ['alpha', 'beta']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('verified-nonbillable direct OpenAI 404 records 300s soft cooldown while preserving billing guarantee', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'openai-direct',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      label: 'OpenAI Direct',
+      enabled: true,
+      credential: 'synthetic-openai-secret',
+    });
+    await f.addAccount({ accountId: 'two' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('alpha', 'openai-direct', 'gpt-4o-mini'), model('beta', 'two', 'gpt-4o')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/oa-soft',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:oa-soft', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let alphaReply: UpstreamReply = {
+      status: 404,
+      body: JSON.stringify({
+        error: {
+          message: 'The model `gpt-4o-mini` does not exist or you do not have access to it.',
+          type: 'invalid_request_error',
+          param: 'model',
+          code: 'model_not_found',
+        },
+      }),
+    };
+    const calls: string[] = [];
+    const runtime = runtimeFor(
+      f,
+      (modelId) => {
+        calls.push(modelId);
+        return modelId === 'gpt-4o-mini' ? alphaReply : { body: okCompletion(modelId) };
+      },
+      { now: () => clock },
+    );
+    const first = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['gpt-4o-mini', 'gpt-4o']);
+    const firstAttempt = (
+      first.body as {
+        trace?: {
+          attempts?: readonly {
+            possiblyBilled?: boolean;
+            billingGuarantee?: string;
+            diagnosticReason?: string;
+            disposition?: string;
+          }[];
+        };
+      }
+    ).trace?.attempts?.[0];
+    assert.equal(firstAttempt?.possiblyBilled, false);
+    assert.equal(firstAttempt?.billingGuarantee, 'verified-nonbillable');
+    assert.equal(firstAttempt?.diagnosticReason, 'openai-model-not-found');
+    assert.equal(firstAttempt?.disposition, 'failover');
+
+    alphaReply = { body: okCompletion('gpt-4o-mini') };
+    calls.length = 0;
+    const second = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.deepEqual(calls, ['gpt-4o']);
+    const secondTrace = (
+      second.body as {
+        trace?: { plannedCandidates?: readonly { candidateId: string }[] };
+      }
+    ).trace;
+    assert.equal(secondTrace?.plannedCandidates?.[0]?.candidateId, 'beta');
+
+    clock += 300_000;
+    calls.length = 0;
+    const expired = await chat(runtime, principal, 'router/oa-soft');
+    assert.equal(expired.status, 200, JSON.stringify(expired.body));
+    assert.deepEqual(calls, ['gpt-4o-mini']);
+  } finally {
+    await f.close();
+  }
+});
