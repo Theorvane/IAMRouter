@@ -68,7 +68,11 @@ export function projectHealthModality(
   classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
   modelId: string,
 ): HealthModelModality {
-  if (classification.modality === 'chat') return 'chat';
+  if (classification.modality === 'chat') {
+    if (classification.classificationSource === 'provider') return 'chat';
+    const fine = classifyModelHealthModality(modelId).modality;
+    return fine === 'chat' || fine === 'unknown' ? 'chat' : fine;
+  }
   if (classification.modality === 'embeddings') return 'embeddings';
   if (classification.modality === 'rerank') return 'rerank';
   if (classification.modality === 'image') return 'image';
@@ -81,8 +85,7 @@ export function projectHealthModality(
     return 'other';
   }
   if (classification.classificationSource === 'provider') return 'other';
-  const fine = classifyModelHealthModality(modelId).modality;
-  return fine === 'other' || fine === 'completion' ? fine : 'unknown';
+  return classifyModelHealthModality(modelId).modality;
 }
 
 export function routerPurposeFor(healthModality: HealthModelModality): RouterPurpose {

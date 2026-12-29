@@ -34,8 +34,14 @@
 - Smallest implementation expected to make the tests pass: Extend existing regex sets and add one decision/sub-modality branch to the existing non-chat classifier.
 - Refactoring and full-check commands: Targeted Node tests, Biome check, `npm run typecheck`, `npm run lint`, `python3 scripts/check.py`, `npm run compatibility:check`, and `git diff --check`.
 
+## Round 1 review follow-up
+
+- Review finding (P2): Base-version `self_service_model_metadata` rows still won over updated ID heuristics on read, so Riva Translate, NeMoGuard, Nemotron Safety Guard, and Nemotron Decision (stored heuristic chat) plus NVCLIP, ising-calibration, and pplx-decider (stored unknown) still appeared in published chat and the stubbed Jev shortlist before rediscovery.
+- Fix: `loadClassifications` re-evaluates stored non-provider rows with the current ID classifier while preserving authoritative `classificationSource === 'provider'` rows and explicit audited `chatOptIn`. `projectHealthModality` also rechecks non-provider chat projections and recovers every fine non-chat modality from unknown projections, including `nvclip` embeddings.
+- Regression coverage: New `test/nonchat-stale-metadata.test.ts` seeds all seven base-version rows, asserts default published-chat and Jev-shortlist exclusion, verifies audited opt-in and provider metadata evidence, and keeps real chat controls eligible. Initial red failed on projected `nvclip` modality `unknown` instead of `embeddings`; green passed both tests.
+
 ## Delivery
 
-- Implementation steps: Update both pure classifier modules, add regression tests, document the contract examples, push branch `fix/exclude-nonchat-guard-models`, and open a non-draft PR against `main`.
+- Implementation steps: Update both pure classifier modules, re-evaluate stale stored metadata on read, add regression tests, document the contract examples, push branch `fix/exclude-nonchat-guard-models`, and update PR #1283.
 - Risks and rollback or recovery: Heuristic classifications affect only IDs matching the added families; revert the commit to restore prior behavior without data migration. Existing saved models and explicit opt-in flags are untouched.
-- Verification evidence to include in the pull request: Red/green test runs, targeted discovery/modality/health checks, lint/type/planning/compatibility results, and confirmation of zero overlap with PR #1282.
+- Verification evidence to include in the pull request: Red/green test runs, targeted discovery/modality/health/self-service metadata checks, lint/type/planning/compatibility results, and confirmation of zero overlap with PR #1282.
