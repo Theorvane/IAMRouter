@@ -5,6 +5,7 @@ import type {
   AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
   AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
 } from '../shared/audit/event-projection.ts';
+import { normalizeTokenUsage } from '../shared/usage/record-usage.ts';
 import { captureAttemptUsage, type UsageHandoff } from '../usage/capture-attempt.ts';
 import {
   authorizeCandidates,
@@ -183,6 +184,8 @@ export interface ManagedAttemptOutcome {
   readonly contentDelivered: boolean;
   readonly classification?: ManagedAttemptClassification;
   readonly fallbackReason?: string;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
   readonly jevJudgment?: JevJudgmentSummary;
 }
 
@@ -626,6 +629,48 @@ export async function invokeManagedRoute<T>(
 
     const finishedAt = input.ports.now?.() ?? Date.now();
     const successJudgment = input.ports.attemptJudgment?.(candidate);
+    let responseUsage: unknown;
+    let cacheCounters: {
+      readonly cacheReadTokens?: number | null;
+      readonly cacheWriteTokens?: number | null;
+    } = {};
+    try {
+      const responseRecord =
+        typeof response === 'object' && response !== null && !Array.isArray(response)
+          ? (response as Record<string, unknown>)
+          : undefined;
+      const rawUsage = responseRecord?.usage;
+      if (typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)) {
+        const source = rawUsage as Record<string, unknown>;
+        const snapshot: Record<string, unknown> = {};
+        for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {
+          if (Object.hasOwn(source, key)) snapshot[key] = source[key];
+        }
+        const rawDetails = Object.hasOwn(source, 'prompt_tokens_details')
+          ? source.prompt_tokens_details
+          : undefined;
+        if (typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails)) {
+          const detailsSource = rawDetails as Record<string, unknown>;
+          const details: Record<string, unknown> = {};
+          for (const key of ['cached_tokens', 'cache_write_tokens'] as const) {
+            if (Object.hasOwn(detailsSource, key)) details[key] = detailsSource[key];
+          }
+          snapshot.prompt_tokens_details = details;
+        }
+        responseUsage = snapshot;
+        if (snapshot.prompt_tokens_details !== undefined) {
+          const normalized = normalizeTokenUsage(snapshot);
+          cacheCounters = {
+            cacheReadTokens: normalized.cacheReadTokens ?? null,
+            cacheWriteTokens: normalized.cacheWriteTokens ?? null,
+          };
+        }
+      } else {
+        responseUsage = rawUsage;
+      }
+    } catch {
+      return usageUnavailable('succeeded', true);
+    }
     input.ports.onAttemptOutcome?.({
       attemptNumber,
       candidate,
@@ -633,6 +678,7 @@ export async function invokeManagedRoute<T>(
       latencyMs: Math.max(0, finishedAt - startedAt),
       possiblyBilled: true,
       contentDelivered: true,
+      ...cacheCounters,
       ...(successJudgment === undefined ? {} : { jevJudgment: successJudgment }),
     });
     try {
@@ -648,7 +694,7 @@ export async function invokeManagedRoute<T>(
           outcome: 'succeeded',
           possiblyBilled: true,
           possibleDuplicate: earlierAttemptPossiblyBilled,
-          response,
+          responseUsage,
         },
         input.ports,
       );

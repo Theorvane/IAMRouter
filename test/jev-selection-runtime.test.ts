@@ -75,7 +75,7 @@ async function setupRouter(
     options.models ??
     options.candidates.map((candidate) => ({
       id: candidate.modelId,
-      upstreamModelId: `org/${candidate.modelId}`,
+      upstreamModelId: `claude/${candidate.modelId}`,
     }));
   await f.service.writeModel(actor, {
     action: 'activate',
@@ -131,8 +131,8 @@ test('image requests fail closed on fresh provider vision evidence and remove un
     const routerId = await setupRouter(f, {
       strategy: 'jev',
       models: [
-        { id: 'primary', upstreamModelId: 'org/primary' },
-        { id: 'backup', upstreamModelId: 'org/backup' },
+        { id: 'primary', upstreamModelId: 'claude/primary' },
+        { id: 'backup', upstreamModelId: 'claude/backup' },
       ],
       candidates: [
         { modelId: 'primary', priority: 0 },
@@ -167,13 +167,13 @@ test('image requests fail closed on fresh provider vision evidence and remove un
           const model = (JSON.parse(body) as { model: string }).model;
           contacted.push(model);
           if (handler) await handler(model);
-          if (model === 'org/primary') return { status: 503, body: '{"error":"busy"}' };
+          if (model === 'claude/primary') return { status: 503, body: '{"error":"busy"}' };
           return { status: 200, body: completion(model) };
         }),
       });
 
-    await setMetadata('org/primary', ['text'], 'provider');
-    await setMetadata('org/backup', ['text'], 'provider');
+    await setMetadata('claude/primary', ['text'], 'provider');
+    await setMetadata('claude/backup', ['text'], 'provider');
     contacted = [];
     const rejected = await runtimeFor().playground(
       principal,
@@ -187,7 +187,7 @@ test('image requests fail closed on fresh provider vision evidence and remove un
     // Stale in-process provider metadata cannot bypass the fresh table read.
     await f.service.recordClassifications('one', [
       {
-        id: 'org/primary',
+        id: 'claude/primary',
         modality: 'chat',
         inputModalities: ['text', 'image'],
         outputModalities: ['text'],
@@ -195,7 +195,7 @@ test('image requests fail closed on fresh provider vision evidence and remove un
         classificationSource: 'provider',
       },
       {
-        id: 'org/backup',
+        id: 'claude/backup',
         modality: 'chat',
         inputModalities: ['text', 'image'],
         outputModalities: ['text'],
@@ -203,8 +203,8 @@ test('image requests fail closed on fresh provider vision evidence and remove un
         classificationSource: 'provider',
       },
     ]);
-    await setMetadata('org/primary', ['text', 'image'], 'heuristic');
-    await setMetadata('org/backup', ['text', 'image'], 'heuristic');
+    await setMetadata('claude/primary', ['text', 'image'], 'heuristic');
+    await setMetadata('claude/backup', ['text', 'image'], 'heuristic');
     contacted = [];
     const stale = await runtimeFor().playground(
       principal,
@@ -216,8 +216,8 @@ test('image requests fail closed on fresh provider vision evidence and remove un
     assert.deepEqual(contacted, []);
 
     // Only positively provider-declared vision candidates survive the first filter.
-    await setMetadata('org/primary', ['text'], 'provider');
-    await setMetadata('org/backup', ['text', 'image'], 'provider');
+    await setMetadata('claude/primary', ['text'], 'provider');
+    await setMetadata('claude/backup', ['text', 'image'], 'provider');
     contacted = [];
     const selected = await runtimeFor().playground(
       principal,
@@ -226,14 +226,15 @@ test('image requests fail closed on fresh provider vision evidence and remove un
       'req-vision-selected',
     );
     assert.equal(selected.status, 200, JSON.stringify(selected.body));
-    assert.deepEqual(contacted, ['org/backup']);
+    assert.deepEqual(contacted, ['claude/backup']);
 
     // Metadata can change between attempts; the removed backup is never contacted.
-    await setMetadata('org/primary', ['text', 'image'], 'provider');
-    await setMetadata('org/backup', ['text', 'image'], 'provider');
+    await setMetadata('claude/primary', ['text', 'image'], 'provider');
+    await setMetadata('claude/backup', ['text', 'image'], 'provider');
     contacted = [];
     const fallbackRuntime = runtimeFor(async (model) => {
-      if (model === 'org/primary') await setMetadata('org/backup', ['text', 'image'], 'heuristic');
+      if (model === 'claude/primary')
+        await setMetadata('claude/backup', ['text', 'image'], 'heuristic');
     });
     const changed = await fallbackRuntime.playground(
       principal,
@@ -242,7 +243,7 @@ test('image requests fail closed on fresh provider vision evidence and remove un
       'req-vision-fallback',
     );
     assert.notEqual(changed.status, 200, JSON.stringify(changed.body));
-    assert.deepEqual(contacted, ['org/primary']);
+    assert.deepEqual(contacted, ['claude/primary']);
   } finally {
     await f.close();
   }
@@ -262,7 +263,7 @@ test('live inference records fresh quota observations while Playground never wri
         'x-ratelimit-limit-requests': ['10'],
         'x-ratelimit-reset-requests': ['30s'],
       }),
-      'org/a',
+      'claude/a',
     );
     const runtime = createSelfServiceRuntime({
       connection: f.connection,
@@ -307,7 +308,7 @@ test('live inference records fresh quota observations while Playground never wri
     assert.deepEqual(rows.rows, [
       {
         account_id: 'one',
-        upstream_model_id: 'org/a',
+        upstream_model_id: 'claude/a',
         remaining: '9',
         limit_units: '10',
         unit: 'requests',

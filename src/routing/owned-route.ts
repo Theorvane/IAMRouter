@@ -689,6 +689,12 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
               ...(outcome.classification?.retryBlockedBy === undefined
                 ? {}
                 : { retryBlockedBy: outcome.classification.retryBlockedBy }),
+              ...(outcome.cacheReadTokens === undefined
+                ? {}
+                : { cacheReadTokens: outcome.cacheReadTokens }),
+              ...(outcome.cacheWriteTokens === undefined
+                ? {}
+                : { cacheWriteTokens: outcome.cacheWriteTokens }),
               ...(outcome.jevJudgment === undefined ? {} : { jevJudgment: outcome.jevJudgment }),
               contentDelivered: outcome.contentDelivered,
             });

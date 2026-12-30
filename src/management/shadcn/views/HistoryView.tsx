@@ -6,7 +6,7 @@ import { type AuditReviewSnapshot, createAuditReview } from '../../audit-review.
 import type { CatalogRequest } from '../../catalog-client.ts';
 import { createCsvDownload } from '../../csv-download.ts';
 import { createSsoUsageClient } from '../../usage-client.ts';
-import { summarizeUsageOutcomes } from '../../usage-page-summary.ts';
+import { summarizeCacheTokenMetrics, summarizeUsageOutcomes } from '../../usage-page-summary.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
@@ -178,6 +178,10 @@ export function HistoryView({
   if (status === 'denied') return <BoundaryCard kind="denied" />;
 
   const outcomes = summarizeUsageOutcomes(usageRows);
+  const cache = summarizeCacheTokenMetrics(usageRows);
+  const cacheRate = (value: number | null) => (value === null ? t('common.unknown') : `${value}%`);
+  const cacheCount = (value: number | null) =>
+    value === null ? t('common.unknown') : String(value);
   const estimatedCoverage = usageRows.filter((r) => r.estimatedCost !== null).length;
   const reportedCoverage = usageRows.filter((r) => r.upstreamBilledCost !== null).length;
 
@@ -373,6 +377,40 @@ export function HistoryView({
               </div>
               <div className="rounded-lg border border-border bg-background p-4 space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">
+                  {t('history.cacheAccounting')}
+                </p>
+                <p className="text-xs text-foreground tabular-nums">
+                  {t('history.cacheReadCoverage', {
+                    reported: cache.cacheReadReportedAttempts,
+                    attempts: cache.attempts,
+                  })}
+                </p>
+                <p className="text-xs tabular-nums">
+                  {t('history.cacheReadHitRate', {
+                    rate: cacheRate(cache.hitRatePct),
+                    positive: cache.cacheReadPositiveAttempts,
+                    reported: cache.cacheReadReportedAttempts,
+                  })}
+                </p>
+                <p className="text-xs tabular-nums">
+                  {t('history.cacheTokenFraction', {
+                    fraction: cacheRate(cache.tokenFractionPct),
+                    read: cacheCount(cache.cacheReadMatchedTokensTotal),
+                    prompt: cacheCount(cache.promptMatchedTokensTotal),
+                  })}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {t('history.cacheWriteTokens', {
+                    tokens: cache.cacheWriteTokensTotal ?? t('common.unknown'),
+                    reported: cache.cacheWriteReportedAttempts,
+                  })}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {t('history.cacheDuplicateNote', { count: cache.possibleDuplicateAttempts })}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-4 space-y-1">
+                <p className="text-xs font-medium text-muted-foreground">
                   {t('history.recordedOutcomes')}
                 </p>
                 <p className="text-xs text-foreground tabular-nums">
@@ -465,6 +503,12 @@ export function HistoryView({
                       <span className="font-medium tabular-nums">
                         {row.usage.status}
                         {row.usage.totalTokens !== null ? ` (${row.usage.totalTokens} tok)` : ''}
+                      </span>
+                      <span className="text-muted-foreground block tabular-nums">
+                        {t('history.cacheReadWrite', {
+                          read: row.usage.cacheReadTokens ?? t('common.unknown'),
+                          write: row.usage.cacheWriteTokens ?? t('common.unknown'),
+                        })}
                       </span>
                     </div>
                     <div>

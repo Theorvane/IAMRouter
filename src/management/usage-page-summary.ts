@@ -1,5 +1,11 @@
-import type { UsageRecord } from '../usage/record-usage.ts';
+import {
+  type CacheTokenMetrics,
+  summarizeCacheTokenMetrics,
+  type UsageRecord,
+} from '../shared/usage/record-usage.ts';
 import type { CatalogElement } from './catalog-view.ts';
+
+export { type CacheTokenMetrics, summarizeCacheTokenMetrics };
 
 /** Counts from validated ledger rows in the current page. */
 export function summarizeUsageOutcomes(records: readonly UsageRecord[]) {
@@ -47,6 +53,7 @@ export interface UsageProviderBreakdownRow {
 
 export interface UsagePageAnalytics {
   readonly outcomes: ReturnType<typeof summarizeUsageOutcomes>;
+  readonly cache: CacheTokenMetrics;
   readonly tokens: {
     readonly totalTokens: number;
     readonly promptTokens: number;
@@ -179,6 +186,7 @@ export function summarizeUsageAnalytics(records: readonly UsageRecord[]): UsageP
 
   return {
     outcomes,
+    cache: summarizeCacheTokenMetrics(records),
     tokens,
     latency: summarizeLatency(records),
     estimatedCost: totals(records, 'estimatedCost'),
@@ -255,6 +263,12 @@ export function renderUsagePageSummary(
   };
 
   const outcomes = summarizeUsageOutcomes(records);
+  const cache = summarizeCacheTokenMetrics(records);
+  const pct = (value: number | null) => (value === null ? 'Unknown' : `${value}%`);
+  const cacheMatched =
+    cache.cacheReadMatchedTokensTotal === null || cache.promptMatchedTokensTotal === null
+      ? 'Unknown'
+      : `${cache.cacheReadMatchedTokensTotal}/${cache.promptMatchedTokensTotal}`;
   grid.append(
     tile('Estimated cost', [
       `Estimated totals: ${totals(records, 'estimatedCost')}`,
@@ -270,6 +284,13 @@ export function renderUsagePageSummary(
         (state) =>
           `${state.charAt(0).toUpperCase()}${state.slice(1)} usage: ${records.filter((row) => row.usage.status === state).length}`,
       ),
+    ]),
+    tile('Cache accounting', [
+      `Cache read coverage: ${cache.cacheReadReportedAttempts} of ${cache.attempts} records`,
+      `Cache read hit rate: ${pct(cache.hitRatePct)} (${cache.cacheReadPositiveAttempts}/${cache.cacheReadReportedAttempts} reporting)`,
+      `Cache token fraction: ${pct(cache.tokenFractionPct)} (${cacheMatched} matched)`,
+      `Cache write tokens: ${cache.cacheWriteTokensTotal ?? 'Unknown'} on ${cache.cacheWriteReportedAttempts} reporting`,
+      `Possible duplicates kept separate: ${cache.possibleDuplicateAttempts}; no savings inferred`,
     ]),
     tile('Recorded outcomes', [
       `Distinct requests: ${outcomes.requests}`,

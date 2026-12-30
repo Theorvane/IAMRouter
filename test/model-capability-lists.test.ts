@@ -34,7 +34,7 @@ for (const kind of ['managed', 'generic'] as const)
       ['first', 'second', 'third', 'small'],
     ],
     [
-      '?input_modalities=text,image&supported_parameters=tools,temperature&output_modalities=text,image',
+      '?input_modalities=text,image&supported_parameters=tools,temperature&output_modalities=text',
       ['first', 'second', 'small'],
     ],
     [
@@ -127,7 +127,7 @@ test('capability continuations retain all eight fields and apply search/order/ou
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     offset: '1',
     limit: '1',
-    output_modalities: 'image,text',
+    output_modalities: 'text',
     supported_parameters: 'temperature,tools',
     context: '8192',
     input_modalities: 'image,text',

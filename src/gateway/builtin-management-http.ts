@@ -46,6 +46,7 @@ import {
 } from './builtin-management-sso-config.ts';
 import { parseEvidenceQueryId } from './jev-evidence-management.ts';
 import { createManagementReadback, type ManagementHealthPort } from './management-readback.ts';
+import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
 import type { RuntimeModelCatalog } from './postgres-owned-model-catalog.ts';
 import { projectSsoCatalogModel } from './postgres-sso-model-catalog.ts';
@@ -94,7 +95,6 @@ type DomainRoute =
   | 'registered-models-quota-observations'
   | 'registered-models-registry'
   | 'registered-models-reset-health'
-  | 'registered-models-chat-opt-in'
   | 'registered-models-probe'
   | 'router-models-list'
   | 'router-models-save'
@@ -146,7 +146,6 @@ const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/provider-accounts/quota-observations': 'registered-models-quota-observations',
   '/management/v1/registered-models/registry': 'registered-models-registry',
   '/management/v1/registered-models/reset-health': 'registered-models-reset-health',
-  '/management/v1/registered-models/chat-opt-in': 'registered-models-chat-opt-in',
   '/management/v1/registered-models/probe': 'registered-models-probe',
   '/management/v1/router-models': 'router-models-list',
   '/management/v1/router-models/save': 'router-models-save',
@@ -1699,7 +1698,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 candidates: candidateRoute.candidates,
                 statements: policy.statements,
               }).candidates.length > 0,
-          );
+          ) &&
+          isStrictChatPublishedModel(model);
         await audit(visible ? 'allowed' : 'denied', principalId, policy.policyVersions);
         return commit(visible ? response(200, projectSsoCatalogModel(model)) : error(404));
       }
@@ -1765,9 +1765,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   ? await service.models.listModelPage(url.searchParams)
                   : await (async () => {
                       const full = await service.models.listProjectedModelsWithHealth();
+                      const suppressedModelIds = full.data
+                        .filter(
+                          (model) =>
+                            model.modality !== 'embeddings' &&
+                            model.execution.routingEligibility === 'unsupported_modality',
+                        )
+                        .map((model) => model.id);
                       return {
                         object: 'list' as const,
                         data: full.data,
+                        inventoryCount: full.data.length,
+                        suppressedModelIds,
                         healthStorage: full.healthStorage,
                       };
                     })()),
@@ -1820,7 +1829,6 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                     : domain === 'registered-models-write' || domain === 'playground-test'
                       ? 262144
                       : domain === 'registered-models-reset-health' ||
-                          domain === 'registered-models-chat-opt-in' ||
                           domain === 'registered-models-probe'
                         ? 4096
                         : 32768,
@@ -1884,9 +1892,6 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               } else if (domain === 'registered-models-reset-health') {
                 await audit('allowed', principalId, policy.policyVersions);
                 data = await service.models.resetModelHealth(context, body);
-              } else if (domain === 'registered-models-chat-opt-in') {
-                await audit('allowed', principalId, policy.policyVersions);
-                data = await service.models.setModelChatOptIn(context, body);
               } else if (domain === 'registered-models-probe') {
                 if (
                   Object.keys(body).some(
@@ -2015,7 +2020,6 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               domain !== 'registered-models-evidence-write' &&
               domain !== 'router-models-save' &&
               domain !== 'registered-models-reset-health' &&
-              domain !== 'registered-models-chat-opt-in' &&
               domain !== 'registered-models-probe'
             ) {
               await service.models.audit(
@@ -3013,7 +3017,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                       candidates: route.candidates,
                       statements: policy.statements,
                     }).candidates.length > 0,
-                ),
+                ) &&
+                isStrictChatPublishedModel(model),
             )
             .map((model) => {
               const { description: _omitted, ...listed } = projectSsoCatalogModel(model);

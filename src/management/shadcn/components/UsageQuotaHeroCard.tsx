@@ -113,6 +113,11 @@ export function UsageQuotaHeroCard({
   const isSelf = overview?.scope === 'self';
 
   const usage = overview?.providerUsage;
+  const cache = state === 'ready' ? usage?.cache : undefined;
+  const cachePct = (value: number | null | undefined) =>
+    value == null ? t('common.unknown') : `${value}%`;
+  const cacheCount = (value: number | null | undefined) =>
+    value == null ? t('common.unknown') : formatCompact(value);
   const all = buildUsageSegments(usage?.providers ?? []);
   const freePool = usage?.freePool;
   const pool = summarizeFreePool(freePool);
@@ -417,6 +422,44 @@ export function UsageQuotaHeroCard({
         />
       </div>
       {body}
+      {cache ? (
+        <div
+          data-ov2="cache"
+          className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums"
+        >
+          <span>
+            {t('overview.v2.hero.cacheCoverage', {
+              reported: cache.cacheReadReportedAttempts,
+              attempts: cache.attempts,
+            })}
+          </span>
+          <span>
+            {t('overview.v2.hero.cacheHitRate', {
+              rate: cachePct(cache.hitRatePct),
+              positive: cache.cacheReadPositiveAttempts,
+              reported: cache.cacheReadReportedAttempts,
+            })}
+          </span>
+          <span>
+            {t('overview.v2.hero.cacheTokenFraction', {
+              fraction: cachePct(cache.tokenFractionPct),
+              read: cacheCount(cache.cacheReadMatchedTokensTotal),
+              prompt: cacheCount(cache.promptMatchedTokensTotal),
+            })}
+          </span>
+          <span>
+            {t('overview.v2.hero.cacheWriteTokens', {
+              tokens: cacheCount(cache.cacheWriteTokensTotal),
+              reported: cache.cacheWriteReportedAttempts,
+            })}
+          </span>
+          {cache.possibleDuplicateAttempts > 0 ? (
+            <span>
+              {t('overview.v2.hero.cacheDuplicates', { count: cache.possibleDuplicateAttempts })}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <hr data-ov2="hero-divider" className="mt-[18px] mb-3.5 h-px border-0 bg-border" />
       {quotaSection}
     </Card>

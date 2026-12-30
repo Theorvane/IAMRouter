@@ -136,6 +136,8 @@ test('passes authorized function fragments through IAM, limit, usage and audit b
     promptTokens: 3,
     completionTokens: 2,
     totalTokens: 5,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
   assert.equal(f.audit[2]?.kind, 'attempt');
   assert.deepEqual(
@@ -308,6 +310,8 @@ test('missing final usage remains missing in the ledger and sends only DONE', as
     promptTokens: null,
     completionTokens: null,
     totalTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
 });
 

@@ -32,10 +32,8 @@ interface Page {
 for (const kind of ['managed', 'generic'] as const)
   for (const [query, expected] of [
     ['', ['small', 'multi', 'unknown', 'large']],
+    ['?output_modalities=text', ['small', 'multi', 'unknown', 'large']],
     ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
-    ['?output_modalities=image', ['multi', 'large', 'image']],
-    ['?output_modalities=text,image', ['small', 'multi', 'unknown', 'large', 'image']],
-    ['?output_modalities=audio', []],
   ] as const)
     test(`${kind} user list ${query || 'default'} returns only authorized aliases with private audit`, async () => {
       const f = discoveryFixture(countCatalog(kind));
@@ -132,6 +130,9 @@ test('user query validation follows auth and rejects unsupported, malformed and 
     '?output_modalities=all,text',
     '?output_modalities=text,text',
     '?output_modalities=private',
+    '?output_modalities=image',
+    '?output_modalities=audio',
+    '?output_modalities=text,image',
     '?output_modalities=text&output_modalities=image',
   ]) {
     const f = discoveryFixture();

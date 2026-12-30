@@ -181,6 +181,8 @@ test('public final stream usage preserves bounded categories for both prefixes a
         promptTokens: 2,
         completionTokens: 1,
         totalTokens: 3,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 0,
       });
       safe(f);
     }

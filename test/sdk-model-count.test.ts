@@ -31,9 +31,10 @@ for (const kind of ['managed', 'generic'] as const)
         assert.deepEqual(await router.models.count({ outputModalities: 'all' }), {
           data: { count: 6 },
         });
-        assert.deepEqual(await router.models.count({ outputModalities: 'text,image' }), {
-          data: { count: 5 },
+        assert.deepEqual(await router.models.count({ outputModalities: 'text' }), {
+          data: { count: 4 },
         });
+        await assert.rejects(() => router.models.count({ outputModalities: 'image' }));
         f.statements.push({
           effect: 'Deny',
           actions: ['*'],

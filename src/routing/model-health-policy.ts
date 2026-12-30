@@ -361,6 +361,25 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Both classifiers must decline chat when a capability list cannot be read in full.
+ * Bound raw work even for duplicates and never retain a 33rd distinct token.
+ */
+export function normalizeCapabilityTokens(
+  value: unknown,
+): readonly string[] | 'overflow' | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (value.length > 256) return 'overflow';
+  const tokens = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
+    const token = item.trim().toLowerCase();
+    if (!token || token.length > 64 || tokens.has(token)) continue;
+    if (tokens.size === 32) return 'overflow';
+    tokens.add(token);
+  }
+  return tokens.size ? Object.freeze([...tokens]) : undefined;
+}
+
 function normalizeTokens(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: string[] = [];
@@ -381,7 +400,7 @@ function modalityResult(
   return Object.freeze({
     modality,
     source,
-    chatEligibleByDefault: modality === 'chat' || modality === 'unknown',
+    chatEligibleByDefault: modality === 'chat',
     reasonCode,
   });
 }
@@ -389,6 +408,10 @@ function modalityResult(
 function classifyOutputTokens(
   outputs: readonly string[],
   inputs: readonly string[] | undefined,
+  options: {
+    readonly modelId?: string | undefined;
+    readonly audioInputIsTranscription?: boolean;
+  } = {},
 ): ModalityClassificationResult | undefined {
   const outSet = new Set(outputs);
   const inSet = new Set(inputs ?? []);
@@ -413,12 +436,42 @@ function classifyOutputTokens(
   if (outSet.has('speech') || outSet.has('tts')) {
     return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
   }
-  if (outSet.has('audio') && !outSet.has('text')) {
+  if (outSet.has('audio')) {
     return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
+  }
+  if (
+    [...outSet].some(
+      (token) =>
+        token !== 'text' &&
+        ![
+          'embedding',
+          'embeddings',
+          'rerank',
+          'reranker',
+          'image',
+          'images',
+          'video',
+          'videos',
+          'moderation',
+          'decision',
+          'decisions',
+          'transcription',
+          'stt',
+          'asr',
+          'speech',
+          'tts',
+          'audio',
+        ].includes(token),
+    )
+  ) {
+    return modalityResult('other', 'metadata', 'metadata_other');
   }
   if (outSet.has('text')) {
     if (inSet.size > 0 && inSet.has('audio') && !inSet.has('text')) {
-      return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
+      const transcriptionId =
+        options.audioInputIsTranscription === true ||
+        (options.modelId !== undefined && STT_ID.test(options.modelId));
+      if (transcriptionId) return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
     }
     return modalityResult('chat', 'metadata', 'metadata_chat');
   }
@@ -537,6 +590,7 @@ function isSpecificNonChat(
 function classifyDeclaredMetadata(
   metadata: Record<string, unknown>,
   caps: Record<string, unknown> | undefined,
+  modelId?: string,
 ): ModalityClassificationResult | undefined {
   // Check endpoint-list size bounds BEFORE generic output_modalities: ['text'] inference
   // so oversized lists fail closed consistently regardless of element order or text output.
@@ -549,25 +603,34 @@ function classifyDeclaredMetadata(
 
   const arch = asRecord(metadata.architecture);
   const modalitiesObj = asRecord(metadata.modalities);
-  let inputTokens =
+  const explicitInput =
     normalizeTokens(arch?.input_modalities) ??
     normalizeTokens(metadata.input_modalities) ??
     normalizeTokens(modalitiesObj?.input);
-  let outputTokens =
+  const explicitOutput =
     normalizeTokens(arch?.output_modalities) ??
     normalizeTokens(metadata.output_modalities) ??
     normalizeTokens(modalitiesObj?.output);
+  let inputTokens = explicitInput;
+  let outputTokens = explicitOutput;
 
   const arrowRaw = arch?.modality ?? metadata.modality;
+  let arrowOnly = false;
   if (typeof arrowRaw === 'string' && !/[\p{Cc}\p{Cf}]/u.test(arrowRaw)) {
     const parts = arrowRaw.split('->');
     if (parts.length === 2) {
-      inputTokens ??= normalizeTokens(parts[0]?.split(/[+,]/u));
-      outputTokens ??= normalizeTokens(parts[1]?.split(/[+,]/u));
+      const arrowInput = normalizeTokens(parts[0]?.split(/[+,]/u));
+      const arrowOutput = normalizeTokens(parts[1]?.split(/[+,]/u));
+      if (inputTokens === undefined) inputTokens = arrowInput;
+      if (outputTokens === undefined) outputTokens = arrowOutput;
+      arrowOnly = explicitInput === undefined && explicitOutput === undefined;
     }
   }
   const outputClassified = outputTokens
-    ? classifyOutputTokens(outputTokens, inputTokens)
+    ? classifyOutputTokens(outputTokens, inputTokens, {
+        modelId,
+        audioInputIsTranscription: arrowOnly,
+      })
     : undefined;
   if (isSpecificNonChat(outputClassified)) {
     return outputClassified;
@@ -599,10 +662,6 @@ function classifyDeclaredMetadata(
     return endpointClassified;
   }
 
-  if (outputClassified) return outputClassified;
-  if (labelClassified) return labelClassified;
-  if (endpointClassified) return endpointClassified;
-
   if (caps) {
     if (caps.embeddings === true || caps.embedding === true) {
       return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
@@ -616,25 +675,42 @@ function classifyDeclaredMetadata(
     if (caps.transcription === true || caps.stt === true || caps.asr === true) {
       return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
     }
-    if (caps.tts === true || caps.speech === true) {
+    if (caps.video_generation === true || caps.text_to_video === true) {
+      return modalityResult('other', 'metadata', 'metadata_other');
+    }
+    if (
+      caps.audio_generation === true ||
+      caps.text_to_audio === true ||
+      caps.tts === true ||
+      caps.speech === true
+    ) {
       return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
     }
     if (caps.moderation === true) {
       return modalityResult('other', 'metadata', 'metadata_other');
     }
-    if (caps.chat === true || caps.chat_completions === true) {
-      return modalityResult('chat', 'metadata', 'metadata_chat');
-    }
   }
+  if (outputClassified) return outputClassified;
+  if (labelClassified) return labelClassified;
+  if (endpointClassified) return endpointClassified;
 
+  if (caps?.chat === true || caps?.chat_completions === true) {
+    return modalityResult('chat', 'metadata', 'metadata_chat');
+  }
   return undefined;
 }
 
 function classifyMetadata(
   metadata: Record<string, unknown>,
+  modelId?: string,
 ): ModalityClassificationResult | undefined {
-  const caps = asRecord(metadata.capabilities);
-  const declared = classifyDeclaredMetadata(metadata, caps);
+  const tokens = normalizeCapabilityTokens(metadata.capabilities);
+  if (tokens === 'overflow')
+    return modalityResult('other', 'metadata', 'metadata_capability_list_too_large');
+  const caps = tokens
+    ? Object.fromEntries(tokens.map((token) => [token, true]))
+    : asRecord(metadata.capabilities);
+  const declared = classifyDeclaredMetadata(metadata, caps, modelId);
   // Explicit chat:false denies chat eligibility while preserving any declared non-chat modality.
   if (caps && (caps.chat === false || caps.chat_completions === false)) {
     if (declared && declared.modality !== 'chat' && declared.modality !== 'unknown') {
@@ -674,11 +750,11 @@ export function classifyModelHealthModality(
   modelId: string,
   metadata?: Record<string, unknown> | undefined,
 ): ModalityClassificationResult {
+  const value = modelId.trim();
   if (metadata) {
-    const fromMeta = classifyMetadata(metadata);
+    const fromMeta = classifyMetadata(metadata, value);
     if (fromMeta) return fromMeta;
   }
-  const value = modelId.trim();
   if (!value) return modalityResult('unknown', 'unknown', 'empty_model_id');
   if (OTHER_SPECIALIZED_ID.test(value)) {
     return modalityResult('other', 'heuristic', 'heuristic_other');
@@ -707,12 +783,12 @@ export function classifyModelHealthModality(
   return modalityResult('unknown', 'unknown', 'unclassified');
 }
 
-/** Non-chat modalities are excluded from chat routers by default unless manually opted in. */
+/** Strict chat routing: only positively classified chat is eligible; manual opt-in cannot bypass. */
 export function isEligibleForChatRouting(
   classification: Pick<ModalityClassificationResult, 'chatEligibleByDefault'>,
-  manualOptIn = false,
+  _manualOptIn = false,
 ): boolean {
-  return classification.chatEligibleByDefault || manualOptIn === true;
+  return classification.chatEligibleByDefault === true;
 }
 
 function hasPriority(value: number | undefined): value is number {

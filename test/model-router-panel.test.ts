@@ -313,6 +313,10 @@ interface Reply {
   readonly body: unknown;
 }
 type Json = Record<string, unknown>;
+const objRecord = (value: unknown): Json | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Json)
+    : undefined;
 const text = (node: FakeNode): string =>
   `${node.textContent ?? ''}${node.children.map((child) => (typeof child === 'string' ? child : text(child))).join(' ')}`;
 
@@ -411,37 +415,72 @@ function panel(
       const reply = (): Reply | Promise<Reply> => {
         const forced = options.intercept?.(path, body);
         if (forced) return forced;
-        if (path === 'provider-accounts/discover-models')
-          return (
-            options.discover?.(body ?? {}) ?? {
-              status: 200,
-              body: { data: ['alpha', 'beta', 'gamma'].map((id) => ({ id })) },
-            }
+        if (path === 'provider-accounts/discover-models') {
+          const raw = options.discover?.(body ?? {}) ?? {
+            status: 200,
+            body: { data: ['alpha', 'beta', 'gamma'].map((id) => ({ id })) },
+          };
+          const normalized = Promise.resolve(raw).then((reply) => {
+            if (
+              body?.modelId !== undefined ||
+              reply.status !== 200 ||
+              !objRecord(reply.body) ||
+              !Array.isArray(objRecord(reply.body)?.data)
+            )
+              return reply;
+            const bodyRecord = objRecord(reply.body) as Record<string, unknown>;
+            return {
+              ...reply,
+              body: {
+                ...bodyRecord,
+                data: (bodyRecord.data as unknown[])
+                  .map((entry) => {
+                    const row = objRecord(entry);
+                    if (!row) return entry;
+                    if (row.modality === undefined && row.chat !== false)
+                      return { ...row, modality: 'chat', classificationSource: 'provider' };
+                    if (
+                      typeof row.modality === 'string' &&
+                      !['chat', 'embeddings'].includes(row.modality)
+                    )
+                      return undefined;
+                    return entry;
+                  })
+                  .filter((entry) => entry !== undefined),
+              },
+            };
+          });
+          return normalized;
+        }
+        if (path === 'registered-models') {
+          const visibleModels = state.models.filter(
+            (row) =>
+              typeof row.modality === 'string' && ['chat', 'embeddings'].includes(row.modality),
           );
-        if (path === 'registered-models')
+          const suppressedModelIds = state.models
+            .filter(
+              (row) =>
+                typeof row.modality !== 'string' || !['chat', 'embeddings'].includes(row.modality),
+            )
+            .map((row) => String(row.id));
+          const after = parsed.searchParams.get('after') ?? '';
+          const sortedAfter = visibleModels
+            .filter((row) => String(row.id) > after)
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+          const pageSize = Number(parsed.searchParams.get('pageSize') ?? '100');
           return {
             status: 200,
             body: {
               data: structuredClone(
                 parsed.searchParams.has('pageSize')
-                  ? state.models
-                      .filter((row) => String(row.id) > (parsed.searchParams.get('after') ?? ''))
-                      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
-                      .slice(0, Number(parsed.searchParams.get('pageSize')))
-                  : state.models,
+                  ? sortedAfter.slice(0, pageSize)
+                  : visibleModels,
               ),
-              ...(parsed.searchParams.has('pageSize') &&
-              state.models.filter(
-                (row) => String(row.id) > (parsed.searchParams.get('after') ?? ''),
-              ).length > Number(parsed.searchParams.get('pageSize'))
-                ? {
-                    next: state.models
-                      .filter((row) => String(row.id) > (parsed.searchParams.get('after') ?? ''))
-                      .sort((a, b) => String(a.id).localeCompare(String(b.id)))[
-                      Number(parsed.searchParams.get('pageSize')) - 1
-                    ]?.id,
-                  }
+              ...(parsed.searchParams.has('pageSize') && sortedAfter.length > pageSize
+                ? { next: sortedAfter[pageSize - 1]?.id }
                 : {}),
+              inventoryCount: state.models.length,
+              suppressedModelIds,
               accounts: state.eligibility,
               ...(limit === null ? {} : { limit }),
               ...(options.sharedMetadata ? { sharedMetadata: options.sharedMetadata } : {}),
@@ -449,6 +488,7 @@ function panel(
               ...(options.embeddings ? { embeddings: options.embeddings } : {}),
             },
           };
+        }
         if (path === 'provider-accounts') return { status: 200, body: { data: accounts } };
         if (path === 'router-models')
           return {
@@ -483,7 +523,9 @@ function panel(
           }
           if (body?.action === 'update') {
             const next = body.model as Json;
-            state.models = state.models.map((model) => (model.id === next.id ? next : model));
+            state.models = state.models.map((model) =>
+              model.id === next.id ? { ...model, ...next } : model,
+            );
           }
           for (const id of (body?.ids as string[] | undefined) ?? [])
             for (const model of state.models) if (model.id === id) model.enabled = false;
@@ -569,6 +611,8 @@ function panel(
 const registered = (id: string, enabled = true, extra: Json = {}): Json => ({
   accountId: 'one',
   upstreamModelId: id,
+  modality: 'chat',
+  classificationSource: 'provider',
   basePath: '/v1',
   capabilities: ['text'],
   maxInputTokens: 32768,
@@ -1240,7 +1284,7 @@ test('OpenRouter models are pinned to a listed provider before they are turned o
   assert.match(p.text(), /1 skipped/u);
 });
 
-test('model IDs can be entered by hand when a provider has no list', async () => {
+test('manual model IDs are sent to the server gate without local chat grant or confirmation', async () => {
   const p = panel('models', {
     discover: () => ({ status: 503, body: { reason: 'discovery_not_found' } }),
   });
@@ -1250,12 +1294,14 @@ test('model IDs can be entered by hand when a provider has no list', async () =>
   await p.type('Model ID at the provider', 'bad id');
   await p.press('Turn on model');
   assert.match(p.text(), /Enter a valid model ID/u);
-  await p.type('Model ID at the provider', '@cf/meta/llama');
-  await p.press('Turn on model');
   assert.equal(p.writes('registered-models/write').length, 0);
-  await p.press('Confirm and turn on');
-  assert.equal(p.writes('registered-models/write')[0]?.allowUnclassified, true);
-  assert.deepEqual(p.writes('registered-models/write')[0]?.models, [
+  await p.type('Model ID at the provider', '@cf/meta/llama');
+  assert.equal(p.labelled('Turn on model').disabled, false);
+  await p.press('Turn on model');
+  const write = p.writes('registered-models/write').at(-1);
+  assert.equal(write?.action, 'activate');
+  assert.equal('allowUnclassified' in (write ?? {}), false);
+  assert.deepEqual(write?.models, [
     {
       id: 'model/one/cf/meta/llama',
       accountId: 'one',
@@ -1823,9 +1869,8 @@ test('activation and manual entry save the API path of the provider account', as
   await p.press('alpha on');
   assert.equal(item(p.writes('registered-models/write')[0], 'models').basePath, '/openai/v1');
   await p.press('Add a model ID by hand');
-  await p.type('Model ID at the provider', 'by-hand');
+  await p.type('Model ID at the provider', 'beta');
   await p.press('Turn on model');
-  await p.press('Confirm and turn on');
   assert.equal(item(p.writes('registered-models/write')[1], 'models').basePath, '/openai/v1');
   // A wrong saved path can be repaired without an API client.
   await p.press('Settings for alpha');
@@ -1902,9 +1947,12 @@ test('saving settings keeps a change another administrator made to an untouched 
   await p.type('Display name', 'Mine');
   p.state.models = [registered('alpha', false, { maxInputTokens: 2048 })];
   await p.press('Save settings');
+  const expected = registered('alpha', false, { maxInputTokens: 2048, displayName: 'Mine' });
+  delete expected.classificationSource;
+  delete expected.modality;
   assert.deepEqual(
     p.writes('registered-models/write').map((body) => body?.model),
-    [registered('alpha', false, { maxInputTokens: 2048, displayName: 'Mine' })],
+    [expected],
   );
   assert.equal(p.state.models[0]?.enabled, false);
 });
@@ -2249,6 +2297,7 @@ test('bulk actions keep rows that were selected while they were running', async 
 test('typing the next model ID while one is being turned on keeps the text', async () => {
   const slow = holdWrite('registered-models/write');
   const p: ReturnType<typeof panel> = panel('models', {
+    discover: () => catalogue('first', 'second'),
     intercept: (path) =>
       slow.first(path)
         ? slow.reply.then(() => {
@@ -2261,7 +2310,6 @@ test('typing the next model ID while one is being turned on keeps the text', asy
   await p.press('Add a model ID by hand');
   await p.type('Model ID at the provider', 'first');
   await p.press('Turn on model');
-  await p.press('Confirm and turn on');
   await p.type('Model ID at the provider', 'second');
   slow.release();
   await settle();
@@ -2321,6 +2369,7 @@ test('table scroll focus and horizontal position survive successful and failed d
 
 test('one malformed row in any part of a reload keeps the last valid state', async () => {
   const model = registered('changed');
+  delete model.classificationSource;
   const without = (row: Json, key: string) =>
     Object.fromEntries(Object.entries(row).filter(([name]) => name !== key));
   const blocked = [{ accountId: 'one', eligible: false, reason: 'account_auth_unsupported' }];
@@ -3030,7 +3079,7 @@ test('Models labels capability provenance, local endpoint and activation indepen
   assert.match(p.text(), /Operator allowance for tool requests. Provider support is separate./u);
 });
 
-test('Models separates modalities into tabs, disables activating non-chat/unknown, and preserves saved classification', async () => {
+test('Models keeps only Chat and isolated Embeddings tabs while unsupported modalities stay hidden', async () => {
   const p = panel('models', {
     models: [
       registered('model/one/gpt-4o', true, {
@@ -3039,14 +3088,19 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
         supportedEndpoints: ['/v1/chat/completions'],
         classificationSource: 'provider',
       }),
-      // Pre-existing legacy saved provider-declared image model
+      registered('model/one/embed', false, {
+        upstreamModelId: 'text-embedding-3-small',
+        modality: 'embeddings',
+        supportedEndpoints: [],
+        classificationSource: 'provider',
+      }),
+      // Legacy unsupported rows stay suppressed from primary menus.
       registered('model/one/dall-e-3', true, {
         upstreamModelId: 'dall-e-3',
         modality: 'image',
         supportedEndpoints: [],
         classificationSource: 'provider',
       }),
-      // Pre-existing legacy saved unknown model (disabled)
       registered('model/one/opaque-v1', false, {
         upstreamModelId: 'opaque-v1',
         modality: 'unknown',
@@ -3064,106 +3118,52 @@ test('Models separates modalities into tabs, disables activating non-chat/unknow
             supportedEndpoints: ['/v1/chat/completions'],
             classificationSource: 'provider',
           },
-          {
-            id: 'dall-e-3',
-            chat: false,
-            modality: 'image',
-            supportedEndpoints: [],
-            classificationSource: 'provider',
-          },
-          {
-            id: 'sora-2',
-            chat: false,
-            modality: 'video',
-            supportedEndpoints: [],
-            classificationSource: 'provider',
-          },
-          {
-            id: 'whisper-1',
-            chat: false,
-            modality: 'audio',
-            subModality: 'transcription',
-            supportedEndpoints: [],
-            classificationSource: 'heuristic',
-          },
-          {
-            id: 'text-embedding-3-small',
-            chat: false,
-            modality: 'embeddings',
-            supportedEndpoints: [],
-            classificationSource: 'heuristic',
-          },
-          {
-            id: 'opaque-v1',
-            chat: false,
-            modality: 'unknown',
-            supportedEndpoints: [],
-            classificationSource: 'unknown',
-          },
+          { id: 'dall-e-3', chat: false, modality: 'image', classificationSource: 'provider' },
+          { id: 'sora-2', chat: false, modality: 'video', classificationSource: 'provider' },
+          { id: 'opaque-v1', chat: false, modality: 'unknown', classificationSource: 'unknown' },
         ],
       },
     }),
   });
   await settle();
-  // Default Chat (LLM) tab shows ONLY chat models — saved image/unknown models do NOT leak into Chat!
-  assert.match(p.text(), /2 activated · 1 chat-compatible/u);
+  assert.match(p.text(), /1 activated · 1 chat-compatible/u);
   assert.deepEqual(p.names(), ['gpt-4o']);
   assert.ok(p.has('Chat (LLM) (1)'));
-  assert.ok(p.has('Image (1)'));
-  assert.ok(p.has('Video (1)'));
-  assert.ok(p.has('Audio (1)'));
   assert.ok(p.has('Embeddings (1)'));
-  assert.ok(p.has('Unclassified (1)'));
-  // Empty tabs (Rerank, Moderation) are hidden.
-  assert.equal(p.has('Rerank (0)'), false);
-  assert.equal(p.has('Moderation (0)'), false);
-
-  // Video tab: unsaved non-chat row is read-only (switch and checkbox disabled, badged).
-  await p.press('Video (1)');
-  assert.deepEqual(p.names(), ['sora-2']);
-  assert.match(p.text(), /Not routable yet/u);
-  assert.equal(p.labelled('sora-2 on').disabled, true);
-  assert.equal(p.labelled('Select sora-2').disabled, true);
-
-  // Unclassified tab: turning on requires explicit operator confirmation and sends allowUnclassified: true.
-  await p.press('Unclassified (1)');
-  assert.deepEqual(p.names(), ['opaque-v1']);
-  assert.equal(p.labelled('opaque-v1 on').disabled, false);
-  assert.equal(p.labelled('Select opaque-v1').disabled, false);
-  const writesBeforeConfirm = p.writes('registered-models/write').length;
-  await p.press('opaque-v1 on');
-  assert.equal(p.writes('registered-models/write').length, writesBeforeConfirm);
-  assert.match(p.text(), /Confirm that this model supports chat completions/u);
-  await p.press('Cancel');
-  assert.equal(p.writes('registered-models/write').length, writesBeforeConfirm);
-  await p.press('opaque-v1 on');
-  await p.press('Confirm and turn on');
-  const confirmWrite = p.writes('registered-models/write').at(-1) as {
-    action: string;
-    allowUnclassified?: boolean;
-  };
-  assert.equal(confirmWrite.action, 'activate');
-  assert.equal(confirmWrite.allowUnclassified, true);
-  assert.equal(p.state.models.find((m) => m.id === 'model/one/opaque-v1')?.enabled, true);
-
-  // Image tab: pre-existing enabled image row CAN be turned OFF, and once off cannot be turned back ON.
-  await p.press('Image (1)');
-  assert.deepEqual(p.names(), ['dall-e-3']);
-  assert.equal(p.labelled('dall-e-3 on').disabled, false);
-  await p.press('dall-e-3 on');
-  assert.equal(p.state.models.find((m) => m.id === 'model/one/dall-e-3')?.enabled, false);
-  assert.equal(p.labelled('dall-e-3 on').disabled, true);
-
-  // P3: selecting a chat model and a saved image model together reports modality refusal accurately.
-  await p.check('Select dall-e-3', true);
-  await p.press('Chat (LLM) (1)');
-  await p.check('Select gpt-4o', true);
-  await p.press('Turn on');
-  assert.match(p.text(), /non-chat models are not routable yet/u);
-  assert.doesNotMatch(p.text(), /account that cannot be used now/u);
+  for (const label of [
+    'Image (1)',
+    'Video (1)',
+    'Audio (1)',
+    'Rerank (1)',
+    'Moderation (1)',
+    'Unclassified (1)',
+    'Show unclassified / other',
+  ])
+    assert.equal(p.has(label), false, label);
+  assert.doesNotMatch(p.text(), /Not routable yet|Confirm|Unclassified/u);
+  await p.press('Embeddings (1)');
+  assert.deepEqual(p.names(), ['text-embedding-3-small']);
+  assert.equal(p.has('opaque-v1 on'), false);
+  assert.equal(p.has('dall-e-3 on'), false);
 });
 
-test('Routing excludes positively identified non-chat models, keeps enabled unclassified models visible with badge, and flags pre-existing non-chat entries as skipped', async () => {
+test('inventory count includes hidden rows for slots and limit errors while menu counts stay scoped', async () => {
+  const p = panel('models', {
+    limit: 2,
+    models: [registered('visible-chat'), registered('hidden-embed', true, { modality: 'image' })],
+  });
+  await settle();
+  assert.match(p.text(), /1 activated · 1 chat-compatible/u);
+  assert.match(p.text(), /2 of 2 saved/u);
+  await p.press('Add a model ID by hand');
+  await p.type('Model ID at the provider', 'new-chat');
+  await p.press('Turn on model');
+  assert.match(p.text(), /409|limit|saved models/iu);
+  assert.match(p.text(), /maximum 2|The limit is 2/u);
+  p.controller.dispose();
+});
+
+test('Routing lists only chat candidates and preserves hidden legacy router references for cleanup', async () => {
   const p = panel('routing', {
     models: [
       registered('chat-1', true, { upstreamModelId: 'gpt-4o', modality: 'chat' }),
@@ -3175,35 +3175,22 @@ test('Routing excludes positively identified non-chat models, keeps enabled uncl
     routers: [router('router/mixed', ['chat-1', 'img-1'])],
   });
   await settle();
-  // Pre-existing image model inside saved router is shown with a skipped chip so the operator can remove it.
-  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3']);
-  assert.match(p.text(), /Live API: unavailable/u);
-  assert.match(p.text(), /Skipped: not a chat model/u);
-  // Candidate picker offers claude-3-7-sonnet and explicitly enabled opaque-v1 (with Unclassified badge), NEVER sora-2.
+  // Hidden legacy reference stays listed as missing until explicitly removed.
+  assert.deepEqual(p.names(), ['gpt-4o', 'img-1']);
+  assert.match(p.text(), /Hidden legacy model — unsupported, remove to clean up/u);
   assert.ok(p.has('Add claude-3-7-sonnet'));
-  assert.ok(p.has('Add opaque-v1'));
-  assert.match(p.text(), /Unclassified/u);
+  assert.equal(p.has('Add opaque-v1'), false);
   assert.equal(p.has('Add sora-2'), false);
-  // Add all matching adds chat-2 and unk-1, never non-chat models.
   await p.press('Add all matching models');
-  assert.deepEqual(p.names(), ['gpt-4o', 'dall-e-3', 'claude-3-7-sonnet', 'opaque-v1']);
-  // Operator can remove pre-existing image model and save cleanly.
-  await p.press('Remove dall-e-3 from this router');
+  assert.deepEqual(p.names(), ['gpt-4o', 'img-1', 'claude-3-7-sonnet']);
+  await p.press('Remove img-1 from this router');
   await p.press('Save');
-  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2', 'unk-1']);
+  assert.deepEqual(candidatesOf(p.writes('router-models/save')[0]), ['chat-1', 'chat-2']);
 });
 
-test('Blocker 1/2/3 UI: shared metadata notice (EN/KO), heuristic non-chat confirmation, and manual entry confirmation (EN/KO)', async () => {
-  // Blocker 1: sharedMetadata missing notice in EN and KO
+test('shared metadata notice remains visible in EN and KO while strict chat hides unsupported confirmation flows', async () => {
   const pEn = panel('models', {
     sharedMetadata: 'missing',
-    models: [
-      registered('model/one/llava-next-video-7b', false, {
-        upstreamModelId: 'llava-next-video-7b',
-        modality: 'video',
-        classificationSource: 'heuristic',
-      }),
-    ],
     discover: () => ({
       status: 200,
       body: {
@@ -3229,50 +3216,23 @@ test('Blocker 1/2/3 UI: shared metadata notice (EN/KO), heuristic non-chat confi
   await settle();
   assert.match(pEn.text(), /Shared model metadata is not active/u);
   assert.match(pEn.text(), /contracts\/sql\/self-service-model-metadata\.sql/u);
-
-  // Blocker 2: provider-declared image stays disabled; heuristic video can be confirmed with allowUnclassified: true
-  await pEn.press('Image (1)');
-  assert.equal(pEn.labelled('vendor/img-declared on').disabled, true);
-  await pEn.press('Video (1)');
-  assert.equal(pEn.labelled('llava-next-video-7b on').disabled, false);
-  await pEn.press('llava-next-video-7b on');
-  assert.match(pEn.text(), /inferred as Video from its name without provider metadata/u);
-  await pEn.press('Confirm and turn on');
-  const heurWrite = pEn.writes('registered-models/write').at(-1) as {
-    action: string;
-    allowUnclassified?: boolean;
-  };
-  assert.equal(heurWrite.action, 'activate');
-  assert.equal(heurWrite.allowUnclassified, true);
-
-  // Blocker 3: manual add confirmation in EN (cancel sends nothing, confirm sends allowUnclassified: true)
+  assert.doesNotMatch(pEn.text(), /Image \(|Video \(|Confirm|Unclassified/u);
   await pEn.press('Add a model ID by hand');
   await pEn.type('Model ID at the provider', 'custom-private-model');
-  const writesBefore = pEn.writes('registered-models/write').length;
+  assert.equal(pEn.labelled('Turn on model').disabled, false);
   await pEn.press('Turn on model');
-  assert.equal(pEn.writes('registered-models/write').length, writesBefore);
-  assert.match(pEn.text(), /not confirmed as a chat model by the provider/u);
-  await pEn.press('Cancel');
-  assert.equal(pEn.writes('registered-models/write').length, writesBefore);
-  await pEn.press('Turn on model');
-  await pEn.press('Confirm and turn on');
-  const manualWrite = pEn.writes('registered-models/write').at(-1) as {
-    action: string;
-    allowUnclassified?: boolean;
-  };
-  assert.equal(manualWrite.action, 'activate');
-  assert.equal(manualWrite.allowUnclassified, true);
+  assert.equal(pEn.writes('registered-models/write').length, 1);
+  assert.equal('allowUnclassified' in (pEn.writes('registered-models/write')[0] ?? {}), false);
 
-  // Korean locale notice + manual add confirmation
   const pKo = panel('models', { locale: 'ko', sharedMetadata: 'unavailable' });
   await settle();
   assert.match(pKo.text(), /공유 모델 메타데이터 테이블이 활성화되지 않았습니다/u);
   await pKo.press('모델 ID 직접 추가');
   await pKo.type('공급자의 모델 ID', 'custom-ko-model');
+  assert.equal(pKo.labelled('모델 켜기').disabled, false);
   await pKo.press('모델 켜기');
-  assert.match(pKo.text(), /공급자가 채팅 모델로 확인하지 않은 모델입니다/u);
-  await pKo.press('확인 후 켜기');
-  assert.equal(pKo.writes('registered-models/write').at(-1)?.allowUnclassified, true);
+  assert.equal(pKo.writes('registered-models/write').length, 1);
+  assert.equal('allowUnclassified' in (pKo.writes('registered-models/write')[0] ?? {}), false);
 });
 
 for (const locale of ['en', 'ko'] as const)
@@ -3329,7 +3289,7 @@ for (const locale of ['en', 'ko'] as const)
               },
             };
           }
-          const saved = { ...(body.model as Json), revision: rev3 };
+          const saved = { ...p.state.models[0], ...(body.model as Json), revision: rev3 };
           p.state.models = [saved];
           return { status: 200, body: { id: 'alpha', revision: rev3 } };
         }
@@ -3455,7 +3415,7 @@ for (const locale of ['en', 'ko'] as const)
             };
           }
           assert.equal(body.expectedRevision, rev3);
-          const saved = { ...(body.model as Json), revision: rev4 };
+          const saved = { ...p.state.models[0], ...(body.model as Json), revision: rev4 };
           p.state.models = [saved];
           return { status: 200, body: { id: 'alpha', revision: rev4 } };
         }
@@ -3544,16 +3504,8 @@ test('Models displays all seven health statuses, cooldown expiry, reset and chat
           }),
         }),
       ),
-      registered('optin', true, {
-        upstreamModelId: 'zz-opaque',
-        revision: '8'.repeat(64),
-        modality: 'unknown',
-        classificationSource: 'unknown',
-        purpose: 'chat',
-      }),
     ];
     let resetBody: Json | undefined;
-    let optInBody: Json | undefined;
     const p = panel('models', {
       locale,
       models,
@@ -3572,22 +3524,6 @@ test('Models displays all seven health statuses, cooldown expiry, reset and chat
               : model,
           );
           return { status: 200, body: { id: body?.id, health: healthy('unverified') } };
-        }
-        if (path === 'registered-models/chat-opt-in') {
-          optInBody = body;
-          p.state.models = p.state.models.map((model) =>
-            model.id === body?.id
-              ? {
-                  ...model,
-                  chatOptIn: body?.enabled === true ? true : undefined,
-                  revision: 'f'.repeat(64),
-                }
-              : model,
-          );
-          return {
-            status: 200,
-            body: { id: body?.id, revision: 'f'.repeat(64), chatOptIn: body?.enabled },
-          };
         }
         return undefined;
       },
@@ -3632,17 +3568,14 @@ test('Models displays all seven health statuses, cooldown expiry, reset and chat
     assert.equal(p.writes('registered-models/write').length, 0);
     assert.equal(p.writes('router-models/save').length, 0);
 
-    await p.press(locale === 'ko' ? '미분류 (1)' : 'Unclassified (1)');
-    await p.press(locale === 'ko' ? 'zz-opaque 채팅 허용' : 'Chat opt-in for zz-opaque');
-    assert.equal(optInBody?.enabled, true);
-    assert.equal(optInBody?.expectedRevision, '8'.repeat(64));
     assert.equal(p.writes('registered-models/reset-health').length, 1);
-    assert.equal((p.state.models.find((m) => m.id === 'optin') as Json).chatOptIn, true);
+    assert.equal(p.has('Chat opt-in'), false);
+    assert.equal(p.has(locale === 'ko' ? '미분류 (1)' : 'Unclassified (1)'), false);
     p.controller.dispose();
   }
 });
 
-test('Models distinguishes missing health storage from unverified and guards non-chat rows proactively', async () => {
+test('Models distinguishes missing health storage from unverified and hides non-chat rows proactively', async () => {
   const p = panel('models', {
     healthStorage: 'missing',
     models: [
@@ -3677,26 +3610,13 @@ test('Models distinguishes missing health storage from unverified and guards non
   await settle();
   assert.match(p.text(), /Model health storage is not active/u);
   assert.match(p.text(), /separate from an unverified model status/u);
-  assert.ok(!p.text().includes('Model health cannot be recorded') || true);
   assert.equal(p.has('Unverified'), false);
-  await p.press('Image (1)');
-  const badge = p.text();
-  assert.match(badge, /Image/u);
-  assert.match(badge, /Not routable yet/u);
-  assert.match(badge, /Chat execution is unavailable for this modality/u);
-  const toggle = p.labelled('declared-image on');
-  assert.equal(toggle.disabled, true);
-  assert.match(toggle.attributes.title ?? '', /Non-chat models cannot be enabled/u);
-  assert.equal(p.labelled('Select declared-image').disabled, true);
-  assert.match(
-    p.labelled('Select declared-image').attributes.title ?? '',
-    /non-chat model cannot be selected/u,
-  );
-
+  assert.equal(p.has('Image (1)'), false);
+  assert.equal(p.has('Unclassified (1)'), false);
+  assert.deepEqual(p.names(), ['saved']);
   await p.press('Add a model ID by hand');
   await p.type('Model ID at the provider', 'declared-image');
-  assert.match(p.text(), /declared non-chat by the provider/u);
-  assert.equal(p.labelled('Turn on model').disabled, true);
+  assert.equal(p.labelled('Turn on model').disabled, false);
   await p.type('Model ID at the provider', 'brand-new-model');
   assert.equal(p.labelled('Turn on model').disabled, false);
   p.controller.dispose();
@@ -3792,81 +3712,56 @@ for (const locale of ['en', 'ko'] as const)
     p.controller.dispose();
   });
 
-test('Routing purpose selector round-trips purpose, filters picker strictly and preserves tied priorities', async () => {
+test('Routing removes generic purpose selection and keeps chat-only picker with tied priorities', async () => {
   const p = panel('routing', {
     models: [
-      registered('chat-1', true, {
-        upstreamModelId: 'gpt-4o',
-        modality: 'chat',
-        classificationSource: 'provider',
-        purpose: 'chat',
-      }),
+      registered('chat-1', true, { upstreamModelId: 'gpt-4o', modality: 'chat', purpose: 'chat' }),
       registered('chat-2', true, {
         upstreamModelId: 'claude-3-7-sonnet',
         modality: 'chat',
-        classificationSource: 'provider',
         purpose: 'chat',
       }),
       registered('embed-1', true, {
         upstreamModelId: 'text-embedding-3-small',
         modality: 'embeddings',
-        classificationSource: 'provider',
         purpose: 'embeddings',
       }),
       registered('image-1', true, {
         upstreamModelId: 'dall-e-3',
         modality: 'image',
-        classificationSource: 'provider',
         purpose: 'image',
-      }),
-      registered('gliner', true, {
-        upstreamModelId: 'fastino/gliner2-pii',
-        modality: 'unknown',
-        classificationSource: 'heuristic',
-        purpose: 'other',
-        chatOptIn: true,
       }),
     ],
     routers: [
       router('router/a', ['chat-1'], {
         purpose: 'chat',
-        candidates: [
-          { modelId: 'chat-1', priority: 0, weight: 1 },
-          { modelId: 'chat-2', priority: 0, weight: 1 },
-        ],
+        candidates: [{ modelId: 'chat-1', priority: 0, weight: 1 }],
       }),
     ],
   });
   await settle();
-  assert.equal(p.labelled('Router purpose').value, 'chat');
-  assert.ok(p.text().includes('Chat router'));
-  assert.equal(p.has('Add claude-3-7-sonnet'), false);
+  assert.equal(p.has('Router purpose'), false);
+  assert.ok(p.has('Add claude-3-7-sonnet'));
   assert.equal(p.has('Add text-embedding-3-small'), false);
   assert.equal(p.has('Add dall-e-3'), false);
-  assert.match(p.text(), /3 non-chat excluded/u);
-  assert.equal(p.has('Show unclassified / other'), true);
-  await p.press('Show unclassified / other');
-  assert.ok(p.has('Add fastino/gliner2-pii'));
-  assert.ok(!p.has('Add text-embedding-3-small'));
-  assert.ok(!p.has('Add dall-e-3'));
-  await p.type('Router purpose', 'embeddings');
-  assert.ok(p.text().includes('Embeddings router'));
-  assert.equal(p.labelled('Router purpose').value, 'embeddings');
-  assert.ok(p.has('Add text-embedding-3-small'));
-  assert.equal(p.has('Add claude-3-7-sonnet'), false);
-  // Switching purpose did not silently drop existing saved candidates.
-  assert.deepEqual(p.names(), ['gpt-4o', 'claude-3-7-sonnet']);
+  assert.equal(p.has('Show unclassified / other'), false);
+  assert.equal(p.has('Embeddings router'), false);
+  assert.deepEqual(p.names(), ['gpt-4o']);
+  await p.press('Add claude-3-7-sonnet');
   await p.press('Save');
   const saved = item(p.writes('router-models/save').at(-1), 'routers');
-  assert.equal(saved.purpose, 'embeddings');
-  assert.deepEqual(saved.candidates, [
-    { modelId: 'chat-1', priority: 0, weight: 1 },
-    { modelId: 'chat-2', priority: 0, weight: 1 },
-  ]);
+  assert.equal(saved.purpose, 'chat');
+  assert.deepEqual(
+    (saved.candidates as Json[]).map(({ modelId, priority }) => ({ modelId, priority })),
+    [
+      { modelId: 'chat-1', priority: 0 },
+      { modelId: 'chat-2', priority: 1 },
+    ],
+  );
   p.controller.dispose();
 });
 
-test('Routing shows chat-router badge, legacy incompatible warning, safe review/remove and still saves valid edits', async () => {
+test('Routing preserves hidden legacy references under CAS and allows explicit cleanup saves', async () => {
   for (const locale of ['en', 'ko'] as const) {
     const p = panel('routing', {
       locale,
@@ -3874,25 +3769,21 @@ test('Routing shows chat-router badge, legacy incompatible warning, safe review/
         registered('chat-1', true, {
           upstreamModelId: 'gpt-4o',
           modality: 'chat',
-          classificationSource: 'provider',
           purpose: 'chat',
         }),
         registered('chat-2', true, {
           upstreamModelId: 'claude-3-7-sonnet',
           modality: 'chat',
-          classificationSource: 'provider',
           purpose: 'chat',
         }),
         registered('img-1', true, {
           upstreamModelId: 'dall-e-3',
           modality: 'image',
-          classificationSource: 'provider',
           purpose: 'image',
         }),
         registered('img-2', true, {
           upstreamModelId: 'flux-1',
           modality: 'image',
-          classificationSource: 'provider',
           purpose: 'image',
         }),
       ],
@@ -3906,39 +3797,36 @@ test('Routing shows chat-router badge, legacy incompatible warning, safe review/
     await settle();
     assert.ok(p.text().includes(locale === 'ko' ? '채팅 라우터' : 'Chat router'));
     assert.ok(p.text().includes(locale === 'ko' ? '라우터 켜짐' : 'Router on'));
-    if (locale === 'en') {
-      assert.match(p.text(), /2 saved models are incompatible with this Chat router/u);
-      await p.press('Review incompatible (2)');
-      assert.ok(p.text().includes('Incompatible saved entry'));
-      assert.equal(p.has('Remove incompatible dall-e-3'), true);
-      await p.press('Remove incompatible dall-e-3');
-      assert.match(p.text(), /1 saved models are incompatible/u);
-      assert.ok(!p.names().includes('dall-e-3'));
-      // Adding a valid chat model and saving remains possible while a legacy row remains.
-      await p.press('Add claude-3-7-sonnet');
-      await p.press('Save');
-      const saved = item(p.writes('router-models/save').at(-1), 'routers');
-      assert.equal(saved.purpose, 'chat');
-      assert.deepEqual(
-        (saved.candidates as Json[]).map((entry) => entry.modelId),
-        ['chat-1', 'img-2', 'chat-2'],
-      );
-    } else {
-      assert.match(p.text(), /저장된 모델 2개가 이 채팅 라우터와 호환되지 않아/u);
-      await p.press('호환되지 않는 항목 검토 (2)');
-      assert.equal(p.has('호환되지 않는 dall-e-3 제거'), true);
-      await p.press('호환되지 않는 항목 모두 제거 (2)');
-      await p.press('확인: 호환되지 않는 항목 모두 제거 (2)');
-      assert.ok(!p.names().includes('dall-e-3'));
-      assert.ok(!p.names().includes('flux-1'));
-      await p.press('저장');
-      assert.equal(item(p.writes('router-models/save').at(-1), 'routers').purpose, 'chat');
-    }
+    assert.deepEqual(p.names(), ['gpt-4o', 'img-1', 'img-2']);
+    assert.match(p.text(), locale === 'ko' ? /숨겨진 레거시 모델/u : /Hidden legacy model/u);
+    assert.doesNotMatch(p.text(), locale === 'ko' ? /삭제된 모델/u : /Model was removed/u);
+    // Saving unchanged preserves hidden legacy candidates.
+    await p.press(locale === 'ko' ? 'claude-3-7-sonnet 추가' : 'Add claude-3-7-sonnet');
+    await p.press(locale === 'ko' ? '저장' : 'Save');
+    const saved = item(p.writes('router-models/save').at(-1), 'routers');
+    assert.equal(saved.purpose, 'chat');
+    assert.deepEqual(candidatesOf(p.writes('router-models/save').at(-1)), [
+      'chat-1',
+      'img-1',
+      'img-2',
+      'chat-2',
+    ]);
+    // Explicit cleanup removes hidden references.
+    const r = panel('routing', {
+      locale,
+      models: [],
+      routers: [router('router/legacy', ['chat-1', 'img-1'])],
+    });
+    await settle();
+    await r.press(locale === 'ko' ? '이 라우터에서 img-1 제거' : 'Remove img-1 from this router');
+    await r.press(locale === 'ko' ? '저장' : 'Save');
+    assert.deepEqual(candidatesOf(r.writes('router-models/save').at(-1)), ['chat-1']);
     p.controller.dispose();
+    r.controller.dispose();
   }
 });
 
-test('Routing purpose picker and badges localize purpose labels without English sentences', async () => {
+test('Routing hides generic purpose labels and keeps Korean chat labels clean', async () => {
   const p = panel('routing', {
     locale: 'ko',
     models: [
@@ -3952,19 +3840,18 @@ test('Routing purpose picker and badges localize purpose labels without English 
     routers: [router('router/a', ['chat-1'], { purpose: 'embeddings' })],
   });
   await settle();
-  assert.ok(p.text().includes('임베딩 라우터'));
-  assert.equal(p.labelled('라우터 용도').value, 'embeddings');
-  const optionLabels = all(p.root)
-    .filter((node) => node.tag === 'option')
-    .map((node) => node.textContent);
-  assert.ok(optionLabels.includes('채팅'));
-  assert.ok(optionLabels.includes('임베딩'));
-  assert.ok(optionLabels.includes('기타'));
+  assert.ok(!p.text().includes('임베딩 라우터'));
+  assert.equal(p.has('라우터 용도'), false);
+  assert.equal(
+    all(p.root).some((node) => node.tag === 'option' && node.textContent === '임베딩'),
+    false,
+  );
+  assert.equal(p.has('Chat router'), false);
   p.controller.dispose();
 });
 
 for (const locale of ['en', 'ko'] as const)
-  test(`Models disables probe for disabled and provider-declared non-chat rows with localized explanations in ${locale}`, async () => {
+  test(`Models disables probe for disabled chat and non-chat rows with localized explanations in ${locale}`, async () => {
     const p = panel('models', {
       locale,
       models: [
@@ -4011,15 +3898,7 @@ for (const locale of ['en', 'ko'] as const)
     assert.ok(enabledProbe);
     assert.equal(enabledProbe.disabled, false);
     assert.equal(probeFor('dall-e-3'), undefined);
-
-    await p.press(locale === 'ko' ? '이미지 (1)' : 'Image (1)');
-    const imageProbe = probeFor('dall-e-3');
-    assert.ok(imageProbe);
-    assert.equal(imageProbe.disabled, true);
-    assert.match(
-      imageProbe.attributes.title ?? '',
-      locale === 'ko' ? /채팅 호환 모델에서만/u : /chat-compatible model/u,
-    );
+    assert.equal(p.has(locale === 'ko' ? '이미지 (1)' : 'Image (1)'), false);
     p.controller.dispose();
   });
 

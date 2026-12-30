@@ -30,8 +30,6 @@ export function renderPublishedModelDetails(root: CatalogElement, model: Catalog
     ['Name', scalar(model.name)],
     ['Description', scalar(model.description)],
     ['Context length (tokens)', scalar(model.context_length)],
-    ['Input modalities', labels(model.architecture?.input_modalities)],
-    ['Output modalities', labels(model.architecture?.output_modalities)],
     ['Supported parameters', labels(model.supported_parameters)],
     ['Provider context length (tokens)', scalar(model.top_provider?.context_length)],
     ['Provider maximum output (tokens)', scalar(model.top_provider?.max_completion_tokens)],

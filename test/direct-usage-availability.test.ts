@@ -159,6 +159,8 @@ for (const kind of ['openai', 'anthropic', 'google'] as const) {
         promptTokens: expected.counts[0],
         completionTokens: expected.counts[1],
         totalTokens: expected.counts[2],
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
       });
       assert.equal(records[0]?.outcome, 'succeeded');
       assert.equal(

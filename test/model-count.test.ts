@@ -17,10 +17,7 @@ for (const kind of ['managed', 'generic'] as const)
   for (const [query, count] of [
     ['', 4],
     ['?output_modalities=text', 4],
-    ['?output_modalities=image', 3],
-    ['?output_modalities=text,image', 5],
     ['?output_modalities=all', 6],
-    ['?output_modalities=audio', 0],
   ] as const)
     test(`${kind} model count ${query || 'default'} includes only authorized matching aliases`, async () => {
       const f = discoveryFixture(countCatalog(kind));
@@ -76,6 +73,9 @@ test('count query rejects unsupported, malformed and duplicate fields before cat
     '?output_modalities=%20text',
     '?output_modalities=text&output_modalities=text',
     '?output_modalities=private',
+    '?output_modalities=image',
+    '?output_modalities=audio',
+    '?output_modalities=text,image',
     '?unknown=1',
   ] as const) {
     const f = discoveryFixture(countCatalog());

@@ -548,7 +548,7 @@ test('specialist non-chat catalog IDs stay visible but are excluded from default
     assert.equal(entry.chat, false, id);
     assert.deepEqual(entry.supportedEndpoints, [], id);
     assert.equal(isModelChatEligible(entry, id), false, id);
-    assert.equal(isModelChatEligible(entry, id, true), true, id);
+    assert.equal(isModelChatEligible(entry, id, true), false, id);
   }
 
   for (const id of [
@@ -562,7 +562,85 @@ test('specialist non-chat catalog IDs stay visible but are excluded from default
     assert.equal(isModelChatEligible(classification, id), true, id);
   }
   const reasoning = classifyModelId('nvidia/cosmos-reason2-8b');
-  assert.equal(isModelChatEligible(reasoning, 'nvidia/cosmos-reason2-8b'), true);
+  assert.equal(reasoning.modality, 'unknown');
+  assert.equal(isModelChatEligible(reasoning, 'nvidia/cosmos-reason2-8b'), false);
+});
+
+test('owner e26038: exact NVIDIA provider+ID chat evidence only for four approved models', () => {
+  const approved = [
+    'poolside/laguna-xs-2.1',
+    'thinkingmachines/inkling-2-mini',
+    'thinkingmachines/inkling-2-small',
+    'nvidia/cosmos-reason2-8b',
+  ] as const;
+  for (const id of approved) {
+    const classification = classifyModelId(id, 'nvidia');
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(classification.classificationSource, 'provider', id);
+    assert.deepEqual(classification.outputModalities, ['text'], id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
+    // Same ID under a non-NVIDIA provider stays unclassified and is never chat-eligible.
+    for (const provider of ['openai', 'groq', 'anthropic'] as const) {
+      const other = classifyModelId(id, provider);
+      assert.equal(other.modality, 'unknown', `${provider}:${id}`);
+      assert.equal(isModelChatEligible(other, id), false, `${provider}:${id}`);
+    }
+    assert.equal(isModelChatEligible(classifyModelId(id), id), false, id);
+    // Authoritative provider exclusion still wins over the exact evidence.
+    const excluded = classifyCatalogEntry(
+      'openai',
+      id,
+      { id, capabilities: { chat: false } },
+      'nvidia',
+    );
+    assert.notEqual(excluded.modality, 'chat', id);
+    assert.equal(isModelChatEligible(excluded, id), false, id);
+    // Declared non-chat output also wins over the exact evidence.
+    const declared = classifyCatalogEntry(
+      'openai',
+      id,
+      { id, architecture: { output_modalities: ['image'] } },
+      'nvidia',
+    );
+    assert.equal(declared.modality, 'image', id);
+    assert.equal(isModelChatEligible(declared, id), false, id);
+  }
+  // No broad NVIDIA family allowlist: other bare NVIDIA IDs remain unknown.
+  for (const id of [
+    'nvidia/unknown-custom-model',
+    'nvidia/llama-3.1-nemoguard-8b-topic-control',
+    'poolside/laguna-s-2.1',
+    'thinkingmachines/inkling-9-large',
+  ]) {
+    const classification = classifyModelId(id, 'nvidia');
+    assert.notEqual(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), false, id);
+  }
+});
+
+test('strict chat gate rejects unknown, heuristic non-chat, and contrary output evidence; chatOptIn cannot bypass', () => {
+  for (const id of ['opaque-model-xyz', 'custom-private-v1', 'nvidia/ising-calibration-1.5-31b']) {
+    const classification = classifyModelId(id);
+    assert.equal(isModelChatEligible(classification, id), false, id);
+    assert.equal(isModelChatEligible(classification, id, true), false, id);
+  }
+  const chat = classifyModelId('openai/gpt-4o-mini');
+  assert.equal(isModelChatEligible(chat, 'openai/gpt-4o-mini'), true);
+  const contrary = {
+    modality: 'chat' as const,
+    classificationSource: 'provider' as const,
+    outputModalities: ['image' as const],
+  };
+  assert.equal(isModelChatEligible(contrary, 'openai/gpt-4o-mini'), false);
+  const incompatibleFine = {
+    modality: 'chat' as const,
+    classificationSource: 'heuristic' as const,
+  };
+  // Fine label for a known guard ID is non-chat even when legacy modality claimed chat.
+  assert.equal(
+    isModelChatEligible(incompatibleFine, 'nvidia/llama-3.1-nemoguard-8b-topic-control'),
+    false,
+  );
 });
 
 test('P2-2: modality labels enforce closed-set allow-list and drop credentials or control chars', () => {
@@ -598,4 +676,207 @@ test('P2-2: modality labels enforce closed-set allow-list and drop credentials o
   assert.deepEqual(catalog.models[1]?.outputModalities, ['decisions']);
   assert.equal(catalog.models[1]?.modality, 'moderation');
   assert.equal(catalog.models[1]?.subModality, 'decision');
+});
+
+test('explicit denials and contrary output or endpoint evidence win over text and exact NVIDIA ID grants', () => {
+  const cases = [
+    {
+      id: 'poolside/laguna-xs-2.1',
+      entry: {
+        id: 'poolside/laguna-xs-2.1',
+        architecture: { output_modalities: ['text'] },
+        capabilities: { chat: false },
+      },
+      modality: 'unknown',
+    },
+    {
+      id: 'thinkingmachines/inkling-2-mini',
+      entry: {
+        id: 'thinkingmachines/inkling-2-mini',
+        architecture: { output_modalities: ['file'] },
+      },
+      modality: 'unknown',
+    },
+    {
+      id: 'thinkingmachines/inkling-2-small',
+      entry: {
+        id: 'thinkingmachines/inkling-2-small',
+        architecture: { output_modalities: ['text'] },
+        capabilities: { image_generation: true },
+      },
+      modality: 'image',
+    },
+    {
+      id: 'nvidia/cosmos-reason2-8b',
+      entry: {
+        id: 'nvidia/cosmos-reason2-8b',
+        architecture: { output_modalities: ['text'] },
+        supported_endpoint_types: ['/v1/embeddings'],
+      },
+      modality: 'embeddings',
+    },
+  ] as const;
+  for (const item of cases) {
+    const classified = classifyCatalogEntry('openai', item.id, item.entry, 'nvidia');
+    assert.equal(classified.modality, item.modality, item.id);
+    assert.equal(classified.classificationSource, 'provider', item.id);
+    assert.equal(isModelChatEligible(classified, item.id), false, item.id);
+    assert.equal(isModelChatEligible(classified, item.id, true), false, item.id);
+    const parsed = parseModelCatalog('openai', { data: [item.entry] });
+    assert.ok(parsed);
+    const discovered = parsed.models[0];
+    assert.ok(discovered);
+    assert.equal(discovered.chat, false, item.id);
+    assert.equal(discovered.modality, item.modality, item.id);
+    assert.equal(discovered.classificationSource, 'provider', item.id);
+    assert.equal(isModelChatEligible(discovered, item.id), false, item.id);
+  }
+  for (const id of [
+    'poolside/laguna-xs-2.1',
+    'thinkingmachines/inkling-2-mini',
+    'thinkingmachines/inkling-2-small',
+    'nvidia/cosmos-reason2-8b',
+  ]) {
+    const clean = classifyCatalogEntry('openai', id, { id }, 'nvidia');
+    assert.equal(clean.modality, 'chat', id);
+    assert.equal(clean.classificationSource, 'provider', id);
+    assert.equal(isModelChatEligible(clean, id), true, id);
+  }
+  const multimodal = classifyCatalogEntry('openai', 'gpt-4o', {
+    architecture: {
+      input_modalities: ['text', 'image', 'audio'],
+      output_modalities: ['text'],
+    },
+  });
+  assert.equal(multimodal.modality, 'chat');
+  assert.deepEqual(multimodal.inputModalities, ['text', 'image', 'audio']);
+  assert.deepEqual(multimodal.outputModalities, ['text']);
+  assert.equal(isModelChatEligible(multimodal, 'gpt-4o'), true);
+  const audioOnlyInputChat = classifyCatalogEntry('openai', 'gpt-4o-audio-preview', {
+    architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+  });
+  assert.equal(audioOnlyInputChat.modality, 'chat');
+  assert.equal(isModelChatEligible(audioOnlyInputChat, 'gpt-4o-audio-preview'), true);
+  const transcription = classifyCatalogEntry('openai', 'openai/whisper-large-v3', {
+    architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+  });
+  assert.equal(transcription.modality, 'audio');
+  assert.equal(transcription.subModality, 'transcription');
+});
+
+for (const media of ['image', 'audio', 'video']) {
+  test(`input-only ${media} stays chat unless generation is declared`, () => {
+    const id = 'gpt-4o';
+    const classify = (generation: boolean, outputs: string[]) =>
+      classifyCatalogEntry('openai', id, {
+        architecture: { input_modalities: ['text', media], output_modalities: outputs },
+        capabilities: { [media]: true, [`${media}_generation`]: generation },
+      });
+    const inputOnly = classify(false, ['text']);
+    assert.equal(inputOnly.modality, 'chat');
+    assert.equal(isModelChatEligible(inputOnly, id), true);
+    assert.deepEqual(inputOnly.inputModalities, ['text', media]);
+    assert.equal(classify(true, ['text']).modality, media);
+    assert.equal(classify(false, ['text', media]).modality, media);
+  });
+}
+
+test('text output cannot override other declared outputs or generation methods', () => {
+  const architecture = { output_modalities: ['text'] };
+  for (const entry of [
+    { output_modalities: ['image'] },
+    { modalities: { output: ['video'] } },
+    { modality: 'text->text+mesh' },
+    { modality: 'text->audio' },
+    { modalities: ['image'] },
+    { supportedGenerationMethods: ['embedContent'] },
+  ]) {
+    const result = classifyCatalogEntry('google', 'gpt-4o', { architecture, ...entry });
+    assert.notEqual(result.modality, 'chat', JSON.stringify(entry));
+    assert.equal(result.classificationSource, 'provider');
+  }
+});
+
+test('provider completion and classification tasks override exact NVIDIA IDs and text output', () => {
+  const id = 'poolside/laguna-xs-2.1';
+  for (const type of [
+    'completion',
+    'completions',
+    'text-completion',
+    'token-classification',
+    'text-classification',
+    'ner',
+    'pii',
+    'moderation',
+    'guard',
+    'safety',
+    'video',
+    'text-to-video',
+  ]) {
+    for (const entry of [{ type }, { type, output_modalities: ['text'] }]) {
+      const classification = classifyCatalogEntry('openai', id, entry, 'nvidia');
+      assert.equal(classification.classificationSource, 'provider', type);
+      assert.notEqual(classification.modality, 'chat', type);
+      assert.equal(isModelChatEligible(classification, id), false, type);
+    }
+  }
+});
+
+const capabilityFillers = Array.from({ length: 31 }, (_, i) => `feature_${i}`);
+for (const [id, media, flag] of [
+  ['poolside/laguna-xs-2.1', 'audio', 'audio_generation'],
+  ['thinkingmachines/inkling-2-mini', 'audio', 'text_to_audio'],
+  ['thinkingmachines/inkling-2-small', 'video', 'video_generation'],
+  ['nvidia/cosmos-reason2-8b', 'video', 'text_to_video'],
+] as const) {
+  test(`NVIDIA rejects ${flag} first or last across the 32-token boundary`, () => {
+    for (const count of [30, 31]) {
+      const prefix = [media, ...capabilityFillers.slice(0, count)];
+      for (const capabilities of [
+        [flag, ...prefix],
+        [...prefix, flag],
+      ]) {
+        const entry = {
+          id,
+          input_modalities: ['text', media],
+          output_modalities: ['text'],
+          capabilities,
+        };
+        const result = classifyCatalogEntry('openai', id, entry, 'nvidia');
+        assert.equal(result.classificationSource, 'provider');
+        assert.equal(isModelChatEligible(result, id), false);
+        const parsed = parseModelCatalog('openai', { data: [entry] });
+        assert.equal(parsed?.models[0]?.chat, false);
+        assert.ok(!JSON.stringify(parsed).includes('feature_'));
+      }
+    }
+  });
+}
+
+test('provider declines incomplete capability arrays before explicit chat and exact-ID grants', () => {
+  const prefix = ['chat', 'audio', ...capabilityFillers.slice(0, 30)];
+  for (const id of ['opaque', 'poolside/laguna-xs-2.1']) {
+    const eligible = (capabilities: string[]) =>
+      isModelChatEligible(classifyCatalogEntry('openai', id, { capabilities }, 'nvidia'), id);
+    assert.equal(eligible(prefix), true);
+    assert.equal(eligible([...prefix, 'benign']), false);
+    assert.equal(eligible([...prefix, 'audio_generation']), false);
+    assert.equal(eligible([...prefix.slice(0, 31), 'audio_generation']), false);
+    assert.equal(eligible(Array<string>(256).fill('chat')), true);
+    assert.equal(eligible(Array<string>(257).fill('chat')), false);
+  }
+});
+
+test('benign capability overflow cannot fall through to NVIDIA exact-ID promotion', () => {
+  const id = 'poolside/laguna-xs-2.1';
+  const capabilities = [...capabilityFillers, 'extra'];
+  const classify = (values: unknown) =>
+    classifyCatalogEntry('openai', id, { capabilities: values }, 'nvidia');
+  assert.equal(classify(capabilities).modality, 'chat');
+  assert.notEqual(classify([...capabilities, 'extra2']).modality, 'chat');
+  assert.notEqual(
+    classify({ ...Object.fromEntries(capabilities.map((token) => [token, true])), chat: false })
+      .modality,
+    'chat',
+  );
 });

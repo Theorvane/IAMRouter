@@ -195,7 +195,7 @@ test('Layer 2 classifies heuristic model IDs across the complete taxonomy', () =
     ['openai/gpt-4o-mini', 'chat', true],
     ['anthropic/claude-3.5-sonnet', 'chat', true],
     ['Qwen/Qwen2.5-Coder-32B-Instruct', 'chat', true],
-    ['mystery-vendor/opaque-model-x99', 'unknown', true],
+    ['mystery-vendor/opaque-model-x99', 'unknown', false],
   ];
   for (const [modelId, expectedModality, expectedChatEligible] of cases) {
     const result = classifyModelHealthModality(modelId);
@@ -237,7 +237,7 @@ test('Layer 2 prefers explicit /models metadata capability hints over ID heurist
   assert.equal(chat.chatEligibleByDefault, true);
 
   assert.equal(isEligibleForChatRouting(embedded, false), false);
-  assert.equal(isEligibleForChatRouting(embedded, true), true);
+  assert.equal(isEligibleForChatRouting(embedded, true), false);
   assert.equal(isEligibleForChatRouting(chat, false), true);
 });
 
@@ -557,7 +557,7 @@ test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, with
     assert.equal(result.source, 'heuristic', modelId);
     assert.equal(result.chatEligibleByDefault, false, modelId);
     assert.equal(isEligibleForChatRouting(result), false, modelId);
-    assert.equal(isEligibleForChatRouting(result, true), true, modelId);
+    assert.equal(isEligibleForChatRouting(result, true), false, modelId);
   }
 
   for (const modelId of [
@@ -572,7 +572,8 @@ test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, with
   }
   const reasoning = classifyModelHealthModality('nvidia/cosmos-reason2-8b');
   assert.equal(reasoning.modality, 'unknown');
-  assert.equal(reasoning.chatEligibleByDefault, true);
+  assert.equal(reasoning.chatEligibleByDefault, false);
+  assert.equal(isEligibleForChatRouting(reasoning, true), false);
 });
 
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
@@ -581,4 +582,113 @@ test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
   assert.equal(isModelHealthReasonCode('not_in_enum'), false);
   assert.ok(MODEL_HEALTH_REASON_CODES.includes('origin_blocked'));
   assert.ok(MODEL_HEALTH_REASON_CODES.includes('manual_reset'));
+});
+
+test('Layer 2 prefers generated audio and non-text outputs over text while audio input to text output remains chat', () => {
+  const generatedAudio = classifyModelHealthModality('custom-model-v1', {
+    input_modalities: ['text'],
+    output_modalities: ['text', 'audio'],
+  });
+  assert.equal(generatedAudio.modality, 'audio-tts');
+  assert.equal(generatedAudio.chatEligibleByDefault, false);
+  assert.equal(isEligibleForChatRouting(generatedAudio, true), false);
+
+  const generatedFile = classifyModelHealthModality('custom-model-v1', {
+    input_modalities: ['text'],
+    output_modalities: ['text', 'file'],
+  });
+  assert.notEqual(generatedFile.modality, 'chat');
+  assert.equal(generatedFile.chatEligibleByDefault, false);
+
+  const multimodal = classifyModelHealthModality('gpt-4o-audio-preview', {
+    input_modalities: ['audio'],
+    output_modalities: ['text'],
+  });
+  assert.equal(multimodal.modality, 'chat');
+  assert.equal(multimodal.chatEligibleByDefault, true);
+  assert.equal(isEligibleForChatRouting(multimodal), true);
+
+  const contradiction = classifyModelHealthModality('custom-model-v1', {
+    output_modalities: ['text'],
+    capabilities: { image_generation: true },
+  });
+  assert.equal(contradiction.modality, 'image');
+  assert.equal(contradiction.chatEligibleByDefault, false);
+});
+
+for (const [media, modality] of [
+  ['audio', 'audio-tts'],
+  ['video', 'other'],
+  ['image', 'image'],
+] as const) {
+  const metadata = { input_modalities: ['text', media], output_modalities: ['text'] };
+  test(`Layer 2 accepts input-only ${media} capabilities`, () => {
+    for (const capabilities of [{ [media]: true }, [media]]) {
+      const input = classifyModelHealthModality('gpt-4o', { ...metadata, capabilities });
+      assert.equal(input.modality, 'chat');
+      assert.equal(isEligibleForChatRouting(input), true);
+    }
+  });
+  for (const flag of [`${media}_generation`, `text_to_${media}`]) {
+    test(`Layer 2 rejects ${flag} in object and array capabilities before text chat`, () => {
+      for (const capabilities of [
+        { [media]: true, [flag]: true },
+        [flag],
+        [media, flag],
+        [...Array<string>(32).fill(media), flag],
+      ]) {
+        const generated = classifyModelHealthModality('gpt-4o', { ...metadata, capabilities });
+        assert.equal(generated.modality, modality);
+        assert.equal(generated.chatEligibleByDefault, false);
+        assert.equal(isEligibleForChatRouting(generated, true), false);
+      }
+    });
+  }
+}
+
+const capabilityFillers = Array.from({ length: 31 }, (_, i) => `feature_${i}`);
+for (const media of ['audio', 'video', 'image']) {
+  for (const flag of [`${media}_generation`, `text_to_${media}`]) {
+    test(`health rejects ${flag} first or last across the 32-token boundary`, () => {
+      for (const count of [30, 31]) {
+        const prefix = [media, ...capabilityFillers.slice(0, count)];
+        for (const capabilities of [
+          [flag, ...prefix],
+          [...prefix, flag],
+        ]) {
+          const result = classifyModelHealthModality('gpt-4o', {
+            input_modalities: ['text', media],
+            output_modalities: ['text'],
+            capabilities,
+          });
+          assert.equal(isEligibleForChatRouting(result, true), false);
+        }
+      }
+    });
+  }
+}
+
+test('health declines incomplete capability arrays even with a chat token', () => {
+  const prefix = ['chat', 'audio', ...capabilityFillers.slice(0, 30)];
+  const eligible = (capabilities: string[]) =>
+    isEligibleForChatRouting(classifyModelHealthModality('opaque', { capabilities }));
+  assert.equal(eligible(prefix), true);
+  assert.equal(eligible([...prefix, 'benign']), false);
+  assert.equal(eligible([...prefix, 'audio_generation']), false);
+  assert.equal(eligible([...prefix.slice(0, 31), 'audio_generation']), false);
+  assert.equal(eligible(Array<string>(256).fill('chat')), true);
+  assert.equal(eligible(Array<string>(257).fill('chat')), false);
+});
+
+test('health fails closed on benign capability overflow despite declared text output', () => {
+  const capabilities = [...capabilityFillers, 'extra'];
+  const classify = (values: unknown) =>
+    classifyModelHealthModality('gpt-4o', { output_modalities: ['text'], capabilities: values });
+  assert.equal(classify(capabilities).chatEligibleByDefault, true);
+  assert.equal(classify([...capabilities, 'extra2']).chatEligibleByDefault, false);
+  assert.equal(
+    classify({ ...Object.fromEntries(capabilities.map((token) => [token, true])), chat: false })
+      .chatEligibleByDefault,
+    false,
+  );
 });

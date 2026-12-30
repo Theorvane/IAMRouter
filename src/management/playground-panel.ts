@@ -721,11 +721,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       const routers = readRouters(await routerReply.json());
       const callable = readCallable(await callableReply.json());
       if (!alive || id !== loadId) return;
-      const hardBlocked = (row: Model) =>
-        row.modality !== undefined &&
-        row.modality !== 'chat' &&
-        (row.classificationSource === 'provider' ||
-          (row.classificationSource === undefined && row.modality !== 'unknown'));
+      const hardBlocked = (row: Model) => row.modality !== 'chat';
       const enabled = models.rows.filter(
         (row) =>
           row.enabled &&
@@ -755,7 +751,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
           (row): Target => ({
             id: row.id,
             label: row.displayName || row.id,
-            detail: `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.liveChat')}${row.modality !== undefined && row.modality !== 'chat' ? ` · ${t('playground.target.unclassified')}` : ''}`,
+            detail: `${row.upstreamModelId} · ${row.accountId} · ${t('playground.target.liveChat')}`,
             kind: 'model',
             models: [row],
           }),
@@ -803,17 +799,12 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     const value = row.execution;
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const execution = value as Record<string, unknown>;
-    const blocked =
-      row.modality !== undefined &&
-      row.modality !== 'chat' &&
-      (row.classificationSource === 'provider' ||
-        (row.classificationSource === undefined && row.modality !== 'unknown'));
-    const confirmation = row.modality !== undefined && row.modality !== 'chat' && !blocked;
+    const blocked = row.modality !== 'chat';
     return (
       Object.keys(execution).length === 4 &&
       execution.liveEndpoint === (blocked ? null : '/v1/chat/completions') &&
       execution.canActivate === !blocked &&
-      execution.requiresConfirmation === confirmation &&
+      execution.requiresConfirmation === false &&
       execution.routingEligibility ===
         (blocked ? 'unsupported_modality' : row.enabled ? 'eligible' : 'model_disabled')
     );

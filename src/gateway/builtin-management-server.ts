@@ -29,7 +29,6 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/registered-models/evidence', { method: 'GET', maxBytes: 0, query: true }],
   ['/management/v1/registered-models/evidence/write', { method: 'POST', maxBytes: 32768 }],
   ['/management/v1/registered-models/reset-health', { method: 'POST', maxBytes: 4096 }],
-  ['/management/v1/registered-models/chat-opt-in', { method: 'POST', maxBytes: 4096 }],
   [
     '/management/v1/registered-models/probe',
     { method: 'POST', maxBytes: 4096, deadlineMs: 125000 },

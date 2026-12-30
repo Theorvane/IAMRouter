@@ -88,6 +88,13 @@ for (const mode of ['nonstream', 'text-stream', 'function-stream'] as const)
           promptTokens: 3,
           completionTokens: 2,
           totalTokens: 9,
+          cacheReadTokens:
+            (
+              scenario.details as {
+                prompt_tokens_details?: { cached_tokens?: number };
+              }
+            ).prompt_tokens_details?.cached_tokens ?? null,
+          cacheWriteTokens: null,
         });
         assert.equal(f.records[0]?.actualInferenceProviderId, 'google');
         assert.equal(f.records[0]?.estimatedCost, null);
