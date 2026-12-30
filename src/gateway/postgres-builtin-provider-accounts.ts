@@ -51,6 +51,15 @@ function asNullableInteger(value: unknown): number | null {
   return asInteger(value);
 }
 
+const MAX_ACCOUNT_UPDATED_AT_MS = 9007199254740991;
+function nextAccountUpdatedAtMs(current: number, nowMs: number): number {
+  if (current >= MAX_ACCOUNT_UPDATED_AT_MS) throw new Error('Provider account write unavailable');
+  const next = Math.max(current + 1, nowMs);
+  if (!Number.isSafeInteger(next) || next > MAX_ACCOUNT_UPDATED_AT_MS)
+    throw new Error('Provider account write unavailable');
+  return next;
+}
+
 function mapAccountRow(value: unknown): RedactedProviderAccount {
   const row = asRow(value);
   return projectRedactedProviderAccount({
@@ -375,6 +384,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
           throw new Error('Provider account store unavailable');
         }
 
+        const currentUpdatedAtMs = asInteger(existingRow.updated_at_ms);
         if (mutation.action === 'delete') {
           const deletedSnapshot = mapAccountRow(existingRow);
           await deleteEvidenceForAccount(tx, mutation.accountId, evidenceTables);
@@ -415,7 +425,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
                SET enabled = false, updated_at_ms = $2
                WHERE account_id = $1
                RETURNING ${selectColumns}`,
-              [mutation.accountId, nowMs],
+              [mutation.accountId, nextAccountUpdatedAtMs(currentUpdatedAtMs, nowMs)],
             );
             if (disabled.rows.length !== 1) throw new Error('Provider account write unavailable');
             await appendAudit(tx, nowMs, context, 'set-enabled', mutation.accountId, 'allowed');
@@ -478,7 +488,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
              SET credential_configured = $2,
                  credential_key_version = $3,
                  credential_updated_at_ms = $4,
-                 updated_at_ms = GREATEST(updated_at_ms + 1, $5)
+                 updated_at_ms = $5
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
             [
@@ -486,7 +496,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
               !isKeylessAnonymous,
               isKeylessAnonymous ? null : custody.activeKeyId,
               isKeylessAnonymous ? null : nowMs,
-              nowMs,
+              nextAccountUpdatedAtMs(currentUpdatedAtMs, nowMs),
             ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
@@ -580,7 +590,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
               quotaCfg.quotaUnit,
               quotaCfg.quotaLimit,
               quotaCfg.quotaResetPolicy,
-              nowMs,
+              nextAccountUpdatedAtMs(currentUpdatedAtMs, nowMs),
             ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
@@ -594,7 +604,11 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
              SET cooldown_until_ms = $2, updated_at_ms = $3
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
-            [mutation.accountId, mutation.cooldownUntilMs, nowMs],
+            [
+              mutation.accountId,
+              mutation.cooldownUntilMs,
+              nextAccountUpdatedAtMs(currentUpdatedAtMs, nowMs),
+            ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
           await appendAudit(tx, nowMs, context, 'set-cooldown', mutation.accountId, 'allowed');
@@ -606,7 +620,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
            SET enabled = $2, updated_at_ms = $3
            WHERE account_id = $1
            RETURNING ${selectColumns}`,
-          [mutation.accountId, mutation.enabled, nowMs],
+          [mutation.accountId, mutation.enabled, nextAccountUpdatedAtMs(currentUpdatedAtMs, nowMs)],
         );
         if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
         await appendAudit(tx, nowMs, context, 'set-enabled', mutation.accountId, 'allowed');

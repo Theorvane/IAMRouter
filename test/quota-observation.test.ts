@@ -662,3 +662,182 @@ test('same-millisecond credential rotation bumps account version so queued obser
     await f.close();
   }
 });
+
+test('all locked account writes advance updated_at_ms monotonically so queued quota cannot return after rotation', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const accounts = createPostgresBuiltinProviderAccountsPort({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 10_000,
+    });
+    const sequences: readonly {
+      readonly name: string;
+      readonly run: (accountId: string) => Promise<unknown>;
+    }[] = [
+      {
+        name: 'label update',
+        run: (accountId) =>
+          accounts.write(actor, {
+            action: 'update',
+            accountId,
+            label: 'Renamed account',
+            enabled: true,
+          }),
+      },
+      {
+        name: 'set-cooldown',
+        run: (accountId) =>
+          accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId,
+            cooldownUntilMs: 20_000,
+          }),
+      },
+      {
+        name: 'set-enabled(true)',
+        run: (accountId) =>
+          accounts.write(actor, { action: 'set-enabled', accountId, enabled: true }),
+      },
+      {
+        name: 'disable/re-enable',
+        run: async (accountId) => {
+          const disabled = await accounts.write(actor, {
+            action: 'set-enabled',
+            accountId,
+            enabled: false,
+          });
+          assert.equal(disabled.status, 'ok');
+          return accounts.write(actor, { action: 'set-enabled', accountId, enabled: true });
+        },
+      },
+    ];
+    for (const [index, sequence] of sequences.entries()) {
+      const accountId = `mono-account-${index}`;
+      const modelId = `mono-model-${index}`;
+      const created = await accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
+        label: `Monotonic ${index}`,
+        enabled: true,
+        credential: 'synthetic-initial-secret',
+      });
+      assert.equal(created.status, 'ok');
+      assert.equal(created.status === 'ok' && created.account.updatedAtMs, 10_000);
+      await f.service.writeModel(actor, {
+        action: 'create',
+        allowUnclassified: true,
+        model: {
+          id: modelId,
+          accountId,
+          upstreamModelId: 'gpt-4o-mini',
+          basePath: '',
+          enabled: true,
+        },
+      });
+      const store = createJevSelectionEvidenceStore({
+        connection: f.connection,
+        now: () => 10_000,
+      });
+      store.recordQuota({
+        accountId,
+        providerKind: 'cerebras',
+        origin: 'https://api.cerebras.ai',
+        basePath: '',
+        upstreamModelId: 'gpt-4o-mini',
+        updatedAtMs: 10_000,
+        unit: 'tokens',
+        remaining: 5,
+        limitUnits: 10,
+        resetAtMs: 60_000,
+        observedAtMs: 10_000,
+        expiresAtMs: 60_000,
+      });
+      const rotated = await accounts.write(actor, {
+        action: 'rotate-credential',
+        accountId,
+        credential: 'synthetic-rotated-secret',
+      });
+      assert.equal(rotated.status, 'ok', sequence.name);
+      assert.equal(rotated.status === 'ok' && rotated.account.updatedAtMs, 10_001, sequence.name);
+      const after = await sequence.run(accountId);
+      assert.equal(
+        typeof after === 'object' && after !== null && 'status' in after && after.status,
+        'ok',
+        sequence.name,
+      );
+      assert.equal(
+        typeof after === 'object' &&
+          after !== null &&
+          'account' in after &&
+          typeof after.account === 'object' &&
+          after.account !== null &&
+          'updatedAtMs' in after.account &&
+          typeof after.account.updatedAtMs === 'number' &&
+          after.account.updatedAtMs > 10_001 &&
+          after.account.updatedAtMs <= 9007199254740991,
+        true,
+        sequence.name,
+      );
+      await store.flushQuota();
+      assert.equal(store.quotaCounters().written, 0, sequence.name);
+      assert.equal(store.quotaCounters().bindingMismatch, 1, sequence.name);
+      const rows = (
+        await f.connection.query(
+          'SELECT count(*)::int AS count FROM self_service_jev_quota WHERE account_id=$1',
+          [accountId],
+        )
+      ).rows[0] as { count: number };
+      assert.equal(rows.count, 0, sequence.name);
+      await store.dispose();
+    }
+
+    const overflowAccount = 'max-version-account';
+    const created = await accounts.write(actor, {
+      action: 'create',
+      accountId: overflowAccount,
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      label: 'Max version account',
+      enabled: true,
+      credential: 'synthetic-initial-secret',
+    });
+    assert.equal(created.status, 'ok');
+    await f.connection.query(
+      'UPDATE management_provider_accounts SET updated_at_ms=9007199254740991 WHERE account_id=$1',
+      [overflowAccount],
+    );
+    for (const action of [
+      { action: 'set-enabled' as const, accountId: overflowAccount, enabled: false },
+      {
+        action: 'set-cooldown' as const,
+        accountId: overflowAccount,
+        cooldownUntilMs: 20_000,
+      },
+      {
+        action: 'update' as const,
+        accountId: overflowAccount,
+        label: 'Overflow update',
+        enabled: true,
+      },
+      {
+        action: 'rotate-credential' as const,
+        accountId: overflowAccount,
+        credential: 'synthetic-overflow-secret',
+      },
+    ]) {
+      await assert.rejects(accounts.write(actor, action), /Provider account write unavailable/u);
+    }
+    const version = (
+      await f.connection.query(
+        'SELECT updated_at_ms::text AS updated_at_ms FROM management_provider_accounts WHERE account_id=$1',
+        [overflowAccount],
+      )
+    ).rows[0] as { updated_at_ms: string };
+    assert.equal(version.updated_at_ms, '9007199254740991');
+  } finally {
+    await f.close();
+  }
+});
