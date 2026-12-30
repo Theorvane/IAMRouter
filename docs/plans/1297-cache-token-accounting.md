@@ -116,6 +116,15 @@
   writer leaves old and new rows readable because the reader treats absent fields as
   `null`. No data migration or destructive rewrite is required. Provider-reported cache
   counters remain informational and are not reconciled to invoices.
+- Round 1 review hardening: legacy-compatible JSONB serialization omits unknown nullable
+  cache keys and idempotent replay treats absent/null cache keys equivalently only for
+  these two optional fields while keeping explicit zero and changed positives conflicting;
+  the self-service writer reuses normalized attempt usage so partial/invalid statuses are
+  preserved; `overview-summary.ts` computes scoped cache metrics before grouping and the
+  active `UsageQuotaHeroCard` renders them with EN/KO labels while the dead overview
+  fallback helper is removed; managed routing captures response usage once inside the
+  accounting error boundary for both trace and ledger; aggregate sums use exact `BigInt`
+  accumulation and report unsafe totals and dependent fractions as unavailable.
 - Verification evidence to include in the pull request: red/green test output, changed
   files, local/full test counts, typecheck/lint/docs/compatibility results, CI links and
   remaining risks.

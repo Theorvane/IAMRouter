@@ -3,7 +3,7 @@ import {
   summarizeCacheTokenMetrics,
   type UsageRecord,
 } from '../../../shared/usage/record-usage.ts';
-import type { OverviewFreeCapacityItem, OverviewProviderUsageItem } from './quota-types.ts';
+import type { OverviewFreeCapacityItem } from './quota-types.ts';
 
 export const STACKED_BAR_VIEWBOX_WIDTH = 1000;
 
@@ -303,73 +303,6 @@ export function buildProviderUsageSummary(records: readonly UsageRecord[]): Prov
     reportedRecords,
     excludedMissingRecords,
     cache,
-    segments,
-  };
-}
-
-export function buildProviderUsageSummaryFromOverview(
-  providers: readonly OverviewProviderUsageItem[],
-  cache?: CacheTokenMetrics,
-): ProviderUsageSummary {
-  const positive = providers.filter((p) => p.tokens > 0);
-  const totalTokens = positive.reduce((sum, p) => sum + p.tokens, 0);
-  const totalRequests = providers.reduce((sum, p) => sum + p.requests, 0);
-  const resolvedCache = cache ?? {
-    ...summarizeCacheTokenMetrics([]),
-    attempts: totalRequests,
-  };
-  if (totalTokens <= 0 || positive.length === 0) {
-    return {
-      totalTokens: 0,
-      totalRequests,
-      reportedRecords: totalRequests,
-      excludedMissingRecords: 0,
-      cache: resolvedCache,
-      segments: [],
-    };
-  }
-  const sorted = [...positive].sort(
-    (a, b) => b.tokens - a.tokens || a.providerId.localeCompare(b.providerId),
-  );
-  const gap = sorted.length > 1 ? 2 : 0;
-  const available = STACKED_BAR_VIEWBOX_WIDTH - gap * (sorted.length - 1);
-  let cursor = 0;
-  const segments: ProviderUsageSegment[] = [];
-
-  for (let i = 0; i < sorted.length; i += 1) {
-    const item = sorted[i];
-    if (!item) continue;
-    const isLast = i === sorted.length - 1;
-    const rawWidth = Math.round((item.tokens / totalTokens) * available);
-    const width = isLast
-      ? Math.max(0, STACKED_BAR_VIEWBOX_WIDTH - cursor)
-      : Math.max(1, Math.min(rawWidth, STACKED_BAR_VIEWBOX_WIDTH - cursor));
-    const visual = resolveProviderVisual(
-      item.providerId === 'unattributed' ? null : item.providerId,
-    );
-    segments.push({
-      providerId: item.providerId,
-      label: item.displayName || visual.label,
-      isFreeTier: item.isFreeTier,
-      totalTokens: item.tokens,
-      promptTokens: item.promptTokens,
-      completionTokens: item.completionTokens,
-      requestCount: item.requests,
-      sharePct: Math.round((item.tokens / totalTokens) * 1000) / 10,
-      x: cursor,
-      width,
-      fillClass: visual.fillClass,
-      swatchClass: visual.swatchClass,
-    });
-    cursor += width + gap;
-  }
-
-  return {
-    totalTokens,
-    totalRequests,
-    reportedRecords: totalRequests,
-    excludedMissingRecords: 0,
-    cache: resolvedCache,
     segments,
   };
 }

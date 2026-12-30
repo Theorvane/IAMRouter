@@ -44,8 +44,12 @@ function storedRecord(record: UsageRecord): UsageRecord {
       promptTokens: record.usage.promptTokens,
       completionTokens: record.usage.completionTokens,
       totalTokens: record.usage.totalTokens,
-      cacheReadTokens: record.usage.cacheReadTokens ?? null,
-      cacheWriteTokens: record.usage.cacheWriteTokens ?? null,
+      ...(record.usage.cacheReadTokens == null
+        ? {}
+        : { cacheReadTokens: record.usage.cacheReadTokens }),
+      ...(record.usage.cacheWriteTokens == null
+        ? {}
+        : { cacheWriteTokens: record.usage.cacheWriteTokens }),
     },
     estimatedCost: record.estimatedCost
       ? {
@@ -86,7 +90,14 @@ export function createPostgresUsageLedger(
       );
       if (inserted.rows.length === 1) return;
       const existing = await client.query(
-        'SELECT record = $2::jsonb AS matches FROM usage_records WHERE attempt_id = $1',
+        `SELECT (
+           (record #- '{usage,cacheReadTokens}' #- '{usage,cacheWriteTokens}')
+             = ($2::jsonb #- '{usage,cacheReadTokens}' #- '{usage,cacheWriteTokens}')
+           AND COALESCE(record #> '{usage,cacheReadTokens}', 'null'::jsonb)
+             = COALESCE($2::jsonb #> '{usage,cacheReadTokens}', 'null'::jsonb)
+           AND COALESCE(record #> '{usage,cacheWriteTokens}', 'null'::jsonb)
+             = COALESCE($2::jsonb #> '{usage,cacheWriteTokens}', 'null'::jsonb)
+         ) AS matches FROM usage_records WHERE attempt_id = $1`,
         [record.attemptId, payload],
       );
       if (row(existing.rows[0])?.matches === true) return;

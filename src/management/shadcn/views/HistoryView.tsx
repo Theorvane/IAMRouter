@@ -180,6 +180,8 @@ export function HistoryView({
   const outcomes = summarizeUsageOutcomes(usageRows);
   const cache = summarizeCacheTokenMetrics(usageRows);
   const cacheRate = (value: number | null) => (value === null ? t('common.unknown') : `${value}%`);
+  const cacheCount = (value: number | null) =>
+    value === null ? t('common.unknown') : String(value);
   const estimatedCoverage = usageRows.filter((r) => r.estimatedCost !== null).length;
   const reportedCoverage = usageRows.filter((r) => r.upstreamBilledCost !== null).length;
 
@@ -393,8 +395,8 @@ export function HistoryView({
                 <p className="text-xs tabular-nums">
                   {t('history.cacheTokenFraction', {
                     fraction: cacheRate(cache.tokenFractionPct),
-                    read: cache.cacheReadMatchedTokensTotal,
-                    prompt: cache.promptMatchedTokensTotal,
+                    read: cacheCount(cache.cacheReadMatchedTokensTotal),
+                    prompt: cacheCount(cache.promptMatchedTokensTotal),
                   })}
                 </p>
                 <p className="text-xs text-muted-foreground tabular-nums">

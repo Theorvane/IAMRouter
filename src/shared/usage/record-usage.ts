@@ -22,8 +22,8 @@ export interface CacheTokenMetrics {
   readonly cacheWriteReportedAttempts: number;
   readonly cacheWriteTokensTotal: number | null;
   readonly cacheReadPromptMatchedAttempts: number;
-  readonly cacheReadMatchedTokensTotal: number;
-  readonly promptMatchedTokensTotal: number;
+  readonly cacheReadMatchedTokensTotal: number | null;
+  readonly promptMatchedTokensTotal: number | null;
   readonly tokenFraction: number | null;
   readonly tokenFractionPct: number | null;
   readonly possibleDuplicateAttempts: number;
@@ -236,11 +236,11 @@ export function summarizeCacheTokenMetrics(records: readonly UsageRecord[]): Cac
   let cacheReadReportedAttempts = 0;
   let cacheReadPositiveAttempts = 0;
   let cacheWriteReportedAttempts = 0;
-  let cacheReadTokensTotal = 0;
-  let cacheWriteTokensTotal = 0;
+  let cacheReadTokensTotal = 0n;
+  let cacheWriteTokensTotal = 0n;
   let cacheReadPromptMatchedAttempts = 0;
-  let cacheReadMatchedTokensTotal = 0;
-  let promptMatchedTokensTotal = 0;
+  let cacheReadMatchedTokensTotal = 0n;
+  let promptMatchedTokensTotal = 0n;
   let possibleDuplicateAttempts = 0;
   let possiblyBilledAttempts = 0;
 
@@ -254,27 +254,33 @@ export function summarizeCacheTokenMetrics(records: readonly UsageRecord[]): Cac
     const readReported = nonnegativeInteger(read);
     if (readReported) {
       cacheReadReportedAttempts += 1;
-      cacheReadTokensTotal += read;
+      cacheReadTokensTotal += BigInt(read);
       if (read > 0) cacheReadPositiveAttempts += 1;
     }
     const write = usage.cacheWriteTokens;
     if (nonnegativeInteger(write)) {
       cacheWriteReportedAttempts += 1;
-      cacheWriteTokensTotal += write;
+      cacheWriteTokensTotal += BigInt(write);
     }
-    if (readReported && nonnegativeInteger(usage.promptTokens)) {
+    const prompt = usage.promptTokens;
+    if (readReported && nonnegativeInteger(prompt)) {
       cacheReadPromptMatchedAttempts += 1;
-      cacheReadMatchedTokensTotal += read;
-      promptMatchedTokensTotal += usage.promptTokens;
+      cacheReadMatchedTokensTotal += BigInt(read);
+      promptMatchedTokensTotal += BigInt(prompt);
     }
   }
 
+  const safeNumber = (value: bigint): number | null =>
+    value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
   const ratio = (numerator: number, denominator: number): number | null =>
     denominator > 0 ? numerator / denominator : null;
   const percent = (value: number | null): number | null =>
     value === null ? null : Math.round(value * 1000) / 10;
   const hitRate = ratio(cacheReadPositiveAttempts, cacheReadReportedAttempts);
-  const tokenFraction = ratio(cacheReadMatchedTokensTotal, promptMatchedTokensTotal);
+  const matchedRead = safeNumber(cacheReadMatchedTokensTotal);
+  const matchedPrompt = safeNumber(promptMatchedTokensTotal);
+  const tokenFraction =
+    matchedRead === null || matchedPrompt === null ? null : ratio(matchedRead, matchedPrompt);
 
   return {
     attempts,
@@ -282,12 +288,13 @@ export function summarizeCacheTokenMetrics(records: readonly UsageRecord[]): Cac
     cacheReadPositiveAttempts,
     hitRate,
     hitRatePct: percent(hitRate),
-    cacheReadTokensTotal: cacheReadReportedAttempts === 0 ? null : cacheReadTokensTotal,
+    cacheReadTokensTotal: cacheReadReportedAttempts === 0 ? null : safeNumber(cacheReadTokensTotal),
     cacheWriteReportedAttempts,
-    cacheWriteTokensTotal: cacheWriteReportedAttempts === 0 ? null : cacheWriteTokensTotal,
+    cacheWriteTokensTotal:
+      cacheWriteReportedAttempts === 0 ? null : safeNumber(cacheWriteTokensTotal),
     cacheReadPromptMatchedAttempts,
-    cacheReadMatchedTokensTotal,
-    promptMatchedTokensTotal,
+    cacheReadMatchedTokensTotal: matchedRead,
+    promptMatchedTokensTotal: matchedPrompt,
     tokenFraction,
     tokenFractionPct: percent(tokenFraction),
     possibleDuplicateAttempts,

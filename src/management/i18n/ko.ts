@@ -2180,6 +2180,11 @@ export const ko: LocaleDictionary = {
   'overview.v2.hero.badgePaid': '유료',
   'overview.v2.hero.otherUnitsNote':
     '다른 할당량 단위를 쓰는 무료 계정 {{count}}개는 아래 목록에 표시됩니다.',
+  'overview.v2.hero.cacheCoverage': '캐시 읽기 보고: {{attempts}}건 중 {{reported}}건',
+  'overview.v2.hero.cacheHitRate': '캐시 적중률: {{rate}} (보고 {{reported}}건 중 {{positive}}건)',
+  'overview.v2.hero.cacheTokenFraction': '캐시 읽기 비중: {{fraction}} ({{read}}/{{prompt}})',
+  'overview.v2.hero.cacheWriteTokens': '캐시 쓰기: {{tokens}} (보고 {{reported}}건)',
+  'overview.v2.hero.cacheDuplicates': '중복 가능성 분리: {{count}}건',
   'overview.v2.quota.title': '할당량 제한 공급자 잔여량 ({{count}}개)',
   'overview.v2.quota.filterAria': '할당량 제한 공급자 필터',
   'overview.v2.quota.filterAll': '전체 ({{count}})',

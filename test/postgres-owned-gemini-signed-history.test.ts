@@ -227,8 +227,6 @@ for (const base of ['/v1', '/api/v1']) {
             promptTokens: null,
             completionTokens: null,
             totalTokens: null,
-            cacheReadTokens: null,
-            cacheWriteTokens: null,
           });
           for (
             let i = 0;
@@ -390,8 +388,6 @@ for (const base of ['/v1', '/api/v1'])
               promptTokens: 2,
               completionTokens: 3,
               totalTokens: 5,
-              cacheReadTokens: null,
-              cacheWriteTokens: null,
             },
             billed: null,
           })),

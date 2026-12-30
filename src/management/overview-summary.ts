@@ -14,6 +14,7 @@ import {
 } from '../providers/provider-catalog.ts';
 import type { TargetRuntimeSnapshot } from '../routing/target-state.ts';
 import type { UsageSqlClient } from '../usage/postgres-ledger.ts';
+import { type CacheTokenMetrics, summarizeCacheTokenMetrics } from '../usage/record-usage.ts';
 import { parseStoredUsageRecord } from '../usage/stored-record.ts';
 
 export interface OverviewBudgetSummary {
@@ -140,6 +141,7 @@ export interface OverviewSummaryPayload {
     readonly totalTokens: number;
     readonly totalRequests: number;
     readonly providers: readonly OverviewProviderUsageItem[];
+    readonly cache: CacheTokenMetrics;
     readonly freePool: {
       readonly unit: QuotaUnit;
       readonly totalCapacity: number;
@@ -396,9 +398,15 @@ export async function readOverviewSummary(
     let window24hLatencyCount = 0;
     let oldestOccurredAt: number | null = null;
 
+    const scopedRows: ReturnType<typeof parseStoredUsageRecord>[] = [];
     for (const rawRow of usageRes.rows as { record?: unknown }[]) {
       const rec = parseStoredUsageRecord(rawRow.record);
       if (scope === 'self' && rec.principalId !== actor.id) continue;
+      scopedRows.push(rec);
+    }
+    const cache = summarizeCacheTokenMetrics(scopedRows);
+
+    for (const rec of scopedRows) {
       if (oldestOccurredAt === null || rec.occurredAt < oldestOccurredAt) {
         oldestOccurredAt = rec.occurredAt;
       }
@@ -932,6 +940,7 @@ export async function readOverviewSummary(
           totalTokens,
           totalRequests,
           providers: providerUsageList,
+          cache,
           freePool: {
             unit: poolUnit,
             totalCapacity: freePoolTotalCapacity,

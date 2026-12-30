@@ -628,26 +628,40 @@ export async function invokeManagedRoute<T>(
 
     const finishedAt = input.ports.now?.() ?? Date.now();
     const successJudgment = input.ports.attemptJudgment?.(candidate);
-    const responseRecord =
-      typeof response === 'object' && response !== null && !Array.isArray(response)
-        ? (response as Record<string, unknown>)
-        : undefined;
-    const rawUsage = responseRecord?.usage;
-    const usageRecord =
-      typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)
-        ? (rawUsage as Record<string, unknown>)
-        : undefined;
-    const rawDetails = usageRecord?.prompt_tokens_details;
-    const promptDetails =
-      typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails)
-        ? (rawDetails as Record<string, unknown>)
-        : undefined;
-    const rawCacheRead = promptDetails?.cached_tokens;
-    const rawCacheWrite = promptDetails?.cache_write_tokens;
-    const cacheCounters =
-      promptDetails === undefined
-        ? {}
-        : {
+    let responseUsage: unknown;
+    let cacheCounters: {
+      readonly cacheReadTokens?: number | null;
+      readonly cacheWriteTokens?: number | null;
+    } = {};
+    try {
+      const responseRecord =
+        typeof response === 'object' && response !== null && !Array.isArray(response)
+          ? (response as Record<string, unknown>)
+          : undefined;
+      const rawUsage = responseRecord?.usage;
+      if (typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)) {
+        const source = rawUsage as Record<string, unknown>;
+        const snapshot: Record<string, unknown> = {};
+        for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {
+          if (Object.hasOwn(source, key)) snapshot[key] = source[key];
+        }
+        const rawDetails = Object.hasOwn(source, 'prompt_tokens_details')
+          ? source.prompt_tokens_details
+          : undefined;
+        if (typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails)) {
+          const detailsSource = rawDetails as Record<string, unknown>;
+          const details: Record<string, unknown> = {};
+          for (const key of ['cached_tokens', 'cache_write_tokens'] as const) {
+            if (Object.hasOwn(detailsSource, key)) details[key] = detailsSource[key];
+          }
+          snapshot.prompt_tokens_details = details;
+        }
+        responseUsage = snapshot;
+        const details = snapshot.prompt_tokens_details as Record<string, unknown> | undefined;
+        if (details) {
+          const rawCacheRead = details.cached_tokens;
+          const rawCacheWrite = details.cache_write_tokens;
+          cacheCounters = {
             cacheReadTokens:
               typeof rawCacheRead === 'number' &&
               Number.isSafeInteger(rawCacheRead) &&
@@ -661,6 +675,13 @@ export async function invokeManagedRoute<T>(
                 ? rawCacheWrite
                 : null,
           };
+        }
+      } else {
+        responseUsage = rawUsage;
+      }
+    } catch {
+      return usageUnavailable('succeeded', true);
+    }
     input.ports.onAttemptOutcome?.({
       attemptNumber,
       candidate,
@@ -684,7 +705,7 @@ export async function invokeManagedRoute<T>(
           outcome: 'succeeded',
           possiblyBilled: true,
           possibleDuplicate: earlierAttemptPossiblyBilled,
-          response,
+          responseUsage,
         },
         input.ports,
       );

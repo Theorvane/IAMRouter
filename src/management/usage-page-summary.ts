@@ -265,6 +265,10 @@ export function renderUsagePageSummary(
   const outcomes = summarizeUsageOutcomes(records);
   const cache = summarizeCacheTokenMetrics(records);
   const pct = (value: number | null) => (value === null ? 'Unknown' : `${value}%`);
+  const cacheMatched =
+    cache.cacheReadMatchedTokensTotal === null || cache.promptMatchedTokensTotal === null
+      ? 'Unknown'
+      : `${cache.cacheReadMatchedTokensTotal}/${cache.promptMatchedTokensTotal}`;
   grid.append(
     tile('Estimated cost', [
       `Estimated totals: ${totals(records, 'estimatedCost')}`,
@@ -284,7 +288,7 @@ export function renderUsagePageSummary(
     tile('Cache accounting', [
       `Cache read coverage: ${cache.cacheReadReportedAttempts} of ${cache.attempts} records`,
       `Cache read hit rate: ${pct(cache.hitRatePct)} (${cache.cacheReadPositiveAttempts}/${cache.cacheReadReportedAttempts} reporting)`,
-      `Cache token fraction: ${pct(cache.tokenFractionPct)} (${cache.cacheReadMatchedTokensTotal}/${cache.promptMatchedTokensTotal} matched)`,
+      `Cache token fraction: ${pct(cache.tokenFractionPct)} (${cacheMatched} matched)`,
       `Cache write tokens: ${cache.cacheWriteTokensTotal ?? 'Unknown'} on ${cache.cacheWriteReportedAttempts} reporting`,
       `Possible duplicates kept separate: ${cache.possibleDuplicateAttempts}; no savings inferred`,
     ]),

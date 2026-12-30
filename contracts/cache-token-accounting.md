@@ -14,7 +14,10 @@ Semantics are strict:
 
 - Absent legacy fields, missing details, explicit `null` and invalid provider detail
   values are unknown (`null`). Invalid or malformed persisted cache counters are rejected
-  by the strict stored-row reader. Unknown is never coerced to `0`.
+  by the strict stored-row reader. Unknown is never coerced to `0`. New writes omit
+  unknown nullable cache keys from the stored JSONB to preserve legacy serialization, and
+  idempotent replay treats absent and `null` cache keys equivalently only for these two
+  optional fields while explicit `0` and changed positive counts still conflict.
 - Explicit `0` remains `0` and is distinct from unknown. Positive safe integers are
   preserved exactly; cache counters never change `promptTokens`, `completionTokens`,
   `totalTokens`, reservation liabilities, quota math or `estimate-cost.ts`.
@@ -28,12 +31,14 @@ Semantics are strict:
   stays `0`).
 - Per-record details show cache read/write tokens, per-record read hit (`Yes`/`No`) and
   read share of prompt, with unknown labels rather than zero.
-- Current-page analytics and the shadcn provider usage summary expose reporting coverage
-  (attempts with valid cache read counters), hit rate (`positive read attempts / attempts
-  reporting valid reads`), token fraction (`summed reads / summed prompt` only on matched
-  rows reporting both) and cache write totals. A zero denominator yields unknown (`null`).
-  Possible duplicates and possibly-billed attempts remain separate counts; included
-  attempts are never silently deduplicated or presented as savings.
+- Current-page analytics, the Overview payload and the active Overview hero card expose
+  reporting coverage (attempts with valid cache read counters), hit rate (`positive read
+  attempts / attempts reporting valid reads`), token fraction (`summed reads / summed
+  prompt` only on matched rows reporting both) and cache write totals. A zero denominator
+  or unrepresentable unsafe aggregate yields unknown (`null`); aggregate sums use exact
+  `BigInt` accumulation before safe-integer conversion. Possible duplicates and
+  possibly-billed attempts remain separate counts; included attempts are never silently
+  deduplicated or presented as savings.
 - Sanitized routing trace attempts may carry optional bounded `cacheReadTokens` and
   `cacheWriteTokens` values. Existing authentication, IAM, self-redaction, usage audit
   and trace read gates remain unchanged; denied reads expose no usage or cache metrics.

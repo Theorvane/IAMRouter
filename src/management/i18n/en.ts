@@ -2212,6 +2212,11 @@ export const en = {
   'overview.v2.hero.badgePaid': 'Paid',
   'overview.v2.hero.otherUnitsNote':
     '{{count}} more free accounts use other quota units and are listed below.',
+  'overview.v2.hero.cacheCoverage': 'Cache read coverage: {{reported}} of {{attempts}} attempts',
+  'overview.v2.hero.cacheHitRate': 'Cache hit rate: {{rate}} ({{positive}}/{{reported}} reporting)',
+  'overview.v2.hero.cacheTokenFraction': 'Cache read share: {{fraction}} ({{read}}/{{prompt}})',
+  'overview.v2.hero.cacheWriteTokens': 'Cache writes: {{tokens}} ({{reported}} reporting)',
+  'overview.v2.hero.cacheDuplicates': 'Possible duplicates kept separate: {{count}}',
   'overview.v2.quota.title': 'Quota-limited providers ({{count}})',
   'overview.v2.quota.filterAria': 'Filter quota-limited providers',
   'overview.v2.quota.filterAll': 'All ({{count}})',

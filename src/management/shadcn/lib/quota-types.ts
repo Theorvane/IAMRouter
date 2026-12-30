@@ -5,6 +5,7 @@ import type {
   QuotaResetPolicy,
   QuotaUnit,
 } from '../../../providers/provider-catalog.ts';
+import type { CacheTokenMetrics } from '../../../shared/usage/record-usage.ts';
 
 export interface OverviewProviderUsageItem {
   readonly providerId: string;
@@ -49,6 +50,7 @@ export interface OverviewProviderUsagePayload {
   readonly totalTokens: number;
   readonly totalRequests: number;
   readonly providers: readonly OverviewProviderUsageItem[];
+  readonly cache?: CacheTokenMetrics;
   readonly freePool: {
     readonly unit: QuotaUnit;
     readonly totalCapacity: number;
