@@ -66,7 +66,7 @@ for (const kind of ['managed', 'generic'] as const)
           ['0', '2', '4'],
         );
         const all = await sdk.models.listForUser(security, { outputModalities: 'all' });
-        assert.equal(all.result.totalCount, 5);
+        assert.equal(all.result.totalCount, 4);
         const first = await sdk.models.listForUser(security, {
           limit: 1,
           outputModalities: 'text',

@@ -4,6 +4,7 @@ import { isOpenAIModelPath } from './openai-model-query.ts';
 export function isModelDiscoveryPath(pathname: string): boolean {
   return (
     pathname === '/v1/models' ||
+    pathname === '/v1/embeddings/models' ||
     pathname === '/api/v1/models' ||
     pathname === '/api/v1/models/count' ||
     pathname === '/api/v1/models/user' ||
