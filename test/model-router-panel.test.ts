@@ -4040,3 +4040,69 @@ test('Routing exposes collapsible Jev signals, explicit same-priority tie contro
     p.controller.dispose();
   }
 });
+
+test('Models evidence confirmation is bound to the preview ETag and current inputs and is blocked after edits or stale ETag', async () => {
+  let etag = 'evidence-etag-1';
+  let staleConfirm = false;
+  const writes: Json[] = [];
+  const p = panel('models', {
+    models: [registered('alpha')],
+    intercept: (path, body) => {
+      if (path === 'registered-models/evidence')
+        return {
+          status: 200,
+          body: {
+            etag,
+            availability: { prices: 'available', benchmarks: 'available' },
+            price: { sourceId: 'reviewed-source', expiresAtMs: Date.UTC(2026, 11, 12, 1) },
+            benchmarks: [],
+          },
+        };
+      if (path === 'registered-models/evidence/write') {
+        writes.push(body ?? {});
+        if (body?.dryRun !== true && (staleConfirm || body?.expectedEtag !== etag))
+          return { status: 409, body: { reason: 'jev_evidence_conflict' } };
+        return { status: 200, body: { dryRun: body?.dryRun === true } };
+      }
+      return undefined;
+    },
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await settle();
+  await p.press('Preview import');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]?.expectedEtag, 'evidence-etag-1');
+  assert.ok(p.has('Confirm import'));
+  await p.type('Source', 'changed-source');
+  assert.equal(p.has('Confirm import'), false);
+  assert.equal(writes.length, 1);
+
+  await p.press('Preview import');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1]?.expectedEtag, 'evidence-etag-1');
+  await p.press('Confirm import');
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2]?.expectedEtag, 'evidence-etag-1');
+  assert.equal(writes[2]?.dryRun, false);
+  assert.equal(writes[2]?.price && (writes[2].price as Json).sourceId, 'changed-source');
+
+  // A stale confirmation against a changed server ETag fails and requires a fresh preview.
+  await settle();
+  await p.press('Preview import');
+  const previewCount = writes.length;
+  staleConfirm = true;
+  etag = 'evidence-etag-2';
+  await p.press('Confirm import');
+  assert.equal(writes.length, previewCount + 1);
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-1');
+  assert.equal(p.has('Confirm import'), false);
+  staleConfirm = false;
+  await settle();
+  await p.press('Preview import');
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-2');
+  await p.press('Confirm import');
+  assert.equal(writes.at(-1)?.dryRun, false);
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-2');
+  p.controller.dispose();
+});

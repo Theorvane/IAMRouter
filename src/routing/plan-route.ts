@@ -225,38 +225,22 @@ function diversifyExecutionOrder<T extends PlannedCandidate>(
   candidates: readonly T[],
   winner?: T,
 ): T[] {
-  const groups = new Map<string, { priority: number; tier: number; rows: T[] }>();
+  const groups = new Map<number, T[]>();
   for (const candidate of candidates) {
-    const priority = candidate.stage;
-    const tier = candidate.fallbackTier ?? 2;
     if (winner && candidate.id === winner.id) continue;
-    const key = `${priority}:${tier}`;
-    const group = groups.get(key);
-    if (group) group.rows.push(candidate);
-    else groups.set(key, { priority, tier, rows: [candidate] });
+    const tier = candidate.fallbackTier ?? 2;
+    const group = groups.get(tier);
+    if (group) group.push(candidate);
+    else groups.set(tier, [candidate]);
   }
-  if (winner) {
-    const priority = winner.stage;
-    const tier = winner.fallbackTier ?? 2;
-    const key = `${priority}:${tier}`;
-    if (!groups.has(key)) groups.set(key, { priority, tier, rows: [] });
-  }
-  const orderedGroups = [...groups.values()].sort(
-    (a, b) => a.priority - b.priority || a.tier - b.tier,
-  );
-  const firstGroup = orderedGroups[0];
-  const ordered: T[] = [];
-  for (const group of orderedGroups) {
-    if (
-      winner &&
-      firstGroup === group &&
-      winner.stage === group.priority &&
-      (winner.fallbackTier ?? 2) === group.tier
-    ) {
-      ordered.push(winner);
-      ordered.push(...roundRobinByAccount(group.rows, new Map([[winner.providerId, 1]])));
+  const ordered: T[] = winner ? [winner] : [];
+  const winnerTier = winner ? (winner.fallbackTier ?? 2) : undefined;
+  for (const tier of [...groups.keys()].sort((a, b) => a - b)) {
+    const group = groups.get(tier) ?? [];
+    if (winner && winnerTier === tier) {
+      ordered.push(...roundRobinByAccount(group, new Map([[winner.providerId, 1]])));
     } else {
-      ordered.push(...roundRobinByAccount(group.rows));
+      ordered.push(...roundRobinByAccount(group));
     }
   }
   return ordered;
@@ -439,7 +423,6 @@ export function planRoute<T extends PlannedCandidate>(
         : undefined;
     finalOrdered = diversifyExecutionOrder(accepted, winner);
   } else if (
-    input.accountDiversity !== true &&
     normalizedStrategy === 'jev' &&
     input.jevDecision?.outcome === 'selected' &&
     input.jevDecision.choice

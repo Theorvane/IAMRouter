@@ -416,3 +416,86 @@ test('Providers shows Observed quota separate from configured limits using the a
     ),
   );
 });
+
+test('Providers observed quota discards a late response after account selection changes', async () => {
+  let resolveA: ((reply: Reply) => void) | undefined;
+  let quotaCalls = 0;
+  const h = harness(
+    {
+      ...baseRoutes,
+      '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+      '/management/v1/provider-accounts': {
+        status: 200,
+        body: {
+          data: [
+            { accountId: 'acct-a', providerKind: 'cerebras', label: 'A', enabled: true },
+            { accountId: 'acct-b', providerKind: 'cerebras', label: 'B', enabled: true },
+          ],
+        },
+      },
+      '/management/v1/provider-accounts/quota-observations': () => {
+        quotaCalls++;
+        if (quotaCalls === 1)
+          return new Promise<Reply>((resolve) => {
+            resolveA = resolve;
+          });
+        return {
+          status: 200,
+          body: {
+            available: true,
+            observations: [
+              {
+                unit: 'requests',
+                scope: 'model',
+                upstreamModelId: 'account-b-model',
+                remaining: 8,
+                limitUnits: 10,
+                resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+                observedAtMs: Date.UTC(2026, 11, 12),
+                expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+              },
+            ],
+          },
+        };
+      },
+    },
+    { providerAccounts: true },
+  );
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'providers').fire('click');
+  await flush();
+  assert.equal(quotaCalls, 1);
+  const picker = all(h.root).find(
+    (node) => node.attributes['data-field'] === 'observed-quota-account',
+  );
+  assert.ok(picker);
+  picker.value = 'acct-b';
+  picker.fire('change', {});
+  await flush();
+  assert.equal(quotaCalls, 2);
+  const section = () =>
+    all(h.root).find((node) => node.attributes['data-section'] === 'observed-quota');
+  assert.match(content(section()!), /account-b-model/u);
+  resolveA?.({
+    status: 200,
+    body: {
+      available: true,
+      observations: [
+        {
+          unit: 'requests',
+          scope: 'model',
+          upstreamModelId: 'account-a-model',
+          remaining: 1,
+          limitUnits: 10,
+          resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+          observedAtMs: Date.UTC(2026, 11, 12),
+          expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+        },
+      ],
+    },
+  });
+  await flush();
+  assert.match(content(section()!), /account-b-model/u);
+  assert.doesNotMatch(content(section()!), /account-a-model/u);
+});

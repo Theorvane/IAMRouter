@@ -1381,10 +1381,12 @@ test('account-diverse planning spreads flexible self-service priority/Jev routes
   });
   assert.deepEqual(
     diverse.attempts.map((row) => row.id),
-    ['nv-0', 'nv-tier4', 'nv-1', 'nv-2', 'nv-3', 'rw-4'],
+    ['nv-0', 'rw-4', 'co-5', 'ba-tier0', 'nv-1', 'nv-2'],
   );
   assert.ok(
-    diverse.excluded.some((row) => row.candidateId === 'co-5' && row.reason === 'attempt-limit'),
+    diverse.excluded.some(
+      (row) => row.candidateId === 'nv-tier4' && row.reason === 'attempt-limit',
+    ),
   );
 
   const strict = planRoute({
@@ -1441,6 +1443,6 @@ test('account-diverse Jev keeps the winner first, removes it, and seeds its acco
   });
   assert.deepEqual(
     plan.attempts.map((row) => row.id),
-    ['a-0', 'a-1', 'a-2', 'b-3', 'c-4'],
+    ['a-0', 'b-3', 'c-4', 'a-1', 'a-2'],
   );
 });

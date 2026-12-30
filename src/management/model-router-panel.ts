@@ -200,6 +200,7 @@ type PanelEvidenceForm = {
 type PanelEvidencePreview = {
   readonly action: 'import' | 'clear';
   readonly etag: string;
+  readonly fingerprint: string;
   readonly data: Record<string, unknown>;
 };
 type PanelSignalsLoad =
@@ -2078,6 +2079,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     return form;
   }
+  function evidenceFingerprint(id: string, action: 'import' | 'clear', form: PanelEvidenceForm) {
+    return JSON.stringify([
+      id,
+      action,
+      form.sourceId,
+      form.revision,
+      form.inputRate,
+      form.outputRate,
+      form.task,
+      form.tier,
+    ]);
+  }
+  function currentEvidenceEtag(id: string): string | undefined {
+    const loaded = evidenceLoads.get(id);
+    return str(loaded?.state === 'ready' ? loaded.data.etag : undefined);
+  }
   function startEvidenceLoad(id: string, repaint: () => void) {
     if (evidenceLoads.has(id)) return;
     evidenceLoads.set(id, { state: 'loading' });
@@ -2099,10 +2116,25 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     repaint: () => void,
   ) {
     if (evidenceWriting.has(id)) return;
-    const loaded = evidenceLoads.get(id);
-    const etag = str(loaded?.state === 'ready' ? loaded.data.etag : undefined);
-    if (!etag) return;
     const f = evidenceFormFor(id);
+    const fingerprint = evidenceFingerprint(id, action, f);
+    const loadedEtag = currentEvidenceEtag(id);
+    if (!loadedEtag) return;
+    let etag = loadedEtag;
+    if (!dryRun) {
+      const preview = evidencePreviews.get(id);
+      if (
+        !preview ||
+        preview.action !== action ||
+        preview.fingerprint !== fingerprint ||
+        preview.etag !== loadedEtag
+      ) {
+        evidencePreviews.delete(id);
+        repaint();
+        return;
+      }
+      etag = preview.etag;
+    }
     const now = Date.now();
     const sourceId = f.sourceId.trim() || 'reviewed';
     const revision = f.revision.trim() || 'v1';
@@ -2144,7 +2176,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     evidenceWriting.add(id);
     try {
       const result = obj(await request('registered-models/evidence/write', body)) ?? {};
-      if (dryRun) evidencePreviews.set(id, { action, etag, data: result });
+      if (dryRun) evidencePreviews.set(id, { action, etag, fingerprint, data: result });
       else {
         evidencePreviews.delete(id);
         await readModels();
@@ -2215,6 +2247,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           (v) => {
             form[key] = v;
             evidencePreviews.delete(model.id);
+            repaint();
           },
           { disabled, write: false },
         ),
@@ -2239,15 +2272,22 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       ),
     );
     const preview = evidencePreviews.get(model.id);
-    if (preview)
+    if (
+      preview &&
+      (preview.etag !== currentEvidenceEtag(model.id) ||
+        preview.fingerprint !== evidenceFingerprint(model.id, preview.action, form))
+    )
+      evidencePreviews.delete(model.id);
+    const confirmedPreview = evidencePreviews.get(model.id);
+    if (confirmedPreview)
       controls.append(
         button(
-          `evidence-${preview.action}:${model.id}`,
-          preview.action === 'import'
+          `evidence-${confirmedPreview.action}:${model.id}`,
+          confirmedPreview.action === 'import'
             ? tr('Confirm import', '가져오기')
             : tr('Confirm clear', '삭제'),
           () => {
-            void writeEvidence(model.id, preview.action, false, repaint);
+            void writeEvidence(model.id, confirmedPreview.action, false, repaint);
           },
           { className: 'mr-btn mr-btn-primary mr-btn-small', write: true, disabled },
         ),

@@ -442,6 +442,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let providerAccounts: Load<Json[]> = { state: 'idle' };
   let providerQuota: Load<Json> = { state: 'idle' };
   let providerQuotaAccountId: string | undefined;
+  let providerQuotaRequest = 0;
   let providerFilter: { search: string; tab: 'all' | 'enabled' | 'disabled' } = {
     search: '',
     tab: 'all',
@@ -1219,7 +1220,12 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       (providerQuotaAccountId === undefined ||
         !providerAccounts.data.some((account) => str(account.accountId) === providerQuotaAccountId))
     ) {
-      providerQuotaAccountId = str(providerAccounts.data[0]?.accountId);
+      const nextAccountId = str(providerAccounts.data[0]?.accountId);
+      if (providerQuotaAccountId !== nextAccountId) {
+        providerQuotaAccountId = nextAccountId;
+        providerQuota = { state: 'idle' };
+        providerQuotaRequest++;
+      }
     }
     render();
     if (providerQuotaAccountId !== undefined && providerQuota.state === 'idle')
@@ -1227,13 +1233,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   }
   async function loadProviderQuota(accountId: string) {
     const started = epoch;
+    const request = ++providerQuotaRequest;
     providerQuotaAccountId = accountId;
     providerQuota = { state: 'loading' };
     render();
     const result = await read(
       `/management/v1/provider-accounts/quota-observations?accountId=${encodeURIComponent(accountId)}`,
     );
-    if (!current(started) || result.state === 'idle') return;
+    if (
+      !current(started) ||
+      result.state === 'idle' ||
+      request !== providerQuotaRequest ||
+      providerQuotaAccountId !== accountId
+    )
+      return;
     providerQuota =
       result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
     render();
@@ -11942,6 +11955,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     providerAccounts = { state: 'idle' };
     providerQuota = { state: 'idle' };
     providerQuotaAccountId = undefined;
+    providerQuotaRequest++;
     providerFilter = { search: '', tab: 'all' };
     clearAccountIssues();
     providerNotice = undefined;

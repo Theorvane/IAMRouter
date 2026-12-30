@@ -439,6 +439,21 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       }
     }
 
+    if (
+      input.accountDiversity === true &&
+      normalizedStrategy === 'jev' &&
+      jevDecision?.outcome === 'selected' &&
+      (chosen === undefined || !strategyCandidates.some((candidate) => candidate.id === chosen))
+    ) {
+      chosen = undefined;
+      jevDecision = {
+        ...jevDecision,
+        outcome: 'error',
+        choice: null,
+        fallbackReason: 'invalid-response',
+      };
+    }
+
     if (normalizedStrategy === 'jev' || input.routeStrategy !== undefined) {
       finalPlan = planRoute({
         candidates: plannedInputs,
@@ -569,9 +584,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             ? {
                 candidateGroup: (candidateId: string) => {
                   const owned = ownedById.get(candidateId);
-                  return owned === undefined
-                    ? undefined
-                    : `${owned.priority}:${owned.fallbackTier ?? 2}`;
+                  return owned === undefined ? undefined : String(owned.fallbackTier ?? 2);
                 },
               }
             : {}),

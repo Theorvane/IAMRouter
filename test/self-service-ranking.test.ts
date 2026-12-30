@@ -280,19 +280,19 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
     });
     const chosen = await externalGateway(
       f,
-      (id) => (id === 'alpha' ? { status: 503, body: '{}' } : ok(id)),
+      (id) => (id === 'gamma' ? { status: 503, body: '{}' } : ok(id)),
       {
         jevChoice: {
           origin: 'https://jev.example.com',
           decide: async () => ({
             outcome: 'selected',
-            choice: 'alpha',
+            choice: 'gamma',
             fallbackStrategy: 'priority',
           }),
         },
       },
     );
-    assert.deepEqual((await chosen.chat('router/jev')).calls, ['alpha', 'gamma']);
+    assert.deepEqual((await chosen.chat('router/jev')).calls, ['gamma', 'beta']);
     const broken = await externalGateway(f, ok, {
       reader: 'user:broken',
       jevChoice: {
@@ -303,6 +303,18 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
       },
     });
     assert.deepEqual((await broken.chat('router/jev')).calls, ['gamma']);
+    const crossPriority = await externalGateway(f, ok, {
+      reader: 'user:cross-priority',
+      jevChoice: {
+        origin: 'https://jev.example.com',
+        decide: async () => ({
+          outcome: 'selected',
+          choice: 'alpha',
+          fallbackStrategy: 'priority',
+        }),
+      },
+    });
+    assert.deepEqual((await crossPriority.chat('router/jev')).calls, ['gamma']);
     for (const router of ['router/weighted', 'router/latency'])
       assert.equal((await broken.chat(router)).calls.length, 1);
   } finally {
@@ -856,7 +868,16 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
       routers: [
-        { id: 'router/large-jev', strategy: 'jev', maxAttempts: 2, candidates: ranked(...ids) },
+        {
+          id: 'router/large-jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          candidates: ids.map((modelId, priority) => ({
+            modelId,
+            priority: priority < 16 ? 0 : priority,
+            weight: 1,
+          })),
+        },
       ],
     });
     let secrets = 0;
