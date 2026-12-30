@@ -52,6 +52,8 @@ export interface JevOptionEvidence {
   readonly quota?: JevOptionQuotaEvidence;
   readonly ages?: JevOptionAgeEvidence;
   readonly response?: JevOptionResponseEvidence;
+  /** Optional THE-290 PR 3 cache-warm hint consumed by THE-289 PR 2 (absent = unknown). */
+  readonly cacheWarm?: boolean | undefined;
 }
 
 export interface JevRequestState {

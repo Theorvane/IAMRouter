@@ -55,6 +55,8 @@ export interface OwnedCandidate {
   readonly weight?: number;
   /** Optional chat-verification tie-break tier (lower is more verified); never overrides priority. */
   readonly fallbackTier?: number;
+  /** Optional request-scoped cache-warm signal; only breaks equal-priority/tier ties. */
+  readonly cacheWarm?: boolean | undefined;
   /** Optional cooldown/circuit state key (defaults to candidate id). */
   readonly stateKey?: string;
 }
@@ -269,6 +271,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       capabilityEligible: candidate.capabilityEligible === true,
       healthy: candidate.healthy === true,
       quotaEligible: candidate.quotaEligible === true,
+      ...(candidate.cacheWarm === undefined ? {} : { cacheWarm: candidate.cacheWarm }),
       ...(candidate.stateKey === undefined ? {} : { stateKey: candidate.stateKey }),
       owned: candidate,
     });
@@ -382,7 +385,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         : eligible;
     const metadata = Object.freeze(
       strategyCandidates.map(
-        ({ id, priority, providerId, upstreamModelId, description, fallbackTier }) =>
+        ({ id, priority, providerId, upstreamModelId, description, fallbackTier, cacheWarm }) =>
           Object.freeze({
             id,
             priority,
@@ -390,6 +393,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             upstreamModelId,
             ...(description === undefined ? {} : { description }),
             ...(fallbackTier === undefined ? {} : { fallbackTier }),
+            ...(cacheWarm === true ? { cacheWarm: true } : {}),
           }),
       ),
     );
