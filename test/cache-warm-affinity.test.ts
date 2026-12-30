@@ -16,10 +16,11 @@ import {
 } from './helpers/self-service-fixture.ts';
 
 const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }];
+const chatUpstream = (id: string) => (id.includes('/') ? id : `claude/${id}`);
 const model = (id: string, accountId = 'a', extra: Record<string, unknown> = {}) => ({
   id,
   accountId,
-  upstreamModelId: id,
+  upstreamModelId: chatUpstream(id),
   ...extra,
 });
 const ranked = (...ids: string[]) =>
@@ -110,6 +111,7 @@ async function gateway(
         readonly principal?: string;
         readonly messages?: unknown;
         readonly headers?: Record<string, string>;
+        readonly signal?: AbortSignal;
       } = {},
     ) {
       wire.length = 0;
@@ -127,6 +129,7 @@ async function gateway(
             messages: chatOptions.messages ?? [{ role: 'user', content: 'Hello' }],
             ...fields,
           }),
+          ...(chatOptions.signal ? { signal: chatOptions.signal } : {}),
         }),
       );
       const text = await response.text();
@@ -156,8 +159,25 @@ const okReply = (): Reply => (call) => {
 function sentModel(wire: readonly WireCall[]): string | undefined {
   const first = wire[0];
   if (!first) return undefined;
-  return (JSON.parse(first.body) as { model?: string }).model;
+  const model = (JSON.parse(first.body) as { model?: string }).model;
+  return model?.startsWith('claude/') ? model.slice('claude/'.length) : model;
 }
+
+function sentGoogleModel(wire: readonly WireCall[]): string | undefined {
+  for (const call of wire) {
+    const match = /models\/([^:]+):generateContent/u.exec(call.path);
+    if (match?.[1]) return match[1];
+  }
+  return undefined;
+}
+
+const googleReply = (text: string): UpstreamReply => ({
+  body: JSON.stringify({
+    responseId: 'gemini-response',
+    candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 },
+  }),
+});
 
 test('explicit body session handle warms same-tier candidate without forwarding or leaking it', async () => {
   const f = await selfServiceFixture();
@@ -315,23 +335,28 @@ test('cache warm never overrides router priority or fallback tier', async () => 
   const tierFixture = await selfServiceFixture();
   try {
     await tierFixture.addAccount({ accountId: 'a' });
-    await tierFixture.addAccount({ accountId: 'b' });
+    await tierFixture.addAccount({
+      accountId: 'n',
+      providerKind: 'nvidia',
+      origin: 'https://integrate.api.nvidia.com',
+      credential: 'synthetic-nvidia-secret',
+    });
     await tierFixture.service.writeModel(actor, {
       action: 'activate',
       allowUnclassified: true,
       models: [
-        model('a-warm-unknown', 'a', { upstreamModelId: 'unknown-model' }),
-        model('z-strong-chat', 'b', { upstreamModelId: 'gpt-4o-mini' }),
+        model('a-warm-chat', 'a'),
+        model('z-strong-provider', 'n', { upstreamModelId: 'nvidia/cosmos-reason2-8b' }),
       ],
     });
     await tierFixture.service.saveRouters(actor, {
       expectedGeneration: 0,
       routers: [
-        { id: 'router/only-warm', strategy: 'priority', candidates: ranked('a-warm-unknown') },
+        { id: 'router/only-warm', strategy: 'priority', candidates: ranked('a-warm-chat') },
         {
           id: 'router/tier',
           strategy: 'priority',
-          candidates: equalPriority('a-warm-unknown', 'z-strong-chat'),
+          candidates: equalPriority('a-warm-chat', 'z-strong-provider'),
         },
       ],
     });
@@ -340,7 +365,11 @@ test('cache warm never overrides router priority or fallback tier', async () => 
     await g.chat('router/only-warm', { session_id: handle });
     const tier = await g.chat('router/tier', { session_id: handle });
     assert.equal(tier.status, 200, tier.text);
-    assert.equal(sentModel(tier.wire), 'gpt-4o-mini', 'better fallbackTier wins over warm');
+    assert.equal(
+      sentModel(tier.wire),
+      'nvidia/cosmos-reason2-8b',
+      'better fallbackTier wins over warm',
+    );
   } finally {
     await tierFixture.close();
   }
@@ -460,7 +489,7 @@ test('cache warm invalidates on upstream failure and credential rotation', async
     let failB = false;
     const g = await gateway(f, (call) => {
       const parsed = JSON.parse(call.body) as { model?: string };
-      if (failB && parsed.model === 'model-b') return { status: 503, body: '{}' };
+      if (failB && parsed.model === chatUpstream('model-b')) return { status: 503, body: '{}' };
       return { body: chatCompletion(parsed.model ?? 'upstream') };
     });
 
@@ -491,6 +520,299 @@ test('cache warm invalidates on upstream failure and credential rotation', async
       sentModel(rotated.wire),
       'model-a',
       'credential fingerprint change invalidates warm b',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('quota-exhausted warm hit is suppressed before planning and frees the only plan slot', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'a' });
+    await f.addAccount({ accountId: 'b' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a'), model('model-b', 'b')],
+    });
+    await f.accounts.write(actor, {
+      action: 'update',
+      accountId: 'b',
+      label: 'b',
+      enabled: true,
+      quotaUnit: 'RPD',
+      quotaLimit: 1,
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/only-b', strategy: 'priority', candidates: ranked('model-b') },
+        {
+          id: 'router/tie-once',
+          strategy: 'priority',
+          candidates: equalPriority('model-a', 'model-b'),
+          maxAttempts: 1,
+        },
+      ],
+    });
+    const g = await gateway(f, okReply());
+    const handle = 'quota-exhausted-warm-handle';
+    const warmed = await g.chat('router/only-b', { session_id: handle });
+    assert.equal(warmed.status, 200, warmed.text);
+    assert.equal(sentModel(warmed.wire), 'model-b');
+    const tied = await g.chat('router/tie-once', { session_id: handle });
+    assert.equal(tied.status, 200, tied.text);
+    assert.equal(sentModel(tied.wire), 'model-a', 'quota-exhausted warm B must not consume slot');
+    assert.equal(tied.wire.length, 1);
+    assert.ok(tied.wire.every((call) => !call.body.includes('model-b')));
+  } finally {
+    await f.close();
+  }
+});
+
+test('pre-invocation deadline after warm lookup invalidates affinity without refreshing it', async () => {
+  const f = await selfServiceFixture();
+  try {
+    let clock = 1000;
+    let jumpOnWarmLookup = false;
+    const now = () => {
+      if (jumpOnWarmLookup && new Error().stack?.includes('cache-affinity.ts')) {
+        jumpOnWarmLookup = false;
+        clock += 1000;
+      }
+      return clock;
+    };
+    await f.addAccount({ accountId: 'a' });
+    await f.addAccount({ accountId: 'b' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a'), model('model-b', 'b')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/only-b', strategy: 'priority', candidates: ranked('model-b') },
+        {
+          id: 'router/tie-deadline',
+          strategy: 'priority',
+          candidates: equalPriority('model-a', 'model-b'),
+          totalTimeoutMs: 500,
+        },
+      ],
+    });
+    const g = await gateway(f, okReply(), { now });
+    const handle = 'deadline-warm-handle';
+    const warmed = await g.chat('router/only-b', { session_id: handle });
+    assert.equal(warmed.status, 200, warmed.text);
+    jumpOnWarmLookup = true;
+    const expired = await g.chat('router/tie-deadline', { session_id: handle });
+    assert.notEqual(expired.status, 200, expired.text);
+    assert.equal(expired.wire.length, 0);
+    const next = await g.chat('router/tie-deadline', { session_id: handle });
+    assert.equal(next.status, 200, next.text);
+    assert.equal(
+      sentModel(next.wire),
+      'model-a',
+      'pre-invocation deadline invalidated the warm B entry',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('concurrency denial invalidates warm affinity', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'a' });
+    await f.addAccount({ accountId: 'b' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a'), model('model-b', 'b')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/only-b', strategy: 'priority', candidates: ranked('model-b') },
+        {
+          id: 'router/tie-active',
+          strategy: 'priority',
+          candidates: equalPriority('model-a', 'model-b'),
+        },
+        {
+          id: 'router/hang',
+          strategy: 'priority',
+          candidates: ranked('model-a'),
+          totalTimeoutMs: 5000,
+        },
+      ],
+    });
+    let hang = false;
+    let hanging = 0;
+    const g = await gateway(f, (call) => {
+      const parsed = JSON.parse(call.body) as { model?: string };
+      if (hang && parsed.model === chatUpstream('model-a')) {
+        hanging++;
+        return { body: chatCompletion(parsed.model ?? 'upstream'), endDelayMs: 2000 };
+      }
+      return { body: chatCompletion(parsed.model ?? 'upstream') };
+    });
+    const handle = 'concurrency-warm-handle';
+    const warmed = await g.chat('router/only-b', { session_id: handle });
+    assert.equal(warmed.status, 200, warmed.text);
+    hang = true;
+    const pending = Array.from({ length: 4 }, () => g.chat('router/hang'));
+    const deadline = Date.now() + 5000;
+    while (hanging < 4) {
+      if (Date.now() > deadline) throw new Error('four delayed requests did not start');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const denied = await g.chat('router/tie-active', { session_id: handle });
+    assert.equal(denied.status, 429, denied.text);
+    await Promise.all(pending);
+    const next = await g.chat('router/tie-active', { session_id: handle });
+    assert.equal(next.status, 200, next.text);
+    assert.equal(sentModel(next.wire), 'model-a', 'concurrency denial invalidated warm B');
+  } finally {
+    await f.close();
+  }
+});
+
+test('identical opaque string keeps Google cache and body session warm bindings separate through deletion and expiry pruning', async () => {
+  const f = await selfServiceFixture();
+  try {
+    let clock = 1000;
+    const now = () => clock;
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-secret',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        model('gem-a', 'google', { upstreamModelId: 'gemini-a' }),
+        model('gem-c', 'google', { upstreamModelId: 'gemini-c' }),
+        model('gem-z', 'google', { upstreamModelId: 'gemini-c' }),
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/only-c', strategy: 'priority', candidates: ranked('gem-c') },
+        { id: 'router/only-z', strategy: 'priority', candidates: ranked('gem-z') },
+        {
+          id: 'router/tie-google',
+          strategy: 'priority',
+          candidates: equalPriority('gem-a', 'gem-c'),
+        },
+        {
+          id: 'router/tie-same-target',
+          strategy: 'priority',
+          candidates: equalPriority('gem-c', 'gem-z'),
+        },
+      ],
+    });
+    let creates = 0;
+    const createdNames = [
+      'cachedContents/shared',
+      'cachedContents/shared-two',
+      'cachedContents/shared-two',
+    ];
+    const g = await gateway(
+      f,
+      (call) => {
+        if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+          const parsed = JSON.parse(call.body) as { model?: string };
+          const name = createdNames[creates] ?? `cachedContents/extra-${creates}`;
+          creates++;
+          return { body: JSON.stringify({ name, model: parsed.model }) };
+        }
+        if (call.method === 'DELETE' && call.path.startsWith('/v1beta/cachedContents/')) {
+          return { status: 204, body: '' };
+        }
+        if (call.path.includes(':generateContent')) return googleReply('Google answer');
+        return { status: 503, body: '{}' };
+      },
+      { now },
+    );
+    const createMessages = [
+      { role: 'system', content: 'Static instructions' },
+      { role: 'user', content: 'Question' },
+    ];
+    const first = await g.chat(
+      'router/only-c',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      { messages: createMessages },
+    );
+    assert.equal(first.status, 200, first.text);
+    const reference = await g.chat('router/only-c', {
+      google_cache: { mode: 'reference', name: 'cachedContents/shared' },
+    });
+    assert.equal(reference.status, 200, reference.text);
+    assert.equal(sentGoogleModel(reference.wire), 'gemini-c');
+    const shared = 'cachedContents/shared';
+    const crossKind = await g.chat('router/tie-google', { session_id: shared });
+    assert.equal(crossKind.status, 200, crossKind.text);
+    assert.equal(
+      sentGoogleModel(crossKind.wire),
+      'gemini-a',
+      'Google cache warm binding does not leak into a body session with the same string',
+    );
+    const sessionWarm = await g.chat('router/only-c', { session_id: shared });
+    assert.equal(sessionWarm.status, 200, sessionWarm.text);
+    assert.equal(sentGoogleModel(sessionWarm.wire), 'gemini-c');
+    const owner = g.principals.get('user:reader');
+    assert.ok(owner);
+    assert.deepEqual(
+      await g.runtime.deleteGoogleCachedContent({ principal: owner, name: shared }),
+      { deleted: true },
+    );
+    const afterDelete = await g.chat('router/tie-google', { session_id: shared });
+    assert.equal(afterDelete.status, 200, afterDelete.text);
+    assert.equal(
+      sentGoogleModel(afterDelete.wire),
+      'gemini-c',
+      'Google cache deletion invalidates only the Google cache handle kind',
+    );
+
+    const secondCreate = await g.chat(
+      'router/only-c',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      { messages: createMessages },
+    );
+    assert.equal(secondCreate.status, 200, secondCreate.text);
+    const secondReference = await g.chat('router/only-z', {
+      google_cache: { mode: 'reference', name: 'cachedContents/shared-two' },
+    });
+    assert.equal(secondReference.status, 200, secondReference.text);
+    assert.equal(sentGoogleModel(secondReference.wire), 'gemini-c');
+    clock = 62_000;
+    const pruningCreate = await g.chat(
+      'router/only-c',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      { messages: createMessages },
+    );
+    assert.equal(pruningCreate.status, 200, pruningCreate.text);
+    const afterPruneReference = await g.chat('router/tie-same-target', {
+      google_cache: { mode: 'reference', name: 'cachedContents/shared-two' },
+    });
+    assert.equal(afterPruneReference.status, 200, afterPruneReference.text);
+    assert.equal(
+      g.runtime.trace(afterPruneReference.requestId)?.plannedCandidates[0]?.candidateId,
+      'gem-c',
+      'expired Google scope pruning invalidates the stored principal/name warm binding',
+    );
+    const afterPrune = await g.chat('router/tie-google', { session_id: shared });
+    assert.equal(afterPrune.status, 200, afterPrune.text);
+    assert.equal(
+      sentGoogleModel(afterPrune.wire),
+      'gemini-c',
+      'expiry pruning invalidates only the expired Google cache handle kind',
     );
   } finally {
     await f.close();

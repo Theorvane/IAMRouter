@@ -3,12 +3,14 @@ import { createHmac, randomBytes } from 'node:crypto';
 export const CACHE_WARM_MAX_ENTRIES = 4096;
 export const CACHE_WARM_IDLE_TTL_MS = 5 * 60_000;
 const CACHE_WARM_SECRET_BYTES = 32;
+export type CacheWarmHandleKind = 'session' | 'google-cache';
 
 /** Tenant/principal scope plus the explicit opaque client handle; never stores raw values. */
 export interface CacheWarmHandleScope {
   readonly tenantId?: string;
   readonly principalId: string;
   readonly handle: string;
+  readonly handleKind?: CacheWarmHandleKind | undefined;
 }
 
 /** Full candidate binding used for warm lookup, recording and fingerprint invalidation. */
@@ -36,7 +38,7 @@ export interface CacheWarmEntryView {
 }
 
 export interface CacheWarmStore {
-  lookup(scope: CacheWarmScope): boolean;
+  lookup(scope: CacheWarmScope, options?: { readonly refresh?: boolean }): boolean;
   record(scope: CacheWarmScope): void;
   invalidate(scope: CacheWarmHandleScope): boolean;
   clear(): void;
@@ -56,6 +58,7 @@ interface ValidatedHandleScope {
   readonly tenantId: string;
   readonly principalId: string;
   readonly handle: string;
+  readonly handleKind: CacheWarmHandleKind;
 }
 
 interface ValidatedScope extends ValidatedHandleScope {
@@ -83,6 +86,12 @@ function requiredString(value: unknown): string {
   return value;
 }
 
+function validateHandleKind(value: unknown): CacheWarmHandleKind {
+  if (value === undefined) return 'session';
+  if (value !== 'session' && value !== 'google-cache') invalidScope();
+  return value;
+}
+
 function validateHandleScope(value: unknown): ValidatedHandleScope {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) invalidScope();
   const raw = value as Record<string, unknown>;
@@ -90,6 +99,7 @@ function validateHandleScope(value: unknown): ValidatedHandleScope {
     tenantId: optionalString(raw.tenantId),
     principalId: requiredString(raw.principalId),
     handle: requiredString(raw.handle),
+    handleKind: validateHandleKind(raw.handleKind),
   };
 }
 
@@ -127,7 +137,13 @@ function hmac(secret: Uint8Array, parts: readonly unknown[]): string {
 }
 
 function handleKeyFor(secret: Uint8Array, scope: ValidatedHandleScope): string {
-  return hmac(secret, ['cache-warm:v1:handle', scope.tenantId, scope.principalId, scope.handle]);
+  return hmac(secret, [
+    'cache-warm:v1:handle',
+    scope.tenantId,
+    scope.principalId,
+    scope.handleKind,
+    scope.handle,
+  ]);
 }
 
 function entryKeyFor(secret: Uint8Array, handleKey: string, scope: ValidatedScope): string {
@@ -194,7 +210,7 @@ export function createCacheWarmStore(options: CacheWarmStoreOptions = {}): Cache
   };
 
   return {
-    lookup(scope) {
+    lookup(scope, options) {
       const validated = validateScope(scope);
       const current = readNow();
       const key = entryKeyFor(secret, handleKeyFor(secret, validated), validated);
@@ -205,6 +221,7 @@ export function createCacheWarmStore(options: CacheWarmStoreOptions = {}): Cache
         entries.delete(key);
         return false;
       }
+      if (options?.refresh === false) return true;
       entries.delete(key);
       entries.set(key, {
         key,

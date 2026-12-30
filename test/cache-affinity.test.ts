@@ -57,6 +57,47 @@ test('cache warm store isolates tenant, principal, handle and candidate binding 
   }
 });
 
+test('cache warm store distinguishes session and google-cache handle kinds and preserves unrefreshed hits', () => {
+  let now = 1000;
+  const store = createCacheWarmStore({ secret, now: () => now });
+  const handle = 'shared-explicit-handle';
+  const session = baseScope({ handle, handleKind: 'session' });
+  const googleCache = baseScope({
+    handle,
+    handleKind: 'google-cache',
+    candidateId: 'candidate-google',
+  });
+  store.record(googleCache);
+  assert.equal(store.lookup(session), false, 'body session never shares Google cache key');
+  store.record(session);
+  assert.equal(store.lookup(session), true);
+  assert.equal(store.lookup(googleCache), true);
+  assert.equal(
+    store.invalidate({
+      tenantId: 'tenant-a',
+      principalId: 'user:one',
+      handle,
+      handleKind: 'google-cache',
+    }),
+    true,
+  );
+  assert.equal(store.lookup(googleCache), false);
+  assert.equal(store.lookup(session), true, 'other handle kind survives invalidation');
+
+  now = 1000;
+  const unrefreshed = createCacheWarmStore({ secret, now: () => now });
+  unrefreshed.record(session);
+  now += CACHE_WARM_IDLE_TTL_MS - 1;
+  assert.equal(unrefreshed.lookup(session, { refresh: false }), true);
+  now += 1;
+  assert.equal(
+    unrefreshed.lookup(session),
+    false,
+    'suppressed peek must not refresh the sliding TTL',
+  );
+  assert.equal(unrefreshed.size, 0);
+});
+
 test('cache warm store uses independent process-local secrets and allows a test secret', () => {
   const first = createCacheWarmStore({ now: () => 1000 });
   const second = createCacheWarmStore({ now: () => 1000 });
