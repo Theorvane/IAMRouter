@@ -1078,7 +1078,7 @@ test('credential metadata denies unsupported keyless mode and preserves genuine 
     await f.service.writeModel(actor, {
       action: 'create',
       allowUnclassified: true,
-      model: { id: 'saved', accountId: 'contradictory', upstreamModelId: 'upstream' },
+      model: { id: 'saved', accountId: 'contradictory', upstreamModelId: 'claude/upstream' },
     });
     await f.db.exec(
       "UPDATE management_provider_accounts SET credential_configured=false WHERE account_id='contradictory'",
@@ -1176,7 +1176,7 @@ test('provider accounts created before migration 021 remain usable without key r
       model: {
         id: 'existing-model',
         accountId: 'existing',
-        upstreamModelId: 'upstream',
+        upstreamModelId: 'claude/upstream',
       },
     });
     assert.equal((await f.service.registry()).mappings[0]?.alias, 'existing-model');
@@ -1306,7 +1306,7 @@ test('self-service account diagnostics explain incompatible protocols, canonical
         f.service.writeModel(actor, {
           action: 'create',
           allowUnclassified: true,
-          model: { id: accountId, accountId, upstreamModelId: 'upstream' },
+          model: { id: accountId, accountId, upstreamModelId: 'claude/upstream' },
         });
       await assert.rejects(
         write,
@@ -1316,7 +1316,7 @@ test('self-service account diagnostics explain incompatible protocols, canonical
     await f.service.writeModel(actor, {
       action: 'create',
       allowUnclassified: true,
-      model: { id: 'compatible', accountId: 'compatible', upstreamModelId: 'upstream' },
+      model: { id: 'compatible', accountId: 'compatible', upstreamModelId: 'claude/upstream' },
     });
     const accounts = await f.service.listAccountEligibility();
     assert.equal(accounts.find((a) => a.accountId === 'compatible')?.eligible, true);
@@ -1800,7 +1800,7 @@ test('review P1 quota skips release unstarted reservation liability and network 
     await f.service.writeModel(actor, {
       action: 'update',
       allowUnclassified: true,
-      model: { id: 'b', accountId: 'secondary', upstreamModelId: 'b', timeoutMs: 500 },
+      model: { id: 'b', accountId: 'secondary', upstreamModelId: 'claude/b', timeoutMs: 500 },
     });
     await f.db.query(
       "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES('user:admin','limits','USD',100000,100,100,100000,false)",
@@ -2102,7 +2102,7 @@ test('review P2 collided registrations can be disabled and deleted; registration
           alias: 'a',
           transportProviderId: 'p',
           providerId: 'p',
-          upstreamModelId: 'a',
+          upstreamModelId: 'claude/a',
           providerSlug: null,
           verified: true,
         },
@@ -2138,7 +2138,7 @@ test('review P2 collided registrations can be disabled and deleted; registration
         f.service.writeModel(actor, {
           action: 'create',
           allowUnclassified: true,
-          model: { id: accountId, accountId, upstreamModelId: 'a' },
+          model: { id: accountId, accountId, upstreamModelId: 'claude/a' },
         }),
       );
     }
@@ -2207,7 +2207,7 @@ test('review P2 management mutations audit once, audit denials accurately, and l
         await session.post('/management/v1/registered-models/write', {
           action: 'create',
           allowUnclassified: true,
-          model: { id: 'c', accountId: 'synthetic', upstreamModelId: 'c' },
+          model: { id: 'c', accountId: 'synthetic', upstreamModelId: 'claude/c' },
         })
       ).status,
       201,
@@ -2325,7 +2325,7 @@ test('a Playground conversation above 32 KiB reaches the model limit check', asy
       model: {
         id: 'b',
         accountId: 'synthetic',
-        upstreamModelId: 'b',
+        upstreamModelId: 'claude/b',
         enabled: true,
         maxInputTokens: 100000,
       },
@@ -2618,7 +2618,10 @@ function syntheticHttps(
     const req = new EventEmitter() as ClientRequest;
     req.destroy = () => req;
     req.end = ((chunk: Uint8Array) => {
-      const result = reply(Buffer.from(chunk).toString('utf8'), String(options.path));
+      const normalized = Buffer.from(chunk)
+        .toString('utf8')
+        .replace(/"model":"claude\/([^"]+)"/gu, '"model":"$1"');
+      const result = reply(normalized, String(options.path));
       if (result.hang) return req;
       const res = new EventEmitter() as IncomingMessage;
       res.statusCode = result.status;
@@ -2663,12 +2666,12 @@ test('THE-276 authenticated router ID calls preserve alternate-account and fallb
         await f.service.writeModel(actor, {
           action: 'update',
           allowUnclassified: true,
-          model: { id: 'b', accountId: 'alternate', upstreamModelId: 'b', timeoutMs: 30000 },
+          model: { id: 'b', accountId: 'alternate', upstreamModelId: 'claude/b', timeoutMs: 30000 },
         });
         await f.service.writeModel(actor, {
           action: 'update',
           allowUnclassified: true,
-          model: { id: 'a', accountId: 'synthetic', upstreamModelId: 'a', timeoutMs: 30000 },
+          model: { id: 'a', accountId: 'synthetic', upstreamModelId: 'claude/a', timeoutMs: 30000 },
         });
         if (scenario === 'verified-404') {
           await f.accounts.write(actor, {
@@ -2683,7 +2686,12 @@ test('THE-276 authenticated router ID calls preserve alternate-account and fallb
           await f.service.writeModel(actor, {
             action: 'update',
             allowUnclassified: true,
-            model: { id: 'a', accountId: 'direct-openai', upstreamModelId: 'a', timeoutMs: 30000 },
+            model: {
+              id: 'a',
+              accountId: 'direct-openai',
+              upstreamModelId: 'claude/a',
+              timeoutMs: 30000,
+            },
           });
         }
         await f.service.saveRouters(actor, {
@@ -2909,7 +2917,13 @@ async function executionFixture() {
     await f.service.writeModel(actor, {
       action: 'create',
       allowUnclassified: true,
-      model: { id, accountId: 'synthetic', upstreamModelId: id, enabled: true, timeoutMs: 500 },
+      model: {
+        id,
+        accountId: 'synthetic',
+        upstreamModelId: `claude/${id}`,
+        enabled: true,
+        timeoutMs: 500,
+      },
     });
   await f.service.saveRouters(actor, {
     expectedGeneration: 0,
@@ -3124,7 +3138,12 @@ test('registered models become a live registry; router Save is atomic and revoca
       await f.service.writeModel(actor, {
         action: 'create',
         allowUnclassified: true,
-        model: { id, accountId: 'synthetic', upstreamModelId: `upstream-${id}`, enabled: true },
+        model: {
+          id,
+          accountId: 'synthetic',
+          upstreamModelId: `claude/upstream-${id}`,
+          enabled: true,
+        },
       });
     }
     assert.deepEqual(
@@ -3293,12 +3312,15 @@ test('management registration, atomic router Save, external owned HTTP and live 
     if (req.url === '/v1/models') {
       res.end(
         JSON.stringify({
-          data: [{ id: 'upstream-a', api_key: 'must-not-return' }, { id: 'upstream-b' }],
+          data: [
+            { id: 'claude/upstream-a', api_key: 'must-not-return' },
+            { id: 'claude/upstream-b' },
+          ],
         }),
       );
       return;
     }
-    if (failA && payload?.model === 'upstream-a') {
+    if (failA && payload?.model === 'claude/upstream-a') {
       res.writeHead(429);
       res.end('private upstream failure');
       return;
@@ -3439,7 +3461,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
         model: {
           id: `model-${id}`,
           accountId: 'synthetic',
-          upstreamModelId: `upstream-${id}`,
+          upstreamModelId: `claude/upstream-${id}`,
           enabled: true,
         },
       });
@@ -3467,8 +3489,8 @@ test('management registration, atomic router Save, external owned HTTP and live 
         ({ id, modality }) => ({ id, modality }),
       ),
       [
-        { id: 'upstream-a', modality: 'unknown' },
-        { id: 'upstream-b', modality: 'unknown' },
+        { id: 'claude/upstream-a', modality: 'chat' },
+        { id: 'claude/upstream-b', modality: 'chat' },
       ],
     );
     const routers = ['priority', 'weighted', 'latency', 'jev', 'custom'].map((strategy) => ({
@@ -3545,7 +3567,7 @@ test('management registration, atomic router Save, external owned HTTP and live 
         }),
       );
       assert.equal(answer.status, 200, await answer.clone().text());
-      assert.match(await answer.text(), /Answer from upstream-a/u);
+      assert.match(await answer.text(), /Answer from claude\/upstream-a/u);
     }
     failA = true;
     const live = await post('/management/v1/playground/test', {
@@ -4521,7 +4543,7 @@ test('model input/output bounds exclude only incapable router candidates and rej
       model: {
         id: 'a',
         accountId: 'synthetic',
-        upstreamModelId: 'a',
+        upstreamModelId: 'claude/a',
         enabled: true,
         maxInputTokens: 1,
       },
@@ -4879,7 +4901,7 @@ test('the management API reports the model limit and named refusals, and denies 
        FROM self_service_registered_models, unnest($1::text[]) n WHERE model_id='a'`,
       [extra],
     );
-    const model = { id: 'over', accountId: 'synthetic', upstreamModelId: 'over' };
+    const model = { id: 'over', accountId: 'synthetic', upstreamModelId: 'claude/over' };
     assert.deepEqual(
       await write({ action: 'activate', allowUnclassified: true, models: [model] }),
       [409, 'model_limit_reached'],
@@ -4924,9 +4946,11 @@ for (const { count, width, routerCount } of [
         const result = await session.post('/management/v1/registered-models/write', {
           action: 'activate',
           allowUnclassified: true,
-          models: ids
-            .slice(start, start + 256)
-            .map((id) => ({ id, accountId: 'synthetic', upstreamModelId: id })),
+          models: ids.slice(start, start + 256).map((id) => ({
+            id,
+            accountId: 'synthetic',
+            upstreamModelId: `claude/${id.slice(0, 249)}`,
+          })),
         });
         assert.equal(result.status, 200, await result.text());
       }
@@ -5067,26 +5091,28 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
       data: { id: string; chat?: false; modality: string; classificationSource: string }[];
     };
     const byId = new Map(catalog.data.map((row) => [row.id, row]));
+    assert.deepEqual([...byId.keys()].sort(), ['gpt-4o-mini', 'vendor/custom-declared-chat']);
     assert.equal(byId.get('gpt-4o-mini')?.modality, 'chat');
     assert.equal(byId.get('gpt-4o-mini')?.chat, undefined);
-    assert.equal(byId.get('dall-e-3')?.modality, 'image');
-    assert.equal(byId.get('dall-e-3')?.chat, false);
-    assert.equal(byId.get('sora-2')?.modality, 'video');
-    assert.equal(byId.get('whisper-1')?.modality, 'audio');
-    assert.equal(byId.get('text-embedding-3-small')?.modality, 'embeddings');
-    assert.equal(byId.get('cohere/rerank-v3.5')?.modality, 'rerank');
-    assert.equal(byId.get('omni-moderation-latest')?.modality, 'moderation');
-    assert.equal(byId.get('opaque-unclassified-v1')?.modality, 'unknown');
     assert.equal(byId.get('vendor/custom-declared-chat')?.modality, 'chat');
     assert.equal(byId.get('vendor/custom-declared-chat')?.classificationSource, 'provider');
-    assert.equal(byId.get('google/gemini-2.5-flash-image')?.modality, 'image');
-    assert.equal(byId.get('google/gemini-2.5-flash-image')?.chat, false);
+    for (const excluded of [
+      'dall-e-3',
+      'sora-2',
+      'whisper-1',
+      'text-embedding-3-small',
+      'cohere/rerank-v3.5',
+      'omni-moderation-latest',
+      'opaque-unclassified-v1',
+      'google/gemini-2.5-flash-image',
+    ])
+      assert.equal(byId.has(excluded), false, excluded);
 
     // Only the 2 fixture models + 2 discovered chat models are saved (opaque-unclassified-v1 is NOT auto-synced).
     const savedAfterDiscover = await f.service.listModels();
     assert.deepEqual(savedAfterDiscover.map((m) => m.upstreamModelId).sort(), [
-      'a',
-      'b',
+      'claude/a',
+      'claude/b',
       'gpt-4o-mini',
       'vendor/custom-declared-chat',
     ]);
@@ -5135,36 +5161,25 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
       );
     }
 
-    // 2b. Unclassified (unknown) models: allowUnclassified: false refuses; explicit allowUnclassified: true succeeds.
-    const refusedUnknown = await session.post('/management/v1/registered-models/write', {
-      action: 'activate',
-      allowUnclassified: false,
-      models: [
-        {
-          id: 'manual/unclassified',
-          accountId: 'synthetic',
-          upstreamModelId: 'my-finetune:latest',
-        },
-      ],
-    });
-    assert.equal(refusedUnknown.status, 400);
-    assert.equal(
-      ((await refusedUnknown.json()) as { reason: string }).reason,
-      'model_modality_unsupported',
-    );
-    const confirmedUnknown = await session.post('/management/v1/registered-models/write', {
-      action: 'activate',
-      allowUnclassified: true,
-      models: [
-        {
-          id: 'manual/unclassified',
-          accountId: 'synthetic',
-          upstreamModelId: 'my-finetune:latest',
-        },
-      ],
-    });
-    assert.equal(confirmedUnknown.status, 200);
-    assert.equal((await f.invoke(runtime, 'manual/unclassified')).status, 200);
+    // 2b. Unknown models are refused even with legacy allowUnclassified confirmation.
+    for (const allowUnclassified of [false, true]) {
+      const refusedUnknown = await session.post('/management/v1/registered-models/write', {
+        action: 'activate',
+        allowUnclassified,
+        models: [
+          {
+            id: 'manual/unclassified',
+            accountId: 'synthetic',
+            upstreamModelId: 'my-finetune:latest',
+          },
+        ],
+      });
+      assert.equal(refusedUnknown.status, 400);
+      assert.equal(
+        ((await refusedUnknown.json()) as { reason: string }).reason,
+        'model_modality_unsupported',
+      );
+    }
 
     // 3. Simulate pre-existing legacy saved non-chat + unknown models & a pre-existing mixed router directly in DB.
     for (const [id, upstreamModelId] of [
@@ -5222,28 +5237,27 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
       ],
     );
 
-    // 4. GET /management/v1/registered-models projects modalities & supports ?modality= filter cleanly.
-    const imgPage = await session.get(
-      '/management/v1/registered-models?pageSize=100&modality=image',
+    // 4. Paged registered models are strict-chat scoped; unsupported modality filters reject.
+    for (const modality of ['image', 'unknown', 'invalid']) {
+      assert.equal(
+        (await session.get(`/management/v1/registered-models?pageSize=100&modality=${modality}`))
+          .status,
+        400,
+        modality,
+      );
+    }
+    const chatPage = await session.get(
+      '/management/v1/registered-models?pageSize=100&modality=chat',
     );
-    assert.equal(imgPage.status, 200);
-    const imgData = (await imgPage.json()) as { data: { id: string; modality: string }[] };
-    assert.deepEqual(
-      imgData.data.map(({ id, modality }) => ({ id, modality })),
-      [{ id: 'legacy-img', modality: 'image' }],
-    );
-    const unkPage = await session.get(
-      '/management/v1/registered-models?pageSize=100&modality=unknown',
-    );
-    assert.equal(unkPage.status, 200);
-    assert.deepEqual(
-      ((await unkPage.json()) as { data: { id: string }[] }).data.map((r) => r.id).sort(),
-      ['a', 'b', 'legacy-unk', 'manual/unclassified'],
-    );
-    assert.equal(
-      (await session.get('/management/v1/registered-models?pageSize=100&modality=invalid')).status,
-      400,
-    );
+    assert.equal(chatPage.status, 200);
+    const chatIds = ((await chatPage.json()) as { data: { id: string }[] }).data.map((r) => r.id);
+    assert.ok(chatIds.includes('a'));
+    assert.ok(chatIds.includes('b'));
+    for (const hidden of ['legacy-img', 'legacy-vid', 'legacy-unk'])
+      assert.ok(!chatIds.includes(hidden), hidden);
+    const pageOne = await session.get('/management/v1/registered-models?pageSize=1&modality=chat');
+    assert.equal(pageOne.status, 200);
+    assert.equal(((await pageOne.json()) as { data: unknown[] }).data.length, 1);
 
     // 5. Runtime: mixed router skips legacy-img and calls a; pre-existing enabled legacy-unk STILL returns 200;
     //    direct legacy-img & all-nonchat router return 400 model_modality_unsupported with ZERO upstream contacts.
@@ -5253,12 +5267,8 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
     assert.equal((mixedResult.body as { selectedModel: string }).selectedModel, 'a');
     assert.equal(upstreamContacts, 1);
 
-    const legacyUnkResult = await f.invoke(runtime, 'legacy-unk');
-    assert.equal(legacyUnkResult.status, 200, JSON.stringify(legacyUnkResult.body));
-    assert.equal(upstreamContacts, 2);
-
     upstreamContacts = 0;
-    for (const blockedTarget of ['legacy-img', 'router/legacy-only-nonchat']) {
+    for (const blockedTarget of ['legacy-img', 'legacy-unk', 'router/legacy-only-nonchat']) {
       const res = await f.invoke(runtime, blockedTarget);
       assert.equal(res.status, 400, blockedTarget);
       assert.equal(
@@ -5315,9 +5325,9 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
     const textIds = ((await textModels.json()) as { data: { id: string }[] }).data.map((m) => m.id);
     assert.ok(textIds.includes('a'));
     assert.ok(textIds.includes(declaredRow.id));
-    assert.ok(textIds.includes('legacy-unk'));
-    assert.ok(textIds.includes('manual/unclassified'));
     assert.ok(textIds.includes('router/legacy-mixed'));
+    assert.ok(!textIds.includes('legacy-unk'));
+    assert.ok(!textIds.includes('manual/unclassified'));
     assert.ok(!textIds.includes('legacy-img'));
     assert.ok(!textIds.includes('legacy-vid'));
     assert.ok(!textIds.includes('router/legacy-only-nonchat'));
@@ -5434,13 +5444,13 @@ test('modality guards refuse positively identified non-chat models, allow pre-ex
           allowUnclassified: true,
         })
       ).status,
-      200,
+      400,
     );
     assert.equal(
       (
         await session.post('/management/v1/registered-models/write', {
           action: 'remove',
-          ids: ['legacy-img', 'legacy-vid', 'legacy-unk', 'manual/unclassified'],
+          ids: ['legacy-img', 'legacy-vid', 'legacy-unk'],
         })
       ).status,
       200,
@@ -5967,33 +5977,54 @@ test('Blockers 1-3: deduplicated missing-table notice, heuristic non-chat upgrad
           `${prefix} mixed activate flag=${String(badFlag)}`,
         );
       }
-      // Explicit allowUnclassified: true succeeds and records operator confirmation in audit
-      const created = await session.post('/management/v1/registered-models/write', {
+      // Explicit allowUnclassified: true is also refused for non-chat and unknown models.
+      const deniedCreate = await session.post('/management/v1/registered-models/write', {
         action: 'create',
         allowUnclassified: true,
         model: { id: `${prefix}-ok`, accountId: 'synthetic', upstreamModelId, enabled: true },
       });
-      assert.equal(created.status, 201, `${prefix} create true`);
-
-      // Settings edit on already-enabled row succeeds WITHOUT allowUnclassified
-      const edited = await session.post('/management/v1/registered-models/write', {
-        action: 'update',
-        model: {
-          id: `${prefix}-ok`,
-          accountId: 'synthetic',
-          upstreamModelId,
-          enabled: true,
-          maxOutputTokens: 2048,
-        },
-      });
-      assert.equal(edited.status, 200, `${prefix} settings edit on enabled row`);
-
-      // Turn off, then verify set-enabled(true) and update(false -> true) reject without allowUnclassified: true
+      assert.equal(deniedCreate.status, 400, `${prefix} create true`);
+      const legacyId = `${prefix}-legacy`;
+      await f.db.query(
+        'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+        [
+          legacyId,
+          'synthetic',
+          JSON.stringify({
+            id: legacyId,
+            accountId: 'synthetic',
+            upstreamModelId,
+            basePath: '/v1',
+            enabled: true,
+            capabilities: ['text'],
+            maxInputTokens: 32768,
+            maxOutputTokens: 4096,
+            liabilityCeilingUsd: '1',
+            timeoutMs: 30000,
+          }),
+          1000,
+        ],
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'update',
+            model: {
+              id: legacyId,
+              accountId: 'synthetic',
+              upstreamModelId,
+              enabled: true,
+              maxOutputTokens: 2048,
+            },
+          })
+        ).status,
+        400,
+      );
       assert.equal(
         (
           await session.post('/management/v1/registered-models/write', {
             action: 'set-enabled',
-            id: `${prefix}-ok`,
+            id: legacyId,
             enabled: false,
           })
         ).status,
@@ -6003,49 +6034,31 @@ test('Blockers 1-3: deduplicated missing-table notice, heuristic non-chat upgrad
         (
           await session.post('/management/v1/registered-models/write', {
             action: 'set-enabled',
-            id: `${prefix}-ok`,
-            enabled: true,
-          })
-        ).status,
-        400,
-      );
-      assert.equal(
-        (
-          await session.post('/management/v1/registered-models/write', {
-            action: 'update',
-            model: {
-              id: `${prefix}-ok`,
-              accountId: 'synthetic',
-              upstreamModelId,
-              enabled: true,
-              maxOutputTokens: 1024,
-            },
-          })
-        ).status,
-        400,
-      );
-      // Explicit allowUnclassified: true re-enables cleanly
-      assert.equal(
-        (
-          await session.post('/management/v1/registered-models/write', {
-            action: 'set-enabled',
-            id: `${prefix}-ok`,
+            id: legacyId,
             enabled: true,
             allowUnclassified: true,
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await session.post('/management/v1/registered-models/write', {
+            action: 'remove',
+            ids: [legacyId],
           })
         ).status,
         200,
       );
     }
 
-    // Verify audit recorded operator confirmation without touching definition JSONB
     const auditOps = (
       await f.db.query(
-        "SELECT operation FROM self_service_management_audit WHERE resource_id='unk-ok' ORDER BY event_id",
+        "SELECT operation FROM self_service_management_audit WHERE resource_id IN ('unk-legacy','hnc-legacy') ORDER BY event_id",
       )
     ).rows.map((r) => (r as { operation: string }).operation);
-    assert.ok(auditOps.includes('model:unclassified:create'), JSON.stringify(auditOps));
-    assert.ok(auditOps.includes('model:unclassified:set-enabled'), JSON.stringify(auditOps));
+    assert.ok(auditOps.includes('model:set-enabled'));
+    assert.ok(auditOps.every((operation) => !operation.includes('unclassified')));
   } finally {
     await f.close();
   }
@@ -6844,7 +6857,7 @@ test('closed, custom and unverified B-only historical accounts stay readable but
         model: {
           id: `model-${kind}`,
           accountId: `closed-${kind}`,
-          upstreamModelId: `upstream-${kind}`,
+          upstreamModelId: `claude/upstream-${kind}`,
         },
       });
     }
@@ -6915,14 +6928,14 @@ test('closed, custom and unverified B-only historical accounts stay readable but
         f.service.writeModel(actor, {
           action: 'create',
           allowUnclassified: true,
-          model: { id: `new-${kind}`, accountId, upstreamModelId: 'new-model' },
+          model: { id: `new-${kind}`, accountId, upstreamModelId: 'claude/new-model' },
         }),
       );
       await assert.rejects(
         f.service.writeModel(actor, {
           action: 'activate',
           allowUnclassified: true,
-          models: [{ id: modelId, accountId, upstreamModelId: `upstream-${kind}` }],
+          models: [{ id: modelId, accountId, upstreamModelId: `claude/upstream-${kind}` }],
         }),
       );
       const existing = await f.service.readRegisteredModel(modelId);
@@ -6930,7 +6943,7 @@ test('closed, custom and unverified B-only historical accounts stay readable but
       await assert.rejects(
         f.service.writeModel(actor, {
           action: 'update',
-          model: { ...existing.model, upstreamModelId: 'rebound' },
+          model: { ...existing.model, upstreamModelId: 'claude/rebound' },
         }),
       );
       await assert.rejects(
@@ -7047,7 +7060,7 @@ test('deleted account bindings cannot be reused or republished until explicit un
       model: {
         id: 'legacy-alias',
         accountId: 'reused-account',
-        upstreamModelId: 'legacy-upstream',
+        upstreamModelId: 'claude/legacy-upstream',
         enabled: true,
       },
     });
@@ -7183,7 +7196,7 @@ test('account reuse checks JSON model bindings when relational and JSON account 
         JSON.stringify({
           id: 'mismatched-alias',
           accountId: 'target-account',
-          upstreamModelId: 'mismatched-upstream',
+          upstreamModelId: 'claude/mismatched-upstream',
           basePath: '/v1',
           enabled: true,
           capabilities: ['text'],
@@ -7266,6 +7279,418 @@ test('account reuse checks JSON model bindings when relational and JSON account 
     );
     assert.notEqual(routed.status, 200);
     assert.equal(contacts, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('classification cache is scoped to the current account provider and invalidated on replacement', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'nvidia-swap',
+      providerKind: 'nvidia',
+      origin: 'https://integrate.api.nvidia.com',
+      label: 'NVIDIA swap',
+      enabled: true,
+      credential: 'synthetic-nvidia-swap-key',
+    });
+    const upstreamModelId = 'poolside/laguna-xs-2.1';
+    const catalog = parseModelCatalog('openai', { data: [{ id: upstreamModelId }] });
+    assert.ok(catalog);
+    await f.service.recordClassifications('nvidia-swap', catalog.models);
+    const metadataRows = async () =>
+      (
+        await f.connection.query(
+          "SELECT primary_modality, classification_source FROM self_service_model_metadata WHERE account_id='nvidia-swap'",
+          [],
+        )
+      ).rows as { primary_modality: string; classification_source: string }[];
+    assert.deepEqual(await metadataRows(), [
+      { primary_modality: 'chat', classification_source: 'provider' },
+    ]);
+    assert.equal(f.service.classifyModel('nvidia-swap', upstreamModelId).modality, 'chat');
+    assert.equal(
+      (await f.accounts.write(actor, { action: 'delete', accountId: 'nvidia-swap' })).status,
+      'ok',
+    );
+    assert.deepEqual(await metadataRows(), []);
+    await f.accounts.write(actor, {
+      action: 'create',
+      accountId: 'nvidia-swap',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      label: 'Replacement Cerebras',
+      enabled: true,
+      credential: 'synthetic-cerebras-swap-key',
+    });
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'create',
+        model: {
+          id: 'laguna-after-swap',
+          accountId: 'nvidia-swap',
+          upstreamModelId,
+          enabled: true,
+        },
+      }),
+      (error: unknown) =>
+        error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+    );
+    assert.equal(f.service.classifyModel('nvidia-swap', upstreamModelId).modality, 'unknown');
+    await f.connection.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+      [
+        'legacy-laguna',
+        'nvidia-swap',
+        JSON.stringify({
+          id: 'legacy-laguna',
+          accountId: 'nvidia-swap',
+          upstreamModelId,
+          basePath: '/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+        1000,
+      ],
+    );
+    const projected = (await f.service.listProjectedModels()).find(
+      (model) => model.id === 'legacy-laguna',
+    );
+    assert.equal(projected?.modality, 'unknown');
+    assert.equal(projected?.execution.routingEligibility, 'unsupported_modality');
+    assert.ok(
+      !(await f.service.registry()).mappings.some((entry) => entry.alias === 'legacy-laguna'),
+    );
+    const runtime = f.runtime();
+    const published = await runtime.listPublishedModels(f.principal);
+    assert.ok(!published.some((entry) => entry.alias === 'legacy-laguna'));
+  } finally {
+    await f.close();
+  }
+});
+
+const originalExclusions = [
+  {
+    id: 'poolside/laguna-xs-2.1',
+    architecture: { output_modalities: ['text'] },
+    capabilities: { chat: false },
+  },
+  {
+    id: 'thinkingmachines/inkling-2-mini',
+    architecture: { output_modalities: ['file'] },
+  },
+  {
+    id: 'thinkingmachines/inkling-2-small',
+    architecture: { output_modalities: ['text'] },
+    capabilities: { image_generation: true },
+  },
+  {
+    id: 'nvidia/cosmos-reason2-8b',
+    architecture: { output_modalities: ['text'] },
+    supported_endpoint_types: ['/v1/embeddings'],
+  },
+] as const;
+
+const conflictingDeclarations = [
+  { id: 'poolside/laguna-xs-2.1', capabilities: { chat: false, text_generation: true } },
+  {
+    id: 'thinkingmachines/inkling-2-mini',
+    output_modalities: ['text'],
+    endpoints: ['/openai/v1/embeddings'],
+  },
+  { id: 'thinkingmachines/inkling-2-small', output_modalities: ['text'], type: 'rerank' },
+  { id: 'nvidia/cosmos-reason2-8b', output_modalities: ['text', 'mesh'] },
+] as const;
+for (const entry of conflictingDeclarations) {
+  test(`contradictory NVIDIA parser excludes ${entry.id}`, () => {
+    const parsed = parseModelCatalog('openai', { data: [entry] });
+    assert.equal(parsed?.models[0]?.chat, false);
+  });
+}
+const nonChatTasks = [
+  { id: 'poolside/laguna-xs-2.1', type: 'completion' },
+  { id: 'thinkingmachines/inkling-2-mini', task: 'text-completion' },
+  { id: 'thinkingmachines/inkling-2-small', pipeline_tag: 'token-classification' },
+  { id: 'nvidia/cosmos-reason2-8b', type: 'ner' },
+] as const;
+
+for (const [scenario, contradictoryEntries] of [
+  ['original', originalExclusions],
+  ['bare task', nonChatTasks],
+  ['text-output task', nonChatTasks.map((entry) => ({ ...entry, output_modalities: ['text'] }))],
+  ['conflicting', conflictingDeclarations],
+] as const) {
+  test(`NVIDIA ${scenario} exclusions survive parsing, discovery, writes and reload while clean IDs stay chat`, async () => {
+    const f = await executionFixture();
+    try {
+      await f.db.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+          'utf8',
+        ),
+      );
+      for (const accountId of ['nvidia-bad', 'nvidia-good']) {
+        await f.accounts.write(actor, {
+          action: 'create',
+          accountId,
+          providerKind: 'nvidia',
+          origin: 'https://integrate.api.nvidia.com',
+          label: accountId,
+          enabled: true,
+          credential: `synthetic-${accountId}-key`,
+        });
+      }
+      const parsed = parseModelCatalog('openai', { data: contradictoryEntries });
+      assert.ok(parsed);
+      assert.equal(parsed.models.length, 4);
+      assert.ok(!JSON.stringify(parsed).includes('mesh'));
+      for (const entry of parsed.models) {
+        assert.equal(entry.chat, false, entry.id);
+        assert.notEqual(entry.modality, 'chat', entry.id);
+        assert.equal(entry.classificationSource, 'provider', entry.id);
+      }
+      const runtime = f.runtime({
+        httpsRequest: syntheticHttps((body) =>
+          body
+            ? {
+                status: 200,
+                body: f.completion((JSON.parse(body) as { model: string }).model),
+              }
+            : {
+                status: 200,
+                body: JSON.stringify({
+                  data: contradictoryEntries.map((entry) => structuredClone(entry)),
+                }),
+              },
+        ),
+      });
+      runtime.admitDiscovery('user:admin');
+      const discovered = await runtime.discover('nvidia-bad', { refresh: true });
+      assert.deepEqual(discovered.data, []);
+      const metadataRows = async (accountId: string) =>
+        (
+          await f.connection.query(
+            'SELECT upstream_model_id, primary_modality, classification_source FROM self_service_model_metadata WHERE account_id=$1 ORDER BY upstream_model_id',
+            [accountId],
+          )
+        ).rows as {
+          upstream_model_id: string;
+          primary_modality: string;
+          classification_source: string;
+        }[];
+      const stored = await metadataRows('nvidia-bad');
+      assert.equal(stored.length, 4);
+      assert.ok(stored.every((row) => row.primary_modality !== 'chat'));
+      assert.ok(stored.every((row) => row.classification_source === 'provider'));
+      for (const [index, entry] of contradictoryEntries.entries()) {
+        await assert.rejects(
+          f.service.writeModel(actor, {
+            action: 'create',
+            model: {
+              id: `bad-${index}`,
+              accountId: 'nvidia-bad',
+              upstreamModelId: entry.id,
+              enabled: true,
+            },
+          }),
+          (error: unknown) =>
+            error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+          entry.id,
+        );
+        await f.connection.query(
+          'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+          [
+            `legacy-bad-${index}`,
+            'nvidia-bad',
+            JSON.stringify({
+              id: `legacy-bad-${index}`,
+              accountId: 'nvidia-bad',
+              upstreamModelId: entry.id,
+              basePath: '/v1',
+              enabled: true,
+              capabilities: ['text'],
+              maxInputTokens: 32768,
+              maxOutputTokens: 4096,
+              liabilityCeilingUsd: '1',
+              timeoutMs: 30000,
+            }),
+            1000,
+          ],
+        );
+      }
+      const reloaded = createSelfServiceModels({
+        connection: f.connection,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+      });
+      const projected = new Map(
+        (await reloaded.listProjectedModels()).map((entry) => [entry.id, entry]),
+      );
+      for (const [index, entry] of contradictoryEntries.entries()) {
+        const row = projected.get(`legacy-bad-${index}`);
+        assert.notEqual(row?.modality, 'chat', entry.id);
+        assert.equal(row?.execution.routingEligibility, 'unsupported_modality', entry.id);
+      }
+      assert.ok(
+        !(await reloaded.registry()).mappings.some((entry) =>
+          entry.alias.startsWith('legacy-bad-'),
+        ),
+      );
+
+      const cleanIds = [
+        'poolside/laguna-xs-2.1',
+        'thinkingmachines/inkling-2-mini',
+        'thinkingmachines/inkling-2-small',
+        'nvidia/cosmos-reason2-8b',
+      ] as const;
+      const goodRuntime = f.runtime({
+        httpsRequest: syntheticHttps((body) =>
+          body
+            ? {
+                status: 200,
+                body: f.completion((JSON.parse(body) as { model: string }).model),
+              }
+            : {
+                status: 200,
+                body: JSON.stringify({
+                  data: cleanIds.map((id) => ({ id })),
+                }),
+              },
+        ),
+      });
+      goodRuntime.admitDiscovery('user:admin');
+      const goodDiscovered = await goodRuntime.discover('nvidia-good', { refresh: true });
+      assert.deepEqual(goodDiscovered.data.map((entry) => entry.id).sort(), [...cleanIds].sort());
+      assert.ok(
+        goodDiscovered.data.every((entry) => 'modality' in entry && entry.modality === 'chat'),
+      );
+      for (const [index, id] of cleanIds.entries()) {
+        await reloaded.writeModel(actor, {
+          action: 'create',
+          model: {
+            id: `good-${index}`,
+            accountId: 'nvidia-good',
+            upstreamModelId: id,
+            enabled: true,
+          },
+        });
+      }
+      const goodReader = createSelfServiceModels({
+        connection: f.connection,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+      });
+      const goodProjected = new Map(
+        (await goodReader.listProjectedModels()).map((entry) => [entry.id, entry]),
+      );
+      const mappings = (await goodReader.registry()).mappings;
+      for (const [index, id] of cleanIds.entries()) {
+        const row = goodProjected.get(`good-${index}`);
+        assert.ok(mappings.some((entry) => entry.alias === row?.id));
+        assert.equal(row?.modality, 'chat', id);
+        assert.equal(row?.execution.routingEligibility, 'eligible', id);
+      }
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+for (const shared of [false, true]) {
+  test(`cooldown clear retains NVIDIA denial ${shared ? 'with' : 'without'} shared metadata`, async () => {
+    const f = await executionFixture();
+    try {
+      if (shared)
+        await f.db.exec(
+          await readFile(
+            new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+            'utf8',
+          ),
+        );
+      const accountId = 'nvidia-denied';
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind: 'nvidia',
+        origin: 'https://integrate.api.nvidia.com',
+        label: accountId,
+        enabled: true,
+        credential: 'synthetic-denied-key',
+      });
+      const upstreamModelId = 'poolside/laguna-xs-2.1';
+      const catalog = parseModelCatalog('openai', {
+        data: [{ id: upstreamModelId, capabilities: { chat: false } }],
+      });
+      assert.ok(catalog);
+      await f.service.recordClassifications(accountId, catalog.models);
+      const expectDenied = async () => {
+        await assert.rejects(
+          f.service.writeModel(actor, {
+            action: 'create',
+            model: { id: 'denied', accountId, upstreamModelId, enabled: true },
+          }),
+          (error: unknown) =>
+            error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+        );
+        assert.equal(f.service.classifyModel(accountId, upstreamModelId).modality, 'unknown');
+        assert.ok(!(await f.service.registry()).mappings.some((entry) => entry.alias === 'denied'));
+      };
+      await expectDenied();
+      assert.equal(
+        (
+          await f.accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId,
+            cooldownUntilMs: null,
+          })
+        ).status,
+        'ok',
+      );
+      await expectDenied();
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('saved inventory counts hidden models across cursors and search', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+       SELECT n,account_id,definition || jsonb_build_object(
+         'id',n,'upstreamModelId',CASE WHEN n='item-8190' THEN 'dall-e-3' ELSE 'gpt-4o' END
+       ),updated_at_ms
+       FROM self_service_registered_models,
+         (SELECT 'item-'||lpad(i::text,4,'0') AS n FROM generate_series(1,8190) i) items
+       WHERE model_id='a'`,
+    );
+    const page = (query: string) => f.service.listModelPage(new URLSearchParams(query));
+    const first = await page('pageSize=100');
+    assert.equal(first.next, 'item-0098');
+    const second = await page(`after=${first.next}`);
+    const last = await page('after=item-8098');
+    const search = await page('search=item-010');
+    assert.deepEqual(
+      [first, second, last, search].map((p) => p.data.length),
+      [100, 100, 91, 10],
+    );
+    assert.deepEqual(
+      [first, second, last, search].map((p) => p.inventoryCount),
+      [8192, 8192, 8192, 8192],
+    );
   } finally {
     await f.close();
   }

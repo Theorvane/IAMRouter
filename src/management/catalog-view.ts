@@ -131,12 +131,8 @@ export function renderCatalogView(
       controls.push(search);
       filterGrid.append(label);
 
-      const selection: Record<PublicationField, string> = { input: '', output: '', parameter: '' };
-      for (const [field, name] of [
-        ['input', 'Published input modality'],
-        ['output', 'Published output modality'],
-        ['parameter', 'Published supported parameter'],
-      ] as const) {
+      const selection: Record<PublicationField, string> = { parameter: '' };
+      for (const [field, name] of [['parameter', 'Published supported parameter']] as const) {
         const wrapper = element('label', name, 'og-field');
         const select = element('select');
         select.setAttribute('aria-label', name);
@@ -218,12 +214,6 @@ export function renderCatalogView(
                 ? 'Unknown'
                 : String(model.context_length),
           );
-          addMeta(
-            'Modalities',
-            model.architecture === undefined
-              ? 'Not published'
-              : `${model.architecture.input_modalities.join(', ') || 'None'} → ${model.architecture.output_modalities.join(', ') || 'None'}`,
-          );
           row.append(meta);
           list.append(row);
         }
@@ -238,7 +228,7 @@ export function renderCatalogView(
       filterActions.append(
         button('Clear model filters', () => {
           search.value = '';
-          for (const field of ['input', 'output', 'parameter'] as const) selection[field] = '';
+          selection.parameter = '';
           for (const control of controls) control.value = '';
           filter();
           search.focus();

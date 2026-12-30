@@ -91,7 +91,7 @@ test('state replacement removes previously published list text and search state'
 test('clear model filters restores authorized publication locally and retires old rows', () => {
   const view = setup();
   const selects = nodes(view.root).filter((node) => node.tag === 'select');
-  assert.equal(selects.length, 3);
+  assert.equal(selects.length, 1);
   const staleRow = nodes(view.root).find((node) => node.textContent === published.id);
   assert.ok(staleRow);
   const clear = nodes(view.root).find((node) => node.textContent === 'Clear model filters');

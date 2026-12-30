@@ -457,3 +457,19 @@ export function snapshotOpenRouterMetadata(value: unknown): OpenRouterModelMetad
     return invalid();
   }
 }
+
+/**
+ * Strict chat presentation scope. Optional OpenRouter presentation metadata can only
+ * narrow chat visibility when it positively declares a non-text output generation;
+ * missing presentation metadata leaves attested chat route authority unchanged.
+ * No implicit conversion of metadata into chat capability is performed.
+ */
+export function isStrictChatPublishedModel(model: {
+  readonly modalities?: { readonly output?: readonly string[] | undefined } | undefined;
+  readonly openRouterMetadata?: Pick<OpenRouterModelMetadata, 'architecture'> | undefined;
+}): boolean {
+  const outputs =
+    model.openRouterMetadata?.architecture.output_modalities ?? model.modalities?.output;
+  if (outputs === undefined || outputs.length === 0) return true;
+  return outputs.every((modality) => modality === 'text');
+}

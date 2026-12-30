@@ -5,19 +5,22 @@ import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts
 import { actor, selfServiceFixture } from './helpers/self-service-fixture.ts';
 
 type Fixture = Awaited<ReturnType<typeof selfServiceFixture>>;
-const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModelId: id });
+const model = (id: string, accountId = 'one') => ({
+  id,
+  accountId,
+  upstreamModelId: `claude/${id}`,
+});
 const refusedWith = (code: string) => (error: unknown) =>
   error instanceof SelfServiceError && error.status === 409 && error.code === code;
 /** Stores enabled definitions directly, so a full store does not need thousands of writes. */
 async function fill(f: Fixture, count: number, from = 0) {
   await f.service.writeModel(actor, {
     action: 'activate',
-    allowUnclassified: true,
     models: [model('template')],
   });
   await f.connection.query(
     `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
-     SELECT 'filler-'||n,account_id,definition||jsonb_build_object('id','filler-'||n,'upstreamModelId','filler-'||n),updated_at_ms
+     SELECT 'filler-'||n,account_id,definition||jsonb_build_object('id','filler-'||n,'upstreamModelId','claude/filler-'||n),updated_at_ms
      FROM self_service_registered_models, generate_series($1::int,$2::int) n WHERE model_id='template'`,
     [from + 1, from + count],
   );
@@ -42,7 +45,6 @@ test('a full store refuses new models with its own reason and still turns saved 
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'activate',
-        allowUnclassified: true,
         models: [model('a'), model('b')],
       }),
       refusedWith('model_limit_reached'),
@@ -50,13 +52,11 @@ test('a full store refuses new models with its own reason and still turns saved 
     assert.equal((await f.service.listModels()).length, 8191);
     await f.service.writeModel(actor, {
       action: 'create',
-      allowUnclassified: true,
       model: model('a'),
     });
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'create',
-        allowUnclassified: true,
         model: model('b'),
       }),
       refusedWith('model_limit_reached'),
@@ -65,7 +65,6 @@ test('a full store refuses new models with its own reason and still turns saved 
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'create',
-        allowUnclassified: true,
         model: model('a'),
       }),
       refusedWith('self_service_unavailable'),
@@ -73,7 +72,6 @@ test('a full store refuses new models with its own reason and still turns saved 
     await f.service.writeModel(actor, { action: 'deactivate', ids: ['a'] });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('a')],
     });
     assert.equal((await f.service.listModels()).length, 8192);
@@ -88,12 +86,10 @@ test('bulk removal is atomic, audited per model, frees places and allows activat
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'create',
-      allowUnclassified: true,
       model: { ...model('a'), maxOutputTokens: 77 },
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('b'), model('c')],
     });
     await f.service.saveRouters(actor, {
@@ -134,7 +130,6 @@ test('bulk removal is atomic, audited per model, frees places and allows activat
 
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('a')],
     });
     const again = (await f.service.listModels()).find((entry) => entry.id === 'a');
@@ -150,7 +145,6 @@ test('a removal that cannot be audited removes nothing', async () => {
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('a')],
     });
     await f.connection.query(
