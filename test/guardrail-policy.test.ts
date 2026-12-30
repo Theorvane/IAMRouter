@@ -20,7 +20,9 @@ import {
 import {
   DEFAULT_RETENTION_POSTURES,
   DEFAULT_UNVERIFIED_PROVIDER_KINDS,
+  decodeCredentialRevision,
   defaultRetentionPosture,
+  encodeCredentialRevision,
   evaluateRetentionEligibility,
   isJevAllowedUnderZdr,
   isStoredCacheOperationAllowedUnderZdr,
@@ -1183,7 +1185,7 @@ test('SQL contract declares non-deferrable keys, fail-closed constraints, nullab
   );
   assert.match(sql, /CREATE TABLE IF NOT EXISTS provider_retention_attestation/);
   assert.match(sql, /attestation_id text PRIMARY KEY NOT DEFERRABLE/);
-  assert.match(sql, /evidence_url text NOT NULL CHECK \(evidence_url LIKE 'https:\/\/%'\)/);
+  assert.match(sql, /evidence_url text NOT NULL CHECK \(\s*evidence_url ~ '\^https:\/\//);
   assert.match(sql, /CHECK \(expires_at > verified_at\)/);
   assert.match(sql, /WHERE revoked_at IS NULL/);
   assert.match(
@@ -1238,13 +1240,14 @@ test('SQL contract declares non-deferrable keys, fail-closed constraints, nullab
     }) =>
       db.exec(`
       INSERT INTO provider_retention_attestation (
-        attestation_id, provider_kind, origin, path, operation, account_id, credential_revision,
+        attestation_id, provider_kind, origin, path, operation, account_id,
+        credential_revision_kind, credential_revision,
         upstream_model_id, model_version, region, tier_or_plan, posture, training_policy,
         collection_policy, cache_policy, evidence_url, contract_revision, reviewer,
         verified_at, expires_at, revoked_at, generation
       ) VALUES (
         '${overrides.id ?? 'att-1'}', 'groq', 'https://api.groq.com', '/openai/v1/chat/completions',
-        'chat_completions', 'account-groq', 'rev-1', 'llama-3.1-8b-instant', NULL, 'us-east-1',
+        'chat_completions', 'account-groq', 'string', 'rev-1', 'llama-3.1-8b-instant', NULL, 'us-east-1',
         'standard', '${overrides.posture ?? 'verified_zdr'}', 'no_training', 'no_collection',
         'no_persistent_cache', '${overrides.evidenceUrl ?? 'https://vendor.example.com/zdr'}',
         'contract-2026-12', 'reviewer', '${overrides.verifiedAt ?? '2026-12-01T00:00:00Z'}',
@@ -1268,6 +1271,398 @@ test('SQL contract declares non-deferrable keys, fail-closed constraints, nullab
       "SELECT indexname FROM pg_indexes WHERE tablename = 'provider_retention_attestation'",
     );
     assert.ok(index.rows.some((row) => row.indexname.includes('active_lookup')));
+  } finally {
+    await db.close();
+  }
+});
+
+test('candidate evaluation is bound to the resolved account and fails closed on unbound or cross-account reuse', () => {
+  const accountScopes = [
+    scope({
+      scopeKind: 'provider_account',
+      scopeId: 'account-a',
+      requireZdr: true,
+      deniedProviders: ['google'],
+    }),
+  ];
+  const resolvedUnbound = resolveGuardrailPolicy({
+    scopes: accountScopes,
+    context: context(),
+    nowMs: NOW_MS,
+  });
+  assert.equal(resolvedUnbound.resolvedAccountId, null);
+  const unbound = evaluateCandidateDestination(
+    resolvedUnbound,
+    destination({ accountId: 'account-b' }),
+  );
+  assert.equal(unbound.allowed, false);
+  assert.equal(unbound.reasonCode, 'account_scope_unbound');
+
+  const resolvedA = resolveGuardrailPolicy(
+    policyInput({
+      scopes: accountScopes,
+      destination: destination({ accountId: 'account-a' }),
+    }),
+  );
+  assert.equal(resolvedA.resolvedAccountId, 'account-a');
+  assert.equal(resolvedA.effectiveZdrRequired, true);
+  const crossAccount = evaluateCandidateDestination(
+    resolvedA,
+    destination({ accountId: 'account-b' }),
+  );
+  assert.equal(crossAccount.allowed, false);
+  assert.equal(crossAccount.reasonCode, 'account_scope_mismatch');
+
+  const resolvedB = resolveGuardrailPolicy(
+    policyInput({
+      scopes: accountScopes,
+      destination: destination({ accountId: 'account-b' }),
+    }),
+  );
+  assert.equal(resolvedB.resolvedAccountId, 'account-b');
+  assert.equal(resolvedB.effectiveZdrRequired, false);
+  assert.equal(
+    evaluateCandidateDestination(resolvedB, destination({ accountId: 'account-b' })).allowed,
+    true,
+  );
+  const deniedSameAccount = evaluateCandidateDestination(
+    resolvedA,
+    destination({ accountId: 'account-a', providerKind: 'google' }),
+  );
+  assert.equal(deniedSameAccount.allowed, false);
+  assert.equal(deniedSameAccount.reasonCode, 'denied_provider');
+  assert.equal(
+    evaluateCandidateDestination(
+      resolveGuardrailPolicy({
+        scopes: accountScopes,
+        context: context({ accountId: 'account-a' }),
+        nowMs: NOW_MS,
+      }),
+      destination({ accountId: 'account-a', providerKind: 'openai' }),
+    ).allowed,
+    true,
+  );
+});
+
+test('single-org validation rejects conflicting org scope IDs and context mismatch while allowing zero org rows', () => {
+  assert.throws(
+    () => validateGuardrailScopes([scope({ scopeId: 'org-1' }), scope({ scopeId: 'org-2' })]),
+    GuardrailPolicyValidationError,
+  );
+  assert.throws(() =>
+    resolveGuardrailPolicy({
+      scopes: [scope({ scopeId: 'org-2' })],
+      context: context({ orgId: 'org-1' }),
+      nowMs: NOW_MS,
+    }),
+  );
+  const mismatch = evaluateGuardrailPolicy({
+    scopes: [scope({ scopeId: 'org-2' })],
+    context: context({ orgId: 'org-1' }),
+    nowMs: NOW_MS,
+  });
+  assert.equal(mismatch.decision, 'deny');
+  assert.equal(mismatch.reasonCode, 'invalid_context');
+  assert.equal(
+    evaluateGuardrailPolicy(policyInput({ scopes: [scope({ scopeId: 'org-1' })] })).decision,
+    'allow',
+  );
+  assert.equal(
+    evaluateGuardrailPolicy(
+      policyInput({
+        scopes: [scope({ scopeKind: 'principal', scopeId: 'principal-1' })],
+      }),
+    ).decision,
+    'allow',
+  );
+});
+
+test('allowlists distinguish unrestricted null from configured empty deny-all arrays', () => {
+  const unrestricted = resolveGuardrailPolicy(policyInput({ scopes: [] }));
+  assert.equal(unrestricted.allowedProviders, null);
+  assert.equal(unrestricted.allowedModels, null);
+  assert.equal(unrestricted.allowedRegions, null);
+  const denyAll = resolveGuardrailPolicy(
+    policyInput({
+      scopes: [scope({ allowedProviders: [], allowedModels: [], allowedRegions: [] })],
+    }),
+  );
+  assert.deepEqual(denyAll.allowedProviders, []);
+  assert.deepEqual(denyAll.allowedModels, []);
+  assert.deepEqual(denyAll.allowedRegions, []);
+});
+
+test('retention validation requires a strict HTTPS origin and a valid HTTPS evidence document URL', () => {
+  const requireZdr = { nowMs: NOW_MS, requireZdr: true };
+  for (const origin of [
+    'https://api.groq.com/path?x=1',
+    'https://api.groq.com#frag',
+    'https://',
+    'https://api.groq.com/',
+    'https://user:pass@api.groq.com',
+    'http://api.groq.com',
+    'https://api.groq.com:abc',
+  ]) {
+    const result = evaluateRetentionEligibility(target(), [attestation({ origin })], requireZdr);
+    assert.equal(result.allowed, false, origin);
+    assert.equal(result.reasonCode, 'zdr_evidence_invalid', origin);
+    const badTarget = evaluateRetentionEligibility(
+      target({ origin }),
+      [attestation({ origin })],
+      requireZdr,
+    );
+    assert.equal(badTarget.allowed, false, origin);
+    assert.equal(badTarget.reasonCode, 'invalid_target', origin);
+  }
+  for (const evidenceUrl of [
+    'https://',
+    'https:///path',
+    'http://vendor.example.com/zdr',
+    'https://user:pass@vendor.example.com/zdr',
+    'not a url',
+  ]) {
+    const result = evaluateRetentionEligibility(
+      target(),
+      [attestation({ evidenceUrl })],
+      requireZdr,
+    );
+    assert.equal(result.allowed, false, evidenceUrl);
+    assert.equal(result.reasonCode, 'zdr_evidence_invalid', evidenceUrl);
+  }
+  const ok = evaluateRetentionEligibility(
+    target({ origin: 'https://api.groq.com:8443' }),
+    [
+      attestation({
+        origin: 'https://api.groq.com:8443',
+        evidenceUrl: 'https://vendor.example.com/legal/zdr?rev=2',
+      }),
+    ],
+    requireZdr,
+  );
+  assert.equal(ok.allowed, true);
+});
+
+test('credential revisions encode losslessly with an explicit kind discriminator and exact TS matching', () => {
+  assert.deepEqual(encodeCredentialRevision('7'), { kind: 'string', value: '7' });
+  assert.deepEqual(encodeCredentialRevision(7), { kind: 'number', value: '7' });
+  assert.deepEqual(encodeCredentialRevision(0), { kind: 'number', value: '0' });
+  assert.equal(decodeCredentialRevision('string', '7'), '7');
+  assert.equal(decodeCredentialRevision('number', '7'), 7);
+  assert.equal(decodeCredentialRevision('number', '0'), 0);
+  for (const invalid of ['', '-1', '+7', '07', '7.0', 'abc', ' 7', '9007199254740992']) {
+    assert.throws(() => decodeCredentialRevision('number', invalid), invalid);
+  }
+  assert.throws(() => decodeCredentialRevision('other', '7'));
+  assert.throws(() => encodeCredentialRevision(-1));
+  assert.throws(() => encodeCredentialRevision(1.5));
+  assert.throws(() => encodeCredentialRevision(' padded '));
+  assert.throws(() => encodeCredentialRevision(''));
+
+  const requireZdr = { nowMs: NOW_MS, requireZdr: true };
+  const numericAttestation = attestation({ credentialRevision: 7 });
+  assert.equal(
+    evaluateRetentionEligibility(
+      target({ credentialRevision: 7 }),
+      [numericAttestation],
+      requireZdr,
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    evaluateRetentionEligibility(
+      target({ credentialRevision: '7' }),
+      [numericAttestation],
+      requireZdr,
+    ).reasonCode,
+    'zdr_evidence_mismatch',
+  );
+  const stringAttestation = attestation({ credentialRevision: '7' });
+  assert.equal(
+    evaluateRetentionEligibility(
+      target({ credentialRevision: '7' }),
+      [stringAttestation],
+      requireZdr,
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    evaluateRetentionEligibility(target({ credentialRevision: 7 }), [stringAttestation], requireZdr)
+      .reasonCode,
+    'zdr_evidence_mismatch',
+  );
+});
+
+test('SQL contract rejects multiple org rows, enforces lossless revisions, strict URLs and monotonic updates', async () => {
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-policy.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(sql, /CREATE UNIQUE INDEX IF NOT EXISTS guardrail_policy_scope_single_org_idx/);
+  assert.match(sql, /WHERE scope_kind = 'org'/);
+  assert.match(
+    sql,
+    /credential_revision_kind text NOT NULL CHECK \(credential_revision_kind IN \('string','number'\)\)/,
+  );
+  assert.match(sql, /CREATE OR REPLACE FUNCTION guardrail_policy_scope_monotonic_update/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION provider_retention_attestation_monotonic_update/);
+  assert.match(sql, /BEFORE UPDATE ON guardrail_policy_scope/);
+  assert.match(sql, /BEFORE UPDATE ON provider_retention_attestation/);
+
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    await db.exec(`
+      INSERT INTO guardrail_policy_scope (
+        scope_kind, scope_id, version, generation, updated_by, updated_at
+      ) VALUES ('org', 'org-1', 2, 2, 'operator', '2026-12-30T00:00:00Z');
+    `);
+    await assert.rejects(
+      db.exec(`INSERT INTO guardrail_policy_scope (
+        scope_kind, scope_id, version, generation, updated_by, updated_at
+      ) VALUES ('org', 'org-2', 1, 1, 'operator', '2026-12-30T00:00:00Z')`),
+    );
+    for (const [kind, id] of [
+      ['principal', 'principal-1'],
+      ['key', 'key-1'],
+      ['router', 'router-1'],
+      ['provider_account', 'account-1'],
+      ['principal', 'principal-2'],
+    ] as const) {
+      await db.exec(`INSERT INTO guardrail_policy_scope (
+        scope_kind, scope_id, version, generation, updated_by, updated_at
+      ) VALUES ('${kind}', '${id}', 2, 2, 'operator', '2026-12-30T00:00:00Z')`);
+    }
+
+    await assert.rejects(
+      db.exec(
+        `UPDATE guardrail_policy_scope SET version = 1, generation = 3 WHERE scope_kind = 'org'`,
+      ),
+    );
+    await assert.rejects(
+      db.exec(
+        `UPDATE guardrail_policy_scope SET version = 2, generation = 3 WHERE scope_kind = 'org'`,
+      ),
+    );
+    await assert.rejects(
+      db.exec(
+        `UPDATE guardrail_policy_scope SET version = 3, generation = 2 WHERE scope_kind = 'org'`,
+      ),
+    );
+    await db.exec(
+      `UPDATE guardrail_policy_scope SET version = 3, generation = 3 WHERE scope_kind = 'org'`,
+    );
+
+    const insertAttestation = (options: {
+      id: string;
+      revisionKind: string;
+      revision: string;
+      origin?: string;
+      evidenceUrl?: string;
+      generation?: number;
+    }) =>
+      db.exec(`INSERT INTO provider_retention_attestation (
+        attestation_id, provider_kind, origin, path, operation, account_id,
+        credential_revision_kind, credential_revision, upstream_model_id, model_version, region,
+        tier_or_plan, posture, training_policy, collection_policy, cache_policy, evidence_url,
+        contract_revision, reviewer, verified_at, expires_at, revoked_at, generation
+      ) VALUES (
+        '${options.id}', 'groq', '${options.origin ?? 'https://api.groq.com'}',
+        '/openai/v1/chat/completions', 'chat_completions', 'account-groq',
+        '${options.revisionKind}', '${options.revision}', 'llama-3.1-8b-instant', NULL, 'us-east-1',
+        'standard', 'verified_zdr', 'no_training', 'no_collection', 'no_persistent_cache',
+        '${options.evidenceUrl ?? 'https://vendor.example.com/zdr'}', 'contract-2026-12', 'reviewer',
+        '2026-12-01T00:00:00Z', '2027-06-01T00:00:00Z', NULL, ${options.generation ?? 1}
+      )`);
+
+    await insertAttestation({
+      id: 'att-number',
+      revisionKind: 'number',
+      revision: '7',
+      generation: 2,
+    });
+    await insertAttestation({
+      id: 'att-string',
+      revisionKind: 'string',
+      revision: '7',
+      generation: 2,
+    });
+    await insertAttestation({
+      id: 'att-url-ok',
+      revisionKind: 'string',
+      revision: 'rev-ok',
+      origin: 'https://api.groq.com:8443',
+      evidenceUrl: 'https://vendor.example.com/legal/zdr?rev=2',
+      generation: 2,
+    });
+    for (const [id, kind, value] of [
+      ['att-bad-origin-path', 'string', 'rev-1'],
+      ['att-bad-origin-frag', 'string', 'rev-1'],
+      ['att-bad-url', 'string', 'rev-1'],
+      ['att-bad-kind-number', 'number', '07'],
+      ['att-bad-kind-number-text', 'number', 'rev'],
+      ['att-bad-kind-value', 'other', '7'],
+    ] as const) {
+      const origin =
+        id === 'att-bad-origin-path'
+          ? 'https://api.groq.com/path?x=1'
+          : id === 'att-bad-origin-frag'
+            ? 'https://api.groq.com#frag'
+            : 'https://api.groq.com';
+      const evidenceUrl = id === 'att-bad-url' ? 'https://' : 'https://vendor.example.com/zdr';
+      await assert.rejects(
+        insertAttestation({
+          id,
+          revisionKind: kind,
+          revision: value,
+          origin,
+          evidenceUrl,
+        }),
+        id,
+      );
+    }
+    await assert.rejects(
+      insertAttestation({
+        id: 'att-bad-origin-bare',
+        revisionKind: 'string',
+        revision: 'r',
+        origin: 'https://',
+      }),
+    );
+    await assert.rejects(
+      insertAttestation({
+        id: 'att-bad-url-path',
+        revisionKind: 'string',
+        revision: 'r',
+        evidenceUrl: 'https:///path',
+      }),
+    );
+
+    const read = await db.query<{
+      credential_revision_kind: string;
+      credential_revision: string;
+    }>(
+      `SELECT credential_revision_kind, credential_revision
+       FROM provider_retention_attestation
+       WHERE attestation_id IN ('att-number', 'att-string') ORDER BY attestation_id`,
+    );
+    assert.deepEqual(read.rows, [
+      { credential_revision_kind: 'number', credential_revision: '7' },
+      { credential_revision_kind: 'string', credential_revision: '7' },
+    ]);
+
+    await assert.rejects(
+      db.exec(
+        `UPDATE provider_retention_attestation SET generation = 1 WHERE attestation_id = 'att-url-ok'`,
+      ),
+    );
+    await assert.rejects(
+      db.exec(
+        `UPDATE provider_retention_attestation SET generation = 2 WHERE attestation_id = 'att-url-ok'`,
+      ),
+    );
+    await db.exec(
+      `UPDATE provider_retention_attestation SET generation = 3 WHERE attestation_id = 'att-url-ok'`,
+    );
   } finally {
     await db.close();
   }

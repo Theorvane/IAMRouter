@@ -107,6 +107,7 @@ export interface ResolvedGuardrailPolicy {
   readonly sessionAffinityEnabled: boolean;
   readonly matchedScopes: readonly MatchedGuardrailScope[];
   readonly windows: GuardrailWindowPair;
+  readonly resolvedAccountId: string | null;
 }
 
 export type GuardrailDecision = 'allow' | 'deny';
@@ -114,6 +115,8 @@ export type GuardrailDecision = 'allow' | 'deny';
 export type CandidateGuardrailReasonCode =
   | 'allowed'
   | 'invalid_destination'
+  | 'account_scope_unbound'
+  | 'account_scope_mismatch'
   | 'denied_provider'
   | 'provider_not_allowed'
   | 'denied_model'
@@ -154,6 +157,7 @@ export interface GuardrailPolicyResult {
   readonly sessionAffinityEnabled: boolean;
   readonly matchedScopes: readonly MatchedGuardrailScope[];
   readonly windows: GuardrailWindowPair | null;
+  readonly resolvedAccountId: string | null;
   readonly exclusions: readonly GuardrailExclusion[];
   readonly validationErrors: readonly string[];
 }
@@ -451,6 +455,7 @@ export function validateGuardrailScopes(scopes: unknown): readonly GuardrailScop
   }
   const issues: string[] = [];
   const seen = new Set<string>();
+  let orgScopeId: string | null = null;
   const normalized: GuardrailScope[] = [];
   for (let index = 0; index < scopes.length; index++) {
     const entry = validateScopeEntry(scopes[index], index, issues);
@@ -461,6 +466,13 @@ export function validateGuardrailScopes(scopes: unknown): readonly GuardrailScop
       continue;
     }
     seen.add(key);
+    if (entry.scopeKind === 'org') {
+      if (orgScopeId !== null && orgScopeId !== entry.scopeId) {
+        issues.push('multiple distinct org scope IDs are not allowed');
+        continue;
+      }
+      orgScopeId = entry.scopeId;
+    }
     normalized.push(entry);
   }
   if (issues.length > 0) throw new GuardrailPolicyValidationError(issues);
@@ -641,15 +653,12 @@ function compareText(left: string, right: string): number {
 
 function intersectAllowlist(
   current: readonly string[] | null,
-  currentConfigured: boolean,
   next: readonly string[] | null | undefined,
-): { readonly list: readonly string[] | null; readonly configured: boolean } {
-  if (next === undefined || next === null) return { list: current, configured: currentConfigured };
-  if (!currentConfigured || current === null) {
-    return { list: [...next], configured: true };
-  }
+): readonly string[] | null {
+  if (next === undefined || next === null) return current;
+  if (current === null) return [...next];
   const allowed = new Set(next);
-  return { list: current.filter((entry) => allowed.has(entry)), configured: true };
+  return current.filter((entry) => allowed.has(entry));
 }
 
 function unionDenylist(target: Set<string>, next: readonly string[] | null | undefined): void {
@@ -682,11 +691,8 @@ function buildResolvedPolicy(
     });
 
   let allowedProviders: readonly string[] | null = null;
-  let allowedProvidersConfigured = false;
   let allowedModels: readonly string[] | null = null;
-  let allowedModelsConfigured = false;
   let allowedRegions: readonly string[] | null = null;
-  let allowedRegionsConfigured = false;
   const deniedProviders = new Set<string>();
   const deniedModels = new Set<string>();
   const deniedRegions = new Set<string>();
@@ -702,27 +708,9 @@ function buildResolvedPolicy(
   let sessionAffinityEnabled = false;
 
   for (const scope of matched) {
-    const providerAllow = intersectAllowlist(
-      allowedProviders,
-      allowedProvidersConfigured,
-      scope.allowedProviders,
-    );
-    allowedProviders = providerAllow.list;
-    allowedProvidersConfigured = providerAllow.configured;
-    const modelAllow = intersectAllowlist(
-      allowedModels,
-      allowedModelsConfigured,
-      scope.allowedModels,
-    );
-    allowedModels = modelAllow.list;
-    allowedModelsConfigured = modelAllow.configured;
-    const regionAllow = intersectAllowlist(
-      allowedRegions,
-      allowedRegionsConfigured,
-      scope.allowedRegions,
-    );
-    allowedRegions = regionAllow.list;
-    allowedRegionsConfigured = regionAllow.configured;
+    allowedProviders = intersectAllowlist(allowedProviders, scope.allowedProviders);
+    allowedModels = intersectAllowlist(allowedModels, scope.allowedModels);
+    allowedRegions = intersectAllowlist(allowedRegions, scope.allowedRegions);
 
     unionDenylist(deniedProviders, scope.deniedProviders);
     unionDenylist(deniedModels, scope.deniedModels);
@@ -792,6 +780,7 @@ function buildResolvedPolicy(
       day: utcCalendarDayWindow(nowMs),
       month: utcCalendarMonthWindow(nowMs),
     },
+    resolvedAccountId: accountId ?? null,
   };
 }
 
@@ -824,6 +813,14 @@ function validatePolicyEnvelope(input: unknown): {
   }
   const scopes = validateGuardrailScopes(input.scopes);
   const context = validateGuardrailContext(input.context);
+  for (const scope of scopes) {
+    if (scope.scopeKind === 'org' && scope.scopeId !== context.orgId) {
+      throw new GuardrailPolicyValidationError(
+        ['org scope scopeId must match context.orgId'],
+        'invalid_context',
+      );
+    }
+  }
   let destination: GuardrailDestination | undefined;
   if (input.destination !== undefined) {
     destination = validateGuardrailDestination(input.destination);
@@ -868,6 +865,12 @@ export function evaluateCandidateDestination(
   } catch {
     return { allowed: false, reasonCode: 'invalid_destination' };
   }
+  if (policy.resolvedAccountId === null) {
+    return { allowed: false, reasonCode: 'account_scope_unbound' };
+  }
+  if (destination.accountId !== policy.resolvedAccountId) {
+    return { allowed: false, reasonCode: 'account_scope_mismatch' };
+  }
   if (policy.deniedProviders.includes(destination.providerKind)) {
     return { allowed: false, reasonCode: 'denied_provider' };
   }
@@ -910,6 +913,7 @@ function failClosedResult(
     sessionAffinityEnabled: false,
     matchedScopes: [],
     windows: null,
+    resolvedAccountId: null,
     exclusions: [],
     validationErrors: [...errors],
   };

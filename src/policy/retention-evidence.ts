@@ -100,6 +100,56 @@ export interface RetentionEvaluationOptions {
   readonly auxiliaryKind?: string;
 }
 
+export const CREDENTIAL_REVISION_KINDS = ['string', 'number'] as const;
+export type CredentialRevisionKind = (typeof CREDENTIAL_REVISION_KINDS)[number];
+
+export interface EncodedCredentialRevision {
+  readonly kind: CredentialRevisionKind;
+  readonly value: string;
+}
+
+function isValidCredentialRevisionString(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= 256 &&
+    value === value.trim() &&
+    !hasControlChars(value)
+  );
+}
+
+export function encodeCredentialRevision(revision: string | number): EncodedCredentialRevision {
+  if (isValidCredentialRevisionString(revision)) {
+    return { kind: 'string', value: revision };
+  }
+  if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
+    return { kind: 'number', value: String(revision) };
+  }
+  throw new RangeError(
+    'credential revision must be a non-empty exact string or non-negative safe integer',
+  );
+}
+
+export function decodeCredentialRevision(kind: string, value: string): string | number {
+  if (kind === 'string') {
+    if (!isValidCredentialRevisionString(value)) {
+      throw new RangeError('encoded string credential revision is invalid');
+    }
+    return value;
+  }
+  if (kind === 'number') {
+    if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value)) {
+      throw new RangeError('encoded numeric credential revision is not canonical');
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || String(parsed) !== value) {
+      throw new RangeError('encoded numeric credential revision is out of range');
+    }
+    return parsed;
+  }
+  throw new RangeError('credential revision kind must be string or number');
+}
+
 export class RetentionEvidenceValidationError extends Error {
   readonly issues: readonly string[];
 
@@ -174,25 +224,72 @@ function requireExactString(
   return value;
 }
 
+function isValidHttpsHostname(hostname: string): boolean {
+  if (hostname.length === 0) return false;
+  if (/^\[[0-9A-Fa-f:]+\]$/.test(hostname)) return true;
+  return /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(
+    hostname,
+  );
+}
+
+function requireHttpsOrigin(value: unknown, field: string, issues: string[]): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > 512 ||
+    value !== value.trim() ||
+    hasControlChars(value) ||
+    !/^https:\/\/[^\s/?#@]+$/.test(value)
+  ) {
+    issues.push(`${field} must be a strict https origin without path, query, fragment or userinfo`);
+    return '';
+  }
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== '' ||
+      !isValidHttpsHostname(parsed.hostname)
+    ) {
+      throw new RangeError('invalid origin');
+    }
+    const authority = value.slice('https://'.length);
+    if (authority.endsWith(':')) throw new RangeError('invalid port');
+  } catch {
+    issues.push(`${field} must be a strict https origin without path, query, fragment or userinfo`);
+    return '';
+  }
+  return value;
+}
+
 function requireHttpsUrl(value: unknown, field: string, issues: string[]): string {
   if (
     typeof value !== 'string' ||
     value.length > 512 ||
     !value.startsWith('https://') ||
     value !== value.trim() ||
-    hasControlChars(value)
+    hasControlChars(value) ||
+    !/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/.test(value)
   ) {
-    issues.push(`${field} must be an https URL`);
+    issues.push(`${field} must be a valid https URL with a host`);
     return '';
   }
   try {
     const parsed = new URL(value);
-    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
-      issues.push(`${field} must be an https URL without credentials`);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      !isValidHttpsHostname(parsed.hostname)
+    ) {
+      issues.push(`${field} must be a valid https URL without credentials`);
       return '';
     }
   } catch {
-    issues.push(`${field} must be a valid https URL`);
+    issues.push(`${field} must be a valid https URL with a host`);
     return '';
   }
   return value;
@@ -218,17 +315,9 @@ function requireCredentialRevision(
   field: string,
   issues: string[],
 ): string | number {
-  if (
-    (typeof value === 'string' &&
-      value.length >= 1 &&
-      value.length <= 256 &&
-      value === value.trim() &&
-      !hasControlChars(value)) ||
-    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
-  ) {
-    return value;
-  }
-  issues.push(`${field} must be an exact non-empty string or non-negative integer`);
+  if (isValidCredentialRevisionString(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  issues.push(`${field} must be an exact non-empty string or non-negative safe integer`);
   return '';
 }
 
@@ -341,7 +430,7 @@ function validateTargetIssues(
   }
   const target: RetentionTarget = {
     providerKind: requireExactString(raw.providerKind, 'providerKind', issues, 128),
-    origin: requireHttpsUrl(raw.origin, 'origin', issues),
+    origin: requireHttpsOrigin(raw.origin, 'origin', issues),
     path: requirePath(raw.path, 'path', issues),
     operation: requireExactString(raw.operation, 'operation', issues, 128),
     accountId: requireExactString(raw.accountId, 'accountId', issues, 256),

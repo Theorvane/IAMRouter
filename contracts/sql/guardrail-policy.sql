@@ -35,14 +35,28 @@ CREATE TABLE IF NOT EXISTS guardrail_policy_scope (
   PRIMARY KEY (scope_kind, scope_id) NOT DEFERRABLE
 );
 
+-- Single-organization installation: at most one org scope row, while zero org rows
+-- remain valid for intentionally unconfigured deployments.
+CREATE UNIQUE INDEX IF NOT EXISTS guardrail_policy_scope_single_org_idx
+  ON guardrail_policy_scope ((true))
+  WHERE scope_kind = 'org';
+
 CREATE TABLE IF NOT EXISTS provider_retention_attestation (
   attestation_id text PRIMARY KEY NOT DEFERRABLE CHECK (length(attestation_id) BETWEEN 1 AND 256),
   provider_kind text NOT NULL CHECK (length(provider_kind) BETWEEN 1 AND 128),
-  origin text NOT NULL CHECK (origin LIKE 'https://%'),
+  origin text NOT NULL CHECK (
+    origin ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$'
+  ),
   path text NOT NULL CHECK (path LIKE '/%' AND length(path) BETWEEN 1 AND 512),
   operation text NOT NULL CHECK (length(operation) BETWEEN 1 AND 128),
   account_id text NOT NULL CHECK (length(account_id) BETWEEN 1 AND 256),
-  credential_revision text NOT NULL CHECK (length(credential_revision) BETWEEN 1 AND 256),
+  credential_revision_kind text NOT NULL CHECK (credential_revision_kind IN ('string','number')),
+  credential_revision text NOT NULL CHECK (
+    (credential_revision_kind = 'string'
+      AND length(credential_revision) BETWEEN 1 AND 256
+      AND credential_revision = btrim(credential_revision))
+    OR (credential_revision_kind = 'number' AND credential_revision ~ '^(0|[1-9][0-9]*)$')
+  ),
   upstream_model_id text NOT NULL CHECK (length(upstream_model_id) BETWEEN 1 AND 512),
   model_version text,
   region text NOT NULL CHECK (length(region) BETWEEN 1 AND 128),
@@ -57,7 +71,9 @@ CREATE TABLE IF NOT EXISTS provider_retention_attestation (
   cache_policy text NOT NULL CHECK (
     cache_policy IN ('no_persistent_cache','persistent_allowed','unknown')
   ),
-  evidence_url text NOT NULL CHECK (evidence_url LIKE 'https://%'),
+  evidence_url text NOT NULL CHECK (
+    evidence_url ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?([/?#][^[:space:]]*)?$'
+  ),
   contract_revision text NOT NULL CHECK (length(contract_revision) BETWEEN 1 AND 256),
   reviewer text NOT NULL CHECK (length(reviewer) BETWEEN 1 AND 256),
   verified_at timestamptz NOT NULL,
@@ -72,5 +88,45 @@ CREATE INDEX IF NOT EXISTS provider_retention_attestation_active_lookup_idx
     provider_kind, account_id, upstream_model_id, origin, path, operation
   )
   WHERE revoked_at IS NULL;
+
+-- Versions and generations are monotonic write generations. Updates must strictly
+-- increase both values; Lane B writers enforce expected-value CAS conflicts at the
+-- API layer before issuing the conditional UPDATE.
+CREATE OR REPLACE FUNCTION guardrail_policy_scope_monotonic_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.version <= OLD.version OR NEW.generation <= OLD.generation THEN
+    RAISE EXCEPTION 'guardrail policy scope version and generation must increase monotonically'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS guardrail_policy_scope_monotonic_update_trigger ON guardrail_policy_scope;
+CREATE TRIGGER guardrail_policy_scope_monotonic_update_trigger
+  BEFORE UPDATE ON guardrail_policy_scope
+  FOR EACH ROW EXECUTE FUNCTION guardrail_policy_scope_monotonic_update();
+
+CREATE OR REPLACE FUNCTION provider_retention_attestation_monotonic_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.generation <= OLD.generation THEN
+    RAISE EXCEPTION 'provider retention attestation generation must increase monotonically'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS provider_retention_attestation_monotonic_update_trigger
+  ON provider_retention_attestation;
+CREATE TRIGGER provider_retention_attestation_monotonic_update_trigger
+  BEFORE UPDATE ON provider_retention_attestation
+  FOR EACH ROW EXECUTE FUNCTION provider_retention_attestation_monotonic_update();
 
 REVOKE ALL ON guardrail_policy_scope, provider_retention_attestation FROM PUBLIC;
