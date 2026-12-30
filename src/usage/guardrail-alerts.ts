@@ -39,10 +39,10 @@ export interface GuardrailBudgetAlertEvent {
   readonly windowKey: string;
   readonly policyVersion: number;
   readonly thresholdPercent: number;
-  readonly cap: number;
-  readonly settled: number;
-  readonly held: number;
-  readonly unknownRetained: number;
+  readonly cap: GuardrailBudgetExactInteger;
+  readonly settled: GuardrailBudgetExactInteger;
+  readonly held: GuardrailBudgetExactInteger;
+  readonly unknownRetained: GuardrailBudgetExactInteger;
   readonly projected: GuardrailBudgetExactInteger;
   readonly occurredAt: number;
 }
@@ -218,7 +218,11 @@ function serializeExactInteger(value: bigint): GuardrailBudgetExactInteger {
 
 function isExactNonNegativeInteger(value: unknown): value is GuardrailBudgetExactInteger {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0;
-  return typeof value === 'string' && /^(?:0|[1-9][0-9]{0,38})$/.test(value);
+  return (
+    typeof value === 'string' &&
+    /^(?:0|[1-9][0-9]{0,18})$/.test(value) &&
+    BigInt(value) <= 9223372036854775807n
+  );
 }
 
 /** Collision-free tuple encoding: every part is length-prefixed before joining. */
@@ -441,13 +445,10 @@ export function validateBudgetAlertEvent(raw: unknown): GuardrailBudgetAlertEven
       raw.thresholdPercent >= 1 &&
       raw.thresholdPercent <= 99);
   if (!kindMatchesThreshold) issues.push('kind does not match thresholdPercent');
-  for (const field of ['cap', 'settled', 'held', 'unknownRetained'] as const) {
-    if (!isNonNegativeSafeInteger(raw[field])) {
-      issues.push(`${field} must be a non-negative safe integer`);
+  for (const field of ['cap', 'settled', 'held', 'unknownRetained', 'projected'] as const) {
+    if (!isExactNonNegativeInteger(raw[field])) {
+      issues.push(`${field} must be an exact integer between 0 and 9223372036854775807`);
     }
-  }
-  if (!isExactNonNegativeInteger(raw.projected)) {
-    issues.push('projected must be an exact non-negative integer');
   }
   if (!isSafeTimestamp(raw.occurredAt)) issues.push('occurredAt must be a safe timestamp');
   if (typeof raw.dedupKey !== 'string' || raw.dedupKey.length === 0 || raw.dedupKey.length > 1024) {
@@ -464,10 +465,10 @@ export function validateBudgetAlertEvent(raw: unknown): GuardrailBudgetAlertEven
     windowKey: raw.windowKey as string,
     policyVersion: raw.policyVersion as number,
     thresholdPercent: raw.thresholdPercent as number,
-    cap: raw.cap as number,
-    settled: raw.settled as number,
-    held: raw.held as number,
-    unknownRetained: raw.unknownRetained as number,
+    cap: raw.cap as GuardrailBudgetExactInteger,
+    settled: raw.settled as GuardrailBudgetExactInteger,
+    held: raw.held as GuardrailBudgetExactInteger,
+    unknownRetained: raw.unknownRetained as GuardrailBudgetExactInteger,
     projected: raw.projected as GuardrailBudgetExactInteger,
     occurredAt: raw.occurredAt as number,
   };

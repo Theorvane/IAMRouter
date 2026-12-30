@@ -239,26 +239,50 @@ CREATE TRIGGER guardrail_budget_reservation_monotonic_update_trigger
   BEFORE UPDATE ON guardrail_budget_reservation
   FOR EACH ROW EXECUTE FUNCTION guardrail_budget_reservation_monotonic_update();
 
+-- The unique key arbitrates competing first writers across both tables,
+-- even when their metrics, calendar buckets and reservation IDs differ.
+CREATE TABLE IF NOT EXISTS guardrail_budget_org_singleton (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  org_id text NOT NULL CHECK (org_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$')
+);
+REVOKE ALL ON guardrail_budget_org_singleton FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION guardrail_budget_claim_org(candidate text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  installed text;
+BEGIN
+  SELECT org_id INTO installed FROM guardrail_budget_org_singleton WHERE singleton;
+  IF NOT FOUND THEN
+    INSERT INTO guardrail_budget_org_singleton (org_id) VALUES (candidate)
+      ON CONFLICT (singleton) DO NOTHING;
+    -- After waiting on a concurrent insert, read the winner in a new statement.
+    SELECT org_id INTO installed FROM guardrail_budget_org_singleton WHERE singleton;
+  END IF;
+  IF installed IS DISTINCT FROM candidate THEN
+    RAISE EXCEPTION 'guardrail budget org must match the installed org'
+      USING ERRCODE = '23514';
+  END IF;
+END;
+$$;
+
+-- Reapplying this standalone contract must honor previously stored identities.
+SELECT guardrail_budget_claim_org(org_id)
+FROM (
+  SELECT scope_id AS org_id FROM guardrail_budget_window WHERE scope_kind = 'org'
+  UNION
+  SELECT scopes_json ->> 'orgId' FROM guardrail_budget_reservation
+) AS existing WHERE org_id IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION guardrail_budget_window_single_org()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  IF NEW.scope_kind = 'org' AND EXISTS (
-    SELECT 1
-    FROM guardrail_budget_window AS existing
-    WHERE existing.scope_kind = 'org'
-      AND existing.scope_id <> NEW.scope_id
-      AND NOT (
-        existing.scope_kind = NEW.scope_kind
-        AND existing.scope_id = NEW.scope_id
-        AND existing.metric = NEW.metric
-        AND existing.window_kind = NEW.window_kind
-        AND existing.window_key = NEW.window_key
-      )
-  ) THEN
-    RAISE EXCEPTION 'guardrail budget window org scope ID must be consistent across all buckets'
-      USING ERRCODE = '23514';
+  IF NEW.scope_kind = 'org' THEN
+    PERFORM guardrail_budget_claim_org(NEW.scope_id);
   END IF;
   RETURN NEW;
 END;
@@ -278,9 +302,7 @@ DECLARE
   scope_array jsonb;
   allocation_array jsonb;
   json_org_id text;
-  org_scope_id text;
-  org_count integer;
-  installed_org_id text;
+  org_entry jsonb;
 BEGIN
   IF jsonb_typeof(NEW.scopes_json) = 'array' THEN
     scope_array := NEW.scopes_json;
@@ -294,54 +316,24 @@ BEGIN
   ELSE
     allocation_array := '[]'::jsonb;
   END IF;
-  json_org_id := NULLIF(NEW.scopes_json ->> 'orgId', '');
-  IF NEW.scopes_json ? 'orgId'
-     AND NEW.scopes_json -> 'orgId' IS NOT NULL
-     AND jsonb_typeof(NEW.scopes_json -> 'orgId') <> 'string' THEN
+  json_org_id := NEW.scopes_json ->> 'orgId';
+  IF jsonb_typeof(NEW.scopes_json -> 'orgId') NOT IN ('null', 'string') THEN
     RAISE EXCEPTION 'guardrail budget reservation orgId must be a string or null'
       USING ERRCODE = '23514';
   END IF;
-  SELECT count(DISTINCT scope_id), MIN(scope_id)
-  INTO org_count, org_scope_id
-  FROM (
-    SELECT entry ->> 'scopeId' AS scope_id
-    FROM jsonb_array_elements(scope_array) AS entry
+  FOR org_entry IN
+    SELECT entry FROM jsonb_array_elements(scope_array || allocation_array) AS entry
     WHERE entry ->> 'scopeKind' = 'org'
-    UNION ALL
-    SELECT entry ->> 'scopeId' AS scope_id
-    FROM jsonb_array_elements(allocation_array) AS entry
-    WHERE entry ->> 'scopeKind' = 'org'
-  ) AS orgs
-  WHERE scope_id IS NOT NULL;
-  IF org_count > 1 THEN
-    RAISE EXCEPTION 'multiple distinct org scope IDs are not allowed'
-      USING ERRCODE = '23514';
-  END IF;
-  IF org_count = 1 AND json_org_id IS DISTINCT FROM org_scope_id THEN
-    RAISE EXCEPTION 'guardrail budget reservation orgId must match its org scope entries'
-      USING ERRCODE = '23514';
-  END IF;
-  SELECT org_id INTO installed_org_id
-  FROM (
-    SELECT scope_id AS org_id
-    FROM guardrail_budget_window
-    WHERE scope_kind = 'org'
-    UNION ALL
-    SELECT NULLIF(scopes_json ->> 'orgId', '') AS org_id
-    FROM guardrail_budget_reservation
-    WHERE reservation_id <> NEW.reservation_id
-  ) AS installed
-  WHERE org_id IS NOT NULL
-  LIMIT 1;
-  IF installed_org_id IS NOT NULL THEN
-    IF json_org_id IS NOT NULL AND json_org_id <> installed_org_id THEN
-      RAISE EXCEPTION 'guardrail budget reservation orgId must match the installed org'
+  LOOP
+    IF json_org_id IS NULL
+       OR jsonb_typeof(org_entry -> 'scopeId') IS DISTINCT FROM 'string'
+       OR org_entry ->> 'scopeId' IS DISTINCT FROM json_org_id THEN
+      RAISE EXCEPTION 'guardrail budget reservation orgId must match every org entry'
         USING ERRCODE = '23514';
     END IF;
-    IF org_scope_id IS NOT NULL AND org_scope_id <> installed_org_id THEN
-      RAISE EXCEPTION 'guardrail budget reservation org scope must match the installed org'
-        USING ERRCODE = '23514';
-    END IF;
+  END LOOP;
+  IF json_org_id IS NOT NULL THEN
+    PERFORM guardrail_budget_claim_org(json_org_id);
   END IF;
   RETURN NEW;
 END;

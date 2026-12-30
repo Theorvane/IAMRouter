@@ -255,14 +255,14 @@ export interface OutstandingBudgetSummary {
   })[];
   readonly reservations: readonly GuardrailBudgetOutstandingReservation[];
   readonly totals: {
-    readonly settled: number;
-    readonly held: number;
-    readonly unknownRetained: number;
-    readonly outstanding: number;
+    readonly settled: GuardrailBudgetExactInteger;
+    readonly held: GuardrailBudgetExactInteger;
+    readonly unknownRetained: GuardrailBudgetExactInteger;
+    readonly outstanding: GuardrailBudgetExactInteger;
   };
   readonly carriedAcrossRollover: {
-    readonly held: number;
-    readonly unknownRetained: number;
+    readonly held: GuardrailBudgetExactInteger;
+    readonly unknownRetained: GuardrailBudgetExactInteger;
   };
 }
 
@@ -1429,9 +1429,7 @@ function invalidStateResult(row: ReservationRow): ReservationTransitionResult {
   };
 }
 
-export function createGuardrailBudgetLedger(
-  queryable: GuardrailBudgetQueryable,
-): GuardrailBudgetLedger {
+function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailBudgetLedger {
   async function advisoryLock(name: string): Promise<void> {
     await queryable.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [name]);
   }
@@ -2142,18 +2140,18 @@ export function createGuardrailBudgetLedger(
         }
         return { ...windowStateToPublic(state), carriedAcrossRollover: carried };
       });
-      let totalsSettled = 0;
-      let totalsHeld = 0;
-      let totalsUnknown = 0;
-      let carriedHeld = 0;
-      let carriedUnknown = 0;
+      let totalsSettled = 0n;
+      let totalsHeld = 0n;
+      let totalsUnknown = 0n;
+      let carriedHeld = 0n;
+      let carriedUnknown = 0n;
       for (const window of windows) {
-        totalsSettled += window.settled;
-        totalsHeld += window.held;
-        totalsUnknown += window.unknownRetained;
+        totalsSettled += BigInt(window.settled);
+        totalsHeld += BigInt(window.held);
+        totalsUnknown += BigInt(window.unknownRetained);
         if (window.carriedAcrossRollover) {
-          carriedHeld += window.held;
-          carriedUnknown += window.unknownRetained;
+          carriedHeld += BigInt(window.held);
+          carriedUnknown += BigInt(window.unknownRetained);
         }
       }
 
@@ -2217,14 +2215,14 @@ export function createGuardrailBudgetLedger(
         windows,
         reservations,
         totals: {
-          settled: totalsSettled,
-          held: totalsHeld,
-          unknownRetained: totalsUnknown,
-          outstanding: totalsHeld + totalsUnknown,
+          settled: serializeExactInteger(totalsSettled),
+          held: serializeExactInteger(totalsHeld),
+          unknownRetained: serializeExactInteger(totalsUnknown),
+          outstanding: serializeExactInteger(totalsHeld + totalsUnknown),
         },
         carriedAcrossRollover: {
-          held: carriedHeld,
-          unknownRetained: carriedUnknown,
+          held: serializeExactInteger(carriedHeld),
+          unknownRetained: serializeExactInteger(carriedUnknown),
         },
       };
     },
@@ -2249,6 +2247,56 @@ function createExclusiveRunner(): ExclusiveRunner {
   };
 }
 
+// Advisory locks are re-entrant within a transaction. Queue whole operations,
+// including reads, so no caller observes an intermediate set of counters.
+function createLedgerScope(queryable: GuardrailBudgetQueryable) {
+  const operations = createLedgerOperations(queryable);
+  const enqueue = createExclusiveRunner();
+  let closed = false;
+  const run: ExclusiveRunner = (work) =>
+    closed
+      ? Promise.reject(new Error('Guardrail budget transaction ledger is closed'))
+      : enqueue(work);
+  const ledger: GuardrailBudgetLedger = {
+    reserveBudgets: (input) => run(() => operations.reserveBudgets(input)),
+    settleReservation: (input) => run(() => operations.settleReservation(input)),
+    markReservationUnknown: (input) => run(() => operations.markReservationUnknown(input)),
+    releaseReservation: (input) => run(() => operations.releaseReservation(input)),
+    reconcileUnknownReservation: (input) =>
+      run(() => operations.reconcileUnknownReservation(input)),
+    getReservation: (id) => run(() => operations.getReservation(id)),
+    getWindowState: (key) => run(() => operations.getWindowState(key)),
+    summarizeOutstanding: (options) => run(() => operations.summarizeOutstanding(options)),
+    recordBudgetAlertIfNew: (event) => run(() => operations.recordBudgetAlertIfNew(event)),
+  };
+  return {
+    ledger,
+    close() {
+      closed = true;
+      // Promise.all may reject while other operations are still queued.
+      return enqueue(async () => undefined);
+    },
+  };
+}
+
+export function createGuardrailBudgetLedger(
+  queryable: GuardrailBudgetQueryable,
+): GuardrailBudgetLedger {
+  return createLedgerScope(queryable).ledger;
+}
+
+async function withLedger<T>(
+  tx: GuardrailBudgetQueryable,
+  work: (ledger: GuardrailBudgetLedger) => Promise<T>,
+): Promise<T> {
+  const scope = createLedgerScope(tx);
+  try {
+    return await work(scope.ledger);
+  } finally {
+    await scope.close();
+  }
+}
+
 const clientExclusiveRunners = new WeakMap<object, ExclusiveRunner>();
 
 function runnerForClient(client: GuardrailBudgetSqlClient): ExclusiveRunner {
@@ -2267,12 +2315,11 @@ async function withTransaction<T>(
 ): Promise<T> {
   return runnerForClient(client)(async () => {
     if (typeof client.transaction === 'function') {
-      return client.transaction(async (tx) => work(createGuardrailBudgetLedger(tx)));
+      return client.transaction((tx) => withLedger(tx, work));
     }
     await client.query('BEGIN');
     try {
-      const ledger = createGuardrailBudgetLedger(client);
-      const result = await work(ledger);
+      const result = await withLedger(client, work);
       await client.query('COMMIT');
       return result;
     } catch (error) {

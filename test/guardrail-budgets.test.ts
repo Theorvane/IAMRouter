@@ -1845,3 +1845,178 @@ test('Round 1 P3: MAX_SAFE_INTEGER cap plus one returns clean denial with exact 
     await db.close();
   }
 });
+
+test('transaction ledger serializes complete reservations and subsequent reads', async () => {
+  const { db, store } = await setup();
+  try {
+    const [a, b] = concurrentReserveInputs(DEC_30);
+    const [first, second, snapshot] = await store.transaction((ledger) =>
+      Promise.all([
+        ledger.reserveBudgets(a),
+        ledger.reserveBudgets(b),
+        ledger.summarizeOutstanding(),
+      ]),
+    );
+    assert.equal(first.outcome, 'reserved');
+    assert.equal(second.outcome, 'denied');
+    assert.equal(snapshot.windows.length, 25);
+    for (const window of snapshot.windows) assert.equal(window.held, 60);
+    assert.deepEqual(await store.summarizeOutstanding(), snapshot);
+  } finally {
+    await db.close();
+  }
+});
+
+test('a transaction ledger cannot access the client after callback exit', async () => {
+  const { db } = await setup();
+  const store = createGuardrailBudgetStore({
+    query: (sql, params) => db.query(sql, params ? [...params] : []),
+  });
+  try {
+    const expired = await store.transaction(async (ledger) => ledger);
+    await assert.rejects(expired.summarizeOutstanding(), /closed/);
+    await assert.rejects(expired.reserveBudgets(reserveInput()), /closed/);
+    assert.equal(await store.getReservation('res-1'), null);
+  } finally {
+    await db.close();
+  }
+});
+
+for (const scenario of ['principal', 'empty', 'denial'] as const) {
+  test(`zero-org reservation supports ${scenario} and replay without installing an org`, async () => {
+    const { db, store } = await setup();
+    try {
+      const { orgId: _orgId, ...input } = reserveInput({
+        scopes:
+          scenario === 'empty'
+            ? []
+            : [
+                {
+                  scopeKind: 'principal',
+                  scopeId: 'p',
+                  dailyTokens: scenario === 'denial' ? 50 : 100,
+                },
+              ],
+      });
+      const first = await store.reserveBudgets(input);
+      assert.equal(first.outcome, scenario === 'denial' ? 'denied' : 'reserved');
+      const replay = await store.reserveBudgets(input);
+      assert.equal(replay.outcome, first.outcome);
+      assert.equal(replay.replayed, true);
+      assert.deepEqual(
+        (await db.query('SELECT org_id FROM guardrail_budget_org_singleton')).rows,
+        [],
+      );
+    } finally {
+      await db.close();
+    }
+  });
+}
+
+test('reservation-only org claim excludes a different first window and invalid org entries', async () => {
+  const { db, store } = await setup();
+  try {
+    await store.reserveBudgets(reserveInput({ scopes: [] }));
+    await assert.rejects(
+      db.exec(`INSERT INTO guardrail_budget_window
+      (scope_kind,scope_id,metric,window_kind,window_key,updated_at)
+      VALUES ('org','other','tokens','month','utc-month:2026-12',now())`),
+      { code: '23514' },
+    );
+    assert.deepEqual((await db.query('SELECT org_id FROM guardrail_budget_org_singleton')).rows, [
+      { org_id: 'org-1' },
+    ]);
+    for (const payload of [
+      { orgId: '' },
+      { orgId: null, scopes: [{ scopeKind: 'org' }] },
+      { orgId: null, allocations: [{ scopeKind: 'org', scopeId: 'org-1' }] },
+      { orgId: '1', scopes: [{ scopeKind: 'org', scopeId: 1 }] },
+    ]) {
+      await assert.rejects(
+        db.query(
+          'UPDATE guardrail_budget_reservation SET scopes_json=$1::jsonb, revision=revision+1',
+          [JSON.stringify(payload)],
+        ),
+        { code: '23514' },
+      );
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('outstanding and carried totals preserve micro-USD above the safe integer limit', async () => {
+  const { db, store } = await setup();
+  try {
+    const day = 86400000;
+    for (const [index, usdMicros] of [Number.MAX_SAFE_INTEGER, 2].entries()) {
+      const result = await store.reserveBudgets(
+        reserveInput({
+          reservationId: `usd-${index}`,
+          requestId: `request-${index}`,
+          nowMs: DEC_30 + index * day,
+          scopes: [
+            { scopeKind: 'principal', scopeId: 'p', dailyUsdMicros: Number.MAX_SAFE_INTEGER },
+          ],
+          requested: { usdMicros, tokens: 0, requests: 0 },
+        }),
+      );
+      assert.equal(result.outcome, 'reserved');
+    }
+    const summary = await store.summarizeOutstanding({
+      includeSettled: false,
+      nowMs: DEC_30 + 2 * day,
+    });
+    assert.equal(summary.totals.held, '9007199254740993');
+    assert.equal(summary.totals.outstanding, '9007199254740993');
+    assert.equal(summary.carriedAcrossRollover.held, '9007199254740993');
+  } finally {
+    await db.close();
+  }
+});
+
+test('alert counters accept PostgreSQL bigint max and reject overflow before SQL', async () => {
+  const { db } = await setup();
+  try {
+    const base = evaluateBudgetAlert({
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      metric: 'tokens',
+      windowKind: 'day',
+      windowKey: 'utc-day:2026-12-30',
+      cap: 1,
+      settled: 1,
+      held: 0,
+      unknownRetained: 0,
+      policyVersion: 1,
+      occurredAtMs: DEC_30,
+    }).find((event) => event.kind === 'hard_stop');
+    assert.ok(base);
+    const max = '9223372036854775807';
+    for (const field of ['projected', 'cap', 'settled', 'held', 'unknownRetained']) {
+      await assert.rejects(
+        recordBudgetAlertIfNew(
+          { query: async () => assert.fail('overflow reached SQL') },
+          { ...base, [field]: '9223372036854775808' },
+        ),
+        GuardrailBudgetAlertValidationError,
+      );
+    }
+    const event = {
+      ...base,
+      projected: max,
+      cap: max,
+      held: max,
+      settled: '0',
+      unknownRetained: '0',
+    };
+    assert.equal((await recordBudgetAlertIfNew(db, event)).inserted, true);
+    assert.deepEqual(
+      (await db.query('SELECT projected::text,cap::text,held::text FROM guardrail_budget_alert'))
+        .rows,
+      [{ projected: max, cap: max, held: max }],
+    );
+  } finally {
+    await db.close();
+  }
+});
