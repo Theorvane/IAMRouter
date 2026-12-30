@@ -1,4 +1,5 @@
 import { roundRobinByAccount } from './account-diversity.ts';
+import { cacheWarmPreferred } from './cache-affinity.ts';
 import {
   fitsJevPromptBudget,
   isValidJevOption,
@@ -51,6 +52,12 @@ export interface StrategyCandidate {
   readonly fallbackTier?: number;
   /** Precomputed deterministic selection rank within an equal (priority, tier) group. */
   readonly selectionRank?: number;
+  /** Optional request-scoped cache-warm signal; only breaks equal-priority/tier ties. */
+  readonly cacheWarm?: boolean | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly capabilityEligible?: boolean | undefined;
+  readonly quotaEligible?: boolean | undefined;
+  readonly healthy?: boolean | undefined;
 }
 
 export interface StrategySelectionResult {
@@ -66,7 +73,7 @@ export interface RoutingStrategy {
   selectDetailed?(candidates: readonly StrategyCandidate[]): Promise<StrategySelectionResult>;
 }
 
-/** Lower administrator priority wins; fallbackTier then ASCII IDs break equal-priority ties. */
+/** Lower administrator priority wins; fallbackTier, evidence rank, cache warmth and ASCII IDs break equal-priority ties. */
 export function administratorOrder<T extends StrategyCandidate>(candidates: readonly T[]): T[] {
   return [...candidates].sort(
     (a, b) =>
@@ -76,11 +83,9 @@ export function administratorOrder<T extends StrategyCandidate>(candidates: read
       typeof b.selectionRank === 'number' &&
       a.selectionRank !== b.selectionRank
         ? a.selectionRank - b.selectionRank
-        : a.id < b.id
-          ? -1
-          : a.id > b.id
-            ? 1
-            : 0),
+        : 0) ||
+      Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a)) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 }
 
@@ -438,7 +443,10 @@ function selectCompactJevShortlist(
   const rowFor = (candidate: StrategyCandidate): JevSelectionRow => {
     const cached = evidenceRows.get(candidate.id);
     if (cached) return cached;
-    const row = selectionRowFromEvidence(requestState?.evidence?.[candidate.id]);
+    const evidence = requestState?.evidence?.[candidate.id];
+    const row = selectionRowFromEvidence(
+      cacheWarmPreferred(candidate) ? { ...evidence, cacheWarm: true } : evidence,
+    );
     evidenceRows.set(candidate.id, row);
     return row;
   };

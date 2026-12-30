@@ -57,6 +57,8 @@ export interface OwnedCandidate {
   readonly fallbackTier?: number;
   /** Deterministic self-service selection rank within an equal (priority, tier) group. */
   readonly selectionRank?: number;
+  /** Optional request-scoped cache-warm signal; only breaks equal-priority/tier ties. */
+  readonly cacheWarm?: boolean | undefined;
   /** Optional cooldown/circuit state key (defaults to candidate id). */
   readonly stateKey?: string;
 }
@@ -272,6 +274,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       capabilityEligible: candidate.capabilityEligible === true,
       healthy: candidate.healthy === true,
       quotaEligible: candidate.quotaEligible === true,
+      ...(candidate.cacheWarm === undefined ? {} : { cacheWarm: candidate.cacheWarm }),
       ...(candidate.stateKey === undefined ? {} : { stateKey: candidate.stateKey }),
       owned: candidate,
     });
@@ -398,7 +401,16 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     }
     const metadata = Object.freeze(
       strategyCandidates.map(
-        ({ id, priority, providerId, upstreamModelId, description, fallbackTier, selectionRank }) =>
+        ({
+          id,
+          priority,
+          providerId,
+          upstreamModelId,
+          description,
+          fallbackTier,
+          selectionRank,
+          cacheWarm,
+        }) =>
           Object.freeze({
             id,
             priority,
@@ -407,6 +419,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             ...(description === undefined ? {} : { description }),
             ...(fallbackTier === undefined ? {} : { fallbackTier }),
             ...(selectionRank === undefined ? {} : { selectionRank }),
+            ...(cacheWarm === true ? { cacheWarm: true } : {}),
           }),
       ),
     );

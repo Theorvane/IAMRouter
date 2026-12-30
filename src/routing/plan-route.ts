@@ -1,4 +1,5 @@
 import { roundRobinByAccount } from './account-diversity.ts';
+import { cacheWarmPreferred } from './cache-affinity.ts';
 import type {
   ExcludeReason,
   JevDecisionSummary,
@@ -29,6 +30,8 @@ export interface PlannedCandidate {
   /** Deterministic self-service evidence rank within an equal (priority, tier) group. */
   readonly selectionRank?: number;
   readonly description?: string;
+  /** Request-scoped same-tier tie-break hint; never overrides priority, tier or gates. */
+  readonly cacheWarm?: boolean | undefined;
   readonly disabled?: boolean;
   readonly capabilityEligible?: boolean;
   readonly quotaEligible?: boolean;
@@ -203,7 +206,9 @@ function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
     typeof b.selectionRank === 'number' &&
     a.selectionRank !== b.selectionRank
       ? a.selectionRank - b.selectionRank
-      : compareId(a.id, b.id))
+      : 0) ||
+    Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a)) ||
+    compareId(a.id, b.id)
   );
 }
 

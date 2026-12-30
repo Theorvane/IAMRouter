@@ -57,7 +57,7 @@ export interface JevOptionEvidence {
   readonly response?: JevOptionResponseEvidence;
   /** Reviewed selection buckets; never prompt text or raw provider payloads. */
   readonly selection?: JevSelectionRow;
-  /** Optional verified prefix-cache warmth reserved for THE-290 PR 3: true warm, false verified cold, absent unknown. */
+  /** Verified prefix-cache warmth from the request-scoped LRU lookup: true warm, false verified cold, absent unknown. */
   readonly cacheWarm?: boolean;
 }
 

@@ -51,6 +51,7 @@ import {
 } from '../providers/public-endpoint-network.ts';
 import { parseQuotaObservations } from '../providers/quota-observation.ts';
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
+import { type CacheWarmScope, createCacheWarmStore } from '../routing/cache-affinity.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   type AttemptAbortCause,
@@ -118,6 +119,7 @@ import {
   OwnedRequestUnsupported,
   type PublishedModel,
 } from './chat-handler.ts';
+import { snapshotSessionId } from './chat-parameters.ts';
 import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
@@ -632,6 +634,7 @@ export interface ModelProbeResult {
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
   const scopes = new WeakMap<object, ProbeScope>();
+  const cacheWarm = createCacheWarmStore({ now });
   const googleCacheScopes = new Map<
     string,
     {
@@ -644,7 +647,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   >();
   function pruneGoogleCacheScopes(atMs: number): void {
     for (const [name, entry] of googleCacheScopes)
-      if (entry.expiresAtMs <= atMs) googleCacheScopes.delete(name);
+      if (entry.expiresAtMs <= atMs) {
+        googleCacheScopes.delete(name);
+        cacheWarm.invalidate({
+          principalId: entry.principalId,
+          handle: name,
+          handleKind: 'google-cache',
+        });
+      }
   }
   function rememberGoogleCacheScope(
     name: string,
@@ -659,9 +669,23 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   ): void {
     pruneGoogleCacheScopes(atMs);
     while (googleCacheScopes.size >= MAX_GOOGLE_CACHED_CONTENT_SCOPES) {
-      const oldest = googleCacheScopes.keys().next().value;
+      const oldest = googleCacheScopes.entries().next().value;
       if (oldest === undefined) break;
-      googleCacheScopes.delete(oldest);
+      const [oldestName, oldestEntry] = oldest;
+      googleCacheScopes.delete(oldestName);
+      cacheWarm.invalidate({
+        principalId: oldestEntry.principalId,
+        handle: oldestName,
+        handleKind: 'google-cache',
+      });
+    }
+    const previous = googleCacheScopes.get(name);
+    if (previous) {
+      cacheWarm.invalidate({
+        principalId: previous.principalId,
+        handle: name,
+        handleKind: 'google-cache',
+      });
     }
     googleCacheScopes.set(name, scope);
   }
@@ -1069,7 +1093,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     )
       throw new SelfServiceError(503);
     const requestScope = scope;
-    const { principal, requestId, request } = input;
+    const { principal, requestId, request: rawRequest } = input;
+    let sessionHandle: string | undefined;
+    try {
+      sessionHandle = snapshotSessionId(rawRequest.session_id);
+    } catch {
+      throw new OwnedRequestUnsupported('invalid_request');
+    }
+    let request = rawRequest;
+    if (sessionHandle !== undefined) {
+      // Explicit validated session_id is consumed locally as an opaque cache-warm handle only.
+      const { session_id: _sessionId, ...withoutSession } = rawRequest;
+      request = withoutSession;
+    }
     const { router } = requestScope.resolved;
     const playground = requestScope.playground;
     const probing = scope.probe !== undefined;
@@ -1088,6 +1124,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       return { status: 'denied' as const, reason };
     };
     if (!scope.resolved.models.length) {
+      if (sessionHandle !== undefined)
+        cacheWarm.invalidate({
+          principalId: principal.id,
+          handle: sessionHandle,
+          handleKind: 'session',
+        });
       if (scope.resolved.modalityUnsupported)
         throw new OwnedRequestUnsupported('model_modality_unsupported');
       return denial('no-candidates');
@@ -1096,8 +1138,30 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     try {
       googleCacheOptions = snapshotGoogleCacheOptions(request.google_cache);
     } catch {
+      if (sessionHandle !== undefined)
+        cacheWarm.invalidate({
+          principalId: principal.id,
+          handle: sessionHandle,
+          handleKind: 'session',
+        });
       throw new OwnedRequestUnsupported('invalid_request');
     }
+    const explicitHandle =
+      sessionHandle !== undefined
+        ? { handleKind: 'session' as const, handle: sessionHandle }
+        : googleCacheOptions?.mode === 'reference' && googleCacheOptions.name !== undefined
+          ? { handleKind: 'google-cache' as const, handle: googleCacheOptions.name }
+          : undefined;
+    const handleScope =
+      explicitHandle === undefined ? undefined : { principalId: principal.id, ...explicitHandle };
+    let pendingCacheWarm: CacheWarmScope | undefined;
+    let cacheWarmInvalidated = false;
+    const invalidateCacheWarm = () => {
+      pendingCacheWarm = undefined;
+      if (!handleScope) return;
+      cacheWarm.invalidate(handleScope);
+      cacheWarmInvalidated = true;
+    };
     const outputTokens =
       request.max_completion_tokens ??
       request.max_tokens ??
@@ -1106,7 +1170,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     // Include schema/metadata and reserve room for a longer upstream model ID and wire fields.
     const inputTokens = Buffer.byteLength(JSON.stringify(bounded)) + 512;
     const resolvedById = new Map<string, RegisteredModel>();
-    const accountsById = new Map<string, SelfServiceAccount>();
     // Preserve the previous find-first behavior even for damaged duplicate definitions.
     for (const model of scope.resolved.models)
       if (!resolvedById.has(model.id)) resolvedById.set(model.id, model);
@@ -1122,23 +1185,42 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ) ||
           m.capabilities.includes('tools')),
     );
-    if (request.modalities?.some((v) => v !== 'text') || !capable.length)
+    if (request.modalities?.some((v) => v !== 'text') || !capable.length) {
+      invalidateCacheWarm();
       throw new OwnedRequestUnsupported();
+    }
     const referencedCache =
       googleCacheOptions?.mode === 'reference' ? googleCacheOptions.name : undefined;
     const cacheScope = referencedCache ? googleCacheScopes.get(referencedCache) : undefined;
     if (referencedCache !== undefined) {
       if (!cacheScope || cacheScope.expiresAtMs <= now()) {
-        if (cacheScope) googleCacheScopes.delete(referencedCache);
+        if (cacheScope) {
+          cacheWarm.invalidate({
+            principalId: cacheScope.principalId,
+            handle: referencedCache,
+            handleKind: 'google-cache',
+          });
+          googleCacheScopes.delete(referencedCache);
+        }
+        invalidateCacheWarm();
         throw new OwnedRequestUnsupported('invalid_request');
       }
-      if (cacheScope.principalId !== principal.id)
+      if (cacheScope.principalId !== principal.id) {
+        invalidateCacheWarm();
         throw new OwnedRequestUnsupported('invalid_request');
+      }
     }
+    const accountsById = new Map<string, SelfServiceAccount>();
     const compatible: RegisteredModel[] = [];
     for (const model of capable) {
       if (cacheScope?.hasFunctions === true && !model.capabilities.includes('tools')) continue;
-      const account = await models.account(model.accountId);
+      let account: SelfServiceAccount | undefined;
+      try {
+        account = await models.account(model.accountId);
+      } catch (error) {
+        invalidateCacheWarm();
+        throw error;
+      }
       if (!account) continue;
       accountsById.set(model.accountId, account);
       if (
@@ -1166,7 +1248,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       )
         compatible.push(model);
     }
-    if (!compatible.length) throw new OwnedRequestUnsupported('invalid_request');
+    if (!compatible.length) {
+      invalidateCacheWarm();
+      throw new OwnedRequestUnsupported('invalid_request');
+    }
     capable = compatible;
     const visionRequired = hasInlineImages(bounded.messages);
     if (visionRequired) {
@@ -1179,7 +1264,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       capable = capable.filter((model) =>
         positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`)),
       );
-      if (!capable.length) throw new OwnedRequestUnsupported();
+      if (!capable.length) {
+        invalidateCacheWarm();
+        throw new OwnedRequestUnsupported();
+      }
     }
     const visionSupported = async (model: RegisteredModel): Promise<boolean> => {
       if (!visionRequired) return true;
@@ -1188,8 +1276,56 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       ]);
       return positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`));
     };
+    const cacheWarmScopeFor = (
+      model: RegisteredModel,
+      account: SelfServiceAccount,
+    ): CacheWarmScope | undefined =>
+      handleScope === undefined
+        ? undefined
+        : {
+            principalId: principal.id,
+            handle: handleScope.handle,
+            handleKind: handleScope.handleKind,
+            origin: account.origin,
+            accountId: model.accountId,
+            modelId: model.upstreamModelId,
+            candidateId: model.id,
+            providerKind: account.providerKind,
+            credentialRevision: account.credentialUpdatedAtMs,
+            accountRevision: account.updatedAtMs,
+          };
+    async function cacheWarmQuotaAvailable(account: SelfServiceAccount): Promise<boolean> {
+      if (account.quotaLimit === null) return true;
+      if (
+        !Number.isSafeInteger(account.quotaLimit) ||
+        account.quotaLimit < 1 ||
+        isUnmeasurableQuota(account.quotaUnit)
+      )
+        return false;
+      const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(account.quotaUnit ?? '');
+      const quotaUnits = tokens ? inputTokens + outputTokens : 1;
+      const windowMs = Math.max(
+        QUOTA_WINDOWS[account.quotaUnit ?? ''] ?? 0,
+        QUOTA_RESETS[account.quotaResetPolicy ?? ''] ?? 0,
+      );
+      if (!windowMs) return false;
+      try {
+        const used = await connection.query(
+          'SELECT count(*)::text AS requests,COALESCE(sum(quota_units),0)::text AS tokens FROM self_service_attempt_liabilities WHERE provider_id=$1 AND occurred_at_ms >= $2',
+          [account.id, Math.max(0, now() - windowMs)],
+        );
+        const row = used.rows[0] as { requests?: unknown; tokens?: unknown } | undefined;
+        const units = Number(tokens ? row?.tokens : row?.requests);
+        return Number.isSafeInteger(units) && units + quotaUnits <= account.quotaLimit;
+      } catch {
+        return false;
+      }
+    }
     const running = active.get(principal.id) ?? 0;
-    if (running >= 4) return denial('limit');
+    if (running >= 4) {
+      invalidateCacheWarm();
+      return denial('limit');
+    }
     active.set(principal.id, running + 1);
     const routeDeadlineAt = now() + router.totalTimeoutMs;
     const routeTimeout = AbortSignal.timeout(router.totalTimeoutMs);
@@ -2205,6 +2341,27 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           }
         }
       }
+      const cacheWarmByModelId = new Map<string, boolean>();
+      const cacheWarmQuotaByAccountId = new Map<string, boolean>();
+      if (handleScope) {
+        const stamp = now();
+        for (const model of capable) {
+          if (probing || model.enabled !== true) continue;
+          const healthKey = modelHealthKey(model.accountId, model.upstreamModelId);
+          if (!isHealthSelectable(healthMap?.get(healthKey), stamp)) continue;
+          if (softCooldowns.isCooled(model.accountId, model.upstreamModelId, stamp)) continue;
+          const account = accountsById.get(model.accountId);
+          if (!account) continue;
+          const scope = cacheWarmScopeFor(model, account);
+          if (!scope || !cacheWarm.lookup(scope, { refresh: false })) continue;
+          let quotaAvailable = cacheWarmQuotaByAccountId.get(account.id);
+          if (quotaAvailable === undefined) {
+            quotaAvailable = await cacheWarmQuotaAvailable(account);
+            cacheWarmQuotaByAccountId.set(account.id, quotaAvailable);
+          }
+          if (quotaAvailable) cacheWarmByModelId.set(model.id, true);
+        }
+      }
       const requestFingerprint = requestScope.resolved.fingerprint;
       const signalsForEvidence = buildJevRequestState({
         request,
@@ -2370,7 +2527,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               ok200: entry.ok200,
               ...(entry.latencyMs === undefined ? {} : { latencyMs: entry.latencyMs }),
             })),
-            cacheWarm: undefined,
+            cacheWarm: cacheWarmByModelId.get(model.id),
             demandTokens: evidenceDemandTokens,
           }),
         );
@@ -2439,7 +2596,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   });
                   const evidence: Record<string, JevOptionEvidence> = {};
                   for (const candidate of candidates) {
-                    evidence[candidate.id] = buildEvidenceFor(candidate.id);
+                    evidence[candidate.id] = {
+                      ...buildEvidenceFor(candidate.id),
+                      ...(cacheWarmByModelId.get(candidate.id) === true ? { cacheWarm: true } : {}),
+                    };
                   }
                   const decision = await waitForStreamOperation(
                     client.decide({
@@ -2525,6 +2685,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               const rank = selectionRankById.get(m.id);
               return rank === undefined ? {} : { selectionRank: rank };
             })(),
+            ...(cacheWarmByModelId.get(m.id) === true ? { cacheWarm: true } : {}),
             stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
           };
         }),
@@ -2881,6 +3042,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           },
         },
       });
+      if (handleScope) {
+        if (result.status === 'invoked') {
+          const model = resolvedById.get(result.candidate.id);
+          const account = model ? accountsById.get(model.accountId) : undefined;
+          const scope = model && account ? cacheWarmScopeFor(model, account) : undefined;
+          if (scope) pendingCacheWarm = scope;
+          else invalidateCacheWarm();
+        } else {
+          invalidateCacheWarm();
+        }
+      }
       if (result.status === 'failed' && result.reason === 'reservation-reconciliation')
         return {
           status: 'failed',
@@ -2898,12 +3070,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         : result;
     } finally {
       if (playground) routeTimeout.removeEventListener('abort', deadlineExpired);
+      let completed = false;
       try {
         if (handle) await reservations.complete(handle);
+        completed = true;
       } finally {
-        const count = (active.get(principal.id) ?? 1) - 1;
-        if (count) active.set(principal.id, count);
-        else active.delete(principal.id);
+        try {
+          if (completed && pendingCacheWarm) cacheWarm.record(pendingCacheWarm);
+          else if (handleScope && (!completed || !cacheWarmInvalidated)) invalidateCacheWarm();
+        } finally {
+          const count = (active.get(principal.id) ?? 1) - 1;
+          if (count) active.set(principal.id, count);
+          else active.delete(principal.id);
+        }
       }
     }
   };
@@ -3424,6 +3603,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const entry = googleCacheScopes.get(input.name);
     if (!entry || entry.expiresAtMs <= now()) {
       if (entry) googleCacheScopes.delete(input.name);
+      cacheWarm.invalidate({
+        principalId: entry?.principalId ?? principal.id,
+        handle: input.name,
+        handleKind: 'google-cache',
+      });
       throw new SelfServiceError(400);
     }
     if (entry.principalId !== principal.id) throw new SelfServiceError(403);
@@ -3478,11 +3662,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     if (response.status === 404 || response.status === 410) {
       googleCacheScopes.delete(input.name);
+      cacheWarm.invalidate({
+        principalId: entry.principalId,
+        handle: input.name,
+        handleKind: 'google-cache',
+      });
       return { deleted: true };
     }
     if (response.status < 200 || response.status >= 300)
       throw new SelfServiceError(response.status === 403 ? 403 : 503);
     googleCacheScopes.delete(input.name);
+    cacheWarm.invalidate({
+      principalId: entry.principalId,
+      handle: input.name,
+      handleKind: 'google-cache',
+    });
     return { deleted: true };
   }
   const embeddings = createEmbeddingRuntime({
