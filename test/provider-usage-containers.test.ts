@@ -138,6 +138,8 @@ for (const kind of ['openai', 'anthropic', 'google', 'openai-replay'] as const) 
         promptTokens: null,
         completionTokens: null,
         totalTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
       });
       assert.equal(records[0]?.outcome, 'succeeded');
       assert.equal(

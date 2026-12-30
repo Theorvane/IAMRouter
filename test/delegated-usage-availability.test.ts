@@ -150,6 +150,8 @@ for (const scenario of scenarios) {
       promptTokens: scenario.counts[0],
       completionTokens: scenario.counts[1],
       totalTokens: scenario.counts[2],
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
     });
     assert.equal(records[0]?.routeKind, 'managed');
     assert.equal(records[0]?.outcome, 'succeeded');

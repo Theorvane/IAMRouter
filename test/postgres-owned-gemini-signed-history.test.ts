@@ -383,7 +383,12 @@ for (const base of ['/v1', '/api/v1'])
             record_attempt_id: `${request_id}/managed/1`,
             outcome: 'succeeded',
             candidate_id: 'direct-slot',
-            usage: { status: 'reported', promptTokens: 2, completionTokens: 3, totalTokens: 5 },
+            usage: {
+              status: 'reported',
+              promptTokens: 2,
+              completionTokens: 3,
+              totalTokens: 5,
+            },
             billed: null,
           })),
         );

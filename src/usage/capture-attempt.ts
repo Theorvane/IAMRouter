@@ -22,6 +22,8 @@ export interface AttemptUsageInput extends AuditAttribution {
   readonly possiblyBilled: boolean;
   readonly possibleDuplicate: boolean;
   readonly response?: unknown;
+  /** Already-captured provider usage snapshot; avoids re-reading response getters. */
+  readonly responseUsage?: unknown;
   /** Trusted applicable flat-token version selected by the caller at attempt start. */
   readonly priceSnapshot?: FlatTokenPriceSnapshot | null;
 }
@@ -57,7 +59,12 @@ export async function captureAttemptUsage(
     outcome: input.outcome,
     possiblyBilled: input.possiblyBilled,
     possibleDuplicate: input.possibleDuplicate,
-    providerUsage: input.outcome === 'succeeded' ? providerUsage(input.response) : undefined,
+    providerUsage:
+      input.outcome === 'succeeded'
+        ? Object.hasOwn(input, 'responseUsage')
+          ? input.responseUsage
+          : providerUsage(input.response)
+        : undefined,
   });
   const estimatedCost =
     input.outcome === 'succeeded' ? estimateUsageCost(record.usage, input.priceSnapshot) : null;

@@ -40,11 +40,16 @@ export function parseStoredUsageRecord(value: unknown): UsageRecord {
     !['reported', 'partial', 'missing', 'invalid'].includes(String(usage.status)) ||
     !['promptTokens', 'completionTokens', 'totalTokens'].every(
       (key) => usage[key] === null || count(usage[key]),
+    ) ||
+    !['cacheReadTokens', 'cacheWriteTokens'].every(
+      (key) => usage[key] === undefined || usage[key] === null || count(usage[key]),
     )
   ) {
     throw new InvalidUsageRecordInput();
   }
 
+  const cacheReadTokens = usage.cacheReadTokens;
+  const cacheWriteTokens = usage.cacheWriteTokens;
   const providerUsage: Record<string, unknown> = {};
   if (usage.status === 'invalid') {
     providerUsage.prompt_tokens = -1;
@@ -52,6 +57,12 @@ export function parseStoredUsageRecord(value: unknown): UsageRecord {
     if (usage.promptTokens !== null) providerUsage.prompt_tokens = usage.promptTokens;
     if (usage.completionTokens !== null) providerUsage.completion_tokens = usage.completionTokens;
     if (usage.totalTokens !== null) providerUsage.total_tokens = usage.totalTokens;
+    if (count(cacheReadTokens) || count(cacheWriteTokens)) {
+      providerUsage.prompt_tokens_details = {
+        ...(count(cacheReadTokens) ? { cached_tokens: cacheReadTokens } : {}),
+        ...(count(cacheWriteTokens) ? { cache_write_tokens: cacheWriteTokens } : {}),
+      };
+    }
   }
   const normalized = buildUsageRecord({
     principalId: stored.principalId,
@@ -79,7 +90,9 @@ export function parseStoredUsageRecord(value: unknown): UsageRecord {
     normalized.usage.status !== usage.status ||
     normalized.usage.promptTokens !== usage.promptTokens ||
     normalized.usage.completionTokens !== usage.completionTokens ||
-    normalized.usage.totalTokens !== usage.totalTokens
+    normalized.usage.totalTokens !== usage.totalTokens ||
+    normalized.usage.cacheReadTokens !== (cacheReadTokens ?? null) ||
+    normalized.usage.cacheWriteTokens !== (cacheWriteTokens ?? null)
   ) {
     throw new InvalidUsageRecordInput();
   }

@@ -89,10 +89,13 @@ export function OverviewView({
         if (!active) return;
         if (res.status === 401) {
           active = false;
+          setOverview(null);
+          setOverviewState('unavailable');
           onUnauthenticated();
           return;
         }
         if (!res.ok) {
+          setOverview(null);
           setOverviewState('unavailable');
           return;
         }
@@ -108,11 +111,15 @@ export function OverviewView({
           setOverview(body as OverviewSummaryViewPayload);
           setOverviewState('ready');
         } else if (active) {
+          setOverview(null);
           setOverviewState('unavailable');
         }
       })
       .catch(() => {
-        if (active) setOverviewState('unavailable');
+        if (active) {
+          setOverview(null);
+          setOverviewState('unavailable');
+        }
       });
 
     if (canReadAccounts) {

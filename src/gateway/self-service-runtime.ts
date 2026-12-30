@@ -1126,7 +1126,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
-    const completions = new Map<string, ChatCompletion>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1718,7 +1717,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 },
               }
             : completion;
-        completions.set(model.id, responseCompletion);
         return responseCompletion;
       } catch (error) {
         if (
@@ -2548,21 +2546,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           writeUsage: async (record) => {
             const attempt = attempts.get(record.selectedCandidateId ?? '');
             if (!attempt || attempt.id !== record.attemptId) throw new SelfServiceError(503);
-            const completion = completions.get(record.selectedCandidateId ?? '');
-            const usage = {
-              ...record,
-              upstreamBilledCost: null,
-              ...(completion
-                ? {
-                    usage: {
-                      status: completion.usage ? ('reported' as const) : ('missing' as const),
-                      promptTokens: completion.usage?.prompt_tokens ?? null,
-                      completionTokens: completion.usage?.completion_tokens ?? null,
-                      totalTokens: completion.usage?.total_tokens ?? null,
-                    },
-                  }
-                : {}),
-            };
+            const usage = { ...record, upstreamBilledCost: null };
             if (handle)
               await reservations.handoff(
                 principal.id,

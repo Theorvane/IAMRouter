@@ -200,12 +200,27 @@ for (const mode of ['nonstream', 'text-stream', 'function-stream'] as const)
         const output = await cacheUsageOutput(response, mode);
         assert.deepEqual(output.usage, s.status === 'reported' ? s.usage : undefined);
         assert.equal(f.records.length, 1);
+        const recordDetails =
+          s.status === 'reported' || s.status === 'partial'
+            ? (
+                s.usage as
+                  | {
+                      readonly prompt_tokens_details?: {
+                        readonly cached_tokens?: number;
+                        readonly cache_write_tokens?: number;
+                      };
+                    }
+                  | undefined
+              )?.prompt_tokens_details
+            : undefined;
         assert.deepEqual(f.records[0]?.usage, {
           status: s.status,
           promptTokens: s.prompt,
           completionTokens:
             s.status === 'invalid' || s.status === 'missing' ? null : s.native.output_tokens,
           totalTokens: s.total,
+          cacheReadTokens: recordDetails?.cached_tokens ?? null,
+          cacheWriteTokens: recordDetails?.cache_write_tokens ?? null,
         });
         assert.equal(f.records[0]?.actualInferenceProviderId, 'anthropic');
         assert.equal(f.records[0]?.upstreamBilledCost, null);

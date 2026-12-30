@@ -225,6 +225,8 @@ for (const base of ['/v1', '/api/v1']) {
       promptTokens: 3,
       completionTokens: 2,
       totalTokens: 7,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
     });
     assert.equal(f.usage[0]?.actualInferenceProviderId, 'google');
     assert.doesNotMatch(JSON.stringify([f.usage, f.audits]), /private|fixture-provider-key/u);
