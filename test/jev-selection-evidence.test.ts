@@ -1268,6 +1268,71 @@ test('courtesies and follow-up instructions end a translation list without addin
   }
 });
 
+test('explicit translations in follow-up instructions require all additional targets', () => {
+  for (const [ending, extra] of [
+    ['and include a French translation.', ['fr']],
+    [', also add a Japanese translation.', ['ja']],
+    ['and append German and French translations.', ['de', 'fr']],
+    ['and give me a translation in French.', ['fr']],
+    ['and include translation in French.', ['fr']],
+    [', then provide translation in German.', ['de']],
+    ['and provide a translation into German.', ['de']],
+    ['and return a translation to French.', ['fr']],
+    ['and translate it in Japanese.', ['ja']],
+    ['and translate this into French.', ['fr']],
+    ['and translate that to German.', ['de']],
+    ['and translate in French and German.', ['fr', 'de']],
+    ['and output a “French” translation, please.', ['fr']],
+    [', plus a French translation.', ['fr']],
+    [', with a German translation.', ['de']],
+    ['and also a French translation.', ['fr']],
+    ['and also French translations.', ['fr']],
+    ['and a translation in French.', ['fr']],
+    ['and include a German and a French translation.', ['de', 'fr']],
+    ['and include a German translation in French.', ['de', 'fr']],
+    ['and a German translation.', ['de']],
+    ['and include a French translation and translate that in German.', ['fr', 'de']],
+    ['and keep it formal, then include a Japanese translation.', ['ja']],
+  ] as const) {
+    const text = `Translate hello to Spanish${ending.startsWith(',') ? '' : ' '}${ending}`;
+    const prompt = classifyRoutingPrompt({ text });
+    const languages = ['en', 'es', ...extra];
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const evidence = { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] } as const;
+    const partial = evaluateCandidateTierAndLanguage({ prompt, evidence, nowMs: 1_000_000 });
+    assert.equal(partial.allowed, false, text);
+    assert.equal(partial.reason, 'language_unsupported', text);
+    const complete = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...evidence, supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(complete.allowed, true, text);
+  }
+});
+
+test('unresolved translation targets in follow-ups deny even fully covered initial requests', () => {
+  for (const ending of [
+    'include a Finnish translation.',
+    'include a German and Finnish translation.',
+    'include Finnish and German translations.',
+    'also add a "constructor" translation.',
+    'provide a translation in Finnish.',
+    'translate it in Finnish.',
+  ]) {
+    const text = `Translate hello to Spanish and ${ending}`;
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es', 'de'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
 test('an unresolved coordinated source or target denies even with the first language covered', () => {
   for (const text of [
     "Translate 'hello' into 'Spanish' and 'Finnish'",
@@ -1349,6 +1414,14 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     'Write something in C min.',
     'Write a piece in the key of C.',
     'Write a melody in C# minor.',
+    'Write a song in the key of C.',
+    'Write a song in the key of C#.',
+    'Write a chord progression in C.',
+    'Write a musical piece in C.',
+    ...['major', 'minor', 'sharp', 'flat'].map((key) => `Write a melody in C ${key}.`),
+    ...['dorian', 'lydian', 'mixolydian', 'phrygian', 'aeolian', 'locrian', 'ionian'].map(
+      (mode) => `Write eight bars in C ${mode}.`,
+    ),
     ...[
       'melody',
       'song',
@@ -1412,6 +1485,15 @@ test('explicit programming and query requests require high tier', () => {
     classifyRoutingPrompt({ text: 'Implement a hash map in C' }),
     classifyRoutingPrompt({ text: 'Write a parser for chord symbols in C' }),
     classifyRoutingPrompt({ text: 'Write a parser in C#' }),
+    classifyRoutingPrompt({ text: 'Write a hash map to store game scores in C' }),
+    classifyRoutingPrompt({ text: 'Write a music streaming server in C#' }),
+    classifyRoutingPrompt({ text: 'Write a MIDI player in C' }),
+    classifyRoutingPrompt({ text: 'Write a music player in C#' }),
+    classifyRoutingPrompt({ text: 'Write a song database in C' }),
+    classifyRoutingPrompt({ text: 'Write a chord analyzer in C#' }),
+    classifyRoutingPrompt({ text: 'Write a parser for a song in C' }),
+    classifyRoutingPrompt({ text: 'Write a hash map to store a game score in C' }),
+    classifyRoutingPrompt({ text: 'Write a melody in C and build a player in C#' }),
     classifyRoutingPrompt({ text: 'Write a linked list in Java' }),
     classifyRoutingPrompt({ text: 'Write a binary search in Ruby' }),
     classifyRoutingPrompt({ text: 'Build a tokenizer using Go' }),

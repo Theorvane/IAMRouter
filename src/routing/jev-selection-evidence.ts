@@ -571,18 +571,66 @@ const KOREAN_OPEN_QUESTION_CUES = [
   '나요',
   '까요',
 ];
-const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslation\b|\btranslating\b|번역/u;
+const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslations?\b|\btranslating\b|번역/u;
 const TRANSLATION_QUOTED_TEXT_PATTERN = /\btranslate\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”)/u;
-const TRANSLATION_DIRECTION_PATTERN = /\b(from|to|into)\s+/gu;
+const TRANSLATION_DIRECTION_PATTERN =
+  /\b(from|to|into|(?:translations?|translate(?: it| this| that)?) in)\s+/gu;
 const TRANSLATION_INFINITIVE_PATTERN =
   /\b(?:how|easy|simple|hard|difficult) to (?=read\b|understand\b|say\b|pronounce\b|use\b|follow\b|remember\b)/gu;
 // Keep quoted names whole so an unsupported name cannot resolve by its first word.
 const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
 const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
+const TRANSLATION_TERM_PATTERN = /'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|[\w-]+|[^\s]/gu;
+
+// Give "a German and French translation" the same list parser as "to German and French".
+// Find the whole coordinated modifier before resolving any names, including unknown ones.
+function normalizeTranslationTargets(instructions: string): string {
+  const terms = [...instructions.matchAll(TRANSLATION_TERM_PATTERN)];
+  const term = (index: number) => terms[index]?.[0] ?? '';
+  let normalized = '';
+  let cursor = 0;
+  for (const [i, noun] of terms.entries()) {
+    if (!/^translations?$/u.test(noun[0])) continue;
+    if (
+      /^(?:in|into|to)$/u.test(term(i + 1)) &&
+      TRANSLATION_INSTRUCTION_PATTERN.test(term(i - 1))
+    ) {
+      continue;
+    }
+    const names: string[] = [];
+    let first = i - 1;
+    while (first >= 0) {
+      const name = term(first);
+      if (
+        !TRANSLATION_LANGUAGE_PATTERN.test(name) ||
+        /^(?:a|an|the|this|that|your|my|its|translations?)$/u.test(name)
+      ) {
+        break;
+      }
+      names.push(name);
+      if (/^(?:a|an|the)$/u.test(term(first - 1))) first--;
+      const separator = term(first - 1);
+      if (!/^(?:and|[,&/])$/u.test(separator)) break;
+      const previous = first - (separator === 'and' && term(first - 2) === ',' ? 3 : 2);
+      if (/^translations?$/u.test(term(previous))) break;
+      first = previous;
+    }
+    if (names.length === 0) continue;
+    if (term(first - 1) === 'also') first--;
+    const start = terms[first]?.index;
+    if (start === undefined || start < cursor) continue;
+    normalized += instructions.slice(cursor, start);
+    if (!/^(?:to|into|from|in)$/u.test(term(first - 1))) normalized += 'to ';
+    normalized += `${names.reverse().join(' and ')} `;
+    cursor = noun.index;
+  }
+  return normalized + instructions.slice(cursor);
+}
+
 const TRANSLATION_CLOSING_PATTERN =
   /^(?:please|thanks|thank you|if possible|if you (?:can|could|would)|when possible|much appreciated)\b/u;
 const TRANSLATION_INSTRUCTION_PATTERN =
-  /^(?:(?:then|also|next|finally|kindly) )?(?:keep|make|preserve|use|do|don't|format|explain|return|give|tell|show|include|exclude|avoid|add|provide|maintain|ensure|leave|write|summarize|translate|compare|list|output|spell|pronounce|note|retain|omit|put)\b/u;
+  /^(?:(?:then|also|next|finally|kindly) )?(?:keep|make|preserve|use|do|don't|format|explain|return|give|tell|show|include|exclude|avoid|add|provide|maintain|ensure|leave|write|summarize|translate|compare|list|output|spell|pronounce|note|retain|omit|put|append|plus|with)\b/u;
 const TRANSLATION_KOREAN_TARGET_PATTERN = /([가-힣]{1,8})(?:으로|로)\s*번역/u;
 const TRANSLATION_EASY_PATTERN =
   /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+['"‘“]?[a-z][a-z-]{1,20}['"’”]?[.!?]*$/u;
@@ -601,24 +649,22 @@ const PROGRAMMING_REQUEST_PATTERN =
 const PROGRAMMING_SUBJECT_PATTERN =
   /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
-const MUSICAL_CONTEXT_PATTERN =
-  /\b(?:melody|melodies|songs?|chords?|scores?|symphony|sonatas?|pieces?|ballads?|tunes?|verses?|music|key of c)\b/u;
-const IMPLEMENTATION_CONTEXT_PATTERN =
-  /\b(?:implement|compile|program|software|parser|cli|gcc|clang|compiler)\b/u;
-const C_SHARP_PATTERN = /\bc#(?![ -](?:maj(?:or)?|min(?:or)?)\b)/u;
-const C_TARGET_PATTERN = /\b(?:in|using) c\b(?![#♯♭]|[ -](?:maj(?:or)?|min(?:or)?|sharp|flat)\b)/u;
+const MUSICAL_KEY_PATTERN =
+  /\bkey of c\b#?|\bc#?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
+const MUSICAL_WORK_IN_C_PATTERN =
+  /\b(write|create|compose|arrange|play|give me) (?:(?:a|an|the|this|my) )?(?:melody|song|chord(?: progression)?|score|symphony|sonata|(?:musical )?piece|ballad|tune|verse) in c\b(?!#)/gu;
 
 function hasProgrammingTarget(inspection: string): boolean {
   // Search each clause once for a request, then scan only the suffix for its target.
   for (const clause of inspection.split(/[.!?;](?:\s|$)/u)) {
-    const musical =
-      MUSICAL_CONTEXT_PATTERN.test(clause) && !IMPLEMENTATION_CONTEXT_PATTERN.test(clause);
-    if (!musical && C_SHARP_PATTERN.test(clause)) return true;
-    const subject = PROGRAMMING_SUBJECT_PATTERN.exec(clause);
+    // Remove only the musical reference, leaving independent C and C# targets intact.
+    const text = clause.replace(MUSICAL_KEY_PATTERN, ' ').replace(MUSICAL_WORK_IN_C_PATTERN, '$1 ');
+    if (/\bc#/u.test(text)) return true;
+    const subject = PROGRAMMING_SUBJECT_PATTERN.exec(text);
     if (subject === null) continue;
-    const request = clause.slice(subject.index + subject[0].length);
+    const request = text.slice(subject.index + subject[0].length);
     if (PROGRAMMING_TARGET_PATTERN.test(request)) return true;
-    if (!musical && C_TARGET_PATTERN.test(request)) return true;
+    if (/\b(?:in|using) c\b(?![♯♭])/u.test(request)) return true;
   }
   return false;
 }
@@ -663,9 +709,11 @@ export function classifyRoutingPrompt(
   let translationMissingPair = false;
   const translationTargets: string[] = [];
   if (translationIntent) {
-    const instructions = inspection
-      .replace(TRANSLATION_QUOTED_TEXT_PATTERN, '')
-      .replace(TRANSLATION_INFINITIVE_PATTERN, '');
+    const instructions = normalizeTranslationTargets(
+      inspection
+        .replace(TRANSLATION_QUOTED_TEXT_PATTERN, '')
+        .replace(TRANSLATION_INFINITIVE_PATTERN, ''),
+    );
     for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
       let rest = instructions.slice(direction.index + direction[0].length);
       while (true) {
@@ -686,6 +734,7 @@ export function classifyRoutingPrompt(
         // Only unquoted clause starters can end a list. Unknown names still deny.
         if (
           /^(?:from|to|into)\s+/u.test(rest) ||
+          /^(?:also )?(?:an? |the )?translations? (?:in|to|into) /u.test(rest) ||
           TRANSLATION_CLOSING_PATTERN.test(rest) ||
           TRANSLATION_INSTRUCTION_PATTERN.test(rest)
         ) {
