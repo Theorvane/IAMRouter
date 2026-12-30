@@ -8,11 +8,23 @@ import {
   isExecutableProviderDestination,
 } from '../providers/destination-policy.ts';
 import {
+  buildGoogleCacheCreateBody,
   type ChatCompletion,
   createDirectChatInvoker,
+  type DirectProviderRegistration,
+  googleCacheContinuationRequest,
+  isDirectRequestCompatible,
   isExplicitHardQuotaOrPaymentBody,
 } from '../providers/direct-chat.ts';
 import { parseDiscoveryJson } from '../providers/discovery-policy.ts';
+import {
+  DEFAULT_GOOGLE_CACHED_CONTENT_TTL_SECONDS,
+  GOOGLE_CACHED_CONTENT_ORIGIN,
+  GOOGLE_CACHED_CONTENT_PATH,
+  MAX_GOOGLE_CACHED_CONTENT_SCOPES,
+  snapshotGoogleCacheOptions,
+  validGoogleCachedContentHandle,
+} from '../providers/google-cached-content.ts';
 import {
   type CatalogEntry,
   parseModelCatalog,
@@ -556,6 +568,54 @@ export interface ModelProbeResult {
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
   const scopes = new WeakMap<object, ProbeScope>();
+  const googleCacheScopes = new Map<
+    string,
+    {
+      readonly principalId: string;
+      readonly accountId: string;
+      readonly modelId: string;
+      readonly expiresAtMs: number;
+    }
+  >();
+  function pruneGoogleCacheScopes(atMs: number): void {
+    for (const [name, entry] of googleCacheScopes)
+      if (entry.expiresAtMs <= atMs) googleCacheScopes.delete(name);
+  }
+  function rememberGoogleCacheScope(
+    name: string,
+    scope: {
+      readonly principalId: string;
+      readonly accountId: string;
+      readonly modelId: string;
+      readonly expiresAtMs: number;
+    },
+    atMs: number,
+  ): void {
+    pruneGoogleCacheScopes(atMs);
+    while (googleCacheScopes.size >= MAX_GOOGLE_CACHED_CONTENT_SCOPES) {
+      const oldest = googleCacheScopes.keys().next().value;
+      if (oldest === undefined) break;
+      googleCacheScopes.delete(oldest);
+    }
+    googleCacheScopes.set(name, scope);
+  }
+  function directRegistrationForAccount(
+    account: NonNullable<Awaited<ReturnType<SelfServiceModels['account']>>>,
+  ): DirectProviderRegistration {
+    const kind = account.dialect === 'google' ? 'google' : 'openai';
+    return {
+      providerId: account.id,
+      kind,
+      credentialRef: account.credentialRef,
+      origin: account.origin,
+      providerKind: account.providerKind,
+      ...(kind === 'openai' &&
+      account.providerKind === 'openai' &&
+      account.origin === 'https://api.openai.com'
+        ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
+        : {}),
+    };
+  }
   const traces = ports.traceStore ?? createRoutingTraceStore();
   const targets = ports.targetStateStore ?? createRoutingTargetStateStore();
   const resolveSecret = createEncryptedProviderSecretResolver(connection, {
@@ -965,18 +1025,24 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         throw new OwnedRequestUnsupported('model_modality_unsupported');
       return denial('no-candidates');
     }
+    let googleCacheOptions: ReturnType<typeof snapshotGoogleCacheOptions>;
+    try {
+      googleCacheOptions = snapshotGoogleCacheOptions(request.google_cache);
+    } catch {
+      throw new OwnedRequestUnsupported('invalid_request');
+    }
     const outputTokens =
       request.max_completion_tokens ??
       request.max_tokens ??
       Math.min(...scope.resolved.models.map((m) => m.maxOutputTokens));
-    const bounded: ChatRequest = { ...request, max_tokens: outputTokens };
+    const bounded: ChatRequest = Object.freeze({ ...request, max_tokens: outputTokens });
     // Include schema/metadata and reserve room for a longer upstream model ID and wire fields.
     const inputTokens = Buffer.byteLength(JSON.stringify(bounded)) + 512;
     const resolvedById = new Map<string, RegisteredModel>();
     // Preserve the previous find-first behavior even for damaged duplicate definitions.
     for (const model of scope.resolved.models)
       if (!resolvedById.has(model.id)) resolvedById.set(model.id, model);
-    const capable = scope.resolved.models.filter(
+    let capable = scope.resolved.models.filter(
       (m) =>
         inputTokens <= m.maxInputTokens &&
         outputTokens <= m.maxOutputTokens &&
@@ -990,6 +1056,35 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     );
     if (request.modalities?.some((v) => v !== 'text') || !capable.length)
       throw new OwnedRequestUnsupported();
+    const referencedCache =
+      googleCacheOptions?.mode === 'reference' ? googleCacheOptions.name : undefined;
+    const cacheScope = referencedCache ? googleCacheScopes.get(referencedCache) : undefined;
+    if (referencedCache !== undefined) {
+      if (!cacheScope || cacheScope.expiresAtMs <= now()) {
+        if (cacheScope) googleCacheScopes.delete(referencedCache);
+        throw new OwnedRequestUnsupported('invalid_request');
+      }
+      if (cacheScope.principalId !== principal.id)
+        throw new OwnedRequestUnsupported('invalid_request');
+    }
+    const compatible: RegisteredModel[] = [];
+    for (const model of capable) {
+      const account = await models.account(model.accountId);
+      if (!account) continue;
+      if (
+        cacheScope &&
+        (cacheScope.accountId !== model.accountId ||
+          cacheScope.modelId !== model.upstreamModelId ||
+          account.providerKind !== 'google' ||
+          account.dialect !== 'google' ||
+          account.origin !== GOOGLE_CACHED_CONTENT_ORIGIN)
+      )
+        continue;
+      if (isDirectRequestCompatible(directRegistrationForAccount(account), bounded, false))
+        compatible.push(model);
+    }
+    if (!compatible.length) throw new OwnedRequestUnsupported('invalid_request');
+    capable = compatible;
     const running = active.get(principal.id) ?? 0;
     if (running >= 4) return denial('limit');
     active.set(principal.id, running + 1);
@@ -1021,6 +1116,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const judgments = new Map<string, JevJudgmentSummary>();
     let replyJudgmentUsed = false;
     let attemptNumber = 0;
+    let googleCacheCreateAttempted = false;
+    let createdGoogleCache: { readonly name: string; readonly expiresAtMs: number } | undefined;
     let healthMode: HealthMode = 'unavailable';
     let healthMap: Awaited<ReturnType<typeof healthStore.getHealthMap>> | undefined;
     let durableHealth = false;
@@ -1407,6 +1504,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           readonly resolveSecret: (reference: string) => Promise<string | undefined>;
           readonly fetch: typeof fetch;
           readonly timeoutMs: number;
+          readonly signal: AbortSignal;
         },
       ) => Promise<ChatCompletion>,
     ): Promise<ChatCompletion> {
@@ -1471,6 +1569,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         assertAttemptLive();
         const completion = await send(model, account, {
           timeoutMs: attemptTimeoutMs,
+          signal: attemptSignal,
           resolveSecret: async (reference) => {
             await fresh();
             assertAttemptLive();
@@ -1593,8 +1692,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq, observedAt);
           await persistHealth(model, observedAt, observedSeq, completionHealth, 200);
         }
-        completions.set(model.id, completion);
-        return completion;
+        const responseCompletion =
+          bounded.google_cache?.mode === 'create' && createdGoogleCache
+            ? {
+                ...completion,
+                google_cache: {
+                  name: createdGoogleCache.name,
+                  expires_at_ms: createdGoogleCache.expiresAtMs,
+                },
+              }
+            : completion;
+        completions.set(model.id, responseCompletion);
+        return responseCompletion;
       } catch (error) {
         if (
           typeof observedStatus === 'number' &&
@@ -2280,20 +2389,130 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             return { allowed: true };
           },
           invokeDirect: async (candidate) =>
-            invokeModel(candidate.id, async (model, account, transport) =>
-              createDirectChatInvoker({
-                registrations: [
+            invokeModel(candidate.id, async (model, account, transport) => {
+              const registration = directRegistrationForAccount(account);
+              let attemptRequest: ChatRequest = bounded;
+              if (bounded.google_cache?.mode === 'create') {
+                if (
+                  googleCacheCreateAttempted ||
+                  account.providerKind !== 'google' ||
+                  account.dialect !== 'google' ||
+                  account.origin !== GOOGLE_CACHED_CONTENT_ORIGIN
+                )
+                  throw new DirectProviderFailure('other', false, false);
+                googleCacheCreateAttempted = true;
+                const built = buildGoogleCacheCreateBody(
+                  registration,
                   {
-                    providerId: model.accountId,
-                    kind: account.dialect === 'google' ? 'google' : 'openai',
-                    credentialRef: account.credentialRef,
-                    ...(account.providerKind === 'openai' &&
-                    account.origin === 'https://api.openai.com' &&
-                    account.dialect === 'openai'
-                      ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
-                      : {}),
+                    id: candidate.id,
+                    kind: 'managed',
+                    providerId: account.id,
+                    upstreamModelId: model.upstreamModelId,
                   },
-                ],
+                  bounded,
+                );
+                const scopedKey = await transport.resolveSecret(account.credentialRef);
+                if (!scopedKey) throw new DirectProviderFailure('other', false, false);
+                let pin: Awaited<ReturnType<typeof resolvePublicEndpoint>>;
+                try {
+                  pin = await resolvePublicEndpoint(
+                    { origin: GOOGLE_CACHED_CONTENT_ORIGIN, path: '/v1/chat/completions' },
+                    transport.signal,
+                    ports.resolveHost,
+                  );
+                } catch {
+                  throw new DirectProviderFailure('other', false, false);
+                }
+                let createdResponse: Awaited<ReturnType<typeof sendPinnedJson>>;
+                try {
+                  createdResponse = await sendPinnedJson(
+                    bindAdapterRequest(pin, {
+                      path: GOOGLE_CACHED_CONTENT_PATH,
+                      method: 'POST',
+                      authHeader: 'x-goog-api-key',
+                    }),
+                    Buffer.from(JSON.stringify(built.body)),
+                    scopedKey,
+                    transport.signal,
+                    {
+                      maxResponseBytes: 1048576,
+                      maxErrorBodyBytes: 16384,
+                      onResponseStarted: () => {},
+                      ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+                    },
+                  );
+                } catch {
+                  throw new DirectProviderFailure('other', false, true);
+                }
+                if (createdResponse.status === 429)
+                  throw new DirectProviderFailure('rate-limit', false, true, undefined, 429);
+                if (createdResponse.status >= 500)
+                  throw new DirectProviderFailure(
+                    'server-error',
+                    false,
+                    true,
+                    undefined,
+                    createdResponse.status,
+                  );
+                if (createdResponse.status < 200 || createdResponse.status >= 300)
+                  throw new DirectProviderFailure(
+                    'other',
+                    false,
+                    true,
+                    undefined,
+                    createdResponse.status,
+                  );
+                let createdName: string | undefined;
+                let createdModel: string | undefined;
+                try {
+                  const parsed: unknown = JSON.parse(
+                    Buffer.from(createdResponse.body).toString('utf8'),
+                  );
+                  const record =
+                    typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+                      ? (parsed as Record<string, unknown>)
+                      : undefined;
+                  if (
+                    typeof record?.name === 'string' &&
+                    validGoogleCachedContentHandle(record.name)
+                  )
+                    createdName = record.name;
+                  if (typeof record?.model === 'string') createdModel = record.model;
+                } catch {
+                  createdName = undefined;
+                }
+                if (
+                  !createdName ||
+                  (createdModel !== undefined && createdModel !== `models/${model.upstreamModelId}`)
+                ) {
+                  throw new DirectProviderFailure('other', false, true);
+                }
+                const ttlSeconds =
+                  googleCacheOptions?.mode === 'create'
+                    ? (googleCacheOptions.ttlSeconds ?? DEFAULT_GOOGLE_CACHED_CONTENT_TTL_SECONDS)
+                    : DEFAULT_GOOGLE_CACHED_CONTENT_TTL_SECONDS;
+                const expiresAtMs = now() + ttlSeconds * 1000;
+                if (!Number.isSafeInteger(expiresAtMs))
+                  throw new DirectProviderFailure('other', false, true);
+                rememberGoogleCacheScope(
+                  createdName,
+                  {
+                    principalId: principal.id,
+                    accountId: model.accountId,
+                    modelId: model.upstreamModelId,
+                    expiresAtMs,
+                  },
+                  now(),
+                );
+                createdGoogleCache = { name: createdName, expiresAtMs };
+                attemptRequest = googleCacheContinuationRequest(
+                  bounded,
+                  createdName,
+                  built.suffixMessages,
+                );
+              }
+              return createDirectChatInvoker({
+                registrations: [registration],
                 timeoutMs: transport.timeoutMs,
                 allowNonOpenAi404Fallback: !(
                   account.providerKind === 'openai' &&
@@ -2303,8 +2522,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 allowNonAnswerFailover: true,
                 resolveSecret: transport.resolveSecret,
                 fetcher: transport.fetch,
-              })(candidate, bounded),
-            ),
+              })(candidate, attemptRequest);
+            }),
           writeUsage: async (record) => {
             const attempt = attempts.get(record.selectedCandidateId ?? '');
             if (!attempt || attempt.id !== record.attemptId) throw new SelfServiceError(503);
@@ -2854,6 +3073,78 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       }
     }
   }
+  /** Explicitly delete an owned Google CachedContent handle; never called on retries/failovers. */
+  async function deleteGoogleCachedContent(input: {
+    readonly principal: AuthenticatedPrincipal;
+    readonly name: string;
+  }): Promise<{ readonly deleted: true }> {
+    if (!validGoogleCachedContentHandle(input.name)) throw new SelfServiceError(400);
+    const principal = structuredClone(input.principal);
+    await assertPrincipal(principal);
+    const entry = googleCacheScopes.get(input.name);
+    if (!entry || entry.expiresAtMs <= now()) {
+      if (entry) googleCacheScopes.delete(input.name);
+      throw new SelfServiceError(400);
+    }
+    if (entry.principalId !== principal.id) throw new SelfServiceError(403);
+    if (!permitted(principal, 'llm:UseProvider', `provider:${entry.accountId}`))
+      throw new SelfServiceError(403);
+    const account = await models.account(entry.accountId);
+    if (
+      !account ||
+      account.providerKind !== 'google' ||
+      account.dialect !== 'google' ||
+      account.origin !== GOOGLE_CACHED_CONTENT_ORIGIN
+    )
+      throw new SelfServiceError(400);
+    const signal = AbortSignal.timeout(30_000);
+    let key: string | undefined;
+    try {
+      key = await waitForStreamOperation(resolveSecret(account.credentialRef), signal);
+    } catch {
+      throw new SelfServiceError(503);
+    }
+    if (!key || signal.aborted) throw new SelfServiceError(503);
+    let pin: Awaited<ReturnType<typeof resolvePublicEndpoint>>;
+    try {
+      pin = await resolvePublicEndpoint(
+        { origin: GOOGLE_CACHED_CONTENT_ORIGIN, path: '/v1/chat/completions' },
+        signal,
+        ports.resolveHost,
+      );
+    } catch {
+      throw new SelfServiceError(503);
+    }
+    const resource = input.name.slice('cachedContents/'.length);
+    let response: Awaited<ReturnType<typeof sendPinnedJson>>;
+    try {
+      response = await sendPinnedJson(
+        bindAdapterRequest(pin, {
+          path: `${GOOGLE_CACHED_CONTENT_PATH}/${resource}`,
+          method: 'DELETE',
+          authHeader: 'x-goog-api-key',
+        }),
+        new Uint8Array(),
+        key,
+        signal,
+        {
+          maxResponseBytes: 1048576,
+          onResponseStarted: () => {},
+          ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
+        },
+      );
+    } catch {
+      throw new SelfServiceError(503);
+    }
+    if (response.status === 404 || response.status === 410) {
+      googleCacheScopes.delete(input.name);
+      return { deleted: true };
+    }
+    if (response.status < 200 || response.status >= 300)
+      throw new SelfServiceError(response.status === 403 ? 403 : 503);
+    googleCacheScopes.delete(input.name);
+    return { deleted: true };
+  }
   const embeddings = createEmbeddingRuntime({
     configuration: createEmbeddingConfiguration({
       connection,
@@ -2878,6 +3169,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     discover,
     playground,
     probeModel,
+    deleteGoogleCachedContent,
     owns: (route: OwnedChatRoute) => scopes.has(route.reference),
     trace: (requestId: string) => traces.get(requestId),
   };

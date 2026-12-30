@@ -6,6 +6,10 @@ import { validateConditionBlock } from '../policy/conditions.ts';
 import type { Statement } from '../policy/evaluate.ts';
 import { evaluate } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
+import {
+  type GoogleCacheOptions,
+  snapshotGoogleCacheOptions,
+} from '../providers/google-cached-content.ts';
 import type { OpenRouterChatAttempt } from '../providers/openrouter-chat.ts';
 import {
   authorizeCandidates,
@@ -130,6 +134,7 @@ export interface ChatRequest {
   readonly session_id?: string;
   readonly service_tier?: ReturnType<typeof snapshotRequestServiceTier> | null;
   readonly prompt_cache_key?: string;
+  readonly google_cache?: GoogleCacheOptions;
   readonly stream_options?: StreamOptions;
   readonly model: string;
   readonly messages: readonly ChatMessage[];
@@ -526,6 +531,8 @@ function validateChat(
           'session_id',
           'service_tier',
           'prompt_cache_key',
+          'google_cache',
+          'cached_content',
           'messages',
           'stream',
           'stream_options',
@@ -592,6 +599,7 @@ function validateChat(
   let sessionId: ReturnType<typeof snapshotSessionId>;
   let serviceTier: ReturnType<typeof snapshotRequestServiceTier>;
   let promptCacheKey: ReturnType<typeof snapshotPromptCacheKey>;
+  let googleCache: GoogleCacheOptions | undefined;
   let logitBias: ReturnType<typeof snapshotLogitBias>;
   let logprobControls: ReturnType<typeof snapshotLogprobControls>;
   let streamOptions: ReturnType<typeof snapshotStreamOptions>;
@@ -611,6 +619,18 @@ function validateChat(
       Object.hasOwn(value, 'session_id') ? value.session_id : (sessionHeader ?? undefined),
     );
     promptCacheKey = snapshotPromptCacheKey(value.prompt_cache_key);
+    if (Object.hasOwn(value, 'google_cache') && Object.hasOwn(value, 'cached_content'))
+      throw new TypeError('Invalid google cache options');
+    const cachedContentAlias = Object.hasOwn(value, 'cached_content')
+      ? value.cached_content
+      : undefined;
+    googleCache = snapshotGoogleCacheOptions(
+      cachedContentAlias === undefined
+        ? value.google_cache
+        : typeof cachedContentAlias === 'string'
+          ? { mode: 'reference', name: cachedContentAlias }
+          : cachedContentAlias,
+    );
     logprobControls = snapshotLogprobControls(value.logprobs, value.top_logprobs);
     reasoning = snapshotReasoningConfiguration(
       value.reasoning,
@@ -687,6 +707,7 @@ function validateChat(
     ...(sessionId === undefined ? {} : { session_id: sessionId }),
     ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
     ...(promptCacheKey === undefined ? {} : { prompt_cache_key: promptCacheKey }),
+    ...(googleCache === undefined ? {} : { google_cache: googleCache }),
     messages,
     ...(value.stream === true ? { stream: true } : {}),
     ...(streamOptions === undefined ? {} : { stream_options: streamOptions }),

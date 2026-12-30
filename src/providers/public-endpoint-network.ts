@@ -117,7 +117,7 @@ const pins = new WeakMap<
     path: string;
     address: string;
     family: 4 | 6;
-    method?: 'GET';
+    method?: 'GET' | 'DELETE';
     authHeader?: 'authorization' | 'x-goog-api-key';
   }>
 >();
@@ -183,7 +183,7 @@ export function bindAdapterRequest(
   pin: PublicEndpointPin,
   request: {
     readonly path: string;
-    readonly method: 'GET' | 'POST';
+    readonly method: 'GET' | 'POST' | 'DELETE';
     readonly authHeader: 'authorization' | 'x-goog-api-key';
   },
 ): PublicEndpointPin {
@@ -203,7 +203,9 @@ export function bindAdapterRequest(
       ...rest,
       path: request.path,
       authHeader: request.authHeader,
-      ...(request.method === 'GET' ? { method: 'GET' as const } : {}),
+      ...(request.method === 'GET' || request.method === 'DELETE'
+        ? { method: request.method }
+        : {}),
     }),
   );
   return bound;
@@ -244,7 +246,8 @@ export async function sendPinnedJson(
     /[\s\p{Cc}]/u.test(key) ||
     !Number.isSafeInteger(ports.maxResponseBytes) ||
     ports.maxResponseBytes <= 0 ||
-    ports.maxResponseBytes > (target.method === 'GET' ? MAX_CATALOG_BYTES : 1048576) ||
+    ports.maxResponseBytes >
+      (target.method === 'GET' || target.method === 'DELETE' ? MAX_CATALOG_BYTES : 1048576) ||
     (ports.maxErrorBodyBytes !== undefined &&
       (!Number.isSafeInteger(ports.maxErrorBodyBytes) ||
         ports.maxErrorBodyBytes < 0 ||
@@ -303,7 +306,7 @@ export async function sendPinnedJson(
           headers: {
             accept: 'application/json',
             'user-agent': 'IAMRouter',
-            ...(target.method === 'GET'
+            ...(target.method === 'GET' || target.method === 'DELETE'
               ? {}
               : { 'content-type': 'application/json', 'content-length': payload.length }),
             ...(target.authHeader === 'x-goog-api-key'

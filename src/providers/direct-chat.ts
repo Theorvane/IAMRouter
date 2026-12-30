@@ -56,10 +56,12 @@ import {
 } from './assistant-response.ts';
 import { type ChatLogprobs, snapshotChatLogprobs } from './chat-logprobs.ts';
 import { type ChatUsage, normalizeChatUsage } from './chat-usage.ts';
+import { type GoogleCacheOptions, snapshotGoogleCacheOptions } from './google-cached-content.ts';
 import { normalizeGoogleChatLogprobs } from './google-chat-logprobs.ts';
 import { normalizeGoogleChatUsage } from './google-chat-usage.ts';
 import {
   normalizeGoogleFunctionResponse,
+  prepareGoogleCacheResource,
   prepareGoogleFunctions,
   prepareGoogleMessages,
 } from './google-client-functions.ts';
@@ -75,6 +77,9 @@ export interface DirectProviderRegistration {
   readonly maxOutputTokens?: number;
   /** Explicit opt-in only for verified origins with an authoritative nonbillable 404 model_not_found contract. */
   readonly authoritativeModelNotFoundContract?: AuthoritativeModelNotFoundContract;
+  /** Self-service transport proof: both values are required together and gate provider-only fields. */
+  readonly origin?: string;
+  readonly providerKind?: string;
 }
 
 export class InvalidDirectProviderConfiguration extends Error {
@@ -128,6 +133,9 @@ export function snapshotDirectProviderRegistrations(input: unknown): DirectProvi
       ...(item.authoritativeModelNotFoundContract === 'openai-direct'
         ? { authoritativeModelNotFoundContract: 'openai-direct' as const }
         : {}),
+      ...(typeof item.origin === 'string' && typeof item.providerKind === 'string'
+        ? { origin: item.origin, providerKind: item.providerKind }
+        : {}),
     };
   });
 }
@@ -160,6 +168,34 @@ export interface ChatCompletion {
     },
   ];
   readonly usage?: ChatUsage;
+  readonly google_cache?: { readonly name: string; readonly expires_at_ms: number };
+}
+
+function verifiedOpenAiTransport(registration: DirectProviderRegistration): boolean {
+  return (
+    registration.kind === 'openai' &&
+    (registration.origin === undefined
+      ? registration.providerKind === undefined
+      : registration.origin === 'https://api.openai.com' && registration.providerKind === 'openai')
+  );
+}
+function verifiedAnthropicTransport(registration: DirectProviderRegistration): boolean {
+  return (
+    registration.kind === 'anthropic' &&
+    (registration.origin === undefined
+      ? registration.providerKind === undefined
+      : registration.origin === 'https://api.anthropic.com' &&
+        registration.providerKind === 'anthropic')
+  );
+}
+function verifiedGoogleTransport(registration: DirectProviderRegistration): boolean {
+  return (
+    registration.kind === 'google' &&
+    (registration.origin === undefined
+      ? registration.providerKind === undefined
+      : registration.origin === 'https://generativelanguage.googleapis.com' &&
+        registration.providerKind === 'google')
+  );
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -1128,51 +1164,380 @@ function prepareAnthropicSystem(messages: readonly ChatMessage[]): string | read
   });
 }
 
+export type DirectChatStreamingMode =
+  | boolean
+  | 'function'
+  | 'anthropic-function'
+  | 'google-function'
+  | 'anthropic-text'
+  | 'google-text';
+
+export interface DirectRequestSnapshot {
+  readonly messages: readonly ChatMessage[];
+  readonly logprobControls: ReturnType<typeof snapshotLogprobControls>;
+  readonly prediction: ReturnType<typeof snapshotPrediction>;
+  readonly modalities: ReturnType<typeof snapshotTextModalities>;
+  readonly cacheOptions: ReturnType<typeof snapshotPromptCacheOptions>;
+  readonly cacheControl: ReturnType<typeof snapshotCacheControl>;
+  readonly metadata: ReturnType<typeof snapshotClientMetadata>;
+  readonly user: ReturnType<typeof snapshotClientUser>;
+  readonly serviceTier: ReturnType<typeof snapshotRequestServiceTier>;
+  readonly promptCacheKey: ReturnType<typeof snapshotPromptCacheKey>;
+  readonly topK: number | undefined;
+  readonly verbosity: ChatRequest['verbosity'];
+  readonly reasoningEffort: ReasoningEffort | undefined;
+  readonly seed: number | undefined;
+  readonly frequencyPenalty: number | undefined;
+  readonly presencePenalty: number | undefined;
+  readonly responseFormat: ReturnType<typeof snapshotResponseFormat>;
+  readonly logitBias: ReturnType<typeof snapshotLogitBias>;
+  readonly tools: ReturnType<typeof snapshotFunctionTools>;
+  readonly toolChoice: ReturnType<typeof snapshotToolChoice>;
+  readonly parallelToolCalls: ReturnType<typeof snapshotParallelToolCalls>;
+  readonly n: 1 | undefined;
+  readonly topP: number | undefined;
+  readonly temperature: number | undefined;
+  readonly maxTokens: number | undefined;
+  readonly stop: ReturnType<typeof snapshotStopSequences>;
+  readonly googleCache: GoogleCacheOptions | undefined;
+}
+
+/** Pure pre-secret request snapshot shared by dispatch and candidate compatibility checks. */
+export function snapshotDirectChatRequest(
+  registration: DirectProviderRegistration,
+  request: ChatRequest,
+  streaming: DirectChatStreamingMode = false,
+): DirectRequestSnapshot {
+  const verifiedOpenAi = verifiedOpenAiTransport(registration);
+  const verifiedAnthropic = verifiedAnthropicTransport(registration);
+  const verifiedGoogle = verifiedGoogleTransport(registration);
+  let logprobControls: ReturnType<typeof snapshotLogprobControls>;
+  let prediction: ReturnType<typeof snapshotPrediction>;
+  let modalities: ReturnType<typeof snapshotTextModalities>;
+  let cacheOptions: ReturnType<typeof snapshotPromptCacheOptions>;
+  let cacheControl: ReturnType<typeof snapshotCacheControl>;
+  let metadata: ReturnType<typeof snapshotClientMetadata>;
+  let user: ReturnType<typeof snapshotClientUser>;
+  let serviceTier: ReturnType<typeof snapshotRequestServiceTier>;
+  let promptCacheKey: ReturnType<typeof snapshotPromptCacheKey>;
+  let googleCache: GoogleCacheOptions | undefined;
+  try {
+    if (snapshotSessionId(request.session_id) !== undefined) fail('other');
+    serviceTier = snapshotRequestServiceTier(request.service_tier);
+    if (serviceTier !== undefined) {
+      const supportedTier =
+        registration.kind === 'openai'
+          ? serviceTier !== 'ultrafast'
+          : registration.kind === 'anthropic' &&
+            (serviceTier === 'auto' || serviceTier === 'default');
+      if (!supportedTier) fail('other');
+    }
+    prediction = snapshotPrediction(request.prediction);
+    if (prediction !== undefined && registration.kind !== 'openai') fail('other');
+    modalities = snapshotTextModalities(request.modalities);
+    if (modalities !== undefined && registration.kind !== 'openai') fail('other');
+    cacheOptions = snapshotPromptCacheOptions(request.prompt_cache_options);
+    if (cacheOptions !== undefined && (!verifiedOpenAi || cacheOptions.ttl === '12h'))
+      fail('other');
+    cacheControl = snapshotCacheControl(request.cache_control);
+    validateCacheOptionsControls(cacheOptions, cacheControl);
+    if (cacheControl !== undefined && !verifiedAnthropic) fail('other');
+    googleCache = snapshotGoogleCacheOptions(request.google_cache);
+    if (googleCache !== undefined && !verifiedGoogle) fail('other');
+    if (googleCache?.mode === 'create' && streaming !== false) fail('other');
+    metadata = snapshotClientMetadata(request.metadata);
+    if (metadata !== undefined && registration.kind !== 'openai') fail('other');
+    user = snapshotClientUser(request.user);
+    promptCacheKey = snapshotPromptCacheKey(request.prompt_cache_key);
+    if (promptCacheKey !== undefined && !verifiedOpenAi) fail('other');
+    if (user !== undefined && registration.kind !== 'openai') fail('other');
+    logprobControls = snapshotLogprobControls(request.logprobs, request.top_logprobs);
+    if (
+      registration.kind !== 'openai' &&
+      !(registration.kind === 'google' && !streaming) &&
+      Object.keys(logprobControls).length > 0
+    )
+      fail('other');
+  } catch (error) {
+    if (error instanceof DirectProviderFailure) throw error;
+    fail('other');
+  }
+  const minP = request.min_p ?? undefined;
+  if (minP !== undefined) fail('other');
+  const topA = request.top_a ?? undefined;
+  if (topA !== undefined) fail('other');
+  const repetitionPenalty = request.repetition_penalty ?? undefined;
+  if (repetitionPenalty !== undefined) fail('other');
+  const topK = request.top_k ?? undefined;
+  if (
+    !validTopK(topK) ||
+    (topK !== undefined &&
+      (registration.kind === 'openai' || (registration.kind === 'google' && topK > 2147483647)))
+  )
+    fail('other');
+  const verbosity = request.verbosity ?? undefined;
+  if (
+    !validVerbosity(verbosity) ||
+    (verbosity !== undefined &&
+      (registration.kind === 'google' ||
+        (registration.kind === 'openai' && (verbosity === 'xhigh' || verbosity === 'max'))))
+  )
+    fail('other');
+  try {
+    if (request.reasoning !== undefined || request.include_reasoning !== undefined) fail('other');
+  } catch (error) {
+    if (error instanceof DirectProviderFailure) throw error;
+    fail('other');
+  }
+  const reasoningEffort = request.reasoning_effort ?? undefined;
+  if (
+    !validReasoningEffort(reasoningEffort) ||
+    (reasoningEffort !== undefined &&
+      (registration.kind === 'anthropic' ||
+        (registration.kind === 'google' && ['none', 'xhigh', 'max'].includes(reasoningEffort))))
+  )
+    fail('other');
+  const seed = request.seed ?? undefined;
+  if (
+    !validSeed(seed) ||
+    (seed !== undefined &&
+      (registration.kind === 'anthropic' ||
+        (registration.kind === 'google' && (seed < -2147483648 || seed > 2147483647))))
+  )
+    fail('other');
+  const frequencyPenalty = request.frequency_penalty ?? undefined;
+  const presencePenalty = request.presence_penalty ?? undefined;
+  if (
+    !validPenalty(frequencyPenalty) ||
+    !validPenalty(presencePenalty) ||
+    (registration.kind === 'anthropic' &&
+      (frequencyPenalty !== undefined || presencePenalty !== undefined))
+  )
+    fail('other');
+  let responseFormat: ReturnType<typeof snapshotResponseFormat>;
+  try {
+    responseFormat = snapshotResponseFormat(request.response_format);
+  } catch {
+    fail('other');
+  }
+  if (registration.kind === 'anthropic' && responseFormat?.type === 'json_object') fail('other');
+  if (registration.kind === 'anthropic' && responseFormat?.type === 'json_schema') fail('other');
+  if (registration.kind === 'google' && responseFormat)
+    validateGoogleResponseSchema(responseFormat);
+  let logitBias: ReturnType<typeof snapshotLogitBias>;
+  try {
+    logitBias = snapshotLogitBias(request.logit_bias);
+  } catch {
+    fail('other');
+  }
+  if (registration.kind !== 'openai' && logitBias !== undefined) fail('other');
+  let tools: ReturnType<typeof snapshotFunctionTools>;
+  let toolChoice: ReturnType<typeof snapshotToolChoice>;
+  let parallelToolCalls: ReturnType<typeof snapshotParallelToolCalls>;
+  try {
+    tools = snapshotFunctionTools(request.tools);
+    toolChoice = snapshotToolChoice(request.tool_choice);
+    parallelToolCalls = snapshotParallelToolCalls(request.parallel_tool_calls);
+    if (
+      registration.kind === 'google' &&
+      responseFormat?.type === 'json_schema' &&
+      (tools !== undefined || toolChoice !== undefined || parallelToolCalls !== undefined)
+    )
+      fail('other');
+  } catch (error) {
+    if (error instanceof DirectProviderFailure) throw error;
+    fail('other');
+  }
+  const n = request.n;
+  if (!validSingleChoice(n)) fail('other');
+  const topP = request.top_p ?? undefined;
+  if (!validTopP(topP)) fail('other');
+  const temperature = request.temperature ?? undefined;
+  if (!validTemperature(temperature, registration.kind === 'anthropic' ? 1 : 2)) fail('other');
+  let maxTokens: number | undefined;
+  let maxCompletionTokens: unknown;
+  try {
+    maxCompletionTokens = request.max_completion_tokens;
+    maxTokens = resolveOutputTokenLimit(request.max_tokens, maxCompletionTokens);
+  } catch {
+    fail('other');
+  }
+  let stop: ReturnType<typeof snapshotStopSequences>;
+  try {
+    stop = snapshotStopSequences(request.stop);
+  } catch {
+    fail('other');
+  }
+  let messages: readonly ChatMessage[];
+  try {
+    messages = snapshotChatMessages(request.messages);
+    validatePromptCacheHistory(cacheControl, messages, cacheOptions, tools);
+    if (tools?.some((tool) => tool.cache_control !== undefined) && !verifiedAnthropic)
+      fail('other');
+    if (hasPromptCacheBreakpoints(messages) && !verifiedOpenAi) fail('other');
+    if (hasBlockCacheControls(messages) && !verifiedAnthropic) fail('other');
+    validatePredictionControls(prediction, {
+      tools,
+      toolChoice,
+      parallelToolCalls,
+      logprobControls,
+      frequencyPenalty,
+      presencePenalty,
+      maxCompletionTokens,
+      hasFunctionHistory: messages.some(
+        (message) => message.role === 'tool' || message.tool_calls !== undefined,
+      ),
+    });
+    if (
+      (!verifiedGoogle || (streaming !== false && streaming !== 'google-function')) &&
+      messages.some((message) =>
+        message.tool_calls?.some((call) => call.extra_content !== undefined),
+      )
+    )
+      fail('other');
+    if (registration.kind !== 'openai' && messages.some((message) => message.name !== undefined))
+      fail('other');
+    if (
+      messages.some(
+        (message) =>
+          Object.hasOwn(message, 'reasoning') ||
+          Object.hasOwn(message, 'reasoning_details') ||
+          (registration.kind !== 'openai' && Object.hasOwn(message, 'refusal')) ||
+          (message.role === 'assistant' &&
+            message.content === null &&
+            !Object.hasOwn(message, 'refusal') &&
+            !message.tool_calls?.length),
+      )
+    )
+      fail('other');
+  } catch (error) {
+    if (error instanceof DirectProviderFailure) throw error;
+    fail('other');
+  }
+  if (streaming) {
+    try {
+      snapshotStreamOptions(request.stream_options);
+      if (
+        registration.kind !==
+          (streaming === 'anthropic-text' || streaming === 'anthropic-function'
+            ? 'anthropic'
+            : streaming === 'google-text' || streaming === 'google-function'
+              ? 'google'
+              : 'openai') ||
+        (streaming !== 'function' &&
+          streaming !== 'anthropic-function' &&
+          streaming !== 'google-function' &&
+          (tools !== undefined ||
+            toolChoice !== undefined ||
+            parallelToolCalls !== undefined ||
+            messages.some(
+              (message) => message.role === 'tool' || message.tool_calls !== undefined,
+            )))
+      )
+        fail('other');
+    } catch (error) {
+      if (error instanceof DirectProviderFailure) throw error;
+      fail('other');
+    }
+  }
+  return {
+    messages,
+    logprobControls,
+    prediction,
+    modalities,
+    cacheOptions,
+    cacheControl,
+    metadata,
+    user,
+    serviceTier,
+    promptCacheKey,
+    topK,
+    verbosity,
+    reasoningEffort,
+    seed,
+    frequencyPenalty,
+    presencePenalty,
+    responseFormat,
+    logitBias,
+    tools,
+    toolChoice,
+    parallelToolCalls,
+    n,
+    topP,
+    temperature,
+    maxTokens,
+    stop,
+    googleCache,
+  };
+}
+
+/** Pre-dispatch compatibility check using the same pure snapshot as the transport. */
+export function isDirectRequestCompatible(
+  registration: DirectProviderRegistration,
+  request: ChatRequest,
+  streaming: DirectChatStreamingMode = false,
+): boolean {
+  try {
+    snapshotDirectChatRequest(registration, request, streaming);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function prepare(
   registration: DirectProviderRegistration,
   candidate: RouteCandidate,
-  inputMessages: readonly ChatMessage[],
-  key: string,
-  maxTokens: number | undefined,
-  stop: ReturnType<typeof snapshotStopSequences>,
-  temperature: number | undefined,
-  topP: number | undefined,
-  n: 1 | undefined,
-  frequencyPenalty: number | undefined,
-  presencePenalty: number | undefined,
-  responseFormat: ReturnType<typeof snapshotResponseFormat>,
-  logitBias: ReturnType<typeof snapshotLogitBias>,
-  tools: ReturnType<typeof snapshotFunctionTools>,
-  toolChoice: ReturnType<typeof snapshotToolChoice>,
-  parallelToolCalls: ReturnType<typeof snapshotParallelToolCalls>,
-  topK: number | undefined,
-
-  seed: number | undefined,
-  verbosity: ChatRequest['verbosity'],
-  reasoningEffort: ReasoningEffort | undefined,
-  logprobControls: ReturnType<typeof snapshotLogprobControls>,
-  user: string | undefined,
-  promptCacheKey: string | undefined,
-  metadata: ReturnType<typeof snapshotClientMetadata>,
-  cacheControl: ReturnType<typeof snapshotCacheControl>,
-  prediction: ReturnType<typeof snapshotPrediction>,
-  cacheOptions: ReturnType<typeof snapshotPromptCacheOptions>,
-  modalities: ReturnType<typeof snapshotTextModalities>,
-  serviceTier: ReturnType<typeof snapshotRequestServiceTier>,
+  snapshot: DirectRequestSnapshot,
   streaming = false,
 ): { url: string; headers: Record<string, string>; body: object } {
+  const {
+    messages: inputMessages,
+    logprobControls,
+    prediction,
+    modalities,
+    cacheOptions,
+    cacheControl,
+    metadata,
+    user,
+    serviceTier,
+    promptCacheKey,
+    topK,
+    verbosity,
+    reasoningEffort,
+    seed,
+    frequencyPenalty,
+    presencePenalty,
+    responseFormat,
+    logitBias,
+    tools,
+    toolChoice,
+    parallelToolCalls,
+    n,
+    topP,
+    temperature,
+    maxTokens,
+    stop,
+    googleCache,
+  } = snapshot;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const outputLimit =
     maxTokens === undefined
       ? undefined
       : Math.min(maxTokens, registration.maxOutputTokens ?? maxTokens);
   if (registration.kind === 'openai') {
-    headers.authorization = `Bearer ${key}`;
+    headers.authorization = `Bearer ${''}`;
     return {
       url: 'https://api.openai.com/v1/chat/completions',
       headers,
       body: {
         model: candidate.upstreamModelId,
+        ...(tools === undefined ? {} : { tools }),
+        ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
+        ...(parallelToolCalls === undefined ? {} : { parallel_tool_calls: parallelToolCalls }),
+        messages: inputMessages,
+        stream: streaming,
+        ...(streaming ? { stream_options: { include_usage: true } } : {}),
         ...(modalities === undefined ? {} : { modalities }),
         ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
         ...(cacheOptions === undefined ? {} : { prompt_cache_options: cacheOptions }),
@@ -1180,9 +1545,6 @@ function prepare(
         ...(metadata === undefined ? {} : { metadata }),
         ...(user === undefined ? {} : { user }),
         ...(promptCacheKey === undefined ? {} : { prompt_cache_key: promptCacheKey }),
-        messages: inputMessages,
-        stream: streaming,
-        ...(streaming ? { stream_options: { include_usage: true } } : {}),
         ...(n === undefined ? {} : { n }),
         ...(seed === undefined ? {} : { seed }),
         ...(verbosity === undefined ? {} : { verbosity }),
@@ -1192,9 +1554,6 @@ function prepare(
         ...(responseFormat === undefined ? {} : { response_format: responseFormat }),
         ...(logitBias === undefined ? {} : { logit_bias: logitBias }),
         ...logprobControls,
-        ...(tools === undefined ? {} : { tools }),
-        ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
-        ...(parallelToolCalls === undefined ? {} : { parallel_tool_calls: parallelToolCalls }),
         ...(outputLimit === undefined ? {} : { max_tokens: outputLimit }),
         ...(temperature === undefined ? {} : { temperature }),
         ...(topP === undefined ? {} : { top_p: topP }),
@@ -1221,27 +1580,27 @@ function prepare(
       (registration.maxOutputTokens ?? 0) <= 0
     )
       fail('other');
-    headers['x-api-key'] = key;
+    headers['x-api-key'] = '';
     headers['anthropic-version'] = '2023-06-01';
     return {
       url: 'https://api.anthropic.com/v1/messages',
       headers,
       body: {
         model: candidate.upstreamModelId,
+        ...(cacheControl === undefined ? {} : { cache_control: cacheControl }),
+        ...prepareAnthropicFunctions(tools, toolChoice, parallelToolCalls),
+        ...(system.length ? { system: prepareAnthropicSystem(system) } : {}),
+        messages: prepareAnthropicMessages(messages),
         max_tokens: outputLimit ?? registration.maxOutputTokens,
+        ...(streaming ? { stream: true } : {}),
         ...(serviceTier === undefined
           ? {}
           : { service_tier: serviceTier === 'default' ? 'standard_only' : serviceTier }),
-        ...(streaming ? { stream: true } : {}),
-        ...(cacheControl === undefined ? {} : { cache_control: cacheControl }),
         ...(verbosity === undefined ? {} : { output_config: { effort: verbosity } }),
         ...(temperature === undefined ? {} : { temperature }),
         ...(topP === undefined ? {} : { top_p: topP }),
         ...(topK === undefined ? {} : { top_k: topK }),
         ...(stop === undefined ? {} : { stop_sequences: typeof stop === 'string' ? [stop] : stop }),
-        ...(system.length ? { system: prepareAnthropicSystem(system) } : {}),
-        ...prepareAnthropicFunctions(tools, toolChoice, parallelToolCalls),
-        messages: prepareAnthropicMessages(messages),
       },
     };
   }
@@ -1251,12 +1610,21 @@ function prepare(
     Boolean(tools?.length) ||
     messages.some((message) => message.role === 'tool' || Boolean(message.tool_calls?.length));
   if (hasFunctions && reasoningEffort !== undefined) fail('other');
-  headers['x-goog-api-key'] = key;
+  headers['x-goog-api-key'] = '';
   return {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${candidate.upstreamModelId}:${streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
     headers,
     body: {
+      ...(googleCache?.mode === 'reference' ? { cachedContent: googleCache.name } : {}),
       ...functions,
+      ...(system.length
+        ? {
+            systemInstruction: {
+              parts: [{ text: system.map((message) => message.content).join('\n') }],
+            },
+          }
+        : {}),
+      contents: prepareGoogleMessages(messages),
       ...(!hasFunctions &&
       outputLimit === undefined &&
       stop === undefined &&
@@ -1305,16 +1673,78 @@ function prepare(
                 : { stopSequences: typeof stop === 'string' ? [stop] : stop }),
             },
           }),
-      ...(system.length
-        ? {
-            systemInstruction: {
-              parts: [{ text: system.map((message) => message.content).join('\n') }],
-            },
-          }
-        : {}),
-      contents: prepareGoogleMessages(messages),
     },
   };
+}
+
+/** Build the explicit Google CachedContent resource body and its uncached final turn. */
+export function buildGoogleCacheCreateBody(
+  registration: DirectProviderRegistration,
+  candidate: RouteCandidate,
+  request: ChatRequest,
+): { readonly body: object; readonly suffixMessages: readonly ChatMessage[] } {
+  if (!verifiedGoogleTransport(registration)) fail('other');
+  const snapshot = snapshotDirectChatRequest(registration, request, false);
+  const options = snapshot.googleCache;
+  if (options?.mode !== 'create') fail('other');
+  if (!/^[A-Za-z0-9._-]+$/u.test(candidate.upstreamModelId)) fail('other');
+  const system = snapshot.messages.filter(
+    (message) => message.role === 'system' || message.role === 'developer',
+  );
+  const conversation = snapshot.messages.filter(
+    (message) => message.role !== 'system' && message.role !== 'developer',
+  );
+  if (
+    conversation.length === 0 ||
+    snapshot.messages
+      .slice(system.length)
+      .some((message) => message.role === 'system' || message.role === 'developer')
+  )
+    fail('other');
+  let suffixStart = conversation.length - 1;
+  for (let index = conversation.length - 1; index >= 0; index--) {
+    const message = conversation[index];
+    if (message?.role === 'user') {
+      suffixStart = index;
+      break;
+    }
+  }
+  if (options.ttlSeconds === undefined) fail('other');
+  const prefix =
+    suffixStart > 0 || system.length > 0 || (snapshot.tools?.length ?? 0) > 0
+      ? conversation.slice(0, suffixStart)
+      : conversation;
+  const suffixMessages = Object.freeze(conversation.slice(suffixStart));
+  const body = prepareGoogleCacheResource(
+    candidate.upstreamModelId,
+    system,
+    prefix,
+    snapshot.tools,
+    snapshot.toolChoice,
+    snapshot.parallelToolCalls,
+    options.ttlSeconds,
+    options.displayName,
+  );
+  return { body, suffixMessages };
+}
+
+/** Reuse an owned explicit Google cache handle without repeating its cached prefix. */
+export function googleCacheContinuationRequest(
+  request: ChatRequest,
+  name: string,
+  suffixMessages: readonly ChatMessage[],
+): ChatRequest {
+  const {
+    tools: _tools,
+    tool_choice: _toolChoice,
+    parallel_tool_calls: _parallel,
+    ...rest
+  } = request;
+  return Object.freeze({
+    ...rest,
+    messages: suffixMessages,
+    google_cache: Object.freeze({ mode: 'reference' as const, name }),
+  });
 }
 
 function serviceErrorEvidence(value: unknown): boolean {
@@ -1471,269 +1901,13 @@ export function createDirectChatTransport(
     }
     const registration = registrations.find((item) => item.providerId === candidate.providerId);
     if (!registration || candidate.kind !== 'managed') fail('other');
-    let logprobControls: ReturnType<typeof snapshotLogprobControls>;
-    let prediction: ReturnType<typeof snapshotPrediction>;
-    let modalities: ReturnType<typeof snapshotTextModalities>;
-    let cacheOptions: ReturnType<typeof snapshotPromptCacheOptions>;
-    let cacheControl: ReturnType<typeof snapshotCacheControl>;
-    let metadata: ReturnType<typeof snapshotClientMetadata>;
-    let user: ReturnType<typeof snapshotClientUser>;
-    let serviceTier: ReturnType<typeof snapshotRequestServiceTier>;
-    let promptCacheKey: ReturnType<typeof snapshotPromptCacheKey>;
-    try {
-      if (snapshotSessionId(request.session_id) !== undefined) fail('other');
-      serviceTier = snapshotRequestServiceTier(request.service_tier);
-      if (serviceTier !== undefined) {
-        const supportedTier =
-          registration.kind === 'openai'
-            ? serviceTier !== 'ultrafast'
-            : registration.kind === 'anthropic' &&
-              (serviceTier === 'auto' || serviceTier === 'default');
-        if (!supportedTier) fail('other');
-      }
-      prediction = snapshotPrediction(request.prediction);
-      if (prediction !== undefined && registration.kind !== 'openai') fail('other');
-      modalities = snapshotTextModalities(request.modalities);
-      if (modalities !== undefined && registration.kind !== 'openai') fail('other');
-      cacheOptions = snapshotPromptCacheOptions(request.prompt_cache_options);
-      if (
-        cacheOptions !== undefined &&
-        (registration.kind !== 'openai' || cacheOptions.ttl === '12h')
-      )
-        fail('other');
-      cacheControl = snapshotCacheControl(request.cache_control);
-      validateCacheOptionsControls(cacheOptions, cacheControl);
-      if (cacheControl !== undefined && registration.kind !== 'anthropic') fail('other');
-      metadata = snapshotClientMetadata(request.metadata);
-      if (metadata !== undefined && registration.kind !== 'openai') fail('other');
-      user = snapshotClientUser(request.user);
-      promptCacheKey = snapshotPromptCacheKey(request.prompt_cache_key);
-      if (promptCacheKey !== undefined && registration.kind !== 'openai') fail('other');
-      if (user !== undefined && registration.kind !== 'openai') fail('other');
-      logprobControls = snapshotLogprobControls(request.logprobs, request.top_logprobs);
-      if (
-        registration.kind !== 'openai' &&
-        !(registration.kind === 'google' && !streaming) &&
-        Object.keys(logprobControls).length > 0
-      )
-        fail('other');
-    } catch {
-      fail('other');
-    }
+    const snapshot = snapshotDirectChatRequest(registration, request, streaming);
+    if (snapshot.googleCache?.mode === 'create') fail('other');
     const configuredTimeout = ports.timeoutMs;
     const timeoutMs = configuredTimeout === undefined ? 30_000 : configuredTimeout;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)
       fail('other');
-    const minP = request.min_p ?? undefined;
-    if (minP !== undefined) fail('other');
-    const topA = request.top_a ?? undefined;
-    if (topA !== undefined) fail('other');
-    const repetitionPenalty = request.repetition_penalty ?? undefined;
-    if (repetitionPenalty !== undefined) fail('other');
-    const topK = request.top_k ?? undefined;
-    if (
-      !validTopK(topK) ||
-      (topK !== undefined &&
-        (registration.kind === 'openai' || (registration.kind === 'google' && topK > 2147483647)))
-    )
-      fail('other');
-    const verbosity = request.verbosity ?? undefined;
-    if (
-      !validVerbosity(verbosity) ||
-      (verbosity !== undefined &&
-        (registration.kind === 'google' ||
-          (registration.kind === 'openai' && (verbosity === 'xhigh' || verbosity === 'max'))))
-    )
-      fail('other');
-    try {
-      if (request.reasoning !== undefined || request.include_reasoning !== undefined) fail('other');
-    } catch {
-      fail('other');
-    }
-    const reasoningEffort = request.reasoning_effort ?? undefined;
-    if (
-      !validReasoningEffort(reasoningEffort) ||
-      (reasoningEffort !== undefined &&
-        (registration.kind === 'anthropic' ||
-          (registration.kind === 'google' && ['none', 'xhigh', 'max'].includes(reasoningEffort))))
-    )
-      fail('other');
-    const seed = request.seed ?? undefined;
-    if (
-      !validSeed(seed) ||
-      (seed !== undefined &&
-        (registration.kind === 'anthropic' ||
-          (registration.kind === 'google' && (seed < -2147483648 || seed > 2147483647))))
-    )
-      fail('other');
-    const frequencyPenalty = request.frequency_penalty ?? undefined;
-    const presencePenalty = request.presence_penalty ?? undefined;
-    if (
-      !validPenalty(frequencyPenalty) ||
-      !validPenalty(presencePenalty) ||
-      (registration.kind === 'anthropic' &&
-        (frequencyPenalty !== undefined || presencePenalty !== undefined))
-    )
-      fail('other');
-    let responseFormat: ReturnType<typeof snapshotResponseFormat>;
-    try {
-      responseFormat = snapshotResponseFormat(request.response_format);
-    } catch {
-      fail('other');
-    }
-    if (registration.kind === 'anthropic' && responseFormat?.type === 'json_object') fail('other');
-    if (registration.kind === 'anthropic' && responseFormat?.type === 'json_schema') fail('other');
-    if (registration.kind === 'google' && responseFormat)
-      validateGoogleResponseSchema(responseFormat);
-    let logitBias: ReturnType<typeof snapshotLogitBias>;
-    try {
-      logitBias = snapshotLogitBias(request.logit_bias);
-    } catch {
-      fail('other');
-    }
-    if (registration.kind !== 'openai' && logitBias !== undefined) fail('other');
-    let tools: ReturnType<typeof snapshotFunctionTools>;
-    let toolChoice: ReturnType<typeof snapshotToolChoice>;
-    let parallelToolCalls: ReturnType<typeof snapshotParallelToolCalls>;
-    try {
-      tools = snapshotFunctionTools(request.tools);
-      toolChoice = snapshotToolChoice(request.tool_choice);
-      parallelToolCalls = snapshotParallelToolCalls(request.parallel_tool_calls);
-      if (
-        registration.kind === 'google' &&
-        responseFormat?.type === 'json_schema' &&
-        (tools !== undefined || toolChoice !== undefined || parallelToolCalls !== undefined)
-      )
-        fail('other');
-    } catch {
-      fail('other');
-    }
-    const n = request.n;
-    if (!validSingleChoice(n)) fail('other');
-    const topP = request.top_p ?? undefined;
-    if (!validTopP(topP)) fail('other');
-    const temperature = request.temperature ?? undefined;
-    if (!validTemperature(temperature, registration.kind === 'anthropic' ? 1 : 2)) fail('other');
-    let maxTokens: number | undefined;
-    let maxCompletionTokens: unknown;
-    try {
-      maxCompletionTokens = request.max_completion_tokens;
-      maxTokens = resolveOutputTokenLimit(request.max_tokens, maxCompletionTokens);
-    } catch {
-      fail('other');
-    }
-    let stop: ReturnType<typeof snapshotStopSequences>;
-    try {
-      stop = snapshotStopSequences(request.stop);
-    } catch {
-      fail('other');
-    }
-    let messages: readonly ChatMessage[];
-    try {
-      messages = snapshotChatMessages(request.messages);
-      validatePromptCacheHistory(cacheControl, messages, cacheOptions, tools);
-      if (
-        registration.kind !== 'anthropic' &&
-        tools?.some((tool) => tool.cache_control !== undefined)
-      )
-        fail('other');
-      if (registration.kind !== 'openai' && hasPromptCacheBreakpoints(messages)) fail('other');
-      if (hasBlockCacheControls(messages) && registration.kind !== 'anthropic') fail('other');
-      validatePredictionControls(prediction, {
-        tools,
-        toolChoice,
-        parallelToolCalls,
-        logprobControls,
-        frequencyPenalty,
-        presencePenalty,
-        maxCompletionTokens,
-        hasFunctionHistory: messages.some(
-          (message) => message.role === 'tool' || message.tool_calls !== undefined,
-        ),
-      });
-      if (
-        (registration.kind !== 'google' ||
-          (streaming !== false && streaming !== 'google-function')) &&
-        messages.some((message) =>
-          message.tool_calls?.some((call) => call.extra_content !== undefined),
-        )
-      )
-        fail('other');
-      if (registration.kind !== 'openai' && messages.some((message) => message.name !== undefined))
-        fail('other');
-      if (
-        messages.some(
-          (message) =>
-            Object.hasOwn(message, 'reasoning') ||
-            Object.hasOwn(message, 'reasoning_details') ||
-            (registration.kind !== 'openai' && Object.hasOwn(message, 'refusal')) ||
-            (message.role === 'assistant' &&
-              message.content === null &&
-              !Object.hasOwn(message, 'refusal') &&
-              !message.tool_calls?.length),
-        )
-      )
-        fail('other');
-    } catch {
-      fail('other');
-    }
-    if (streaming) {
-      try {
-        snapshotStreamOptions(request.stream_options);
-        if (
-          registration.kind !==
-            (streaming === 'anthropic-text' || streaming === 'anthropic-function'
-              ? 'anthropic'
-              : streaming === 'google-text' || streaming === 'google-function'
-                ? 'google'
-                : 'openai') ||
-          (streaming !== 'function' &&
-            streaming !== 'anthropic-function' &&
-            streaming !== 'google-function' &&
-            (tools !== undefined ||
-              toolChoice !== undefined ||
-              parallelToolCalls !== undefined ||
-              messages.some(
-                (message) => message.role === 'tool' || message.tool_calls !== undefined,
-              )))
-        )
-          fail('other');
-      } catch {
-        fail('other');
-      }
-    }
-    const prepared = prepare(
-      registration,
-      candidate,
-      messages,
-      '',
-      maxTokens,
-      stop,
-      temperature,
-      topP,
-      n,
-      frequencyPenalty,
-      presencePenalty,
-      responseFormat,
-      logitBias,
-      tools,
-      toolChoice,
-      parallelToolCalls,
-      topK,
-      seed,
-      verbosity,
-      reasoningEffort,
-      logprobControls,
-      user,
-      promptCacheKey,
-      metadata,
-      cacheControl,
-      prediction,
-      cacheOptions,
-      modalities,
-      serviceTier,
-      streaming !== false,
-    );
+    const prepared = prepare(registration, candidate, snapshot, streaming !== false);
     const body = JSON.stringify(prepared.body);
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
