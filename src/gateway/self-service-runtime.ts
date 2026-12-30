@@ -30,7 +30,11 @@ import {
   parseModelCatalog,
   UPSTREAM_MODEL_ID,
 } from '../providers/model-catalog-response.ts';
-import { chatFallbackTier, isModelChatEligible } from '../providers/model-modality.ts';
+import {
+  chatFallbackTier,
+  isModelChatEligible,
+  type ModelClassification,
+} from '../providers/model-modality.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
   isFreeCatalogOnlyProviderKind,
@@ -45,6 +49,7 @@ import {
   resolvePublicEndpoint,
   sendPinnedJson,
 } from '../providers/public-endpoint-network.ts';
+import { parseQuotaObservations } from '../providers/quota-observation.ts';
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { type CacheWarmScope, createCacheWarmStore } from '../routing/cache-affinity.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
@@ -58,6 +63,12 @@ import {
   isToolContinuationRequest,
   type JevOptionEvidence,
 } from '../routing/jev-request-state.ts';
+import {
+  buildJevSelectionRow,
+  compareJevSelectionRows,
+  type JevSelectionRow,
+  selectJevTask,
+} from '../routing/jev-selection-evidence.ts';
 import { classifyModelHealthFailure, isHealthSelectable } from '../routing/model-health-policy.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
 import type {
@@ -70,6 +81,7 @@ import {
   createRoutingTraceStore,
   type JevJudgmentSummary,
   type RoutingTraceStore,
+  redactRoutingTraceForSelf,
 } from '../routing/routing-trace.ts';
 import {
   createRoutingTargetStateStore,
@@ -81,6 +93,11 @@ import {
   AUDIT_HTTP404_DIAGNOSTIC_REASONS,
   type AUDIT_HTTP404_RETRY_BLOCKED_BY,
 } from '../shared/audit/event-projection.ts';
+import {
+  createJevSelectionEvidenceStore,
+  type JevRuntimeSelectionEvidence,
+  jevRuntimeEvidenceKey,
+} from '../storage/jev-selection-evidence.ts';
 import { createModelHealthStore, modelHealthKey } from '../storage/model-health-store.ts';
 import type { MigrationConnection, MigrationTransaction } from '../storage/postgres-migrations.ts';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
@@ -106,6 +123,7 @@ import { snapshotSessionId } from './chat-parameters.ts';
 import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
+import { hasInlineImages } from './inline-image-parts.ts';
 import {
   createModelHealthProber,
   type ModelHealthProbeOutcome,
@@ -127,7 +145,6 @@ import {
 } from './self-service-models.ts';
 
 type Principal = Pick<AuthenticatedPrincipal, 'id' | 'active' | 'statements'>;
-type SelfServiceAccount = NonNullable<Awaited<ReturnType<SelfServiceModels['account']>>>;
 interface Resolved {
   readonly router: RouterModel;
   readonly models: readonly RegisteredModel[];
@@ -152,6 +169,52 @@ export interface SelfServiceRuntimePorts {
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
+}
+type SelfServiceAccount = NonNullable<Awaited<ReturnType<SelfServiceModels['account']>>>;
+const QUOTA_WINDOWS: Readonly<Record<string, number>> = {
+  RPD: 86400000,
+  TPD: 86400000,
+  RPM: 60000,
+  TPM: 60000,
+  RPH: 3600000,
+  REQ_5H: 18000000,
+  TPM_MONTH: 2678400000,
+};
+const QUOTA_RESETS: Readonly<Record<string, number>> = {
+  midnight_utc: 86400000,
+  midnight_pt: 90000000,
+  rolling_24h: 86400000,
+  rolling_5h: 18000000,
+  rolling_1h: 3600000,
+  rolling_1m: 60000,
+  weekly_utc: 604800000,
+  monthly_utc: 2678400000,
+};
+function positiveProviderVision(classification: ModelClassification | undefined): boolean {
+  return (
+    classification?.classificationSource === 'provider' &&
+    classification.modality === 'chat' &&
+    classification.inputModalities?.includes('image') === true
+  );
+}
+function parseSafeIntegerText(value: unknown): number | undefined {
+  if (typeof value === 'number')
+    return Number.isSafeInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
+      ? value
+      : undefined;
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,15})$/u.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= Number.MAX_SAFE_INTEGER
+    ? parsed
+    : undefined;
+}
+function canonicalOriginOf(origin: string | undefined): string | undefined {
+  if (!origin) return undefined;
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return undefined;
+  }
 }
 export interface ModelDiscoveryFailure {
   readonly event: 'model_discovery_failed';
@@ -650,6 +713,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     wrappingKeyFile: ports.wrappingKeyFile,
   });
   const ledger = createPostgresUsageLedger(connection);
+  const evidenceStore = createJevSelectionEvidenceStore({ connection, now });
   const audit = createPostgresGatewayAuditStore(connection, now);
   const healthStore = createModelHealthStore(connection);
   async function probeHealthMode(): Promise<HealthMode> {
@@ -1189,6 +1253,29 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new OwnedRequestUnsupported('invalid_request');
     }
     capable = compatible;
+    const visionRequired = hasInlineImages(bounded.messages);
+    if (visionRequired) {
+      const fresh = await models.readFreshClassifications(
+        capable.map((model) => ({
+          accountId: model.accountId,
+          upstreamModelId: model.upstreamModelId,
+        })),
+      );
+      capable = capable.filter((model) =>
+        positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`)),
+      );
+      if (!capable.length) {
+        invalidateCacheWarm();
+        throw new OwnedRequestUnsupported();
+      }
+    }
+    const visionSupported = async (model: RegisteredModel): Promise<boolean> => {
+      if (!visionRequired) return true;
+      const fresh = await models.readFreshClassifications([
+        { accountId: model.accountId, upstreamModelId: model.upstreamModelId },
+      ]);
+      return positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`));
+    };
     const cacheWarmScopeFor = (
       model: RegisteredModel,
       account: SelfServiceAccount,
@@ -1217,28 +1304,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         return false;
       const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(account.quotaUnit ?? '');
       const quotaUnits = tokens ? inputTokens + outputTokens : 1;
-      const windows: Record<string, number> = {
-        RPD: 86400000,
-        TPD: 86400000,
-        RPM: 60000,
-        TPM: 60000,
-        RPH: 3600000,
-        REQ_5H: 18000000,
-        TPM_MONTH: 2678400000,
-      };
-      const resets: Record<string, number> = {
-        midnight_utc: 86400000,
-        midnight_pt: 90000000,
-        rolling_24h: 86400000,
-        rolling_5h: 18000000,
-        rolling_1h: 3600000,
-        rolling_1m: 60000,
-        weekly_utc: 604800000,
-        monthly_utc: 2678400000,
-      };
       const windowMs = Math.max(
-        windows[account.quotaUnit ?? ''] ?? 0,
-        resets[account.quotaResetPolicy ?? ''] ?? 0,
+        QUOTA_WINDOWS[account.quotaUnit ?? ''] ?? 0,
+        QUOTA_RESETS[account.quotaResetPolicy ?? ''] ?? 0,
       );
       if (!windowMs) return false;
       try {
@@ -1328,6 +1396,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         durableHealth = false;
       }
     }
+    let selectionRowsById = new Map<string, JevSelectionRow>();
+    let selectionRankById = new Map<string, number>();
+    let accountUpdatedAtById = new Map<string, number>();
     function buildEvidenceFor(
       candidateId: string,
       responseOverride?: NonNullable<JevOptionEvidence['response']>,
@@ -1432,6 +1503,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           badKnown: badAt !== undefined,
         },
         ...(response ? { response } : {}),
+        ...(() => {
+          const selection = selectionRowsById.get(candidateId);
+          return selection === undefined ? {} : { selection };
+        })(),
       };
     }
 
@@ -1764,7 +1839,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
             assertAttemptLive();
+            if (visionRequired && !(await visionSupported(model)))
+              throw new DirectProviderFailure('other', false, false);
             started = true;
+            const captureQuota = !probing && playground === undefined;
             const response = await sendPinnedJson(
               pin,
               Buffer.from(init.body),
@@ -1777,6 +1855,39 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   observedStatus = status;
                   if (status === 404) observed404OnErrorRead = true;
                 },
+                ...(captureQuota
+                  ? {
+                      onQuotaObservation: (
+                        headersDistinct: Parameters<typeof parseQuotaObservations>[0],
+                      ) => {
+                        const accountUpdatedAtMs = accountUpdatedAtById.get(account.id);
+                        if (accountUpdatedAtMs === undefined) return;
+                        const observations = parseQuotaObservations(headersDistinct, now(), {
+                          providerKind: account.providerKind,
+                          upstreamModelId: model.upstreamModelId,
+                        });
+                        for (const observation of observations) {
+                          evidenceStore.recordQuota({
+                            accountId: account.id,
+                            providerKind: account.providerKind,
+                            origin: account.origin,
+                            basePath: model.basePath,
+                            upstreamModelId: observation.upstreamModelId,
+                            scope: observation.scope,
+                            unit: observation.unit,
+                            enabled: true,
+                            updatedAtMs: accountUpdatedAtMs,
+                            accountUpdatedAtMs,
+                            remaining: observation.remaining,
+                            limitUnits: observation.limitUnits,
+                            resetAtMs: observation.resetAtMs,
+                            observedAtMs: observation.observedAtMs,
+                            expiresAtMs: observation.expiresAtMs,
+                          });
+                        }
+                      },
+                    }
+                  : {}),
                 onResponseStarted: () => {},
                 ...(ports.httpsRequest ? { request: ports.httpsRequest } : {}),
               },
@@ -2251,6 +2362,207 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           if (quotaAvailable) cacheWarmByModelId.set(model.id, true);
         }
       }
+      const requestFingerprint = requestScope.resolved.fingerprint;
+      const signalsForEvidence = buildJevRequestState({
+        request,
+        sharePrompt: router.sharePrompt,
+      }).signals;
+      const evidenceTask = selectJevTask({
+        hasImage: visionRequired,
+        ...(request.reasoning_effort !== undefined
+          ? { reasoningEffort: request.reasoning_effort }
+          : {}),
+        ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+      });
+      const evidenceCtx = signalsForEvidence.estimatedContextTokens;
+      const evidenceOut = signalsForEvidence.requestedMaxOutput ?? 0;
+      const evidenceDemandTokens = Math.min(Number.MAX_SAFE_INTEGER, inputTokens + outputTokens);
+      const selectionBindings = capable.flatMap((model) => {
+        const account = accountsById.get(model.accountId);
+        const canonicalOrigin = canonicalOriginOf(account?.origin);
+        return canonicalOrigin === undefined
+          ? []
+          : [
+              {
+                modelId: model.id,
+                accountId: model.accountId,
+                canonicalOrigin,
+                basePath: model.basePath,
+                upstreamModelId: model.upstreamModelId,
+              },
+            ];
+      });
+      const runtimeEvidence = await evidenceStore
+        .readRuntimeEvidence(selectionBindings, now())
+        .catch(
+          (): JevRuntimeSelectionEvidence => ({
+            prices: new Map(),
+            benchmarks: new Map(),
+            quota: [],
+          }),
+        );
+      const localQuotaByAccount = new Map<
+        string,
+        { readonly remaining: number; readonly limit: number; readonly unit: 'requests' | 'tokens' }
+      >();
+      const localAccounts: {
+        readonly account: SelfServiceAccount;
+        readonly limit: number;
+        readonly windowMs: number;
+        readonly tokens: boolean;
+      }[] = [];
+      for (const accountId of new Set(capable.map((model) => model.accountId))) {
+        const account = accountsById.get(accountId);
+        if (!account) continue;
+        const limit = account.quotaLimit;
+        if (
+          limit === null ||
+          !Number.isSafeInteger(limit) ||
+          limit < 1 ||
+          isUnmeasurableQuota(account.quotaUnit)
+        )
+          continue;
+        const windowMs = Math.max(
+          QUOTA_WINDOWS[account.quotaUnit ?? ''] ?? 0,
+          QUOTA_RESETS[account.quotaResetPolicy ?? ''] ?? 0,
+        );
+        if (!windowMs) continue;
+        localAccounts.push({
+          account,
+          limit,
+          windowMs,
+          tokens: ['TPD', 'TPM', 'TPM_MONTH'].includes(account.quotaUnit ?? ''),
+        });
+      }
+      if (localAccounts.length > 0 && now() >= 0) {
+        try {
+          const result = await connection.query(
+            `SELECT l.provider_id AS account_id,
+                    count(*)::text AS requests,
+                    COALESCE(sum(l.quota_units),0)::text AS tokens
+             FROM unnest($1::text[], $2::bigint[]) AS w(account_id, since)
+             JOIN self_service_attempt_liabilities l
+               ON l.provider_id = w.account_id AND l.occurred_at_ms >= w.since
+             GROUP BY l.provider_id`,
+            [
+              localAccounts.map((entry) => entry.account.id),
+              localAccounts.map((entry) => String(Math.max(0, now() - entry.windowMs))),
+            ],
+          );
+          const usedByAccount = new Map<string, { requests: number; tokens: number }>();
+          for (const raw of result.rows) {
+            const row = raw as { account_id?: unknown; requests?: unknown; tokens?: unknown };
+            const accountId = row.account_id;
+            const requests = parseSafeIntegerText(row.requests);
+            const tokens = parseSafeIntegerText(row.tokens);
+            if (typeof accountId === 'string' && requests !== undefined && tokens !== undefined)
+              usedByAccount.set(accountId, { requests, tokens });
+          }
+          for (const entry of localAccounts) {
+            const used = usedByAccount.get(entry.account.id) ?? { requests: 0, tokens: 0 };
+            const consumed = entry.tokens ? used.tokens : used.requests;
+            localQuotaByAccount.set(entry.account.id, {
+              remaining: entry.limit - consumed,
+              limit: entry.limit,
+              unit: entry.tokens ? 'tokens' : 'requests',
+            });
+          }
+        } catch {
+          // Unavailable local evidence degrades to unknown headroom; locked admission remains.
+        }
+      }
+      const bindingByModelId = new Map(
+        selectionBindings.map((binding) => [binding.modelId, binding]),
+      );
+      const nextSelectionRows = new Map<string, JevSelectionRow>();
+      for (const model of capable) {
+        const binding = bindingByModelId.get(model.id);
+        const bindingKey = binding
+          ? jevRuntimeEvidenceKey({
+              accountId: binding.accountId,
+              canonicalOrigin: binding.canonicalOrigin,
+              basePath: binding.basePath,
+              upstreamModelId: binding.upstreamModelId,
+            })
+          : undefined;
+        const price = bindingKey ? runtimeEvidence.prices.get(bindingKey) : undefined;
+        const benchmarkRow = bindingKey
+          ? (runtimeEvidence.benchmarks.get(bindingKey) ?? []).find(
+              (row) => row.task === evidenceTask,
+            )
+          : undefined;
+        const localQuota = localQuotaByAccount.get(model.accountId);
+        const providerBounds = runtimeEvidence.quota
+          .filter(
+            (row) =>
+              binding !== undefined &&
+              row.accountId === model.accountId &&
+              row.canonicalOrigin === binding.canonicalOrigin &&
+              (row.scope === 'account' ||
+                (row.basePath === model.basePath && row.upstreamModelId === model.upstreamModelId)),
+          )
+          .map((row) => ({
+            remaining: row.remaining,
+            limit: row.limitUnits,
+            unit: row.unit,
+          }));
+        const recent = recentOutcomes.get(`${requestFingerprint}\0${model.id}`) ?? [];
+        nextSelectionRows.set(
+          model.id,
+          buildJevSelectionRow({
+            hasImage: visionRequired,
+            hasTools: signalsForEvidence.hasTools,
+            messageCount: signalsForEvidence.messageCount,
+            contextTokens: evidenceCtx,
+            outputTokens: evidenceOut,
+            nowMs: now(),
+            benchmark: benchmarkRow?.tier ?? null,
+            price: price ? { inputRate: price.inputRate, outputRate: price.outputRate } : null,
+            localQuota: localQuota ?? null,
+            providerQuota: providerBounds,
+            maxInputTokens: model.maxInputTokens,
+            maxOutputTokens: model.maxOutputTokens,
+            recentOutcomes: recent.map((entry) => ({
+              at: entry.at,
+              ok200: entry.ok200,
+              ...(entry.latencyMs === undefined ? {} : { latencyMs: entry.latencyMs }),
+            })),
+            cacheWarm: cacheWarmByModelId.get(model.id),
+            demandTokens: evidenceDemandTokens,
+          }),
+        );
+      }
+      selectionRowsById = nextSelectionRows;
+      selectionRankById = new Map(
+        [...capable]
+          .map((model) => ({
+            id: model.id,
+            row: nextSelectionRows.get(model.id),
+          }))
+          .filter(
+            (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
+              entry.row !== undefined,
+          )
+          .sort(compareJevSelectionRows)
+          .map((entry, index) => [entry.id, index]),
+      );
+      accountUpdatedAtById = new Map();
+      if (!probing && playground === undefined) {
+        try {
+          const accounts = await connection.query(
+            'SELECT account_id, updated_at_ms::text AS updated_at_ms FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
+            [[...new Set(capable.map((model) => model.accountId))]],
+          );
+          for (const raw of accounts.rows) {
+            const row = raw as { account_id?: unknown; updated_at_ms?: unknown };
+            const updatedAt = parseSafeIntegerText(row.updated_at_ms);
+            if (typeof row.account_id === 'string' && updatedAt !== undefined)
+              accountUpdatedAtById.set(row.account_id, updatedAt);
+          }
+        } catch {
+          // Missing version capture skips optional quota observations for this request.
+        }
+      }
       const strategy: RoutingStrategy | undefined =
         router.strategy === 'jev'
           ? {
@@ -2267,6 +2579,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 };
                 if (isToolContinuationRequest(request))
                   return { jevDecision: { ...fallback, outcome: 'tool-continuation' } };
+                if (candidates.length <= 1)
+                  return {
+                    jevDecision: { ...fallback, outcome: 'single-candidate' },
+                  };
                 try {
                   const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
                   const client = await waitForStreamOperation(
@@ -2365,6 +2681,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             capabilityEligible: true,
             healthy,
             quotaEligible: true,
+            ...(() => {
+              const rank = selectionRankById.get(m.id);
+              return rank === undefined ? {} : { selectionRank: rank };
+            })(),
             ...(cacheWarmByModelId.get(m.id) === true ? { cacheWarm: true } : {}),
             stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
           };
@@ -2481,6 +2801,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             const account = await models.account(model.accountId);
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             if (!account) throw new SelfServiceError(503);
+            if (visionRequired && !(await visionSupported(model)))
+              return { allowed: false as const, reason: 'capability' as const };
             if (!probing && healthMode !== 'unavailable') {
               try {
                 const latest = await healthStore.getHealthMap([model.accountId]);
@@ -2518,28 +2840,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 )
                   return false;
                 // Conservative sliding windows never grant more than a provider's reset policy.
-                const windows: Record<string, number> = {
-                  RPD: 86400000,
-                  TPD: 86400000,
-                  RPM: 60000,
-                  TPM: 60000,
-                  RPH: 3600000,
-                  REQ_5H: 18000000,
-                  TPM_MONTH: 2678400000,
-                };
-                const resets: Record<string, number> = {
-                  midnight_utc: 86400000,
-                  midnight_pt: 90000000,
-                  rolling_24h: 86400000,
-                  rolling_5h: 18000000,
-                  rolling_1h: 3600000,
-                  rolling_1m: 60000,
-                  weekly_utc: 604800000,
-                  monthly_utc: 2678400000,
-                };
                 const windowMs = Math.max(
-                  windows[current.quotaUnit ?? ''] ?? 0,
-                  resets[current.quotaResetPolicy ?? ''] ?? 0,
+                  QUOTA_WINDOWS[current.quotaUnit ?? ''] ?? 0,
+                  QUOTA_RESETS[current.quotaResetPolicy ?? ''] ?? 0,
                 );
                 if (!windowMs) return false;
                 const used = await tx.query(
@@ -2824,6 +3127,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       }),
       signal,
     ).catch(() => {
+      if (signal.aborted) throw new SelfServiceError(503, 'discovery_timeout');
       throw new SelfServiceError(503, 'discovery_credential_unavailable');
     });
     if (!secret) throw new SelfServiceError(503, 'discovery_credential_unavailable');
@@ -3021,7 +3325,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           signal,
         }),
       );
-      const trace = traces.get(requestId);
+      const canReadConfig = permitted(
+        principal,
+        'routing:ReadConfiguration',
+        'routing-configuration:organization',
+      );
+      const rawTrace = traces.get(requestId);
+      const trace = rawTrace && !canReadConfig ? redactRoutingTraceForSelf(rawTrace) : rawTrace;
       // A failed request keeps its sanitized attempts so the operator can see what was tried.
       if (result.status !== 200) {
         const failure = (await result.json()) as Record<string, unknown>;
@@ -3396,7 +3706,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     probeModel,
     deleteGoogleCachedContent,
     owns: (route: OwnedChatRoute) => scopes.has(route.reference),
-    trace: (requestId: string) => traces.get(requestId),
+    trace: (requestId: string, canReadConfig = true) => {
+      const trace = traces.get(requestId);
+      return trace && !canReadConfig ? redactRoutingTraceForSelf(trace) : trace;
+    },
   };
 }
 export type SelfServiceRuntime = ReturnType<typeof createSelfServiceRuntime>;

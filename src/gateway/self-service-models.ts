@@ -933,6 +933,60 @@ export function createSelfServiceModels(
       }
     }
   }
+  /**
+   * Reads current provider-declared classifications from the optional metadata table without
+   * falling back to the process-local cache. Missing/denied/malformed storage returns an empty map
+   * so callers that require positive provider evidence fail closed.
+   */
+  async function readFreshClassifications(
+    pairs: readonly { readonly accountId: string; readonly upstreamModelId: string }[],
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ): Promise<ReadonlyMap<string, ModelClassification>> {
+    const fresh = new Map<string, ModelClassification>();
+    if (!pairs.length) return fresh;
+    const seen = new Set<string>();
+    const accountIds: string[] = [];
+    const upstreamIds: string[] = [];
+    for (const pair of pairs) {
+      const key = classificationKey(pair.accountId, pair.upstreamModelId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      accountIds.push(pair.accountId);
+      upstreamIds.push(pair.upstreamModelId);
+    }
+    try {
+      const result = await optionalModelMetadata(
+        connection,
+        client === connection ? undefined : client,
+        async (optionalClient) => {
+          const status = await probeMetadataTable('read', optionalClient);
+          if (status !== 'available') return undefined;
+          return optionalClient.query(
+            `SELECT m.account_id, m.upstream_model_id, m.primary_modality, m.sub_modality,
+                    m.input_modalities, m.output_modalities, m.supported_endpoints,
+                    m.classification_source
+             FROM self_service_model_metadata m
+             JOIN unnest($1::text[], $2::text[]) AS k(account_id, upstream_model_id)
+               ON m.account_id = k.account_id AND m.upstream_model_id = k.upstream_model_id`,
+            [accountIds, upstreamIds],
+          );
+        },
+      );
+      if (!result || typeof result === 'string') return fresh;
+      for (const raw of result.rows) {
+        const row = selfServiceRow(raw);
+        if (typeof row.account_id !== 'string' || typeof row.upstream_model_id !== 'string')
+          continue;
+        const parsed = parseMetadataRow(row);
+        if (!parsed) continue;
+        fresh.set(classificationKey(row.account_id, row.upstream_model_id), parsed);
+      }
+    } catch {
+      // Optional metadata failure degrades callers that require positive provider evidence.
+    }
+    return fresh;
+  }
+
   function classifyModel(accountId: string, upstreamModelId: string): ModelClassification {
     const key = classificationKey(accountId, upstreamModelId);
     const cached = observedClassifications.get(key);
@@ -2211,6 +2265,7 @@ export function createSelfServiceModels(
     sharedMetadataStatus,
     recordClassifications,
     loadClassifications,
+    readFreshClassifications,
     classifyModel,
     projectModel,
     synchronizeModels,

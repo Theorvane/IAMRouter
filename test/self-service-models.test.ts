@@ -1788,6 +1788,20 @@ test('review P1 discovery binds rotated/disabled accounts to the pinned origin a
 test('review P1 quota skips release unstarted reservation liability and network failures permit fallback', async (t) => {
   const f = await executionFixture();
   try {
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 1,
+      routers: [
+        {
+          id: 'router/priority',
+          strategy: 'priority',
+          enabled: true,
+          candidates: [
+            { modelId: 'a', priority: 0, weight: 1 },
+            { modelId: 'b', priority: 1, weight: 1000 },
+          ],
+        },
+      ],
+    });
     await f.accounts.write(actor, {
       action: 'create',
       accountId: 'secondary',

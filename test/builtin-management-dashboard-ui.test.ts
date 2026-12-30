@@ -356,3 +356,209 @@ test('a late issuance result seen from another view leaves the credential ID for
   assert.doesNotMatch(content(h.root), /ogp_late_secret/);
   assert.match(content(h.root), /cred-late/);
 });
+
+test('Providers shows Observed quota separate from configured limits using the authenticated read API', async () => {
+  const h = harness(
+    {
+      ...baseRoutes,
+      '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+      '/management/v1/provider-accounts': {
+        status: 200,
+        body: {
+          data: [
+            {
+              accountId: 'acct-one',
+              providerKind: 'cerebras',
+              label: 'Main',
+              enabled: true,
+              origin: 'https://api.cerebras.ai',
+            },
+          ],
+        },
+      },
+      '/management/v1/provider-accounts/quota-observations': {
+        status: 200,
+        body: {
+          available: true,
+          observations: [
+            {
+              unit: 'requests',
+              scope: 'model',
+              upstreamModelId: 'gpt-4o-mini',
+              remaining: 9,
+              limitUnits: 10,
+              resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+              observedAtMs: Date.UTC(2026, 11, 12),
+              expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+            },
+          ],
+        },
+      },
+    },
+    { providerAccounts: true },
+  );
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'providers').fire('click');
+  await flush();
+  const section = all(h.root).find((node) => node.attributes['data-section'] === 'observed-quota');
+  assert.ok(section, 'missing observed quota panel');
+  const visible = content(section);
+  assert.match(visible, /Observed quota/);
+  assert.match(visible, /separate from configured limits/);
+  assert.match(visible, /requests · model · gpt-4o-mini/u);
+  assert.match(visible, /Remaining 9\/10/u);
+  assert.ok(
+    h.calls.some((call) =>
+      call.path.startsWith(
+        '/management/v1/provider-accounts/quota-observations?accountId=acct-one',
+      ),
+    ),
+  );
+});
+
+for (const pending of [false, true]) {
+  test(`Removing the last provider account clears ${pending ? 'pending' : 'loaded'} quota`, async () => {
+    let removed = false;
+    let resolveQuota: (reply: Reply) => void = () => {};
+    const quota = new Promise<Reply>((resolve) => {
+      resolveQuota = resolve;
+    });
+    const h = harness(
+      {
+        ...baseRoutes,
+        '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+        '/management/v1/provider-accounts': () => ({
+          status: 200,
+          body: {
+            data: removed
+              ? []
+              : [{ accountId: 'acct-one', providerKind: 'cerebras', label: 'One', enabled: true }],
+          },
+        }),
+        '/management/v1/provider-accounts/quota-observations': () => quota,
+      },
+      { providerAccounts: true },
+    );
+    h.dashboard.open(h.session);
+    await flush();
+    nav(h.root, 'providers').fire('click');
+    await flush();
+    const quotaCalls = () =>
+      h.calls.filter(({ path }) => path.endsWith('quota-observations?accountId=acct-one')).length;
+    assert.equal(quotaCalls(), 1);
+    const reply = {
+      status: 200,
+      body: {
+        available: true,
+        observations: [{ upstreamModelId: 'old-model', remaining: 9, limitUnits: 10 }],
+      },
+    };
+    if (!pending) {
+      resolveQuota(reply);
+      await flush();
+      assert.match(content(h.root), /old-model.*Remaining 9\/10/u);
+    }
+    removed = true;
+    byText(h.root, 'button', 'Refresh accounts').fire('click');
+    await flush();
+    if (pending) {
+      resolveQuota(reply);
+      await flush();
+    }
+    assert.doesNotMatch(content(h.root), /old-model|Remaining 9\/10/u);
+    assert.match(content(h.root), /No fresh observations/u);
+    assert.equal(
+      all(h.root).find((node) => node.attributes['data-field'] === 'observed-quota-account')?.value,
+      '',
+    );
+    // Restoring the same ID must fetch again, even if a late response arrived while empty.
+    removed = false;
+    byText(h.root, 'button', 'Refresh accounts').fire('click');
+    await flush();
+    assert.equal(quotaCalls(), 2);
+  });
+}
+
+test('Providers observed quota discards a late response after account selection changes', async () => {
+  let resolveA: ((reply: Reply) => void) | undefined;
+  let quotaCalls = 0;
+  const h = harness(
+    {
+      ...baseRoutes,
+      '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+      '/management/v1/provider-accounts': {
+        status: 200,
+        body: {
+          data: [
+            { accountId: 'acct-a', providerKind: 'cerebras', label: 'A', enabled: true },
+            { accountId: 'acct-b', providerKind: 'cerebras', label: 'B', enabled: true },
+          ],
+        },
+      },
+      '/management/v1/provider-accounts/quota-observations': () => {
+        quotaCalls++;
+        if (quotaCalls === 1)
+          return new Promise<Reply>((resolve) => {
+            resolveA = resolve;
+          });
+        return {
+          status: 200,
+          body: {
+            available: true,
+            observations: [
+              {
+                unit: 'requests',
+                scope: 'model',
+                upstreamModelId: 'account-b-model',
+                remaining: 8,
+                limitUnits: 10,
+                resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+                observedAtMs: Date.UTC(2026, 11, 12),
+                expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+              },
+            ],
+          },
+        };
+      },
+    },
+    { providerAccounts: true },
+  );
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'providers').fire('click');
+  await flush();
+  assert.equal(quotaCalls, 1);
+  const picker = all(h.root).find(
+    (node) => node.attributes['data-field'] === 'observed-quota-account',
+  );
+  assert.ok(picker);
+  picker.value = 'acct-b';
+  picker.fire('change', {});
+  await flush();
+  assert.equal(quotaCalls, 2);
+  const section = () =>
+    all(h.root).find((node) => node.attributes['data-section'] === 'observed-quota');
+  assert.match(content(section()!), /account-b-model/u);
+  resolveA?.({
+    status: 200,
+    body: {
+      available: true,
+      observations: [
+        {
+          unit: 'requests',
+          scope: 'model',
+          upstreamModelId: 'account-a-model',
+          remaining: 1,
+          limitUnits: 10,
+          resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+          observedAtMs: Date.UTC(2026, 11, 12),
+          expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+        },
+      ],
+    },
+  });
+  await flush();
+  assert.match(content(section()!), /account-b-model/u);
+  assert.doesNotMatch(content(section()!), /account-a-model/u);
+});

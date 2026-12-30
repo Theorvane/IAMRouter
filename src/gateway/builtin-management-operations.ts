@@ -1847,7 +1847,12 @@ export function createBuiltinManagementOperations(
       return {
         kind: 'json',
         status: 200,
-        body: { object: 'list', scope: auth.canReadAll ? 'all' : 'self', data },
+        body: {
+          object: 'list',
+          scope: auth.canReadAll ? 'all' : 'self',
+          coverage: 'process-local',
+          data,
+        },
       };
     },
   };

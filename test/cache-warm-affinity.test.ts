@@ -6,6 +6,7 @@ import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
 import {
   createSelfServiceRuntime,
   type SelfServiceRuntime,
+  type SelfServiceRuntimePorts,
 } from '../src/gateway/self-service-runtime.ts';
 import {
   actor,
@@ -39,7 +40,10 @@ type Reply = (call: WireCall) => UpstreamReply;
 async function gateway(
   f: Awaited<ReturnType<typeof selfServiceFixture>>,
   reply: Reply,
-  options: { readonly now?: () => number } = {},
+  options: {
+    readonly now?: () => number;
+    readonly jevChoice?: SelfServiceRuntimePorts['jevChoice'];
+  } = {},
 ) {
   const now = options.now ?? (() => 1000);
   const wire: WireCall[] = [];
@@ -49,6 +53,7 @@ async function gateway(
     wrappingKeyFile: f.keyFile,
     now,
     random: () => 0,
+    ...(options.jevChoice ? { jevChoice: options.jevChoice } : {}),
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
     httpsRequest: syntheticUpstream(({ options: requested, body }) => {
       const call: WireCall = {
@@ -194,9 +199,24 @@ test('explicit body session handle warms same-tier candidate without forwarding 
       routers: [
         { id: 'router/only-b', strategy: 'priority', candidates: ranked('model-b') },
         { id: 'router/tie', strategy: 'priority', candidates: equalPriority('model-a', 'model-b') },
+        { id: 'router/jev', strategy: 'jev', candidates: equalPriority('model-a', 'model-b') },
       ],
     });
-    const g = await gateway(f, okReply());
+    const evidence: unknown[] = [];
+    const g = await gateway(f, okReply(), {
+      jevChoice: {
+        origin: 'https://jev.example.com',
+        decide: async ({ requestState }) => {
+          const rows = requestState?.evidence;
+          evidence.push([
+            rows?.['model-b']?.cacheWarm,
+            rows?.['model-b']?.selection?.cacheWarm,
+            rows?.['model-a']?.selection?.cacheWarm,
+          ]);
+          return { outcome: 'selected', choice: 'model-a', fallbackStrategy: 'priority' };
+        },
+      },
+    });
     const handle = 'private explicit session handle 思考';
     const warmed = await g.chat('router/only-b', { session_id: handle });
     assert.equal(warmed.status, 200, warmed.text);
@@ -227,6 +247,9 @@ test('explicit body session handle warms same-tier candidate without forwarding 
     );
     assert.equal(crossPrincipal.status, 200, crossPrincipal.text);
     assert.equal(sentModel(crossPrincipal.wire), 'model-a', 'same handle never crosses principals');
+    const selected = await g.chat('router/jev', { session_id: handle });
+    assert.deepEqual(evidence, [[true, 'yes', 'unk']]);
+    assert.equal(sentModel(selected.wire), 'model-a', 'a valid Jev choice leads over a warm peer');
   } finally {
     await f.close();
   }

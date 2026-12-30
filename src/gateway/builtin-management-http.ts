@@ -1985,7 +1985,16 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 if (!playground) throw new SelfServiceError(400);
                 playground.timeout = () =>
                   commit(
-                    response(504, playgroundTimeout(requestId, service.runtime.trace(requestId))),
+                    response(
+                      504,
+                      playgroundTimeout(
+                        requestId,
+                        service.runtime.trace(
+                          requestId,
+                          operations.authorizeRoutingTraces(actor).canReadConfig,
+                        ),
+                      ),
+                    ),
                   );
                 const result = await service.runtime.playground(
                   {
