@@ -6,6 +6,7 @@ import {
   type InvocationEndpoint,
   type ModelModality,
   type ModelSubModality,
+  sanitizeIoModalityList,
 } from './model-modality.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
 
@@ -32,31 +33,125 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
+type RichCatalogMatch =
+  | { readonly kind: 'entry'; readonly value: Record<string, unknown> }
+  | { readonly kind: 'conflict' };
+
+function buildRichCatalogIndex(
+  rows: readonly unknown[] | undefined,
+): ReadonlyMap<string, RichCatalogMatch> | undefined {
+  if (!rows || rows.length > MAX_CATALOG_MODELS) return undefined;
+  const index = new Map<string, RichCatalogMatch>();
+  const add = (key: string, value: Record<string, unknown>) => {
+    if (!key) return;
+    const existing = index.get(key);
+    if (!existing) {
+      index.set(key, { kind: 'entry', value });
+      return;
+    }
+    // Duplicate identifiers are ambiguous even if their values look alike: never select one
+    // model's modality declaration for another row.
+    if (existing.kind === 'entry') index.set(key, { kind: 'conflict' });
+  };
+  for (const row of rows) {
+    const entry = record(row);
+    if (!entry) continue;
+    const keys = new Set<string>();
+    for (const candidate of [entry.slug, entry.id]) {
+      if (typeof candidate === 'string' && candidate.length > 0) keys.add(candidate);
+    }
+    for (const key of keys) add(key, entry);
+  }
+  return index;
+}
+
+function declaredInputLists(entry: Record<string, unknown>): readonly unknown[][] {
+  const architecture = record(entry.architecture);
+  const modalities = record(entry.modalities);
+  return [architecture?.input_modalities, entry.input_modalities, modalities?.input].filter(
+    (value): value is unknown[] => Array.isArray(value),
+  );
+}
+
+function mergeCatalogEntries(
+  dataEntry: Record<string, unknown>,
+  richEntry: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...dataEntry, ...richEntry };
+  if (typeof dataEntry.id === 'string') merged.id = dataEntry.id;
+  const declarations = [...declaredInputLists(dataEntry), ...declaredInputLists(richEntry)];
+  if (declarations.length === 0) return merged;
+
+  // Every declaration must agree on image input. Conflicting or malformed declarations fail
+  // closed to their canonical intersection, never to the richest list.
+  const lists = declarations.map((value) => sanitizeIoModalityList(value) ?? Object.freeze([]));
+  const resolved = lists.reduce((common, current) => {
+    const allowed = new Set(current);
+    return Object.freeze(common.filter((token) => allowed.has(token)));
+  });
+  merged.input_modalities = resolved;
+  const architecture = record(dataEntry.architecture) ?? record(richEntry.architecture);
+  if (architecture) {
+    const { input_modalities: _input, ...architectureWithoutInput } = architecture;
+    merged.architecture = architectureWithoutInput;
+  }
+  const modalities = record(dataEntry.modalities) ?? record(richEntry.modalities);
+  if (modalities) {
+    const { input: _input, ...modalitiesWithoutInput } = modalities;
+    merged.modalities = modalitiesWithoutInput;
+  }
+  return merged;
+}
+
 /**
  * Reads the list shapes providers actually return: `{data}`, `{models}`, `{result}` or a bare
- * array, with `id` or `name`. One unusual entry is skipped rather than discarding the catalogue.
+ * array, with `id` or `name`. Ollama Cloud returns both `data` and rich `models` keyed by
+ * `slug`/`id`; matching rows are merged by exact identifier without cross-model mixing. One
+ * unusual entry is skipped rather than discarding the catalogue.
  */
 export function parseModelCatalog(
   dialect: SelfServiceDialect,
   body: unknown,
 ): { readonly models: readonly CatalogEntry[]; readonly skipped: number } | undefined {
   const envelope = record(body);
-  const rows = [body, envelope?.data, envelope?.models, envelope?.result].find(Array.isArray) as
-    | readonly unknown[]
-    | undefined;
+  let rows: readonly unknown[] | undefined;
+  let richRows: readonly unknown[] | undefined;
+  if (Array.isArray(body)) {
+    rows = body;
+  } else if (Array.isArray(envelope?.data)) {
+    rows = envelope.data;
+    if (Array.isArray(envelope.models)) richRows = envelope.models;
+  } else if (Array.isArray(envelope?.models)) {
+    rows = envelope.models;
+  } else if (Array.isArray(envelope?.result)) {
+    rows = envelope.result;
+  }
   if (!rows || rows.length > MAX_CATALOG_MODELS) return undefined;
+  const richIndex = buildRichCatalogIndex(richRows);
   const models = new Map<string, CatalogEntry>();
   let skipped = 0;
   for (const row of rows) {
-    const entry = typeof row === 'string' ? { id: row } : record(row);
+    const base = typeof row === 'string' ? { id: row } : record(row);
     // Cloudflare puts a UUID in `id`; the callable identifier is `name`.
     const raw =
-      dialect === 'cloudflare' || dialect === 'google' ? entry?.name : (entry?.id ?? entry?.name);
+      dialect === 'cloudflare' || dialect === 'google' ? base?.name : (base?.id ?? base?.name);
     const id = typeof raw === 'string' ? raw.replace(/^models\//u, '') : '';
-    if (!entry || !UPSTREAM_MODEL_ID.test(id)) {
+    const matchKey =
+      typeof base?.id === 'string' && base.id.length > 0
+        ? base.id
+        : typeof base?.name === 'string' && base.name.length > 0
+          ? base.name
+          : undefined;
+    const match = matchKey === undefined ? undefined : richIndex?.get(matchKey);
+    if (match?.kind === 'entry' && match.value.supported_in_api === false) {
       skipped++;
       continue;
     }
+    if (!base || !UPSTREAM_MODEL_ID.test(id)) {
+      skipped++;
+      continue;
+    }
+    const entry = match?.kind === 'entry' ? mergeCatalogEntries(base, match.value) : base;
     const classification = classifyCatalogEntry(dialect, id, entry);
     if (!models.has(id)) {
       models.set(id, {

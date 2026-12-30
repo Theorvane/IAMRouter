@@ -883,6 +883,20 @@ function classifyDeclared(
 
   if (output) return output;
 
+  // Provider input-only declarations (for example Ollama Cloud's rich `models` envelope) are
+  // interpreted as chat only after all contrary output, capability, label, and endpoint checks.
+  if (
+    label === undefined &&
+    endpoint === undefined &&
+    capability === undefined &&
+    inputModalities !== undefined &&
+    outputModalities === undefined
+  ) {
+    return classifyFromModalities(inputModalities, Object.freeze(['text'] as const), 'provider', {
+      modelId: id,
+    });
+  }
+
   // Cloudflare Workers AI: task.name
   if (dialect === 'cloudflare') {
     const taskName = asRecord(entry.task)?.name;

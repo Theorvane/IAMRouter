@@ -7,6 +7,7 @@ import { createConfiguredJevChoiceClient } from '../src/gateway/builtin-manageme
 import type { ChatRequest } from '../src/gateway/chat-handler.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import type { HttpsRequestPort } from '../src/providers/public-endpoint-network.ts';
+import { REVIEWED_VISION_CATALOG } from '../src/providers/reviewed-vision-catalog.ts';
 import { actor, selfServiceFixture, syntheticUpstream } from './helpers/self-service-fixture.ts';
 
 const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }];
@@ -392,6 +393,277 @@ test('Playground traces and self-scoped trace reads strip v2 selection rows with
     assert.equal(rawTrace?.jev?.selection?.rows.length, 2);
     assert.deepEqual(redactedTrace?.jev?.selection?.rows, []);
     assert.equal(JSON.stringify(result.body).includes('data:image'), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA metadata gaps with expiry, denial precedence, and attempt rechecks', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    const setMetadata = async (
+      accountId: string,
+      upstreamModelId: string,
+      classification: {
+        readonly modality: string;
+        readonly source: 'provider' | 'heuristic' | 'unknown';
+        readonly input: readonly string[];
+        readonly output: readonly string[];
+      },
+    ) =>
+      f.connection.query(
+        `INSERT INTO self_service_model_metadata(
+           account_id, upstream_model_id, primary_modality, sub_modality,
+           input_modalities, output_modalities, supported_endpoints,
+           classification_source, observed_at_ms)
+         VALUES ($1, $2, $3, NULL, $4::jsonb, $5::jsonb,
+                 '["/v1/chat/completions"]'::jsonb, $6, 1000)
+         ON CONFLICT (account_id, upstream_model_id) DO UPDATE SET
+           primary_modality = EXCLUDED.primary_modality,
+           input_modalities = EXCLUDED.input_modalities,
+           output_modalities = EXCLUDED.output_modalities,
+           classification_source = EXCLUDED.classification_source`,
+        [
+          accountId,
+          upstreamModelId,
+          classification.modality,
+          JSON.stringify(classification.input),
+          JSON.stringify(classification.output),
+          classification.source,
+        ],
+      );
+    await f.addAccount({
+      accountId: 'google-one',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-secret',
+    });
+    await f.addAccount({
+      accountId: 'nvidia-one',
+      providerKind: 'nvidia',
+      origin: 'https://integrate.api.nvidia.com',
+      credential: 'synthetic-nvidia-secret',
+    });
+    const googleModel = 'gemini-2.5-flash';
+    const nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    const deniedModel = 'meta/llama-3.2-90b-vision-instruct';
+    await setMetadata('google-one', googleModel, {
+      modality: 'chat',
+      source: 'provider',
+      input: ['text'],
+      output: ['text'],
+    });
+    await setMetadata('nvidia-one', nvidiaModel, {
+      modality: 'chat',
+      source: 'heuristic',
+      input: ['text'],
+      output: ['text'],
+    });
+    await setMetadata('nvidia-one', deniedModel, {
+      modality: 'chat',
+      source: 'provider',
+      input: ['text'],
+      output: ['text'],
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: false,
+      models: [
+        { id: 'google-g', accountId: 'google-one', upstreamModelId: googleModel, basePath: '/v1' },
+        { id: 'nvidia-n', accountId: 'nvidia-one', upstreamModelId: nvidiaModel, basePath: '/v1' },
+        {
+          id: 'nvidia-denied',
+          accountId: 'nvidia-one',
+          upstreamModelId: deniedModel,
+          basePath: '/v1',
+        },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/google-vision',
+          strategy: 'priority',
+          maxAttempts: 1,
+          totalTimeoutMs: 5000,
+          candidates: [{ modelId: 'google-g', priority: 0, weight: 1 }],
+        },
+        {
+          id: 'router/nvidia-vision',
+          strategy: 'priority',
+          maxAttempts: 1,
+          totalTimeoutMs: 5000,
+          candidates: [{ modelId: 'nvidia-n', priority: 0, weight: 1 }],
+        },
+        {
+          id: 'router/denied-vision',
+          strategy: 'priority',
+          maxAttempts: 1,
+          totalTimeoutMs: 5000,
+          candidates: [{ modelId: 'nvidia-denied', priority: 0, weight: 1 }],
+        },
+        {
+          id: 'router/fallback-vision',
+          strategy: 'priority',
+          maxAttempts: 2,
+          totalTimeoutMs: 5000,
+          candidates: [
+            { modelId: 'google-g', priority: 0, weight: 1 },
+            { modelId: 'nvidia-n', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const principal = await f.principal('user:reviewed-vision', ALLOW_ALL);
+    const imageRequest = (routerId: string) => ({
+      model: routerId,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Describe the image' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+          ],
+        },
+      ],
+    });
+    let contacted: string[] = [];
+    let onGoogleCall: (() => Promise<void> | void) | undefined;
+    const runtimeFor = (nowMs: number) =>
+      createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => nowMs,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(async ({ options, body }) => {
+          const path = String(options.path);
+          if (path.includes(':generateContent')) {
+            const model = /\/models\/([^:]+):generateContent/u.exec(path)?.[1] ?? 'unknown';
+            contacted.push(model);
+            if (onGoogleCall) await onGoogleCall();
+            return {
+              status: 200,
+              body: JSON.stringify({
+                candidates: [
+                  {
+                    content: { role: 'model', parts: [{ text: 'Answer gemini' }] },
+                    finishReason: 'STOP',
+                  },
+                ],
+                usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+              }),
+            };
+          }
+          const model = (JSON.parse(body) as { model: string }).model;
+          contacted.push(model);
+          return { status: 200, body: completion(model) };
+        }),
+      });
+
+    contacted = [];
+    const googleResult = await runtimeFor(1000).playground(
+      principal,
+      imageRequest('router/google-vision'),
+      new AbortController().signal,
+      'req-reviewed-google',
+    );
+    assert.equal(googleResult.status, 200, JSON.stringify(googleResult.body));
+    assert.deepEqual(contacted, [googleModel]);
+
+    contacted = [];
+    const nvidiaResult = await runtimeFor(1000).playground(
+      principal,
+      imageRequest('router/nvidia-vision'),
+      new AbortController().signal,
+      'req-reviewed-nvidia',
+    );
+    assert.equal(nvidiaResult.status, 200, JSON.stringify(nvidiaResult.body));
+    assert.deepEqual(contacted, [nvidiaModel]);
+
+    // Provider-declared text-only blocks a reviewed entry even when the model is allowlisted.
+    contacted = [];
+    const deniedResult = await runtimeFor(1000).playground(
+      principal,
+      imageRequest('router/denied-vision'),
+      new AbortController().signal,
+      'req-reviewed-denied',
+    );
+    assert.equal(deniedResult.status, 400, JSON.stringify(deniedResult.body));
+    assert.deepEqual(contacted, []);
+
+    // Expiry fails closed at now >= expiresAt.
+    const googleEntry = REVIEWED_VISION_CATALOG.find(
+      (item) =>
+        item.upstreamModelId === googleModel &&
+        item.canonicalOrigin === 'https://generativelanguage.googleapis.com',
+    );
+    assert.ok(googleEntry);
+    contacted = [];
+    const expiredResult = await runtimeFor(Date.parse(googleEntry.expiresAt)).playground(
+      principal,
+      imageRequest('router/google-vision'),
+      new AbortController().signal,
+      'req-reviewed-expired',
+    );
+    assert.equal(expiredResult.status, 400, JSON.stringify(expiredResult.body));
+    assert.deepEqual(contacted, []);
+
+    // Between attempts, provider metadata can turn explicit text-only and remove a reviewed fallback.
+    await setMetadata('google-one', googleModel, {
+      modality: 'chat',
+      source: 'provider',
+      input: ['text'],
+      output: ['text'],
+    });
+    await setMetadata('nvidia-one', nvidiaModel, {
+      modality: 'chat',
+      source: 'heuristic',
+      input: ['text'],
+      output: ['text'],
+    });
+    contacted = [];
+    onGoogleCall = async () => {
+      await setMetadata('nvidia-one', nvidiaModel, {
+        modality: 'chat',
+        source: 'provider',
+        input: ['text'],
+        output: ['text'],
+      });
+    };
+    const fallbackRuntime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(async ({ options, body }) => {
+        const path = String(options.path);
+        if (path.includes(':generateContent')) {
+          contacted.push(googleModel);
+          if (onGoogleCall) await onGoogleCall();
+          return { status: 503, body: '{"error":"busy"}' };
+        }
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    const changed = await fallbackRuntime.playground(
+      principal,
+      imageRequest('router/fallback-vision'),
+      new AbortController().signal,
+      'req-reviewed-fallback',
+    );
+    assert.notEqual(changed.status, 200, JSON.stringify(changed.body));
+    assert.deepEqual(contacted, [googleModel]);
   } finally {
     await f.close();
   }

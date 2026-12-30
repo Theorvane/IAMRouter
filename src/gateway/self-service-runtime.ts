@@ -50,6 +50,7 @@ import {
   sendPinnedJson,
 } from '../providers/public-endpoint-network.ts';
 import { parseQuotaObservations } from '../providers/quota-observation.ts';
+import { resolveVisionSupport } from '../providers/reviewed-vision-catalog.ts';
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
 import { type CacheWarmScope, createCacheWarmStore } from '../routing/cache-affinity.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
@@ -190,11 +191,26 @@ const QUOTA_RESETS: Readonly<Record<string, number>> = {
   weekly_utc: 604800000,
   monthly_utc: 2678400000,
 };
-function positiveProviderVision(classification: ModelClassification | undefined): boolean {
+function visionSupportedByEvidence(
+  classification: ModelClassification | undefined,
+  model: RegisteredModel,
+  account: SelfServiceAccount | undefined,
+  nowMs: number,
+): boolean {
   return (
-    classification?.classificationSource === 'provider' &&
-    classification.modality === 'chat' &&
-    classification.inputModalities?.includes('image') === true
+    resolveVisionSupport({
+      ...(account === undefined
+        ? {}
+        : {
+            origin: account.origin,
+            providerKind: account.providerKind,
+            dialect: account.dialect,
+          }),
+      basePath: model.basePath,
+      upstreamModelId: model.upstreamModelId,
+      nowMs,
+      classification,
+    }) !== undefined
   );
 }
 function parseSafeIntegerText(value: unknown): number | undefined {
@@ -1262,19 +1278,32 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         })),
       );
       capable = capable.filter((model) =>
-        positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`)),
+        visionSupportedByEvidence(
+          fresh.get(`${model.accountId}\0${model.upstreamModelId}`),
+          model,
+          accountsById.get(model.accountId),
+          now(),
+        ),
       );
       if (!capable.length) {
         invalidateCacheWarm();
         throw new OwnedRequestUnsupported();
       }
     }
-    const visionSupported = async (model: RegisteredModel): Promise<boolean> => {
+    const visionSupported = async (
+      model: RegisteredModel,
+      account: SelfServiceAccount,
+    ): Promise<boolean> => {
       if (!visionRequired) return true;
       const fresh = await models.readFreshClassifications([
         { accountId: model.accountId, upstreamModelId: model.upstreamModelId },
       ]);
-      return positiveProviderVision(fresh.get(`${model.accountId}\0${model.upstreamModelId}`));
+      return visionSupportedByEvidence(
+        fresh.get(`${model.accountId}\0${model.upstreamModelId}`),
+        model,
+        account,
+        now(),
+      );
     };
     const cacheWarmScopeFor = (
       model: RegisteredModel,
@@ -1839,7 +1868,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!pin || !key || typeof init?.body !== 'string') throw new SelfServiceError(503);
             await fresh();
             assertAttemptLive();
-            if (visionRequired && !(await visionSupported(model)))
+            if (visionRequired && !(await visionSupported(model, account)))
               throw new DirectProviderFailure('other', false, false);
             started = true;
             const captureQuota = !probing && playground === undefined;
@@ -2801,7 +2830,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             const account = await models.account(model.accountId);
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             if (!account) throw new SelfServiceError(503);
-            if (visionRequired && !(await visionSupported(model)))
+            if (visionRequired && !(await visionSupported(model, account)))
               return { allowed: false as const, reason: 'capability' as const };
             if (!probing && healthMode !== 'unavailable') {
               try {
