@@ -54,18 +54,9 @@ interface BenchmarkRange {
 const benchmarkIndices = ['intelligence_index', 'coding_index', 'agentic_index'] as const;
 const benchmarkBoundNames = benchmarkIndices.flatMap((index) => [`min_${index}`, `max_${index}`]);
 
-const outputModalities = [
-  'text',
-  'image',
-  'embeddings',
-  'audio',
-  'video',
-  'rerank',
-  'decisions',
-  'speech',
-  'transcription',
-  'all',
-];
+// Strict chat-only public query vocabulary: supported chat output is text; `all` is the
+// standalone sentinel. Non-chat/embedding outputs are served by separate endpoints.
+const outputModalities = ['text', 'all'];
 
 /** Paging selects within the already authorized catalog; it never selects routes. */
 export function parseModelListQuery(url: URL, compatible: boolean): ModelListQuery | undefined {
@@ -78,7 +69,7 @@ export function parseModelListQuery(url: URL, compatible: boolean): ModelListQue
     if (key === 'output_modalities') {
       const selected = value.split(',');
       if (
-        selected.length > 9 ||
+        selected.length > 2 ||
         new Set(selected).size !== selected.length ||
         selected.some((item) => !outputModalities.includes(item)) ||
         (selected.includes('all') && selected.length !== 1)

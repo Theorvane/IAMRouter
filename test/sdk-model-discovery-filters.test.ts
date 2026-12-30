@@ -68,7 +68,7 @@ test('installed OpenRouter SDK filtered iteration retains all scalar filters and
   });
 });
 for (const [fields, expected] of [
-  [{ outputModalities: 'image' }, ['multi', 'large', 'image']],
+  [{ outputModalities: 'text' }, ['small', 'multi', 'unknown', 'large']],
   [{ supportedParameters: 'temperature' }, ['small', 'multi']],
   [{ context: 8192 }, ['multi', 'large', 'image']],
   [{ outputModalities: 'all' }, ['small', 'multi', 'unknown', 'large', 'image']],
@@ -132,6 +132,8 @@ test('installed OpenRouter SDK next page reevaluates current IAM under the same 
 for (const [fields, query] of [
   [{ context: 0 }, { context: 0 }],
   [{ outputModalities: 'text,unknown' }, { output_modalities: 'text,unknown' }],
+  [{ outputModalities: 'image' }, { output_modalities: 'image' }],
+  [{ outputModalities: 'text,image' }, { output_modalities: 'text,image' }],
   [{ supportedParameters: 'tools,Temperature' }, { supported_parameters: 'tools,Temperature' }],
 ] as const)
   test(`installed SDK invalid bounded filters reject at the gateway: ${JSON.stringify(fields)}`, async () => {
@@ -151,18 +153,18 @@ for (const [fields, query] of [
       discoveryPrivacy(f);
     });
   });
-for (const value of ['text,image', 'image,text'])
-  test(`installed SDKs consume any-member output lists as one scalar: ${value}`, async () => {
+for (const value of ['text'])
+  test(`installed SDKs consume the chat output scalar: ${value}`, async () => {
     const f = discoveryFixture();
     await socket(f, async (sdk, openai, queries) => {
       const router = await sdk.models.list({ outputModalities: value });
       const ai = await openai.models.list({ query: { output_modalities: value } });
-      const expected = ['small', 'multi', 'unknown', 'large', 'image'];
+      const expected = ['small', 'multi', 'unknown', 'large'];
       assert.deepEqual(
         router.result.data.map((m) => m.id),
         expected,
       );
-      assert.equal(router.result.totalCount, 5);
+      assert.equal(router.result.totalCount, 4);
       assert.equal(router.result.links.next, null);
       assert.deepEqual(
         ai.data.map((m) => m.id),
@@ -186,18 +188,18 @@ test('installed OpenRouter output-list iteration retains conjunction and list or
   await socket(f, async (sdk, _openai, queries) => {
     const ids: string[] = [];
     for await (const page of await sdk.models.list({
-      outputModalities: 'image,text',
+      outputModalities: 'text',
       supportedParameters: 'tools',
       context: 8192,
       limit: 1,
     })) {
       ids.push(...page.result.data.map((m) => m.id));
-      assert.equal(page.result.totalCount, 3);
+      assert.equal(page.result.totalCount, 2);
     }
-    assert.deepEqual(ids, ['multi', 'large', 'image']);
-    assert.equal(queries.length, 4);
+    assert.deepEqual(ids, ['multi', 'large']);
+    assert.equal(queries.length, 3);
     for (const [index, query] of queries.entries()) {
-      assert.deepEqual(query.getAll('output_modalities'), ['image,text']);
+      assert.deepEqual(query.getAll('output_modalities'), ['text']);
       assert.equal(query.get('supported_parameters'), 'tools');
       assert.equal(query.get('context'), '8192');
       assert.equal(query.get('offset'), String(index));
@@ -208,7 +210,7 @@ test('installed OpenRouter output-list iteration retains conjunction and list or
 test('installed OpenRouter output-list continuation reevaluates current explicit Deny', async () => {
   const f = discoveryFixture();
   await socket(f, async (sdk, _openai, queries) => {
-    const first = await sdk.models.list({ outputModalities: 'text,image', limit: 1 });
+    const first = await sdk.models.list({ outputModalities: 'text', limit: 1 });
     assert.deepEqual(
       first.result.data.map((m) => m.id),
       ['small'],
@@ -223,7 +225,7 @@ test('installed OpenRouter output-list continuation reevaluates current explicit
     assert.deepEqual(next.result.data, []);
     assert.equal(next.result.totalCount, 0);
     assert.equal(next.result.links.next, null);
-    assert.deepEqual(queries[1]?.getAll('output_modalities'), ['text,image']);
+    assert.deepEqual(queries[1]?.getAll('output_modalities'), ['text']);
     discoveryPrivacy(f);
   });
 });

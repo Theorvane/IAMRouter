@@ -202,7 +202,7 @@ async function createModel(f: F, id: string, extra: Record<string, unknown> = {}
     model: {
       id,
       accountId: 'one',
-      upstreamModelId: extra.upstreamModelId ?? `upstream-${id}`,
+      upstreamModelId: extra.upstreamModelId ?? `gpt-4o-upstream-${id}`,
       enabled,
       ...extra,
     },
@@ -275,7 +275,7 @@ test('GET registered-models projects scoped health and distinct storage availabi
 
     await installHealth(f);
     await seedHealth(f, {
-      modelId: 'upstream-m1',
+      modelId: 'gpt-4o-upstream-m1',
       status: 'rate_limited',
       cooldownUntilMs: f.clock() + 60_000,
       reasonCode: 'http_429',
@@ -319,21 +319,35 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
   try {
     const m1 = await createModel(f, 'm1');
     const m2 = await createModel(f, 'm2', {}, false);
-    const m3 = await createModel(
-      f,
-      'unknown',
-      { upstreamModelId: 'mystery-vendor/opaque-v1' },
-      false,
+    await f.connection.query(
+      'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,1000)',
+      [
+        'legacy-unknown',
+        'one',
+        JSON.stringify({
+          id: 'legacy-unknown',
+          accountId: 'one',
+          upstreamModelId: 'mystery-vendor/opaque-v1',
+          basePath: '/v1',
+          enabled: true,
+          capabilities: ['text'],
+          maxInputTokens: 32768,
+          maxOutputTokens: 4096,
+          liabilityCeilingUsd: '1',
+          timeoutMs: 30000,
+        }),
+      ],
     );
+    const m3 = { id: 'legacy-unknown', revision: await revisionOf(f, 'legacy-unknown') };
     await seedHealth(f, {
-      modelId: 'upstream-m1',
+      modelId: 'gpt-4o-upstream-m1',
       status: 'error',
       cooldownUntilMs: f.clock() + 30_000,
       reasonCode: 'http_5xx',
       httpStatus: 500,
     });
     await seedHealth(f, {
-      modelId: 'upstream-unknown',
+      modelId: 'gpt-4o-upstream-unknown',
       status: 'rate_limited',
       cooldownUntilMs: f.clock() + 45_000,
       reasonCode: 'http_429',
@@ -369,7 +383,7 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
     assert.equal(resetBody.health.reasonCode, 'manual_reset');
     const resetRow = (
       await f.connection.query(
-        "SELECT status, cooldown_until_ms, reason_code, manual_override FROM model_health_state WHERE account_id='one' AND model_id='upstream-m1'",
+        "SELECT status, cooldown_until_ms, reason_code, manual_override FROM model_health_state WHERE account_id='one' AND model_id='gpt-4o-upstream-m1'",
         [],
       )
     ).rows[0] as Record<string, unknown>;
@@ -378,7 +392,7 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
     assert.equal(resetRow.manual_override, true);
     const m1After = (await f.models.listModels()).find((model) => model.id === 'm1');
     assert.equal(m1After?.enabled, true);
-    assert.equal(m1After?.chatOptIn, true);
+    assert.equal(m1After?.chatOptIn, undefined);
 
     // Reset on an absent health row is a safe no-op and never enables the model.
     const noop = await s.post('/management/v1/registered-models/reset-health', {
@@ -390,60 +404,34 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
     assert.equal(noopBody.health.status, 'unverified');
     assert.equal(noopBody.health.lastCheckedAtMs, null);
     const noRow = await f.connection.query(
-      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='upstream-m2'",
+      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='gpt-4o-upstream-m2'",
       [],
     );
     assert.equal((noRow.rows[0] as { count: number }).count, 0);
     assert.equal((await f.models.listModels()).find((model) => model.id === 'm2')?.enabled, false);
 
-    const optInvalid = await s.post('/management/v1/registered-models/chat-opt-in', {
-      id: 'unknown',
-      expectedRevision: m3.revision,
-      enabled: 'yes',
-    });
-    assert.equal(optInvalid.status, 400);
-    const optStale = await s.post('/management/v1/registered-models/chat-opt-in', {
-      id: 'unknown',
-      expectedRevision: 'f'.repeat(64),
-      enabled: true,
-    });
-    assert.equal(optStale.status, 409);
-    // m3 is currently disabled; manual opt-in enables chat eligibility only, not activation.
-    const optOn = await s.post('/management/v1/registered-models/chat-opt-in', {
-      id: 'unknown',
+    // Legacy chat-opt-in route is closed; legacy opt-in flags cannot bypass the strict gate.
+    const optClosed = await s.post('/management/v1/registered-models/chat-opt-in', {
+      id: m3.id,
       expectedRevision: m3.revision,
       enabled: true,
     });
-    assert.equal(optOn.status, 200);
-    const optOnBody = (await optOn.json()) as {
-      id: string;
-      revision: string;
-      chatOptIn: boolean;
-    };
-    assert.equal(optOnBody.chatOptIn, true);
-    assert.notEqual(optOnBody.revision, m3.revision);
-    const unknownAfter = (await f.models.listModels()).find((model) => model.id === 'unknown');
-    assert.equal(unknownAfter?.chatOptIn, true);
-    assert.equal(unknownAfter?.enabled, false);
-    // chatOptIn never clears a cooldown or changes health state.
+    assert.ok([403, 404].includes(optClosed.status));
+    const legacy = (await f.models.listProjectedModels()).find((model) => model.id === m3.id);
+    assert.equal(legacy?.enabled, true);
+    assert.notEqual(legacy?.execution.routingEligibility, 'eligible');
+    await seedHealth(f, {
+      modelId: 'mystery-vendor/opaque-v1',
+      status: 'rate_limited',
+      cooldownUntilMs: f.clock() + 45_000,
+      reasonCode: 'http_429',
+      httpStatus: 429,
+    });
     const healthAfterOpt = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-      modelHealthKey('one', 'upstream-unknown'),
+      modelHealthKey('one', 'mystery-vendor/opaque-v1'),
     );
     assert.equal(healthAfterOpt?.status, 'rate_limited');
     assert.equal(healthAfterOpt?.cooldownUntilMs, f.clock() + 45_000);
-    const optOff = await s.post('/management/v1/registered-models/chat-opt-in', {
-      id: 'unknown',
-      expectedRevision: optOnBody.revision,
-      enabled: false,
-    });
-    assert.equal(optOff.status, 200);
-    const optOffBody = (await optOff.json()) as { revision: string; chatOptIn: boolean };
-    assert.equal(optOffBody.chatOptIn, false);
-    assert.notEqual(optOffBody.revision, optOnBody.revision);
-    assert.equal(
-      (await f.models.listModels()).find((model) => model.id === 'unknown')?.chatOptIn,
-      undefined,
-    );
 
     // Provider-declared non-chat models can never be opted in.
     await f.models.recordClassifications('one', [
@@ -480,11 +468,7 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
       expectedRevision: declaredRevision,
       enabled: true,
     });
-    assert.equal(blockedOpt.status, 400);
-    assert.equal(
-      ((await blockedOpt.json()) as { reason: string }).reason,
-      'model_modality_unsupported',
-    );
+    assert.ok([403, 404].includes(blockedOpt.status));
 
     const audit = await f.connection.query(
       'SELECT operation, resource_id, outcome FROM self_service_management_audit ORDER BY event_id',
@@ -509,16 +493,7 @@ test('reset-health and chat-opt-in enforce strict payloads, CAS, transactional a
         (row) => row.operation === 'registered-models-reset-health' && row.outcome === 'invalid',
       ),
     );
-    assert.ok(
-      rows.some(
-        (row) => row.operation === 'registered-models-chat-opt-in' && row.outcome === 'allowed',
-      ),
-    );
-    assert.ok(
-      rows.some(
-        (row) => row.operation === 'registered-models-chat-opt-in' && row.outcome === 'conflict',
-      ),
-    );
+    assert.ok(rows.every((row) => row.operation !== 'registered-models-chat-opt-in'));
   } finally {
     await f.close();
   }
@@ -607,7 +582,7 @@ test('probe endpoint enforces CSRF/origin/strict confirmation, captures upstream
       max_tokens: number;
       messages: { role: string; content: string }[];
     };
-    assert.equal(sent.model, 'upstream-m1');
+    assert.equal(sent.model, 'gpt-4o-upstream-m1');
     assert.equal(sent.max_tokens, 1);
     assert.deepEqual(sent.messages, [{ role: 'user', content: 'ping' }]);
     assert.equal(f.upstream.calls[0]!.servername, 'api.cerebras.ai');
@@ -616,7 +591,7 @@ test('probe endpoint enforces CSRF/origin/strict confirmation, captures upstream
     assert.ok(!exported.includes('api.example.com'));
 
     const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-      modelHealthKey('one', 'upstream-m1'),
+      modelHealthKey('one', 'gpt-4o-upstream-m1'),
     );
     assert.equal(state?.status, 'ok');
     assert.equal(state?.lastSource, 'probe');
@@ -680,7 +655,7 @@ test('probe records sanitized non-chat failure, bypasses only target cooldown, a
   try {
     const model = await createModel(f, 'm1');
     await seedHealth(f, {
-      modelId: 'upstream-m1',
+      modelId: 'gpt-4o-upstream-m1',
       status: 'rate_limited',
       cooldownUntilMs: f.clock() + 120_000,
       reasonCode: 'http_429',
@@ -712,7 +687,7 @@ test('probe records sanitized non-chat failure, bypasses only target cooldown, a
     assert.ok(!text.includes('sk-secret-value'));
     assert.ok(!text.includes('Not a chat model'));
     const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-      modelHealthKey('one', 'upstream-m1'),
+      modelHealthKey('one', 'gpt-4o-upstream-m1'),
     );
     assert.equal(state?.status, 'non_chat');
     assert.equal(state?.reasonCode, 'modality_mismatch');
@@ -805,7 +780,7 @@ test('probe preflight rejects read-only or partial health storage and rolls back
     });
     assert.equal(failed.status, 503);
     const rows = await f.connection.query(
-      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='upstream-m1'",
+      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='gpt-4o-upstream-m1'",
       [],
     );
     assert.equal((rows.rows[0] as { count: number }).count, 0);
@@ -822,7 +797,7 @@ test('probe serializes per account, revalidates queued targets after bind change
     let releaseFirst: (() => void) | undefined;
     const firstReached = new Promise<void>((resolve) => {
       f.upstream.reply = (modelId) => {
-        if (modelId === 'upstream-m1') {
+        if (modelId === 'gpt-4o-upstream-m1') {
           resolve();
           return new Promise<UpstreamReply>((release) => {
             releaseFirst = () =>
@@ -888,8 +863,9 @@ test('probe serializes per account, revalidates queued targets after bind change
       'model_revision_conflict',
     );
     assert.equal(
-      (f.upstream.calls as { body: string }[]).filter((call) => call.body.includes('upstream-m2'))
-        .length,
+      (f.upstream.calls as { body: string }[]).filter((call) =>
+        call.body.includes('gpt-4o-upstream-m2'),
+      ).length,
       0,
     );
     const m2Health = await f.connection.query(
@@ -985,7 +961,7 @@ test('built-in management socket admits only bounded new health routes and does 
   try {
     assert.equal(await send('/management/v1/registered-models/probe', '{}'), 200);
     assert.equal(await send('/management/v1/registered-models/reset-health', '{}'), 200);
-    assert.equal(await send('/management/v1/registered-models/chat-opt-in', '{}'), 200);
+    assert.equal(await send('/management/v1/registered-models/chat-opt-in', '{}'), 403);
     assert.equal(
       await send(
         '/management/v1/registered-models/probe',
@@ -994,7 +970,7 @@ test('built-in management socket admits only bounded new health routes and does 
       403,
     );
     assert.equal(await send('/management/v1/registered-models/probe', '', 'GET'), 403);
-    assert.equal(calls, 3);
+    assert.equal(calls, 2);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) =>
@@ -1052,7 +1028,7 @@ test('probe propagates post-response usage and outcome-audit failures as 503 wit
       assert.equal(response.status, 503, failureMode);
       assert.equal(f.upstream.calls.length, 1, `${failureMode}: no second upstream request`);
       const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-        modelHealthKey('one', 'upstream-m1'),
+        modelHealthKey('one', 'gpt-4o-upstream-m1'),
       );
       assert.equal(state, undefined, `${failureMode}: no health write`);
       const events = await f.connection.query(
@@ -1072,7 +1048,7 @@ test('malformed HTTP 200 probe body does not report OK or clear an existing cool
     const model = await createModel(f, 'm1');
     const cooldownUntilMs = f.clock() + 86_400_000;
     await seedHealth(f, {
-      modelId: 'upstream-m1',
+      modelId: 'gpt-4o-upstream-m1',
       status: 'not_found',
       cooldownUntilMs,
       reasonCode: 'http_404',
@@ -1089,7 +1065,7 @@ test('malformed HTTP 200 probe body does not report OK or clear an existing cool
     assert.equal(response.status, 503);
     assert.equal(f.upstream.calls.length, 1);
     const state = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-      modelHealthKey('one', 'upstream-m1'),
+      modelHealthKey('one', 'gpt-4o-upstream-m1'),
     );
     assert.equal(state?.status, 'not_found');
     assert.equal(state?.cooldownUntilMs, cooldownUntilMs);
@@ -1126,7 +1102,7 @@ test('probe maps local quota exhaustion to 429 without health writes while upstr
     assert.equal(localDenied.status, 429);
     assert.equal(f.upstream.calls.length, 0);
     const localHealth = await f.connection.query(
-      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='upstream-m1'",
+      "SELECT count(*)::int AS count FROM model_health_state WHERE model_id='gpt-4o-upstream-m1'",
       [],
     );
     assert.equal((localHealth.rows[0] as { count: number }).count, 0);
@@ -1170,7 +1146,7 @@ test('probe maps local quota exhaustion to 429 without health writes while upstr
     assert.equal(body.health.status, 'rate_limited');
     assert.equal(f.upstream.calls.length, 1);
     const upstreamHealth = (await createModelHealthStore(f.connection).getHealthMap(['one'])).get(
-      modelHealthKey('one', 'upstream-m1'),
+      modelHealthKey('one', 'gpt-4o-upstream-m1'),
     );
     assert.equal(upstreamHealth?.status, 'rate_limited');
     assert.equal(upstreamHealth?.lastSource, 'probe');

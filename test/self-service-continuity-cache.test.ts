@@ -168,8 +168,14 @@ test('failover preserves the canonical request and never appends partial output'
       action: 'activate',
       allowUnclassified: true,
       models: [
-        model('model-a', 'a', { capabilities: ['text', 'tools'] }),
-        model('model-b', 'b', { capabilities: ['text', 'tools'] }),
+        model('model-a', 'a', {
+          capabilities: ['text', 'tools'],
+          upstreamModelId: 'gpt-4o-model-a',
+        }),
+        model('model-b', 'b', {
+          capabilities: ['text', 'tools'],
+          upstreamModelId: 'gpt-4o-model-b',
+        }),
       ],
     });
     await f.service.saveRouters(actor, {
@@ -181,9 +187,9 @@ test('failover preserves the canonical request and never appends partial output'
     const gatewayFixture = await gateway(f, (call) => {
       if (call.path === '/v1/chat/completions') {
         const parsed = JSON.parse(call.body) as { model?: string };
-        return parsed.model === 'model-a'
+        return parsed.model === 'gpt-4o-model-a'
           ? { status: 503, body: '{}' }
-          : { body: chatCompletion('model-b') };
+          : { body: chatCompletion('gpt-4o-model-b') };
       }
       return { status: 503, body: '{}' };
     });
@@ -223,8 +229,8 @@ test('failover preserves the canonical request and never appends partial output'
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.wire.length, 2);
     const bodies = answer.wire.map((call) => JSON.parse(call.body) as Record<string, unknown>);
-    assert.equal((bodies[0] as { model: string }).model, 'model-a');
-    assert.equal((bodies[1] as { model: string }).model, 'model-b');
+    assert.equal((bodies[0] as { model: string }).model, 'gpt-4o-model-a');
+    assert.equal((bodies[1] as { model: string }).model, 'gpt-4o-model-b');
     const stripModel = (body: Record<string, unknown>) => {
       const { model: _model, ...rest } = body;
       return rest;
@@ -258,8 +264,14 @@ test('incompatible destinations are skipped before dispatch for signed history',
       action: 'activate',
       allowUnclassified: true,
       models: [
-        model('compat-first', 'compat', { capabilities: ['text', 'tools'] }),
-        model('gemini', 'google', { capabilities: ['text', 'tools'] }),
+        model('compat-first', 'compat', {
+          capabilities: ['text', 'tools'],
+          upstreamModelId: 'llama-3.3-70b-versatile',
+        }),
+        model('gemini', 'google', {
+          capabilities: ['text', 'tools'],
+          upstreamModelId: 'gemini-2.5-pro',
+        }),
       ],
     });
     await f.service.saveRouters(actor, {
@@ -294,7 +306,7 @@ test('incompatible destinations are skipped before dispatch for signed history',
     assert.equal(mixed.status, 200, mixed.text);
     assert.deepEqual(
       mixed.wire.map((call) => call.path),
-      ['/v1beta/models/gemini:generateContent'],
+      ['/v1beta/models/gemini-2.5-pro:generateContent'],
     );
     assert.ok(mixed.wire[0]!.body.includes('"thoughtSignature":"opaque-signature"'));
     assert.ok(mixed.wire[0]!.body.includes('"args":{"z":1,"a":2}'));
@@ -325,7 +337,7 @@ test('self-service provider-only cache directives never reach unverified compati
       action: 'activate',
       allowUnclassified: true,
       models: [
-        model('groq-model', 'groq'),
+        model('groq-model', 'groq', { upstreamModelId: 'llama-3.3-70b-versatile' }),
         model('openai-model', 'openai', { upstreamModelId: 'gpt-4o' }),
         model('openai-old', 'openai', { upstreamModelId: 'gpt-3.5-turbo' }),
       ],
@@ -562,7 +574,11 @@ test('Google cache options reject non-Google routes and failover never creates o
     await f.service.writeModel(actor, {
       action: 'activate',
       allowUnclassified: true,
-      models: [model('groq-only', 'groq'), model('gem-one', 'g1'), model('gem-two', 'g2')],
+      models: [
+        model('groq-only', 'groq', { upstreamModelId: 'llama-3.3-70b-versatile' }),
+        model('gem-one', 'g1', { upstreamModelId: 'gemini-2.5-pro' }),
+        model('gem-two', 'g2', { upstreamModelId: 'gemini-2.5-flash' }),
+      ],
     });
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
@@ -610,7 +626,7 @@ test('Google cache options reject non-Google routes and failover never creates o
     assert.equal(failedCreate.status, 502);
     assert.equal(creates, 1);
     assert.equal(deletes, 0);
-    assert.deepEqual(generateCalls, ['/v1beta/models/gem-one:generateContent']);
+    assert.deepEqual(generateCalls, ['/v1beta/models/gemini-2.5-pro:generateContent']);
 
     const created = await gatewayFixture.chat(
       'gem-one',
@@ -630,7 +646,7 @@ test('Google cache options reject non-Google routes and failover never creates o
     assert.equal(referenceFailover.status, 502);
     assert.equal(creates, 2);
     assert.equal(deletes, 0);
-    assert.deepEqual(generateCalls.slice(-1), ['/v1beta/models/gem-one:generateContent']);
+    assert.deepEqual(generateCalls.slice(-1), ['/v1beta/models/gemini-2.5-pro:generateContent']);
   } finally {
     await f.close();
   }

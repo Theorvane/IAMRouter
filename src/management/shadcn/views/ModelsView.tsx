@@ -50,8 +50,6 @@ export function ModelsView({
     | { readonly kind: 'ready'; readonly model: CatalogModel }
   >({ kind: 'idle' });
   const [search, setSearch] = useState('');
-  const [inputModality, setInputModality] = useState('');
-  const [outputModality, setOutputModality] = useState('');
   const [parameter, setParameter] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [routeIds, setRouteIds] = useState<ReadonlySet<string>>(new Set());
@@ -131,33 +129,16 @@ export function ModelsView({
   const models = state.kind === 'ready' ? state.models : [];
 
   const facets = useMemo(() => {
-    const inputs = new Set<string>();
-    const outputs = new Set<string>();
     const params = new Set<string>();
     for (const model of models) {
-      for (const m of model.architecture?.input_modalities ?? []) inputs.add(m);
-      for (const m of model.architecture?.output_modalities ?? []) outputs.add(m);
       for (const p of model.supported_parameters ?? []) params.add(p);
     }
-    return {
-      inputs: [...inputs].sort(),
-      outputs: [...outputs].sort(),
-      params: [...params].sort(),
-    };
+    return { params: [...params].sort() };
   }, [models]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return models.filter((model) => {
-      if (inputModality && !(model.architecture?.input_modalities ?? []).includes(inputModality)) {
-        return false;
-      }
-      if (
-        outputModality &&
-        !(model.architecture?.output_modalities ?? []).includes(outputModality)
-      ) {
-        return false;
-      }
       if (parameter && !(model.supported_parameters ?? []).includes(parameter)) {
         return false;
       }
@@ -166,7 +147,7 @@ export function ModelsView({
         val?.toLowerCase().includes(q),
       );
     });
-  }, [models, search, inputModality, outputModality, parameter]);
+  }, [models, search, parameter]);
 
   if (state.kind === 'denied') return <BoundaryCard kind="denied" />;
   if (state.kind === 'unavailable') return <BoundaryCard kind="unavailable" onRetry={loadList} />;
@@ -243,18 +224,6 @@ export function ModelsView({
                         : detail.model.context_length === null
                           ? t('common.unknown')
                           : String(detail.model.context_length),
-                    ],
-                    [
-                      t('models.fieldInputModalities'),
-                      detail.model.architecture
-                        ? detail.model.architecture.input_modalities.join(', ') || t('common.none')
-                        : t('models.metadataMissing'),
-                    ],
-                    [
-                      t('models.fieldOutputModalities'),
-                      detail.model.architecture
-                        ? detail.model.architecture.output_modalities.join(', ') || t('common.none')
-                        : t('models.metadataMissing'),
                     ],
                     [
                       t('models.fieldSupportedParameters'),
@@ -338,42 +307,6 @@ export function ModelsView({
               />
             </div>
             <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="model-input-mod">{t('models.filterPublishedInput')}</Label>
-              <NativeSelect
-                id="model-input-mod"
-                className="w-full min-h-11 md:min-h-9"
-                value={inputModality}
-                onChange={(e) => setInputModality(e.target.value)}
-              >
-                <NativeSelectOption value="">
-                  {t('models.anyIncludingUnpublished')}
-                </NativeSelectOption>
-                {facets.inputs.map((m) => (
-                  <NativeSelectOption key={m} value={m}>
-                    {m}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="model-output-mod">{t('models.filterPublishedOutput')}</Label>
-              <NativeSelect
-                id="model-output-mod"
-                className="w-full min-h-11 md:min-h-9"
-                value={outputModality}
-                onChange={(e) => setOutputModality(e.target.value)}
-              >
-                <NativeSelectOption value="">
-                  {t('models.anyIncludingUnpublished')}
-                </NativeSelectOption>
-                {facets.outputs.map((m) => (
-                  <NativeSelectOption key={m} value={m}>
-                    {m}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="flex flex-col gap-1.5 [&>[data-slot=native-select-wrapper]]:w-full">
               <Label htmlFor="model-param">{t('models.filterPublishedParam')}</Label>
               <NativeSelect
                 id="model-param"
@@ -400,8 +333,6 @@ export function ModelsView({
                 className="min-h-11 md:min-h-9"
                 onClick={() => {
                   setSearch('');
-                  setInputModality('');
-                  setOutputModality('');
                   setParameter('');
                 }}
               >
@@ -494,16 +425,6 @@ export function ModelsView({
                         : model.context_length === null
                           ? t('common.unknown')
                           : String(model.context_length)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-medium text-muted-foreground">
-                      {t('models.colModalities')}
-                    </dt>
-                    <dd className="m-0 font-medium text-foreground">
-                      {model.architecture === undefined
-                        ? t('models.metadataMissing')
-                        : `${model.architecture.input_modalities.join(', ') || t('common.none')} → ${model.architecture.output_modalities.join(', ') || t('common.none')}`}
                     </dd>
                   </div>
                 </dl>

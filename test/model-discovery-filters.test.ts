@@ -38,7 +38,6 @@ for (const [query, expected] of [
   ['', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
   ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
   ['?output_modalities=text', ['small', 'multi', 'unknown', 'large']],
-  ['?output_modalities=image', ['multi', 'large', 'image']],
   ['?supported_parameters=tools', ['multi', 'unknown', 'large', 'image']],
   ['?supported_parameters=temperature', ['small', 'multi']],
   ['?supported_parameters=unknown_parameter', []],
@@ -48,7 +47,6 @@ for (const [query, expected] of [
   ['?context=9007199254740991', []],
   ['?output_modalities=text&supported_parameters=tools&context=8192', ['multi', 'large']],
   ['?output_modalities=all&context=8192', ['multi', 'large', 'image']],
-  ['?output_modalities=image&supported_parameters=temperature&context=16384', []],
 ] as const)
   test(`discovery selects authorized captured metadata for ${query || 'omitted filters'}`, async () => {
     const f = discoveryFixture();
@@ -65,17 +63,7 @@ for (const [query, expected] of [
     assert.equal((f.events[0] as { count: number }).count, expected.length);
     discoveryPrivacy(f);
   });
-for (const output of [
-  'text',
-  'image',
-  'embeddings',
-  'audio',
-  'video',
-  'rerank',
-  'decisions',
-  'speech',
-  'transcription',
-])
+for (const output of ['text', 'all'])
   test(`discovery accepts singleton ${output} by exact published output membership`, async () => {
     for (const kind of ['managed', 'generic'] as const) {
       const f = discoveryFixture([discoveryModel('one', { outputs: [output], kind })]);
@@ -186,6 +174,15 @@ for (const query of [
   '?output_modalities=null',
   '?output_modalities=TEXT',
   '?output_modalities=unknown',
+  '?output_modalities=image',
+  '?output_modalities=audio',
+  '?output_modalities=video',
+  '?output_modalities=embeddings',
+  '?output_modalities=rerank',
+  '?output_modalities=decisions',
+  '?output_modalities=speech',
+  '?output_modalities=transcription',
+  '?output_modalities=text,image',
   '?output_modalities=text,unknown',
   '?output_modalities=all,text',
   '?output_modalities=%20text',

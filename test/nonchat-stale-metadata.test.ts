@@ -209,8 +209,8 @@ test('base-version heuristic and unknown metadata rows are re-evaluated so all s
       {
         alias: 'cosmos',
         upstream: 'nvidia/cosmos-reason2-8b',
-        modality: 'unknown' as const,
-        source: 'unknown' as const,
+        modality: 'chat' as const,
+        source: 'provider' as const,
       },
       {
         alias: 'gpt',
@@ -242,11 +242,7 @@ test('base-version heuristic and unknown metadata rows are re-evaluated so all s
       assert.notEqual(projected.get(entry.alias)?.healthModality, 'chat', entry.alias);
     }
     for (const alias of controlAliases) {
-      assert.equal(
-        projected.get(alias)?.healthModality,
-        alias === 'cosmos' ? 'unknown' : 'chat',
-        alias,
-      );
+      assert.equal(projected.get(alias)?.healthModality, 'chat', alias);
     }
 
     const jevSeen: string[][] = [];
@@ -274,31 +270,30 @@ test('base-version heuristic and unknown metadata rows are re-evaluated so all s
 
     const current = await f.service.readRegisteredModel('riva');
     assert.ok(current);
-    await f.service.setModelChatOptIn(actor, {
-      id: 'riva',
-      expectedRevision: current.revision,
-      enabled: true,
-    });
-    assert.equal(
-      (await f.service.listProjectedModels()).find((entry) => entry.id === 'riva')?.chatOptIn,
-      true,
+    await assert.rejects(
+      f.service.setModelChatOptIn(actor, {
+        id: 'riva',
+        expectedRevision: current.revision,
+        enabled: true,
+      }),
+      { code: 'model_modality_unsupported' },
     );
-    jevSeen.length = 0;
+    // Old opt-in flags never bypass the strict gate; specialists stay hidden from published chat.
+    await f.connection.query(
+      "UPDATE self_service_registered_models SET definition=definition||'{\"chatOptIn\":true}'::jsonb WHERE model_id='riva'",
+      [],
+    );
     const optedPublished = (await runtime.listPublishedModels(principal)).map(
       (entry) => entry.alias,
     );
-    assert.ok(optedPublished.includes('riva'));
-    for (const alias of specialistAliases) {
-      if (alias !== 'riva') assert.ok(!optedPublished.includes(alias), alias);
-    }
+    for (const alias of specialistAliases) assert.ok(!optedPublished.includes(alias), alias);
     for (const alias of controlAliases) assert.ok(optedPublished.includes(alias), alias);
     const optedAnswer = await chat(runtime, principal, 'router/specialists');
     assert.equal(optedAnswer.status, 200, JSON.stringify(optedAnswer.body));
     assert.ok(jevSeen.length >= 1);
     for (const options of jevSeen) {
-      assert.ok(options.includes('riva'));
       for (const alias of specialistAliases) {
-        if (alias !== 'riva') assert.ok(!options.includes(alias), alias);
+        assert.ok(!options.includes(alias), alias);
       }
       for (const alias of controlAliases) assert.ok(options.includes(alias), alias);
     }

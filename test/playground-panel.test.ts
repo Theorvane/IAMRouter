@@ -20,6 +20,8 @@ const model = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   accountId: 'account',
   upstreamModelId: `upstream-${id}`,
+  modality: 'chat',
+  classificationSource: 'heuristic',
   enabled: true,
   capabilities: ['text'],
   basePath: '/v1',
@@ -1557,7 +1559,7 @@ test('Playground refuses malformed execution eligibility instead of offering a s
   assert.match(f.text(), /server did not answer as expected/u);
 });
 
-test('Playground excludes provider-declared non-chat models and keeps explicitly enabled unclassified and heuristic models with badge', async () => {
+test('Playground exposes only strictly chat models and drops non-chat, unknown, and heuristic non-chat targets', async () => {
   const f = fixture({
     models: [
       model('chat-1', { modality: 'chat', classificationSource: 'provider' }),
@@ -1565,21 +1567,28 @@ test('Playground excludes provider-declared non-chat models and keeps explicitly
       model('vid-1', { modality: 'video', classificationSource: 'provider' }),
       model('unk-1', { modality: 'unknown', classificationSource: 'unknown' }),
       model('heur-1', { modality: 'video', classificationSource: 'heuristic' }),
+      model('missing-modality', { modality: undefined, classificationSource: undefined }),
     ],
     routers: [router('router/only-image', ['img-1']), router('router/mixed', ['img-1', 'chat-1'])],
-    callable: ['chat-1', 'img-1', 'vid-1', 'unk-1', 'heur-1', 'router/only-image', 'router/mixed'],
+    callable: [
+      'chat-1',
+      'img-1',
+      'vid-1',
+      'unk-1',
+      'heur-1',
+      'missing-modality',
+      'router/only-image',
+      'router/mixed',
+    ],
   });
   await flush();
   f.click('target');
   assert.ok(f.find('target:router/mixed'));
   assert.ok(f.find('target:chat-1'));
-  assert.ok(f.find('target:unk-1'));
-  assert.ok(f.find('target:heur-1'));
   assert.match(f.text(), /Live API: Chat completions/u);
-  assert.match(f.text(), /Unclassified/u);
-  assert.equal(f.find('target:img-1'), undefined);
-  assert.equal(f.find('target:vid-1'), undefined);
-  assert.equal(f.find('target:router/only-image'), undefined);
+  assert.doesNotMatch(f.text(), /Unclassified/u);
+  for (const id of ['img-1', 'vid-1', 'unk-1', 'heur-1', 'missing-modality', 'router/only-image'])
+    assert.equal(f.find(`target:${id}`), undefined, id);
 });
 
 test('THE-263: Playground renders bounded EN/KO Jev shortlist counts and reason safely without leaking untrusted values', async () => {

@@ -56,26 +56,32 @@ function setup() {
       .map((n) => n.textContent);
   return { root, actions, selected, control, choose, visible };
 }
-test('published selectors intersect each other and text search; unknown never matches', () => {
+test('published parameter selector intersects text search; unknown never matches', () => {
   const f = setup();
   f.choose('Published supported parameter', 'tools');
   assert.deepEqual(f.visible(), ['vision', 'speech']);
-  f.choose('Published output modality', 'text');
-  assert.deepEqual(f.visible(), ['vision']);
-  f.choose('Published input modality', 'text');
-  assert.deepEqual(f.visible(), ['vision']);
   const search = nodes(f.root).find((n) => n.tag === 'input');
   assert.ok(search);
   search.value = 'speech';
+  search.listeners.input?.();
+  assert.deepEqual(f.visible(), ['speech']);
+  search.value = 'missing';
   search.listeners.input?.();
   assert.deepEqual(f.visible(), []);
   assert.match(text(f.root), /No matching models/);
   search.value = '';
   search.listeners.input?.();
-  f.choose('Published output modality', '');
-  f.choose('Published input modality', '');
   f.choose('Published supported parameter', '');
   assert.deepEqual(f.visible(), ['vision', 'speech', 'unknown', 'empty']);
+  assert.equal(
+    nodes(f.root).filter((node) => ['select'].includes(node.tag)).length,
+    1,
+    'only supported parameter selector remains',
+  );
+  assert.doesNotMatch(
+    text(f.root),
+    /Published input modality|Input modalities|Output modalities|Modalities/u,
+  );
 });
 test('exact future labels are safe and filtering retains authorized detail action', () => {
   const f = setup();
@@ -96,12 +102,12 @@ test('exact future labels are safe and filtering retains authorized detail actio
 });
 test('teardown clears and invalidates detached controls and detail buttons', () => {
   const f = setup();
-  const control = f.control('Published input modality');
+  const control = f.control('Published supported parameter');
   const search = nodes(f.root).find((n) => n.tag === 'input');
   assert.ok(search);
   const oldButton = nodes(f.root).find((n) => n.tag === 'button' && n.textContent === 'vision');
   assert.ok(oldButton);
-  control.value = 'image';
+  control.value = '<future>';
   search.value = 'Team';
   renderCatalogView(f.root, { state: 'denied' }, f.actions);
   assert.equal(control.value, '');
@@ -153,10 +159,10 @@ test('loopback authorized publication filters locally; details and refresh reaut
     await session.list();
     renderCatalogView(root, session.snapshot(), actions);
     const select = nodes(root).find(
-      (n) => n.attributes['aria-label'] === 'Published input modality',
+      (n) => n.attributes['aria-label'] === 'Published supported parameter',
     );
     assert.ok(select);
-    select.value = 'image';
+    select.value = 'tools';
     select.listeners.change?.();
     assert.equal(requests, 1);
     assert.ok(nodes(root).some((n) => n.tag === 'button' && n.textContent === 'visible/vision'));
@@ -206,10 +212,10 @@ test('mounted SSO discovery preserves request boundaries across filtering, detai
       },
     });
     const select = nodes(root).find(
-      (n) => n.attributes['aria-label'] === 'Published input modality',
+      (n) => n.attributes['aria-label'] === 'Published supported parameter',
     );
     assert.ok(select);
-    select.value = 'image';
+    select.value = 'tools';
     select.listeners.change?.();
     assert.deepEqual(paths, ['/management/v1/models']);
     const detail = nodes(root).find((n) => n.tag === 'button' && n.textContent === 'vision');
@@ -277,7 +283,7 @@ test('filter and search retire old row actions even when a model remains visible
   };
   const firstVision = row('vision');
   const firstSpeech = row('speech');
-  f.choose('Published input modality', 'image');
+  f.choose('Published supported parameter', '<future>');
   firstVision.listeners.click?.();
   firstSpeech.listeners.click?.();
   assert.deepEqual(f.selected, [], 'retired filtered rows must not invoke detail');

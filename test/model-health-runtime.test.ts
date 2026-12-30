@@ -19,7 +19,10 @@ import {
   routerPurposeFor,
 } from '../src/providers/model-modality.ts';
 import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
-import { createModelHealthStore, modelHealthKey } from '../src/storage/model-health-store.ts';
+import {
+  createModelHealthStore,
+  modelHealthKey as realModelHealthKey,
+} from '../src/storage/model-health-store.ts';
 import {
   actor,
   selfServiceFixture,
@@ -39,8 +42,11 @@ const auditIndexSql = `
       AND details->>'outcome' = 'succeeded';`;
 const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }];
 
+const chatUpstream = (id: string) => (id.startsWith('claude/') ? id : `claude/${id}`);
+const modelHealthKey = (accountId: string, modelId: string) =>
+  realModelHealthKey(accountId, chatUpstream(modelId));
 function model(id: string, accountId = 'one', upstreamModelId = id) {
-  return { id, accountId, upstreamModelId };
+  return { id, accountId, upstreamModelId: chatUpstream(upstreamModelId) };
 }
 
 function arbitraryPrompt() {
@@ -141,7 +147,8 @@ function runtimeFor(
     now: options.now ?? (() => 1000),
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
     httpsRequest: syntheticUpstream(({ body }) => {
-      const modelId = (JSON.parse(body) as { model: string }).model;
+      const raw = (JSON.parse(body) as { model: string }).model;
+      const modelId = raw.startsWith('claude/') ? raw.slice('claude/'.length) : raw;
       return reply(modelId);
     }),
     ...(options.jevChoice ? { jevChoice: options.jevChoice } : {}),
@@ -178,7 +185,7 @@ test('Phase 2 modality projection preserves legacy taxonomy and maps Phase 1 fin
     ['openai/tts-1-hd', 'audio-tts', 'audio-tts', false],
     ['sora-2', 'other', 'other', false],
     ['openai/gpt-4o', 'chat', 'chat', true],
-    ['mystery-vendor/opaque-v1', 'unknown', 'chat', true],
+    ['mystery-vendor/opaque-v1', 'unknown', 'other', false],
   ] as const;
   for (const [id, health, purpose, chatEligible] of cases) {
     const classification = classifyModelId(id);
@@ -188,7 +195,7 @@ test('Phase 2 modality projection preserves legacy taxonomy and maps Phase 1 fin
     assert.equal(isModelChatEligible(classification, id), chatEligible, id);
   }
   const gliner = classifyModelId('fastino/gliner2-pii');
-  assert.equal(isModelChatEligible(gliner, 'fastino/gliner2-pii', true), true);
+  assert.equal(isModelChatEligible(gliner, 'fastino/gliner2-pii', true), false);
 
   // Provider evidence always wins over ID heuristics.
   const providerChat = classifyCatalogEntry('openai', 'fastino/gliner2-pii', {
@@ -277,25 +284,28 @@ test('gliner2-pii and starcoder2-15b stay visible, never auto-sync, and stay out
       assert.ok(!options.includes('gliner'));
     }
 
-    // Explicitly audited opt-in makes gliner chat-eligible and visible.
+    // Strict gate: legacy opt-in/confirmation cannot bypass non-chat classification.
     const disabled = await f.service.writeModel(actor, {
       action: 'set-enabled',
       id: 'gliner',
       enabled: false,
     });
     assert.match(revisionOf(disabled) ?? '', /^[0-9a-f]{64}$/u);
-    const enabled = await f.service.writeModel(actor, {
-      action: 'set-enabled',
-      id: 'gliner',
-      enabled: true,
-      allowUnclassified: true,
-    });
-    assert.match(revisionOf(enabled) ?? '', /^[0-9a-f]{64}$/u);
-    const optedIn = (await f.service.listModels()).find((entry) => entry.id === 'gliner');
-    assert.equal(optedIn?.chatOptIn, true);
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'set-enabled',
+        id: 'gliner',
+        enabled: true,
+        allowUnclassified: true,
+      }),
+      (error: unknown) =>
+        error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+    );
+    const stillOut = (await f.service.listModels()).find((entry) => entry.id === 'gliner');
+    assert.notEqual(stillOut?.chatOptIn, true);
     jevSeen.length = 0;
     await chat(runtime, principal, 'router/jev-health');
-    assert.ok(jevSeen[0]?.includes('gliner'));
+    assert.ok(!jevSeen[0]?.includes('gliner'));
     assert.ok(!jevSeen[0]?.includes('starcoder'));
   } finally {
     await f.close();
@@ -308,13 +318,12 @@ test('router purpose is strict, old editor omission preserves non-chat purpose, 
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('chat-ok', 'one', 'gpt-4o-mini')],
     });
-    await f.service.writeModel(actor, {
-      action: 'create',
-      allowUnclassified: true,
-      model: { ...model('painter', 'one', 'acme-image-assistant'), enabled: false },
+    await insertLegacyModel(f, {
+      id: 'painter',
+      upstreamModelId: 'acme-image-assistant',
+      enabled: false,
     });
     await insertLegacyModel(f, { id: 'legacy-mismatch', upstreamModelId: 'acme-image-assistant' });
 
@@ -454,19 +463,22 @@ test('router purpose is strict, old editor omission preserves non-chat purpose, 
   }
 });
 
-test('chatOptIn is stored only from audited allowUnclassified, reflected in revisions, retained on same-binding edits, and cleared on disable or rebind', async () => {
+test('legacy chatOptIn rows remain stored but strict chat gate never bypasses classification', async () => {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
     await f.addAccount({ accountId: 'two' });
-    await assert.rejects(
-      f.service.writeModel(actor, {
-        action: 'create',
-        model: model('heuristic', 'one', 'acme-image-assistant'),
-      }),
-      (error: unknown) =>
-        error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
-    );
+    for (const allow of [false, true]) {
+      await assert.rejects(
+        f.service.writeModel(actor, {
+          action: 'create',
+          ...(allow ? { allowUnclassified: true } : {}),
+          model: model('heuristic', 'one', 'acme-image-assistant'),
+        }),
+        (error: unknown) =>
+          error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+      );
+    }
     await assert.rejects(
       f.service.writeModel(actor, {
         action: 'create',
@@ -475,51 +487,33 @@ test('chatOptIn is stored only from audited allowUnclassified, reflected in revi
       }),
       (error: unknown) => error instanceof SelfServiceError && error.status === 400,
     );
-    const created = await f.service.writeModel(actor, {
-      action: 'create',
-      allowUnclassified: true,
-      model: { ...model('heuristic', 'one', 'acme-image-assistant'), enabled: true },
+    await insertLegacyModel(f, {
+      id: 'heuristic',
+      upstreamModelId: 'acme-image-assistant',
+      enabled: true,
+      extra: { chatOptIn: true },
     });
-    assert.match(revisionOf(created) ?? '', /^[0-9a-f]{64}$/u);
-    const storedBefore = (
-      await f.connection.query(
-        "SELECT definition FROM self_service_registered_models WHERE model_id='heuristic'",
-        [],
-      )
-    ).rows[0] as { definition: Record<string, unknown> };
-    assert.equal(storedBefore.definition.chatOptIn, true);
-
     const projected = (await f.service.listProjectedModels()).find(
       (entry) => entry.id === 'heuristic',
     );
     assert.equal(projected?.healthModality, 'image');
     assert.equal(projected?.purpose, 'image');
     assert.equal(projected?.chatOptIn, true);
-
-    // Same-binding settings edit without allowUnclassified retains chatOptIn.
-    const edited = await f.service.writeModel(actor, {
-      action: 'update',
-      model: {
-        ...model('heuristic', 'one', 'acme-image-assistant'),
-        enabled: true,
-        maxOutputTokens: 2048,
-      },
-    });
-    assert.notEqual(revisionOf(edited), revisionOf(created));
-    const storedEdited = (
-      await f.connection.query(
-        "SELECT definition FROM self_service_registered_models WHERE model_id='heuristic'",
-        [],
-      )
-    ).rows[0] as { definition: Record<string, unknown> };
-    assert.equal(storedEdited.definition.chatOptIn, true);
-
-    // Disabling clears chatOptIn and changes revision; re-enabling needs audited confirmation.
+    assert.equal(projected?.execution.routingEligibility, 'unsupported_modality');
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'update',
+        model: { ...model('heuristic', 'one', 'acme-image-assistant'), enabled: true },
+      }),
+      (error: unknown) =>
+        error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+    );
     const disabled = await f.service.writeModel(actor, {
       action: 'set-enabled',
       id: 'heuristic',
       enabled: false,
     });
+    assert.match(revisionOf(disabled) ?? '', /^[0-9a-f]{64}$/u);
     const storedDisabled = (
       await f.connection.query(
         "SELECT definition FROM self_service_registered_models WHERE model_id='heuristic'",
@@ -528,39 +522,36 @@ test('chatOptIn is stored only from audited allowUnclassified, reflected in revi
     ).rows[0] as { definition: Record<string, unknown> };
     assert.equal(Object.hasOwn(storedDisabled.definition, 'chatOptIn'), false);
     await assert.rejects(
-      f.service.writeModel(actor, { action: 'set-enabled', id: 'heuristic', enabled: true }),
+      f.service.writeModel(actor, {
+        action: 'set-enabled',
+        id: 'heuristic',
+        enabled: true,
+        allowUnclassified: true,
+      }),
       (error: unknown) =>
         error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
     );
-    const reenabled = await f.service.writeModel(actor, {
-      action: 'set-enabled',
-      id: 'heuristic',
-      enabled: true,
+    const created = await f.service.writeModel(actor, {
+      action: 'create',
       allowUnclassified: true,
+      model: { ...model('ordinary', 'one', 'gpt-4o-mini'), enabled: true },
     });
-    assert.notEqual(revisionOf(reenabled), revisionOf(disabled));
-
-    // Rebind to ordinary chat model clears chatOptIn.
-    const rebound = await f.service.writeModel(actor, {
-      action: 'update',
-      model: { ...model('heuristic', 'one', 'gpt-4o-mini'), enabled: true },
-    });
-    assert.match(revisionOf(rebound) ?? '', /^[0-9a-f]{64}$/u);
-    const storedRebound = (
+    assert.match(revisionOf(created) ?? '', /^[0-9a-f]{64}$/u);
+    const storedOrdinary = (
       await f.connection.query(
-        "SELECT definition FROM self_service_registered_models WHERE model_id='heuristic'",
+        "SELECT definition FROM self_service_registered_models WHERE model_id='ordinary'",
         [],
       )
     ).rows[0] as { definition: Record<string, unknown> };
-    assert.equal(Object.hasOwn(storedRebound.definition, 'chatOptIn'), false);
+    assert.equal(Object.hasOwn(storedOrdinary.definition, 'chatOptIn'), false);
     const auditOps = (
       await f.connection.query(
-        "SELECT operation FROM self_service_management_audit WHERE resource_id='heuristic' ORDER BY event_id",
+        "SELECT operation FROM self_service_management_audit WHERE resource_id='ordinary' ORDER BY event_id",
         [],
       )
     ).rows.map((row) => (row as { operation: string }).operation);
-    assert.ok(auditOps.includes('model:unclassified:create'));
-    assert.ok(auditOps.includes('model:unclassified:set-enabled'));
+    assert.ok(auditOps.includes('model:create'));
+    assert.ok(auditOps.every((operation) => !operation.includes('unclassified')));
   } finally {
     await f.close();
   }
@@ -572,7 +563,6 @@ test('absent health SQL keeps legacy routing, full SQL records failure cooldowns
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     await f.service.saveRouters(actor, {
@@ -650,7 +640,7 @@ test('absent health SQL keeps legacy routing, full SQL records failure cooldowns
     await f.exec(`DELETE FROM model_health_state`);
     await healthStore.recordHealthResult({
       accountId: 'one',
-      modelId: 'alpha',
+      modelId: 'claude/alpha',
       status: 'rate_limited',
       cooldownKind: 'short',
       cooldownUntilMs: clock + 45_000,
@@ -721,7 +711,6 @@ test('manual reset clears durable cooldown and durable ok resets an older local 
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     await f.service.saveRouters(actor, {
@@ -763,7 +752,7 @@ test('manual reset clears durable cooldown and durable ok resets an older local 
     const healthStore = createModelHealthStore(f.connection);
     await healthStore.recordHealthResult({
       accountId: 'one',
-      modelId: 'alpha',
+      modelId: 'claude/alpha',
       status: 'ok',
       cooldownKind: 'none',
       cooldownUntilMs: null,
@@ -789,7 +778,7 @@ test('manual reset clears durable cooldown and durable ok resets an older local 
     assert.equal(failed?.cooldownUntilMs, clock + 86_400_000);
 
     // Manual reset clears the durable cooldown; the durable writer never opened a local block.
-    await healthStore.resetHealth('one', 'alpha', clock + 1);
+    await healthStore.resetHealth('one', 'claude/alpha', clock + 1);
     alphaFails = false;
     clock += 2;
     calls.length = 0;
@@ -807,7 +796,6 @@ test('verified HTTP 200 ranking requires numeric 200, current routeVersion and r
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     await f.service.saveRouters(actor, {
@@ -917,7 +905,7 @@ test('verified HTTP 200 ranking requires numeric 200, current routeVersion and r
         JSON.stringify({
           routeVersion: trace,
           modelAlias: 'router/rank',
-          upstreamModelId: 'beta',
+          upstreamModelId: 'claude/beta',
           candidateIds: ['x'],
           authorizedProviderSlugs: ['one'],
           outcome: 'succeeded',
@@ -943,7 +931,7 @@ test('verified HTTP 200 ranking requires numeric 200, current routeVersion and r
         JSON.stringify({
           routeVersion: priorityTrace,
           modelAlias: 'router/priority',
-          upstreamModelId: 'beta',
+          upstreamModelId: 'claude/beta',
           candidateIds: ['x'],
           authorizedProviderSlugs: ['one'],
           outcome: 'succeeded',
@@ -965,7 +953,6 @@ test('IAM denial precedes modality/health checks and no health write occurs for 
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     await insertLegacyModel(f, { id: 'blocked-image', upstreamModelId: 'acme-image-assistant' });
@@ -1032,7 +1019,6 @@ test('failover records durable health without fingerprint drift and never persis
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha'), model('beta')],
     });
     await f.service.saveRouters(actor, {
@@ -1128,7 +1114,6 @@ test('failed 404 attempts persist enum-only diagnostics and canonical non-usage 
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('primary'), model('backup')],
     });
     await f.service.saveRouters(actor, {
@@ -1236,7 +1221,6 @@ test('runtime 400/422 bounded complete error messages classify modality mismatch
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha')],
     });
     await installHealth(f);
@@ -1356,7 +1340,6 @@ test('local HTTP 200 response-size and malformed-body rejections write no health
     await f.addAccount({ accountId: 'one' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha')],
     });
     await installHealth(f);
@@ -1430,7 +1413,6 @@ test('bounded soft cooldown records 300s for complete non-usage 404, sinks coole
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -1520,7 +1502,6 @@ test('bounded soft cooldown records 30s for a classified retryable attempt timeo
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [{ ...model('alpha', 'one'), timeoutMs: 500 }, model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -1579,10 +1560,9 @@ test('bounded soft cooldown isolates the same upstream model on distinct account
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
-        { id: 'alpha', accountId: 'one', upstreamModelId: 'shared/model' },
-        { id: 'beta', accountId: 'two', upstreamModelId: 'shared/model' },
+        { id: 'alpha', accountId: 'one', upstreamModelId: 'claude/shared/model' },
+        { id: 'beta', accountId: 'two', upstreamModelId: 'claude/shared/model' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1628,7 +1608,6 @@ test('durable read-only DB ok and manual_reset clear newer soft cooldown entries
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -1693,7 +1672,7 @@ test('durable read-only DB ok and manual_reset clear newer soft cooldown entries
     const healthStore = createModelHealthStore(f.connection);
     await healthStore.recordHealthResult({
       accountId: 'one',
-      modelId: 'alpha',
+      modelId: 'claude/alpha',
       status: 'ok',
       cooldownKind: 'none',
       cooldownUntilMs: null,
@@ -1714,7 +1693,7 @@ test('durable read-only DB ok and manual_reset clear newer soft cooldown entries
     const relearned = await chat(runtime, principal, 'router/readonly-soft');
     assert.equal(relearned.status, 200, JSON.stringify(relearned.body));
     assert.deepEqual(calls, ['alpha', 'beta']);
-    await healthStore.resetHealth('one', 'alpha', clock + 50);
+    await healthStore.resetHealth('one', 'claude/alpha', clock + 50);
     clock += 50;
     alphaReply = { body: okCompletion('alpha') };
     calls.length = 0;
@@ -1733,7 +1712,6 @@ test('failed durable health writes fall back cleanly to bounded soft cooldown', 
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -1813,7 +1791,6 @@ test('soft cooldown never learns from deadline, abort, partial 2xx, 429, or tran
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -1937,7 +1914,6 @@ test('runtime propagates started timeout to defer remaining account rows while k
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         { ...model('alpha-0', 'one'), timeoutMs: 500 },
         model('alpha-1', 'one'),
@@ -1973,7 +1949,11 @@ test('runtime propagates started timeout to defer remaining account rows while k
       if (modelId === 'beta-0') return { status: 503, body: '{}' };
       return { body: okCompletion(modelId) };
     });
-    const result = await chat(runtime, principal, 'router/defer');
+    // The hanging mock has no socket to keep the unreferenced runtime deadline alive.
+    const keepAlive = setTimeout(() => {}, 5_000);
+    const result = await chat(runtime, principal, 'router/defer').finally(() =>
+      clearTimeout(keepAlive),
+    );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.deepEqual(calls, ['alpha-0', 'beta-0', 'beta-1']);
     const trace = (
@@ -2043,7 +2023,6 @@ test('durable health taking over clears older bounded soft cooldown state', asyn
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -2096,7 +2075,6 @@ test('failed usage or attempt-audit handoff never records a soft cooldown for a 
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'one'), model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {
@@ -2201,7 +2179,6 @@ test('verified-nonbillable direct OpenAI 404 records 300s soft cooldown while pr
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('alpha', 'openai-direct', 'gpt-4o-mini'), model('beta', 'two', 'gpt-4o')],
     });
     await f.service.saveRouters(actor, {
@@ -2392,7 +2369,6 @@ test('delayed failure handoff respects the newest soft cooldown observation', as
     await f.addAccount({ accountId: 'two' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [{ ...model('alpha', 'one'), timeoutMs: 500 }, model('beta', 'two')],
     });
     await f.service.saveRouters(actor, {

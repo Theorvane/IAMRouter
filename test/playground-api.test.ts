@@ -25,11 +25,10 @@ async function playgroundFixture(
   await f.addAccount({ accountId: 'synthetic' });
   await f.service.writeModel(actor, {
     action: 'activate',
-    allowUnclassified: true,
     models: models.map((id) => ({
       id,
       accountId: 'synthetic',
-      upstreamModelId: id,
+      upstreamModelId: `gpt-4o-${id}`,
       timeoutMs: options.timeoutMs ?? 500,
     })),
   });
@@ -56,7 +55,10 @@ async function playgroundFixture(
     wrappingKeyFile: f.keyFile,
     now: () => clock.value,
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
-    httpsRequest: syntheticUpstream(options.upstream),
+    httpsRequest: syntheticUpstream((context) => {
+      const body = context.body.replace(/"model":"gpt-4o-([^"]+)"/u, '"model":"$1"');
+      return options.upstream({ ...context, body });
+    }),
   });
   const ask = (requestId: string, deadlineAtMs?: number, signal?: AbortSignal) =>
     runtime.playground(
