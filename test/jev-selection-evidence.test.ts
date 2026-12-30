@@ -1173,11 +1173,101 @@ test('unresolved explicit translation source or target fails closed through the 
   assert.equal(resolvedGate.allowed, true);
 });
 
+const midEnglish: RoutingCandidateEvidence = {
+  tier: 'mid',
+  supportedLanguages: ['en'],
+  verifiedAtMs: 990_000,
+  expiresAtMs: 1_060_000,
+  upstreamModelId: 'org/model',
+};
+
+test('quoted translation names require coverage of both languages', () => {
+  for (const [text, languages] of [
+    ["Translate 'bonjour' from 'French' to English", ['fr', 'en']],
+    ['Translate "bonjour" from "French", into “English”.', ['fr', 'en']],
+    ["Translate 'hello' to 'Spanish'", ['en', 'es']],
+    ["Translate 'go to school' to 'Spanish'", ['en', 'es']],
+    ["Translate hello to 'Spanish' and to 'French'", ['en', 'es', 'fr']],
+  ] as const) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unsupported', text);
+    const covered = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(covered.allowed, true, text);
+  }
+  assert.equal(classifyRoutingPrompt({ text: "Translate 'hello' to 'Spanish'" }).task, 'easy');
+});
+
+test('unresolved quoted language names fail closed through the gate', () => {
+  for (const text of [
+    "Translate 'hei' from 'Finnish' to English",
+    'Translate "hei" from “Finnish”, to English.',
+    'Translate hello to "Finnish"',
+    "Translate hello to 'constructor'",
+    "Translate hello from 'constructor' to English",
+    "Translate hello from 'French Canadian' to English",
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    assert.ok(prompt.easyVetoes.includes('translation_missing_pair'), text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
+test('ambiguous words in ordinary questions keep mid English candidates eligible', () => {
+  for (const text of [
+    'When does class start?',
+    'When is my class supposed to go?',
+    'Why do bikes rust?',
+    'How much is a ruby?',
+    'How fast can a swift go?',
+    'What is the function of vitamin C?',
+    'Which method is best for this soil type?',
+    'What is the main component of air?',
+    'Who can answer my query?',
+    'What is the interface between air and water?',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
 test('explicit programming and query requests require high tier', () => {
   const now = 1_000_000;
   const prompts = [
     classifyRoutingPrompt({ text: 'Write a Python function to reverse a list' }),
     classifyRoutingPrompt({ text: 'Write a SQL query to select users' }),
+    classifyRoutingPrompt({ text: 'Write a Rust struct for a linked list' }),
+    classifyRoutingPrompt({ text: 'Explain this Ruby on Rails controller' }),
+    classifyRoutingPrompt({ text: 'Write a Go function to sort numbers' }),
+    classifyRoutingPrompt({ text: 'Write a Swift class' }),
+    classifyRoutingPrompt({ text: 'Write a script in Ruby' }),
+    classifyRoutingPrompt({ text: 'Implement a linked list in C' }),
+    classifyRoutingPrompt({ text: 'Explain this stack trace' }),
   ];
   for (const prompt of prompts) {
     assert.equal(prompt.language, 'en');

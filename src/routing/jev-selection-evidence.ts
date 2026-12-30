@@ -572,11 +572,13 @@ const KOREAN_OPEN_QUESTION_CUES = [
   '까요',
 ];
 const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslation\b|\btranslating\b|번역/u;
-const TRANSLATION_TO_LANGUAGE_PATTERN = /\b(?:to|into)\s+([a-z][a-z-]{1,20})\b/gu;
-const TRANSLATION_FROM_LANGUAGE_PATTERN = /\bfrom\s+([a-z][a-z-]{1,20})\b/u;
+const TRANSLATION_QUOTED_TEXT_PATTERN = /\btranslate\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”)/u;
+// Keep quoted names whole so an unsupported name cannot resolve by its first word.
+const TRANSLATION_LANGUAGE_PATTERN =
+  /\b(from|to|into)\s+(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))?/gu;
 const TRANSLATION_KOREAN_TARGET_PATTERN = /([가-힣]{1,8})(?:으로|로)\s*번역/u;
 const TRANSLATION_EASY_PATTERN =
-  /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+([a-z][a-z-]{1,20})[.!?]*$/u;
+  /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+['"‘“]?[a-z][a-z-]{1,20}['"’”]?[.!?]*$/u;
 const ARITHMETIC_FACT_PATTERN = /^\d{1,4}\s*[+*/x×÷-]\s*\d{1,4}\s*=?\s*\?*\s*$/u;
 const ENGLISH_ARITHMETIC_PATTERN =
   /^(?:what\s+is|what's|calculate|compute)\s+\d{1,4}\s*[+*/x×÷-]\s*\d{1,4}\s*[.?!]*\s*$/u;
@@ -584,7 +586,13 @@ const CODE_FENCE_PATTERN = /```|~~~|`/u;
 const JSX_HTML_PATTERN = /<[a-z][^>]{0,200}>|<\/[a-z][^>]{0,200}>/u;
 const REACT_PATTERN = /\breact(?:js|dom)?\b|리액트/u;
 const CODE_WORD_PATTERN =
-  /\b(?:code|coding|python|sql|query|function|javascript|typescript|java|rust|golang|bash|regex|api|algorithm|class|method|component|module|interface|kotlin|swift|ruby|php|perl|scala|docker|graphql)\b|\bc\+\+|\bc#|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
+  /\b(?:code|coding|python|sql|javascript|typescript|golang|regex|api|algorithm|kotlin|php|perl|scala|docker|graphql|struct|ruby on rails)\b|\bc\+\+|\bc#|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
+const PROGRAMMING_LANGUAGE_CONTEXT_PATTERN =
+  /\b(?:rust|ruby|go|swift|c|java|bash) (?:program(?:ming)?|compiler|syntax|script|function|class|query|method|component|module|interface|type|enum|trait|crate|package|library|controller|implementation)\b/u;
+const PROGRAMMING_REQUEST_PATTERN =
+  /\b(?:write|implement|declare|define|create|generate|optimize|rewrite|compile) (?:an? |the |this )?(?:function|script|class|query|method|component|module|interface|program)\b/u;
+const PROGRAMMING_TARGET_PATTERN =
+  /\b(?:function|script|class|query|method|component|module|interface|program|implement|compile|rewrite|convert)\b.{0,80}\b(?:in|using) (?:rust|ruby|go|swift|c|java|bash)\b/u;
 const DEBUG_PATTERN =
   /\bdebug(?:ging|ger)?\b|\berror\b|\bexception\b|\bstack\s*trace\b|\bstacktrace\b|\btraceback\b|\btypeerror\b|\breferenceerror\b|\bsyntaxerror\b|\bbug\b|\bcrash(?:es|ed|ing)?\b|\bfix\b|\bfailing\b|디버그|디버깅|오류|에러|버그|예외|스택\s*트레이스/u;
 const ARCHITECTURE_PATTERN =
@@ -621,36 +629,31 @@ export function classifyRoutingPrompt(
   const addLanguage = (code: string) => {
     if (!requiredLanguages.includes(code)) requiredLanguages.push(code);
   };
-  if (hasHangul) addLanguage('ko');
-  if (hasLatin) addLanguage('en');
-
   const translationIntent = TRANSLATION_INTENT_PATTERN.test(inspection);
   let translationMissingPair = false;
-  let translationTargetCode: string | null = null;
+  const translationTargets: string[] = [];
   if (translationIntent) {
-    const toMatches = [...inspection.matchAll(TRANSLATION_TO_LANGUAGE_PATTERN)];
-    const lastToMatch = toMatches.at(-1);
-    if (lastToMatch !== undefined) {
-      translationTargetCode = lookupLanguageCode(lastToMatch[1] ?? '');
-    } else {
-      const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
-      translationTargetCode = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
-    }
-    const fromMatch = TRANSLATION_FROM_LANGUAGE_PATTERN.exec(inspection);
-    if (fromMatch !== null) {
-      const fromCode = lookupLanguageCode(fromMatch[1] ?? '');
-      if (fromCode === null) {
+    const instructions = inspection.replace(TRANSLATION_QUOTED_TEXT_PATTERN, '');
+    for (const [, direction, ...names] of instructions.matchAll(TRANSLATION_LANGUAGE_PATTERN)) {
+      const code = lookupLanguageCode(names.find((name) => name !== undefined) ?? '');
+      if (code === null) {
         translationMissingPair = true;
+      } else if (direction === 'from') {
+        addLanguage(code);
       } else {
-        addLanguage(fromCode);
+        translationTargets.push(code);
       }
     }
-    if (translationTargetCode === null) {
-      translationMissingPair = true;
-    } else {
-      addLanguage(translationTargetCode);
+    if (translationTargets.length === 0) {
+      const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
+      const koreanTarget = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
+      if (koreanTarget === null) translationMissingPair = true;
+      else translationTargets.push(koreanTarget);
     }
   }
+  if (hasHangul) addLanguage('ko');
+  if (hasLatin) addLanguage('en');
+  for (const target of translationTargets) addLanguage(target);
 
   let anchoredEasy: 'greeting_en' | 'greeting_ko' | 'translation' | 'arithmetic' | null = null;
   if (codePointLength <= ROUTING_EASY_MAX_CODE_POINTS) {
@@ -663,14 +666,16 @@ export function classifyRoutingPrompt(
       const translationMatch = TRANSLATION_EASY_PATTERN.exec(inspection);
       if (translationMatch !== null) {
         const translatedWord = translationMatch[1] ?? '';
-        const targetName = translationMatch[2] ?? '';
-        const targetCode = lookupLanguageCode(targetName);
         const sourceCode = HANGUL_PATTERN.test(translatedWord)
           ? 'ko'
           : LATIN_PATTERN.test(translatedWord)
             ? 'en'
             : null;
-        if (targetCode !== null && sourceCode !== null && targetCode !== sourceCode) {
+        if (
+          translationTargets.length === 1 &&
+          sourceCode !== null &&
+          translationTargets[0] !== sourceCode
+        ) {
           anchoredEasy = 'translation';
         }
       }
@@ -720,6 +725,9 @@ export function classifyRoutingPrompt(
     JSX_HTML_PATTERN.test(inspection) ||
     REACT_PATTERN.test(inspection) ||
     CODE_WORD_PATTERN.test(inspection) ||
+    PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
+    PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
+    PROGRAMMING_TARGET_PATTERN.test(inspection) ||
     DEBUG_PATTERN.test(inspection) ||
     ARCHITECTURE_PATTERN.test(inspection);
   const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
