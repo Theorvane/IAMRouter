@@ -44,6 +44,8 @@ function storedRecord(record: UsageRecord): UsageRecord {
       promptTokens: record.usage.promptTokens,
       completionTokens: record.usage.completionTokens,
       totalTokens: record.usage.totalTokens,
+      cacheReadTokens: record.usage.cacheReadTokens ?? null,
+      cacheWriteTokens: record.usage.cacheWriteTokens ?? null,
     },
     estimatedCost: record.estimatedCost
       ? {

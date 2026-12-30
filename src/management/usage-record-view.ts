@@ -18,6 +18,12 @@ export function renderUsageRecordDetails(root: CatalogElement, row: unknown): Ca
     const fields = element('dl', undefined, 'og-meta-grid');
     const money = (cost: { amountDecimal: string; currency: string } | null) =>
       cost ? `${cost.amountDecimal} ${cost.currency}` : 'Unknown';
+    const cacheRead = safe.usage.cacheReadTokens ?? null;
+    const cacheHit = cacheRead === null ? 'Unknown' : cacheRead > 0 ? 'Yes' : 'No';
+    const cacheShare =
+      cacheRead !== null && safe.usage.promptTokens !== null && safe.usage.promptTokens > 0
+        ? `${Math.round((cacheRead / safe.usage.promptTokens) * 1000) / 10}%`
+        : 'Unknown';
     for (const [label, value] of [
       ['Request ID', safe.requestId],
       ['Attempt ID', safe.attemptId],
@@ -35,6 +41,10 @@ export function renderUsageRecordDetails(root: CatalogElement, row: unknown): Ca
       ['Prompt tokens', String(safe.usage.promptTokens ?? 'Unknown')],
       ['Completion tokens', String(safe.usage.completionTokens ?? 'Unknown')],
       ['Total tokens', String(safe.usage.totalTokens ?? 'Unknown')],
+      ['Cache read tokens', String(cacheRead ?? 'Unknown')],
+      ['Cache write tokens', String(safe.usage.cacheWriteTokens ?? 'Unknown')],
+      ['Cache read hit', cacheHit],
+      ['Cache read share of prompt', cacheShare],
       ['Estimated cost', money(safe.estimatedCost)],
       ['Price version', safe.estimatedCost?.priceVersion ?? 'Unknown'],
       ['Reported cost', money(safe.upstreamBilledCost)],
@@ -53,7 +63,7 @@ export function renderUsageRecordDetails(root: CatalogElement, row: unknown): Ca
       fields,
       element(
         'p',
-        'One recorded attempt. The recorded upstream target does not confirm which model served the request. Unknown values are not zero. Billing metadata does not reconcile invoices.',
+        'One recorded attempt. The recorded upstream target does not confirm which model served the request. Unknown values are not zero. Cache counters are reported metadata, not billed savings. Billing metadata does not reconcile invoices.',
         'og-muted',
       ),
     );

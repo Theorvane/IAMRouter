@@ -227,6 +227,8 @@ for (const base of ['/v1', '/api/v1']) {
             promptTokens: null,
             completionTokens: null,
             totalTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
           });
           for (
             let i = 0;
@@ -383,7 +385,14 @@ for (const base of ['/v1', '/api/v1'])
             record_attempt_id: `${request_id}/managed/1`,
             outcome: 'succeeded',
             candidate_id: 'direct-slot',
-            usage: { status: 'reported', promptTokens: 2, completionTokens: 3, totalTokens: 5 },
+            usage: {
+              status: 'reported',
+              promptTokens: 2,
+              completionTokens: 3,
+              totalTokens: 5,
+              cacheReadTokens: null,
+              cacheWriteTokens: null,
+            },
             billed: null,
           })),
         );

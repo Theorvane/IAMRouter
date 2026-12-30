@@ -183,6 +183,8 @@ export interface ManagedAttemptOutcome {
   readonly contentDelivered: boolean;
   readonly classification?: ManagedAttemptClassification;
   readonly fallbackReason?: string;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
   readonly jevJudgment?: JevJudgmentSummary;
 }
 
@@ -626,6 +628,39 @@ export async function invokeManagedRoute<T>(
 
     const finishedAt = input.ports.now?.() ?? Date.now();
     const successJudgment = input.ports.attemptJudgment?.(candidate);
+    const responseRecord =
+      typeof response === 'object' && response !== null && !Array.isArray(response)
+        ? (response as Record<string, unknown>)
+        : undefined;
+    const rawUsage = responseRecord?.usage;
+    const usageRecord =
+      typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)
+        ? (rawUsage as Record<string, unknown>)
+        : undefined;
+    const rawDetails = usageRecord?.prompt_tokens_details;
+    const promptDetails =
+      typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails)
+        ? (rawDetails as Record<string, unknown>)
+        : undefined;
+    const rawCacheRead = promptDetails?.cached_tokens;
+    const rawCacheWrite = promptDetails?.cache_write_tokens;
+    const cacheCounters =
+      promptDetails === undefined
+        ? {}
+        : {
+            cacheReadTokens:
+              typeof rawCacheRead === 'number' &&
+              Number.isSafeInteger(rawCacheRead) &&
+              rawCacheRead >= 0
+                ? rawCacheRead
+                : null,
+            cacheWriteTokens:
+              typeof rawCacheWrite === 'number' &&
+              Number.isSafeInteger(rawCacheWrite) &&
+              rawCacheWrite >= 0
+                ? rawCacheWrite
+                : null,
+          };
     input.ports.onAttemptOutcome?.({
       attemptNumber,
       candidate,
@@ -633,6 +668,7 @@ export async function invokeManagedRoute<T>(
       latencyMs: Math.max(0, finishedAt - startedAt),
       possiblyBilled: true,
       contentDelivered: true,
+      ...cacheCounters,
       ...(successJudgment === undefined ? {} : { jevJudgment: successJudgment }),
     });
     try {

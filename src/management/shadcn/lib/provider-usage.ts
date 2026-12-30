@@ -1,4 +1,8 @@
-import type { UsageRecord } from '../../../usage/record-usage.ts';
+import {
+  type CacheTokenMetrics,
+  summarizeCacheTokenMetrics,
+  type UsageRecord,
+} from '../../../shared/usage/record-usage.ts';
 import type { OverviewFreeCapacityItem, OverviewProviderUsageItem } from './quota-types.ts';
 
 export const STACKED_BAR_VIEWBOX_WIDTH = 1000;
@@ -177,6 +181,7 @@ export interface ProviderUsageSummary {
   readonly totalRequests: number;
   readonly reportedRecords: number;
   readonly excludedMissingRecords: number;
+  readonly cache: CacheTokenMetrics;
   readonly segments: readonly ProviderUsageSegment[];
 }
 
@@ -193,6 +198,7 @@ export interface FreeCapacitySegment {
 }
 
 export function buildProviderUsageSummary(records: readonly UsageRecord[]): ProviderUsageSummary {
+  const cache = summarizeCacheTokenMetrics(records);
   const buckets = new Map<
     string,
     {
@@ -246,6 +252,7 @@ export function buildProviderUsageSummary(records: readonly UsageRecord[]): Prov
       totalRequests: 0,
       reportedRecords,
       excludedMissingRecords,
+      cache,
       segments: [],
     };
   }
@@ -295,22 +302,29 @@ export function buildProviderUsageSummary(records: readonly UsageRecord[]): Prov
     totalRequests,
     reportedRecords,
     excludedMissingRecords,
+    cache,
     segments,
   };
 }
 
 export function buildProviderUsageSummaryFromOverview(
   providers: readonly OverviewProviderUsageItem[],
+  cache?: CacheTokenMetrics,
 ): ProviderUsageSummary {
   const positive = providers.filter((p) => p.tokens > 0);
   const totalTokens = positive.reduce((sum, p) => sum + p.tokens, 0);
   const totalRequests = providers.reduce((sum, p) => sum + p.requests, 0);
+  const resolvedCache = cache ?? {
+    ...summarizeCacheTokenMetrics([]),
+    attempts: totalRequests,
+  };
   if (totalTokens <= 0 || positive.length === 0) {
     return {
       totalTokens: 0,
       totalRequests,
       reportedRecords: totalRequests,
       excludedMissingRecords: 0,
+      cache: resolvedCache,
       segments: [],
     };
   }
@@ -355,6 +369,7 @@ export function buildProviderUsageSummaryFromOverview(
     totalRequests,
     reportedRecords: totalRequests,
     excludedMissingRecords: 0,
+    cache: resolvedCache,
     segments,
   };
 }

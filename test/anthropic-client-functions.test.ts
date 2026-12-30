@@ -189,6 +189,8 @@ for (const base of ['/v1', '/api/v1']) {
       promptTokens: 3,
       completionTokens: 2,
       totalTokens: 5,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
     });
     assert.equal(f.usage[0]?.actualInferenceProviderId, 'anthropic');
     assert.doesNotMatch(JSON.stringify([f.usage, f.audits]), /private|fixture-provider-key/u);

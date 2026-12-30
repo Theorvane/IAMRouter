@@ -1123,6 +1123,13 @@ export const en = {
   'history.nextPage': 'Next page',
   'history.endOfResults': 'End of results',
   'history.groupTokensPartial': '{{tokens}} ({{measured}} of {{attempts}})',
+  'history.cacheAccounting': 'Cache accounting',
+  'history.cacheReadCoverage': 'Read coverage: {{reported}} of {{attempts}} records',
+  'history.cacheReadHitRate': 'Hit rate: {{rate}} ({{positive}}/{{reported}} reporting)',
+  'history.cacheTokenFraction': 'Token fraction: {{fraction}} ({{read}}/{{prompt}} matched)',
+  'history.cacheWriteTokens': 'Write tokens: {{tokens}} ({{reported}} reporting)',
+  'history.cacheDuplicateNote': 'Possible duplicates kept separate: {{count}}; no savings inferred',
+  'history.cacheReadWrite': 'Cache read / write: {{read}} / {{write}}',
 
   // Account
   'account.shadcnSubtitle':

@@ -2549,6 +2549,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             const attempt = attempts.get(record.selectedCandidateId ?? '');
             if (!attempt || attempt.id !== record.attemptId) throw new SelfServiceError(503);
             const completion = completions.get(record.selectedCandidateId ?? '');
+            const cached = completion?.usage?.prompt_tokens_details?.cached_tokens;
+            const written = completion?.usage?.prompt_tokens_details?.cache_write_tokens;
             const usage = {
               ...record,
               upstreamBilledCost: null,
@@ -2559,6 +2561,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                       promptTokens: completion.usage?.prompt_tokens ?? null,
                       completionTokens: completion.usage?.completion_tokens ?? null,
                       totalTokens: completion.usage?.total_tokens ?? null,
+                      cacheReadTokens:
+                        typeof cached === 'number' && Number.isSafeInteger(cached) && cached >= 0
+                          ? cached
+                          : null,
+                      cacheWriteTokens:
+                        typeof written === 'number' && Number.isSafeInteger(written) && written >= 0
+                          ? written
+                          : null,
                     },
                   }
                 : {}),

@@ -43,7 +43,14 @@ test('complete usage record separates reported tokens, estimate, and upstream ch
     outcome: 'succeeded',
     possiblyBilled: true,
     possibleDuplicate: false,
-    usage: { status: 'reported', promptTokens: 3, completionTokens: 2, totalTokens: 5 },
+    usage: {
+      status: 'reported',
+      promptTokens: 3,
+      completionTokens: 2,
+      totalTokens: 5,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+    },
     estimatedCost: { amountDecimal: '0.000003', currency: 'USD', priceVersion: 'prices-v4' },
     upstreamBilledCost: { amountDecimal: '0.000004', currency: 'USD', source: 'openrouter' },
   });
@@ -56,6 +63,8 @@ test('missing, partial, and invalid provider usage keep unknown counts distinct 
     promptTokens: null,
     completionTokens: null,
     totalTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
   assert.equal(missing.estimatedCost, null);
   assert.equal(missing.upstreamBilledCost, null);
@@ -69,6 +78,8 @@ test('missing, partial, and invalid provider usage keep unknown counts distinct 
     promptTokens: 0,
     completionTokens: 2,
     totalTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
 
   for (const providerUsage of [
@@ -82,6 +93,8 @@ test('missing, partial, and invalid provider usage keep unknown counts distinct 
       promptTokens: null,
       completionTokens: null,
       totalTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
     });
   }
 });

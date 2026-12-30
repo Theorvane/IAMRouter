@@ -1109,6 +1109,13 @@ export const ko: LocaleDictionary = {
   'history.nextPage': '다음 페이지',
   'history.endOfResults': '결과 끝',
   'history.groupTokensPartial': '{{tokens}} ({{attempts}}건 중 {{measured}}건)',
+  'history.cacheAccounting': '캐시 회계',
+  'history.cacheReadCoverage': '읽기 보고 범위: {{attempts}}건 중 {{reported}}건',
+  'history.cacheReadHitRate': '적중률: {{rate}} (보고 {{reported}}건 중 {{positive}}건)',
+  'history.cacheTokenFraction': '토큰 비율: {{fraction}} (일치 {{prompt}} 중 {{read}})',
+  'history.cacheWriteTokens': '쓰기 토큰: {{tokens}} (보고 {{reported}}건)',
+  'history.cacheDuplicateNote': '중복 가능성 분리됨: {{count}}건, 절감액 추정 안 함',
+  'history.cacheReadWrite': '캐시 읽기 / 쓰기: {{read}} / {{write}}',
 
   // Account
   'account.shadcnSubtitle': '인증된 주체 정보, 로컬 비밀번호 및 활성 관리 세션을 관리합니다.',

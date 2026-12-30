@@ -8,6 +8,26 @@ export interface TokenUsage {
   readonly promptTokens: number | null;
   readonly completionTokens: number | null;
   readonly totalTokens: number | null;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
+}
+
+export interface CacheTokenMetrics {
+  readonly attempts: number;
+  readonly cacheReadReportedAttempts: number;
+  readonly cacheReadPositiveAttempts: number;
+  readonly hitRate: number | null;
+  readonly hitRatePct: number | null;
+  readonly cacheReadTokensTotal: number | null;
+  readonly cacheWriteReportedAttempts: number;
+  readonly cacheWriteTokensTotal: number | null;
+  readonly cacheReadPromptMatchedAttempts: number;
+  readonly cacheReadMatchedTokensTotal: number;
+  readonly promptMatchedTokensTotal: number;
+  readonly tokenFraction: number | null;
+  readonly tokenFractionPct: number | null;
+  readonly possibleDuplicateAttempts: number;
+  readonly possiblyBilledAttempts: number;
 }
 
 export interface EstimatedCost {
@@ -126,7 +146,13 @@ function billed(value: unknown): UpstreamBilledCost | null {
 }
 
 function tokens(value: unknown): TokenUsage {
-  const unknownCounts = { promptTokens: null, completionTokens: null, totalTokens: null } as const;
+  const unknownCounts = {
+    promptTokens: null,
+    completionTokens: null,
+    totalTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+  } as const;
   if (value === undefined || value === null) return { status: 'missing', ...unknownCounts };
   const candidate = record(value);
   if (!candidate) return { status: 'invalid', ...unknownCounts };
@@ -136,6 +162,11 @@ function tokens(value: unknown): TokenUsage {
   if (present.some((key) => !nonnegativeInteger(candidate[key]))) {
     return { status: 'invalid', ...unknownCounts };
   }
+  const details = record(candidate.prompt_tokens_details);
+  const cached = details?.cached_tokens;
+  const written = details?.cache_write_tokens;
+  const cacheReadTokens = nonnegativeInteger(cached) ? cached : null;
+  const cacheWriteTokens = nonnegativeInteger(written) ? written : null;
   return {
     status: present.length === keys.length ? 'reported' : 'partial',
     promptTokens: nonnegativeInteger(candidate.prompt_tokens) ? candidate.prompt_tokens : null,
@@ -143,6 +174,8 @@ function tokens(value: unknown): TokenUsage {
       ? candidate.completion_tokens
       : null,
     totalTokens: nonnegativeInteger(candidate.total_tokens) ? candidate.total_tokens : null,
+    cacheReadTokens,
+    cacheWriteTokens,
   };
 }
 
@@ -194,5 +227,70 @@ export function buildUsageRecord(input: BuildUsageRecordInput): UsageRecord {
     usage: tokens(input.providerUsage),
     estimatedCost: estimate(input.estimatedCost),
     upstreamBilledCost: billed(input.upstreamBilledCost),
+  };
+}
+
+/** Informational cache categories only; never billing authority or inferred savings. */
+export function summarizeCacheTokenMetrics(records: readonly UsageRecord[]): CacheTokenMetrics {
+  let attempts = 0;
+  let cacheReadReportedAttempts = 0;
+  let cacheReadPositiveAttempts = 0;
+  let cacheWriteReportedAttempts = 0;
+  let cacheReadTokensTotal = 0;
+  let cacheWriteTokensTotal = 0;
+  let cacheReadPromptMatchedAttempts = 0;
+  let cacheReadMatchedTokensTotal = 0;
+  let promptMatchedTokensTotal = 0;
+  let possibleDuplicateAttempts = 0;
+  let possiblyBilledAttempts = 0;
+
+  for (const record of records) {
+    attempts += 1;
+    if (record.possibleDuplicate) possibleDuplicateAttempts += 1;
+    if (record.possiblyBilled) possiblyBilledAttempts += 1;
+    const { usage } = record;
+    if (usage.status !== 'reported' && usage.status !== 'partial') continue;
+    const read = usage.cacheReadTokens;
+    const readReported = nonnegativeInteger(read);
+    if (readReported) {
+      cacheReadReportedAttempts += 1;
+      cacheReadTokensTotal += read;
+      if (read > 0) cacheReadPositiveAttempts += 1;
+    }
+    const write = usage.cacheWriteTokens;
+    if (nonnegativeInteger(write)) {
+      cacheWriteReportedAttempts += 1;
+      cacheWriteTokensTotal += write;
+    }
+    if (readReported && nonnegativeInteger(usage.promptTokens)) {
+      cacheReadPromptMatchedAttempts += 1;
+      cacheReadMatchedTokensTotal += read;
+      promptMatchedTokensTotal += usage.promptTokens;
+    }
+  }
+
+  const ratio = (numerator: number, denominator: number): number | null =>
+    denominator > 0 ? numerator / denominator : null;
+  const percent = (value: number | null): number | null =>
+    value === null ? null : Math.round(value * 1000) / 10;
+  const hitRate = ratio(cacheReadPositiveAttempts, cacheReadReportedAttempts);
+  const tokenFraction = ratio(cacheReadMatchedTokensTotal, promptMatchedTokensTotal);
+
+  return {
+    attempts,
+    cacheReadReportedAttempts,
+    cacheReadPositiveAttempts,
+    hitRate,
+    hitRatePct: percent(hitRate),
+    cacheReadTokensTotal: cacheReadReportedAttempts === 0 ? null : cacheReadTokensTotal,
+    cacheWriteReportedAttempts,
+    cacheWriteTokensTotal: cacheWriteReportedAttempts === 0 ? null : cacheWriteTokensTotal,
+    cacheReadPromptMatchedAttempts,
+    cacheReadMatchedTokensTotal,
+    promptMatchedTokensTotal,
+    tokenFraction,
+    tokenFractionPct: percent(tokenFraction),
+    possibleDuplicateAttempts,
+    possiblyBilledAttempts,
   };
 }
