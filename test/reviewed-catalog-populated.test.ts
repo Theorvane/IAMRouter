@@ -144,6 +144,48 @@ test('verified nondefault path flows from eligibility through discovery and sync
     assert.equal(synced.basePath, verifiedPair.basePath);
     assert.equal(synced.enabled, false);
 
+    const syncedRow = async () =>
+      (
+        await f.connection.query(
+          'SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models WHERE model_id=$1',
+          [synced.id],
+        )
+      ).rows;
+    const unchangedRow = await syncedRow();
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'activate',
+        models: [
+          {
+            id: synced.id,
+            accountId: 'kilo-console',
+            upstreamModelId: verifiedPair.upstreamModelId,
+            basePath: '/different',
+          },
+        ],
+      }),
+      (error: unknown) => error instanceof Error && 'status' in error && error.status === 400,
+    );
+    assert.deepEqual(await syncedRow(), unchangedRow);
+    assert.equal(
+      (await f.service.listModels()).find((model) => model.id === synced.id)?.enabled,
+      false,
+    );
+
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [
+        {
+          id: synced.id,
+          accountId: 'kilo-console',
+          upstreamModelId: verifiedPair.upstreamModelId,
+        },
+      ],
+    });
+    const activatedSynced = (await f.service.listModels()).find((model) => model.id === synced.id);
+    assert.equal(activatedSynced?.enabled, true);
+    assert.equal(activatedSynced?.basePath, verifiedPair.basePath);
+
     await f.service.writeModel(actor, {
       action: 'activate',
       models: [
@@ -179,6 +221,51 @@ test('verified nondefault path flows from eligibility through discovery and sync
         (error: unknown) => error instanceof Error && 'status' in error && error.status === 400,
       );
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test('501-entry reviewed discovery filters verified B-only pairs before the cap for both recommendation and sync', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'kilo-cap',
+      providerKind: 'kilo',
+      origin: 'https://api.kilo.ai',
+      credential: 'synthetic-kilo-key',
+    });
+    const siblings = Array.from({ length: 500 }, (_, index) => ({
+      id: `kilo/a-${String(index).padStart(3, '0')}`,
+      freeEvidence: true as const,
+      modality: 'chat' as const,
+      supportedEndpoints: ['/v1/chat/completions'] as const,
+      classificationSource: 'provider' as const,
+    }));
+    const entries = [
+      ...siblings,
+      {
+        id: verifiedPair.upstreamModelId,
+        freeEvidence: true as const,
+        modality: verifiedPair.modality,
+        supportedEndpoints: ['/v1/chat/completions'] as const,
+        classificationSource: 'provider' as const,
+      },
+    ];
+    const discovered = await f.service.discoveryCandidates('kilo-cap', entries);
+    const matched = discovered.data.find((entry) => entry.id === verifiedPair.upstreamModelId);
+    assert.equal(matched?.recommended, true);
+    assert.equal(matched?.basePath, verifiedPair.basePath);
+    assert.equal(discovered.data.filter((entry) => entry.recommended).length, 1);
+
+    const synchronized = await f.service.synchronizeModels(actor, 'kilo-cap', discovered.data);
+    assert.equal(synchronized.added, 1);
+    const stored = (await f.service.listModels()).filter((model) => model.accountId === 'kilo-cap');
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0]?.id, `model/kilo-cap/${verifiedPair.upstreamModelId}`);
+    assert.equal(stored[0]?.upstreamModelId, verifiedPair.upstreamModelId);
+    assert.equal(stored[0]?.basePath, verifiedPair.basePath);
+    assert.equal(stored[0]?.enabled, false);
   } finally {
     await f.close();
   }
