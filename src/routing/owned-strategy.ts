@@ -1,4 +1,5 @@
 import { roundRobinByAccount } from './account-diversity.ts';
+import { cacheWarmPreferred } from './cache-affinity.ts';
 import {
   fitsJevPromptBudget,
   isValidJevOption,
@@ -39,6 +40,12 @@ export interface StrategyCandidate {
   readonly description?: string;
   /** Optional chat-verification tie-break tier (lower is more verified); never overrides priority. */
   readonly fallbackTier?: number;
+  /** Optional request-scoped cache-warm signal; only breaks equal-priority/tier ties. */
+  readonly cacheWarm?: boolean | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly capabilityEligible?: boolean | undefined;
+  readonly quotaEligible?: boolean | undefined;
+  readonly healthy?: boolean | undefined;
 }
 
 export interface StrategySelectionResult {
@@ -54,12 +61,13 @@ export interface RoutingStrategy {
   selectDetailed?(candidates: readonly StrategyCandidate[]): Promise<StrategySelectionResult>;
 }
 
-/** Lower administrator priority wins; fallbackTier then ASCII IDs break equal-priority ties. */
+/** Lower administrator priority wins; fallbackTier, cacheWarm then ASCII IDs break equal-priority ties. */
 export function administratorOrder<T extends StrategyCandidate>(candidates: readonly T[]): T[] {
   return [...candidates].sort(
     (a, b) =>
       a.priority - b.priority ||
       (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) ||
+      Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a)) ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 }
@@ -397,6 +405,7 @@ function selectCompactJevShortlist(
     (a, b) =>
       (a.candidate.fallbackTier ?? 2) - (b.candidate.fallbackTier ?? 2) ||
       a.candidate.priority - b.candidate.priority ||
+      Number(cacheWarmPreferred(b.candidate)) - Number(cacheWarmPreferred(a.candidate)) ||
       (a.candidate.id < b.candidate.id ? -1 : a.candidate.id > b.candidate.id ? 1 : 0),
   );
   const tierGroups = new Map<number, typeof labeled>();

@@ -1228,7 +1228,8 @@ export function createSelfServiceModels(
     const result = await client.query(
       `SELECT account_id,provider_kind,auth_mechanism,origin,enabled,credential_ref,
         credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy,
-        credential_updated_at_ms::text AS credential_updated_at_ms
+        credential_updated_at_ms::text AS credential_updated_at_ms,
+        updated_at_ms::text AS updated_at_ms
        FROM management_provider_accounts WHERE account_id=$1`,
       [accountId],
     );
@@ -1275,6 +1276,18 @@ export function createSelfServiceModels(
       Number(row.cooldown_until_ms) > now()
     )
       throw new SelfServiceError(400, 'account_cooldown');
+    const credentialUpdatedAtMs =
+      row.credential_updated_at_ms === null || row.credential_updated_at_ms === undefined
+        ? null
+        : Number(row.credential_updated_at_ms);
+    const updatedAtMs = Number(row.updated_at_ms);
+    if (
+      (credentialUpdatedAtMs !== null &&
+        (!Number.isSafeInteger(credentialUpdatedAtMs) || credentialUpdatedAtMs < 0)) ||
+      !Number.isSafeInteger(updatedAtMs) ||
+      updatedAtMs < 0
+    )
+      throw new SelfServiceError(503);
     return {
       id: accountId,
       providerKind,
@@ -1282,6 +1295,8 @@ export function createSelfServiceModels(
       defaultBasePath: dialect === 'openai' ? catalog.apiBasePath : '/v1',
       origin: String(row.origin),
       credentialRef: row.credential_ref,
+      credentialUpdatedAtMs,
+      updatedAtMs,
       keyless: row.credential_configured === false,
       quotaUnit: row.quota_unit as string | null,
       quotaLimit: row.quota_limit === null ? null : Number(row.quota_limit),
