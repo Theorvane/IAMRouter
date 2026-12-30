@@ -195,7 +195,7 @@ test('Layer 2 classifies heuristic model IDs across the complete taxonomy', () =
     ['openai/gpt-4o-mini', 'chat', true],
     ['anthropic/claude-3.5-sonnet', 'chat', true],
     ['Qwen/Qwen2.5-Coder-32B-Instruct', 'chat', true],
-    ['mystery-vendor/opaque-model-x99', 'unknown', true],
+    ['mystery-vendor/opaque-model-x99', 'unknown', false],
   ];
   for (const [modelId, expectedModality, expectedChatEligible] of cases) {
     const result = classifyModelHealthModality(modelId);
@@ -237,7 +237,7 @@ test('Layer 2 prefers explicit /models metadata capability hints over ID heurist
   assert.equal(chat.chatEligibleByDefault, true);
 
   assert.equal(isEligibleForChatRouting(embedded, false), false);
-  assert.equal(isEligibleForChatRouting(embedded, true), true);
+  assert.equal(isEligibleForChatRouting(embedded, true), false);
   assert.equal(isEligibleForChatRouting(chat, false), true);
 });
 
@@ -557,7 +557,7 @@ test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, with
     assert.equal(result.source, 'heuristic', modelId);
     assert.equal(result.chatEligibleByDefault, false, modelId);
     assert.equal(isEligibleForChatRouting(result), false, modelId);
-    assert.equal(isEligibleForChatRouting(result, true), true, modelId);
+    assert.equal(isEligibleForChatRouting(result, true), false, modelId);
   }
 
   for (const modelId of [
@@ -572,7 +572,8 @@ test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, with
   }
   const reasoning = classifyModelHealthModality('nvidia/cosmos-reason2-8b');
   assert.equal(reasoning.modality, 'unknown');
-  assert.equal(reasoning.chatEligibleByDefault, true);
+  assert.equal(reasoning.chatEligibleByDefault, false);
+  assert.equal(isEligibleForChatRouting(reasoning, true), false);
 });
 
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {

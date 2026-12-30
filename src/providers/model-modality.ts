@@ -63,6 +63,20 @@ export const ROUTER_PURPOSES = [
 
 export type RouterPurpose = (typeof ROUTER_PURPOSES)[number];
 
+/** Exact owner-approved provider-attested chat model IDs (e26038). No family allowlist. */
+export const EXACT_PROVIDER_CHAT_MODEL_IDS = Object.freeze([
+  'poolside/laguna-xs-2.1',
+  'thinkingmachines/inkling-2-mini',
+  'thinkingmachines/inkling-2-small',
+  'nvidia/cosmos-reason2-8b',
+] as const);
+
+const EXACT_PROVIDER_CHAT_MODEL_ID_SET = new Set<string>(EXACT_PROVIDER_CHAT_MODEL_IDS);
+
+export function isExactProviderChatModel(providerKind: string | undefined, id: string): boolean {
+  return providerKind === 'nvidia' && EXACT_PROVIDER_CHAT_MODEL_ID_SET.has(id);
+}
+
 /** Maps the Phase 1 health taxonomy onto the legacy provider modality vocabulary. */
 export function projectHealthModality(
   classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
@@ -89,19 +103,33 @@ export function projectHealthModality(
 }
 
 export function routerPurposeFor(healthModality: HealthModelModality): RouterPurpose {
-  return healthModality === 'unknown' ? 'chat' : healthModality;
+  return healthModality === 'unknown' ? 'other' : healthModality;
 }
 
-/** Provider-declared hard blocks always win; non-chat fine labels require explicit opt-in. */
+/**
+ * Strict chat gate. Requires positive `chat` classification, a compatible fine label,
+ * and no contrary output-generation evidence. Missing/unknown is never chat and the
+ * legacy `chatOptIn` flag cannot bypass the gate.
+ */
 export function isModelChatEligible(
-  classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
+  classification: Pick<
+    ModelClassification,
+    'modality' | 'classificationSource' | 'subModality' | 'outputModalities'
+  >,
   modelId: string,
-  chatOptIn = false,
+  _chatOptIn = false,
 ): boolean {
+  if (classification.modality !== 'chat') return false;
   if (isHardBlockedModality(classification)) return false;
-  const health = projectHealthModality(classification, modelId);
-  if (health === 'chat' || health === 'unknown') return true;
-  return chatOptIn === true;
+  if (hasContraryOutputEvidence(classification.outputModalities)) return false;
+  return projectHealthModality(classification, modelId) === 'chat';
+}
+
+function hasContraryOutputEvidence(
+  outputModalities: readonly CanonicalIoModality[] | undefined,
+): boolean {
+  if (!outputModalities || outputModalities.length === 0) return false;
+  return outputModalities.some((modality) => modality !== 'text');
 }
 
 /** Model-level compatibility only: account, IAM and runtime admission remain separate. */
@@ -113,15 +141,17 @@ export interface ModelExecutionEligibility {
 }
 
 export function modelExecutionEligibility(
-  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+  classification: Pick<ModelClassification, 'modality' | 'classificationSource'> &
+    Partial<Pick<ModelClassification, 'subModality' | 'outputModalities'>>,
   enabled: boolean,
+  modelId = '',
 ): ModelExecutionEligibility {
-  const unsupported = isHardBlockedModality(classification);
+  const eligible = isModelChatEligible(classification, modelId);
   return Object.freeze({
-    liveEndpoint: unsupported ? null : '/v1/chat/completions',
-    canActivate: !unsupported,
-    requiresConfirmation: requiresOperatorConfirmation(classification),
-    routingEligibility: unsupported
+    liveEndpoint: eligible ? '/v1/chat/completions' : null,
+    canActivate: eligible,
+    requiresConfirmation: false,
+    routingEligibility: !eligible
       ? 'unsupported_modality'
       : enabled
         ? 'eligible'
@@ -184,9 +214,9 @@ export function chatFallbackTier(
   return 3;
 }
 
-/** True when a model is positively identified as a non-chat modality. */
+/** True when a model is not positively identified as a chat modality. */
 export function isNonChatModality(modality: ModelModality): boolean {
-  return modality !== 'chat' && modality !== 'unknown';
+  return modality !== 'chat';
 }
 
 /**
@@ -200,18 +230,18 @@ export function isHardBlockedModality(
 }
 
 /**
- * True when activating or creating a model requires explicit operator confirmation
- * (`allowUnclassified: true`): either unclassified (`unknown`) or inferred non-chat by name (`heuristic`).
+ * Legacy helper retained for stored-contract compatibility. Strict chat gate has no
+ * confirmation bypass: non-chat and unknown rows are always refused.
  */
 export function requiresOperatorConfirmation(
-  classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
+  _classification: Pick<ModelClassification, 'modality' | 'classificationSource'>,
 ): boolean {
-  return classification.modality !== 'chat' && classification.classificationSource !== 'provider';
+  return false;
 }
 
-/** True when a model may run on chat endpoints (confirmed chat or non-provider-blocked). */
+/** True only for positively classified chat models; unknown and non-chat never execute. */
 export function isChatExecutableModality(modality: ModelModality): boolean {
-  return modality === 'chat' || modality === 'unknown';
+  return modality === 'chat';
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -329,7 +359,7 @@ function classifyFromModalities(
     return buildClassification('audio', source, { ...io, subModality: 'speech' });
   if (outputs.has('transcription'))
     return buildClassification('audio', source, { ...io, subModality: 'transcription' });
-  if (outputs.has('audio') && !outputs.has('text'))
+  if (outputs.has('audio'))
     return buildClassification('audio', source, { ...io, subModality: 'speech' });
   if (outputs.has('text')) {
     if (inputs.size > 0 && inputs.has('audio') && !inputs.has('text')) {
@@ -884,8 +914,8 @@ function classifyNonChatModelId(value: string): ModelClassification | undefined 
   return undefined;
 }
 
-/** Deterministic classification from upstream model ID alone (cold cache or bare { id } provider). */
-export function classifyModelId(id: string): ModelClassification {
+/** Deterministic classification from upstream model ID and optional provider kind. */
+export function classifyModelId(id: string, providerKind?: string): ModelClassification {
   const value = id.trim();
   if (!value) return buildClassification('unknown', 'unknown');
 
@@ -906,6 +936,12 @@ export function classifyModelId(id: string): ModelClassification {
   }
   const nonChat = classifyNonChatModelId(value);
   if (nonChat) return nonChat;
+  if (isExactProviderChatModel(providerKind, value)) {
+    return buildClassification('chat', 'provider', {
+      inputModalities: Object.freeze(['text'] as const),
+      outputModalities: Object.freeze(['text'] as const),
+    });
+  }
   if (CHAT_LLM_FAMILY.test(value)) {
     return buildClassification('chat', 'heuristic', {
       inputModalities: Object.freeze(['text'] as const),
@@ -916,16 +952,37 @@ export function classifyModelId(id: string): ModelClassification {
 }
 
 /**
+ * Applies exact provider+ID chat evidence only when no authoritative provider declaration
+ * and no negative classifier evidence exists. Provider exclusions always win.
+ */
+export function applyProviderChatEvidence(
+  classification: ModelClassification,
+  providerKind: string | undefined,
+  id: string,
+): ModelClassification {
+  if (!isExactProviderChatModel(providerKind, id)) return classification;
+  if (classification.modality === 'chat') return classification;
+  if (classification.classificationSource === 'provider') return classification;
+  if (classification.modality !== 'unknown') return classification;
+  if (classifyNonChatModelId(id)) return classification;
+  return buildClassification('chat', 'provider', {
+    inputModalities: Object.freeze(['text'] as const),
+    outputModalities: Object.freeze(['text'] as const),
+  });
+}
+
+/**
  * Classifies one provider catalog entry:
  * 1. Provider-declared capability fields (architecture, supportedGenerationMethods, task, type, etc.)
  * 2. Dual-output image/video models stay classified as image/video (non-routable in Chat)
- * 3. Deterministic ID heuristics (negative non-chat rules + positive LLM family rules)
+ * 3. Deterministic ID heuristics (negative non-chat rules + exact provider evidence + LLM families)
  * 4. Explicit `unknown` fallback (never blindly classified as chat).
  */
 export function classifyCatalogEntry(
   dialect: SelfServiceDialect,
   id: string,
   entry: Record<string, unknown>,
+  providerKind?: string,
 ): ModelClassification {
-  return classifyDeclared(dialect, id, entry) ?? classifyModelId(id);
+  return classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
 }

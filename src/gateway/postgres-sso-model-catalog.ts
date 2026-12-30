@@ -10,6 +10,7 @@ import {
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 import { authorizeCandidates } from '../routing/authorize-candidates.ts';
 import type { PublishedModel } from './chat-handler.ts';
+import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import {
   createPostgresModelCatalogReader,
   type ModelCatalogSqlClient,
@@ -163,7 +164,8 @@ export function createPostgresSsoModelCatalog(
                     candidates: route.candidates,
                     statements: context.statements,
                   }).candidates.length > 0,
-              ),
+              ) &&
+              isStrictChatPublishedModel(model),
           )
           .map(projectSsoCatalogModel),
       );

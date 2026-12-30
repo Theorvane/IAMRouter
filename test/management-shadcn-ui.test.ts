@@ -767,7 +767,7 @@ test('shadcn Providers issue list joins authorized accounts, intersects search/t
   assert.match(panelSource, /onAccountIssues/u);
 });
 
-test('both management console bundles ship Phase 3 health controls, purpose-aware routing and preserve account issue snapshot wiring', async () => {
+test('both management console bundles ship Phase 3 health controls, strict chat routing and preserve account issue snapshot wiring', async () => {
   const shadcn = await buildManagementShadcnAssets(process.cwd());
   const builtinRes = managementBrowserResponse(
     new Request('https://management.example.com/management.js', {
@@ -790,18 +790,21 @@ test('both management console bundles ship Phase 3 health controls, purpose-awar
     for (const needle of [
       'registered-models/probe',
       'registered-models/reset-health',
-      'registered-models/chat-opt-in',
       'Check model health',
       'Reset cooldown',
-      'Chat opt-in',
       'Confirm check',
-      'Show unclassified / other',
-      'router-purpose',
       'Chat router',
       'non-chat excluded',
       'Model health storage is not active',
     ])
       assert.ok(bundle.includes(needle), `${label} bundle missing ${needle}`);
+    for (const removed of [
+      'registered-models/chat-opt-in',
+      'Chat opt-in',
+      'Show unclassified / other',
+      'router-purpose',
+    ])
+      assert.equal(bundle.includes(removed), false, `${label} bundle still has ${removed}`);
     assert.match(bundle, /onAccountIssues/u, `${label} keeps Models account issue snapshot`);
   }
   const panelSource = await readFile('src/management/model-router-panel.ts', 'utf8');

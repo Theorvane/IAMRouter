@@ -548,7 +548,7 @@ test('specialist non-chat catalog IDs stay visible but are excluded from default
     assert.equal(entry.chat, false, id);
     assert.deepEqual(entry.supportedEndpoints, [], id);
     assert.equal(isModelChatEligible(entry, id), false, id);
-    assert.equal(isModelChatEligible(entry, id, true), true, id);
+    assert.equal(isModelChatEligible(entry, id, true), false, id);
   }
 
   for (const id of [
@@ -562,7 +562,85 @@ test('specialist non-chat catalog IDs stay visible but are excluded from default
     assert.equal(isModelChatEligible(classification, id), true, id);
   }
   const reasoning = classifyModelId('nvidia/cosmos-reason2-8b');
-  assert.equal(isModelChatEligible(reasoning, 'nvidia/cosmos-reason2-8b'), true);
+  assert.equal(reasoning.modality, 'unknown');
+  assert.equal(isModelChatEligible(reasoning, 'nvidia/cosmos-reason2-8b'), false);
+});
+
+test('owner e26038: exact NVIDIA provider+ID chat evidence only for four approved models', () => {
+  const approved = [
+    'poolside/laguna-xs-2.1',
+    'thinkingmachines/inkling-2-mini',
+    'thinkingmachines/inkling-2-small',
+    'nvidia/cosmos-reason2-8b',
+  ] as const;
+  for (const id of approved) {
+    const classification = classifyModelId(id, 'nvidia');
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(classification.classificationSource, 'provider', id);
+    assert.deepEqual(classification.outputModalities, ['text'], id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
+    // Same ID under a non-NVIDIA provider stays unclassified and is never chat-eligible.
+    for (const provider of ['openai', 'groq', 'anthropic'] as const) {
+      const other = classifyModelId(id, provider);
+      assert.equal(other.modality, 'unknown', `${provider}:${id}`);
+      assert.equal(isModelChatEligible(other, id), false, `${provider}:${id}`);
+    }
+    assert.equal(isModelChatEligible(classifyModelId(id), id), false, id);
+    // Authoritative provider exclusion still wins over the exact evidence.
+    const excluded = classifyCatalogEntry(
+      'openai',
+      id,
+      { id, capabilities: { chat: false } },
+      'nvidia',
+    );
+    assert.notEqual(excluded.modality, 'chat', id);
+    assert.equal(isModelChatEligible(excluded, id), false, id);
+    // Declared non-chat output also wins over the exact evidence.
+    const declared = classifyCatalogEntry(
+      'openai',
+      id,
+      { id, architecture: { output_modalities: ['image'] } },
+      'nvidia',
+    );
+    assert.equal(declared.modality, 'image', id);
+    assert.equal(isModelChatEligible(declared, id), false, id);
+  }
+  // No broad NVIDIA family allowlist: other bare NVIDIA IDs remain unknown.
+  for (const id of [
+    'nvidia/unknown-custom-model',
+    'nvidia/llama-3.1-nemoguard-8b-topic-control',
+    'poolside/laguna-s-2.1',
+    'thinkingmachines/inkling-9-large',
+  ]) {
+    const classification = classifyModelId(id, 'nvidia');
+    assert.notEqual(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), false, id);
+  }
+});
+
+test('strict chat gate rejects unknown, heuristic non-chat, and contrary output evidence; chatOptIn cannot bypass', () => {
+  for (const id of ['opaque-model-xyz', 'custom-private-v1', 'nvidia/ising-calibration-1.5-31b']) {
+    const classification = classifyModelId(id);
+    assert.equal(isModelChatEligible(classification, id), false, id);
+    assert.equal(isModelChatEligible(classification, id, true), false, id);
+  }
+  const chat = classifyModelId('openai/gpt-4o-mini');
+  assert.equal(isModelChatEligible(chat, 'openai/gpt-4o-mini'), true);
+  const contrary = {
+    modality: 'chat' as const,
+    classificationSource: 'provider' as const,
+    outputModalities: ['image' as const],
+  };
+  assert.equal(isModelChatEligible(contrary, 'openai/gpt-4o-mini'), false);
+  const incompatibleFine = {
+    modality: 'chat' as const,
+    classificationSource: 'heuristic' as const,
+  };
+  // Fine label for a known guard ID is non-chat even when legacy modality claimed chat.
+  assert.equal(
+    isModelChatEligible(incompatibleFine, 'nvidia/llama-3.1-nemoguard-8b-topic-control'),
+    false,
+  );
 });
 
 test('P2-2: modality labels enforce closed-set allow-list and drop credentials or control chars', () => {

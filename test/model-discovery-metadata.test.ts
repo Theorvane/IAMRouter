@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { OpenRouter } from '@openrouter/sdk';
 import { createChatHandler, type PublishedModel } from '../src/gateway/chat-handler.ts';
-import type { OpenRouterModelMetadata } from '../src/gateway/model-discovery-metadata.ts';
+import {
+  isStrictChatPublishedModel,
+  type OpenRouterModelMetadata,
+} from '../src/gateway/model-discovery-metadata.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
 import { createPostgresModelCatalogReader } from '../src/gateway/postgres-model-catalog.ts';
 import type { Statement } from '../src/policy/evaluate.ts';
@@ -346,5 +349,45 @@ test('public discovery captures validated nested metadata values once', async ()
     if (field === 'limits')
       assert.deepEqual(result.per_request_limits, { prompt_tokens: 1, completion_tokens: 2 });
     assert.equal(JSON.stringify(f.events).includes('private'), false);
+  }
+});
+
+test('strict chat published scope requires no contrary non-text output metadata and never converts missing metadata', () => {
+  assert.equal(isStrictChatPublishedModel({}), true);
+  assert.equal(isStrictChatPublishedModel({ modalities: { output: ['text'] } }), true);
+  assert.equal(
+    isStrictChatPublishedModel({
+      openRouterMetadata: {
+        architecture: {
+          modality: 'text->text',
+          input_modalities: ['text', 'image'],
+          output_modalities: ['text'],
+        },
+      },
+    }),
+    true,
+  );
+  for (const output of [
+    ['image'],
+    ['audio'],
+    ['video'],
+    ['text', 'image'],
+    ['embeddings'],
+    ['future'],
+  ]) {
+    assert.equal(
+      isStrictChatPublishedModel({
+        openRouterMetadata: {
+          architecture: {
+            modality: 'text->text',
+            input_modalities: ['text'],
+            output_modalities: output,
+          },
+        },
+      }),
+      false,
+      output.join(','),
+    );
+    assert.equal(isStrictChatPublishedModel({ modalities: { output } }), false, output.join(','));
   }
 });

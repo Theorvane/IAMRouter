@@ -8,22 +8,20 @@ Registered-model read DTOs add `execution`, never stored in definition/router JS
 
 | Field | Meaning |
 | --- | --- |
-| `liveEndpoint` | Canonical locally compatible endpoint, `/v1/chat/completions`, or `null` for unsupported provider-declared modality. Both existing chat API base aliases remain supported. This does not certify upstream success. |
-| `canActivate` | Whether the existing model-modality rules permit enabling, subject to account/final-provider checks and explicit confirmation. |
-| `requiresConfirmation` | Whether a future enabling transition requires strict `allowUnclassified: true`; this is not a record of past confirmation and does not retroactively disable legacy rows. |
-| `routingEligibility` | Model-level `eligible`, `model_disabled`, or `unsupported_modality`; account, final-provider binding, IAM, health, limits, reservations and mandatory audit remain independent checks. |
+| `liveEndpoint` | `/v1/chat/completions` only for positively classified chat models passing the strict chat gate; `null` for all non-chat/unknown rows. Both existing chat API base aliases remain supported. This does not certify upstream success. |
+| `canActivate` | True only for positively classified chat models, subject to account/final-provider checks. |
+| `requiresConfirmation` | Always `false`: there is no `allowUnclassified` or `chatOptIn` confirmation bypass. |
+| `routingEligibility` | Model-level `eligible` (strictly chat and enabled), `model_disabled` (strictly chat and disabled), or `unsupported_modality` (every non-chat/unknown row, even pre-existing enabled legacy rows); account, final-provider binding, IAM, health, limits, reservations and mandatory audit remain independent checks. |
 
 | Classification | Saved enabled | Live endpoint | Can activate / confirmation | Routing |
 | --- | --- | --- | --- | --- |
-| Provider chat | false | Chat completions | true / false | model_disabled |
-| Provider chat | true | Chat completions | true / false | eligible |
-| Provider non-chat (including a pre-existing enabled row) | either | null | false / false | unsupported_modality |
-| Unknown or heuristic non-chat | false | Chat completions compatibility | true / true | model_disabled |
-| Unknown or heuristic non-chat | true | Chat completions compatibility | true / true | eligible |
+| Positive chat (provider or compatible heuristic) | false | Chat completions | true / false | model_disabled |
+| Positive chat (provider or compatible heuristic) | true | Chat completions | true / false | eligible |
+| Any provider/heuristic non-chat or `unknown` (including a pre-existing enabled legacy row) | either | null | false / false | unsupported_modality |
 
-Heuristic chat retains existing chat behavior without extra confirmation. Provider non-chat cannot be overridden with `allowUnclassified`. A live endpoint value on unknown/heuristic rows is local compatibility under Phase 1 rules, not a provider declaration. Activation remains the original `enabled` setting; classification refresh never changes it or router membership.
+The strict chat gate requires positive `chat` modality, a compatible fine health label, no contrary non-text output evidence, and ignores legacy `chatOptIn`. Writes, activation, set-enabled, settings edits on enabled rows, probes, registry, chat routers, and published chat all refuse non-chat/unknown models; cleanup disable/remove and legacy router unrank remain available. Exact provider+ID chat evidence exists only for `nvidia` plus the four owner-approved IDs and never overrides a provider exclusion or negative classifier. Activation remains the original `enabled` setting; classification refresh never changes it or router membership. The isolated embedding binding DTO and `/v1/embeddings` path remain unchanged for PR 2.
 
-Models shows provider-declared/inferred/unclassified capability, sanitized input/output modalities, local live API, saved activation and model-level routing state separately. Its summary counts all saved activated models independently of chat compatibility. Routing alone edits router membership, order and selection; it shows capability and local API for existing entries and explains skipped non-chat/disabled/unavailable entries. Playground alone offers callable enabled targets after model/account and current IAM catalog filtering. It labels the local chat API and retains the unclassified marker. Neither Routing nor Playground offers model activation. Both consoles provide EN/KO copy and responsive layouts; no FreeLLMAPI import menu is introduced.
+Models shows only supported active modalities (`chat` and isolated `embeddings`) in tabs/filters/badges; unsupported modalities and `unknown`/`unclassified` are removed from menus, tabs, filters, badges, discovery, and catalog options while legacy negative rows remain out of primary paged menu surfaces and available only for authorized cleanup (unrank/disable/remove). Its summary counts activated and chat-compatible rows. Routing alone edits router membership, order and selection; it removes generic non-chat purposes and `Show unclassified / other`, offers strict chat candidates, and preserves hidden legacy references under CAS review/removal. Playground alone offers callable enabled chat targets after model/account and current IAM catalog filtering; it labels the local chat API without an unclassified marker. Neither Routing nor Playground offers model activation. Both consoles provide EN/KO copy and responsive layouts; no FreeLLMAPI import menu is introduced.
 
 The existing stored `capabilities` text/tools array is an operator request allowance, not provider-declared feature evidence. Model settings label its checkbox “Allow tool requests” and explain that provider support is separate; enabling it changes neither classification nor endpoint availability.
 

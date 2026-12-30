@@ -179,12 +179,12 @@ for (const [fields, query, expected] of [
     {
       inputModalities: 'text,image',
       supportedParameters: 'tools,temperature',
-      outputModalities: 'image,text',
+      outputModalities: 'text',
     },
     {
       input_modalities: 'text,image',
       supported_parameters: 'tools,temperature',
-      output_modalities: 'image,text',
+      output_modalities: 'text',
     },
     ['first', 'second', 'small'],
   ],
@@ -225,7 +225,7 @@ test('installed OpenRouter capability-list iteration preserves every scalar thro
         offset: String(i),
         limit: '1',
         input_modalities: 'image,text',
-        output_modalities: 'image,text',
+        output_modalities: 'text',
         supported_parameters: 'temperature,tools',
         context: '8192',
         q: 'ATLAS',

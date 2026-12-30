@@ -381,7 +381,7 @@ function modalityResult(
   return Object.freeze({
     modality,
     source,
-    chatEligibleByDefault: modality === 'chat' || modality === 'unknown',
+    chatEligibleByDefault: modality === 'chat',
     reasonCode,
   });
 }
@@ -707,12 +707,12 @@ export function classifyModelHealthModality(
   return modalityResult('unknown', 'unknown', 'unclassified');
 }
 
-/** Non-chat modalities are excluded from chat routers by default unless manually opted in. */
+/** Strict chat routing: only positively classified chat is eligible; manual opt-in cannot bypass. */
 export function isEligibleForChatRouting(
   classification: Pick<ModalityClassificationResult, 'chatEligibleByDefault'>,
-  manualOptIn = false,
+  _manualOptIn = false,
 ): boolean {
-  return classification.chatEligibleByDefault || manualOptIn === true;
+  return classification.chatEligibleByDefault === true;
 }
 
 function hasPriority(value: number | undefined): value is number {

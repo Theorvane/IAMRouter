@@ -60,10 +60,11 @@ async function externalGateway(
       ...(options.jevChoice ? { jevChoice: options.jevChoice } : {}),
       httpsRequest: syntheticUpstream(({ options: sent, body }) => {
         const path = String(sent.path);
-        const model =
+        const rawModel =
           (JSON.parse(body) as { model?: string }).model ??
           /models\/([^:]+):/u.exec(path)?.[1] ??
           '';
+        const model = rawModel.startsWith('claude/') ? rawModel.slice('claude/'.length) : rawModel;
         calls.push(model);
         wire.push({ path, headers: sent.headers as Record<string, unknown>, body });
         return reply(model);
@@ -100,7 +101,12 @@ async function externalGateway(
     },
   };
 }
-const model = (id: string, accountId = 'one') => ({ id, accountId, upstreamModelId: id });
+const chatUpstream = (id: string) => (id.startsWith('claude/') ? id : `claude/${id}`);
+const model = (id: string, accountId = 'one') => ({
+  id,
+  accountId,
+  upstreamModelId: chatUpstream(id),
+});
 const ranked = (...ids: string[]) => ids.map((modelId, priority) => ({ modelId, priority }));
 const ok = (id: string): UpstreamReply => ({ body: chatCompletion(id) });
 
@@ -483,7 +489,7 @@ test('bulk activation is atomic, audited, repeatable and keeps existing bounds',
       f.service.writeModel(actor, {
         action: 'activate',
         allowUnclassified: true,
-        models: [{ ...model('alpha'), upstreamModelId: 'different' }],
+        models: [{ ...model('alpha'), upstreamModelId: 'claude/different' }],
       }),
     );
     await assert.rejects(
@@ -723,7 +729,7 @@ test('an unreadable stored router closes only itself, keeps its ID and can be re
       f.service.writeModel(actor, {
         action: 'create',
         allowUnclassified: true,
-        model: { ...model('router/flag'), upstreamModelId: 'alpha' },
+        model: { ...model('router/flag'), upstreamModelId: 'claude/alpha' },
       }),
       { status: 409 },
     );
@@ -904,8 +910,8 @@ test('damaged duplicate model definition IDs preserve first-match routing', asyn
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { ...model('a-row'), upstreamModelId: 'first-upstream' },
-        { ...model('b-row'), upstreamModelId: 'second-upstream' },
+        { ...model('a-row'), upstreamModelId: 'claude/first-upstream' },
+        { ...model('b-row'), upstreamModelId: 'claude/second-upstream' },
       ],
     });
     await f.connection.query(

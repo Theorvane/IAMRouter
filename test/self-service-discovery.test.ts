@@ -41,7 +41,7 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
         peak = Math.max(peak, ++running);
         await new Promise((resolve) => setTimeout(resolve, 5));
         running--;
-        return { status: 200, body: '{"data":[{"id":"one"}]}' };
+        return { status: 200, body: '{"data":[{"id":"gpt-4o-mini"}]}' };
       }),
     });
     const load = () =>
@@ -54,12 +54,13 @@ test('34 accounts load in one window with bounded concurrency and leave live tes
     for (const result of await load())
       assert.deepEqual(result.data, [
         {
-          id: 'one',
+          id: 'gpt-4o-mini',
           recommended: false,
-          chat: false,
-          modality: 'unknown',
-          supportedEndpoints: [],
-          classificationSource: 'unknown',
+          modality: 'chat',
+          inputModalities: ['text'],
+          outputModalities: ['text'],
+          supportedEndpoints: ['/v1/chat/completions'],
+          classificationSource: 'heuristic',
         },
       ]);
     assert.equal(contacts, 34);
@@ -94,7 +95,7 @@ test('failures are cached briefly, retry bypasses the cache and rotation invalid
     const runtime = runtimeFor(f, {
       httpsRequest: syntheticUpstream(() => {
         contacts++;
-        return { status, body: '{"data":[{"id":"one"}]}' };
+        return { status, body: '{"data":[{"id":"gpt-4o-mini"}]}' };
       }),
     });
     assert.equal(await reasonOf(runtime.discover('one')), 'discovery_server_error');
@@ -350,11 +351,20 @@ test('each provider dialect lists models through its own fixed path, header and 
             body: JSON.stringify(
               providerKind === 'google'
                 ? {
-                    models: [{ name: 'models/m', supportedGenerationMethods: ['generateContent'] }],
+                    models: [
+                      {
+                        name: 'models/gemini-3-flash',
+                        supportedGenerationMethods: ['generateContent'],
+                      },
+                    ],
                   }
                 : providerKind === 'cloudflare'
-                  ? { result: [{ name: '@cf/m', task: { name: 'Text Generation' } }] }
-                  : { data: [{ id: 'm' }] },
+                  ? { result: [{ name: '@cf/meta/llama-4', task: { name: 'Text Generation' } }] }
+                  : providerKind === 'cohere'
+                    ? { models: [{ name: 'command-a' }] }
+                    : providerKind === 'zhipu'
+                      ? { data: [{ id: 'glm-4.5' }] }
+                      : { data: [{ id: 'gpt-4o-mini' }] },
             ),
           };
         }),

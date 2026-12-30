@@ -38,10 +38,10 @@ test('registered projections distinguish capability, live endpoint, activation a
         classificationSource: 'unknown',
         enabled: true,
         execution: {
-          liveEndpoint: '/v1/chat/completions',
-          canActivate: true,
-          requiresConfirmation: true,
-          routingEligibility: 'eligible',
+          liveEndpoint: null,
+          canActivate: false,
+          requiresConfirmation: false,
+          routingEligibility: 'unsupported_modality',
         },
       },
       {
@@ -50,10 +50,10 @@ test('registered projections distinguish capability, live endpoint, activation a
         classificationSource: 'heuristic',
         enabled: true,
         execution: {
-          liveEndpoint: '/v1/chat/completions',
-          canActivate: true,
-          requiresConfirmation: true,
-          routingEligibility: 'eligible',
+          liveEndpoint: null,
+          canActivate: false,
+          requiresConfirmation: false,
+          routingEligibility: 'unsupported_modality',
         },
       },
     ] as const;
@@ -88,10 +88,21 @@ test('registered projections distinguish capability, live endpoint, activation a
       }),
       { code: 'model_modality_unsupported' },
     );
+    await assert.rejects(
+      f.service.writeModel(actor, {
+        action: 'create',
+        model: { id: 'unknown-enabled', accountId: 'capability', upstreamModelId: 'unknown' },
+        allowUnclassified: true,
+      }),
+      { code: 'model_modality_unsupported' },
+    );
     await f.service.writeModel(actor, {
       action: 'create',
-      model: { id: 'unknown-enabled', accountId: 'capability', upstreamModelId: 'unknown' },
-      allowUnclassified: true,
+      model: {
+        id: 'unknown-enabled',
+        accountId: 'capability',
+        upstreamModelId: 'gpt-4o-mini',
+      },
     });
     const stored = (await f.service.listModels())[0];
     assert.ok(stored);
@@ -104,7 +115,6 @@ test('registered projections distinguish capability, live endpoint, activation a
     await f.service.synchronizeModels(actor, 'capability', [
       {
         id: 'new-chat',
-        // This modality case uses an explicitly reviewed candidate on the custom account.
         freeEvidence: true,
         modality: 'chat',
         classificationSource: 'provider',
@@ -122,7 +132,7 @@ test('registered projections distinguish capability, live endpoint, activation a
     assert.deepEqual(await f.service.listRouters(), routersBefore);
     await f.service.recordClassifications('capability', [
       {
-        id: 'unknown',
+        id: 'gpt-4o-mini',
         modality: 'image',
         classificationSource: 'provider',
         supportedEndpoints: [],

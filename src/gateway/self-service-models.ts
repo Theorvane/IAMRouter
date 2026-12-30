@@ -11,10 +11,10 @@ import { selectDiscoveryCandidates } from '../providers/discovery-policy.ts';
 import { isSafePublicHttpsOrigin } from '../providers/free-tier-openai-compat.ts';
 import { type CatalogEntry, UPSTREAM_MODEL_ID } from '../providers/model-catalog-response.ts';
 import {
+  applyProviderChatEvidence,
   type ClassificationSource,
   classifyModelId,
   type InvocationEndpoint,
-  isHardBlockedModality,
   isModelChatEligible,
   isModelModality,
   isModelSubModality,
@@ -24,7 +24,6 @@ import {
   projectHealthModality,
   ROUTER_PURPOSES,
   type RouterPurpose,
-  requiresOperatorConfirmation,
   routerPurposeFor,
   sanitizeIoModalityList,
 } from '../providers/model-modality.ts';
@@ -538,6 +537,35 @@ export function createSelfServiceModels(
   const observedClassifications = new Map<string, ModelClassification>();
   const classificationKey = (accountId: string, upstreamModelId: string) =>
     `${accountId}\0${upstreamModelId}`;
+  const accountProviderKinds = new Map<string, string>();
+  async function loadProviderKinds(
+    accountIds: readonly string[],
+    client: Pick<MigrationTransaction, 'query'> = connection,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(accountIds)];
+    const found = new Map<string, string>();
+    if (unique.length) {
+      const result = await client.query(
+        'SELECT account_id,provider_kind FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
+        [unique],
+      );
+      for (const value of result.rows) {
+        const row = selfServiceRow(value);
+        if (typeof row.account_id !== 'string' || typeof row.provider_kind !== 'string') continue;
+        accountProviderKinds.set(row.account_id, row.provider_kind);
+        found.set(row.account_id, row.provider_kind);
+      }
+    }
+    return found;
+  }
+  function visibleManagedModality(modality: ModelClassification['modality']): boolean {
+    return modality === 'chat' || modality === 'embeddings';
+  }
+  function visibleManagedModel(accountId: string, upstreamModelId: string): boolean {
+    const classification = classifyModel(accountId, upstreamModelId);
+    if (classification.modality === 'embeddings') return true;
+    return isModelChatEligible(classification, upstreamModelId);
+  }
   const metadataFailures = new Map<'read' | 'write', string>();
   const metadataRetryAt = new Map<'read' | 'write', number>();
   let lastWriteDegraded = false;
@@ -704,6 +732,7 @@ export function createSelfServiceModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
     inTransaction = false,
   ): Promise<void> {
+    const providerKind = (await loadProviderKinds([accountId], client)).get(accountId);
     const persistable: {
       upstreamModelId: string;
       modality: string;
@@ -718,17 +747,21 @@ export function createSelfServiceModels(
       if (!UPSTREAM_MODEL_ID.test(entry.id)) continue;
       const inputModalities = sanitizeIoModalityList(entry.inputModalities);
       const outputModalities = sanitizeIoModalityList(entry.outputModalities);
-      const supportedEndpoints: readonly InvocationEndpoint[] =
-        entry.modality === 'chat'
-          ? Object.freeze(['/v1/chat/completions'] as const)
-          : Object.freeze([]);
-      const normalized: ModelClassification = Object.freeze({
+      const rawClassification: ModelClassification = Object.freeze({
         modality: entry.modality,
         ...(entry.subModality !== undefined ? { subModality: entry.subModality } : {}),
         ...(inputModalities !== undefined ? { inputModalities } : {}),
         ...(outputModalities !== undefined ? { outputModalities } : {}),
-        supportedEndpoints,
+        supportedEndpoints: Object.freeze([]),
         classificationSource: entry.classificationSource,
+      });
+      const normalizedBase = applyProviderChatEvidence(rawClassification, providerKind, entry.id);
+      const normalized: ModelClassification = Object.freeze({
+        ...normalizedBase,
+        supportedEndpoints:
+          normalizedBase.modality === 'chat'
+            ? Object.freeze(['/v1/chat/completions'] as const)
+            : Object.freeze([]),
       });
       cacheClassification(accountId, entry.id, normalized);
       persistable.push({
@@ -804,6 +837,10 @@ export function createSelfServiceModels(
     inTransaction = false,
   ): Promise<void> {
     if (!pairs.length) return;
+    const providerKinds = await loadProviderKinds(
+      pairs.map((pair) => pair.accountId),
+      client,
+    );
     if (now() < (metadataRetryAt.get('read') ?? 0)) return;
     const seen = new Set<string>();
     const accountIds: string[] = [];
@@ -850,10 +887,13 @@ export function createSelfServiceModels(
       if (parsed) {
         // Stored heuristic/unknown rows may predate newer ID heuristics; keep provider
         // declarations authoritative and recompute only non-provider classifications.
+        const providerKind = providerKinds.get(accountId);
         cacheClassification(
           accountId,
           upstreamModelId,
-          parsed.classificationSource === 'provider' ? parsed : classifyModelId(upstreamModelId),
+          parsed.classificationSource === 'provider'
+            ? parsed
+            : classifyModelId(upstreamModelId, providerKind),
         );
       }
     }
@@ -861,7 +901,7 @@ export function createSelfServiceModels(
   function classifyModel(accountId: string, upstreamModelId: string): ModelClassification {
     return (
       observedClassifications.get(classificationKey(accountId, upstreamModelId)) ??
-      classifyModelId(upstreamModelId)
+      classifyModelId(upstreamModelId, accountProviderKinds.get(accountId))
     );
   }
   function projectModel(
@@ -876,29 +916,23 @@ export function createSelfServiceModels(
       ...classification,
       healthModality,
       purpose: routerPurposeFor(healthModality),
-      execution: modelExecutionEligibility(classification, model.enabled),
+      execution: modelExecutionEligibility(classification, model.enabled, model.upstreamModelId),
       health: health ?? emptyModelHealth(),
       ...(revision !== undefined ? { revision } : {}),
     };
   }
   /**
-   * Enforces write-time modality rules:
-   * - Provider-declared non-chat models are ALWAYS refused (400 model_modality_unsupported).
-   * - Unclassified (`unknown`) or heuristic-only non-chat models require explicit `allowUnclassified === true`.
-   * Returns whether explicit operator confirmation was exercised for audit recording.
+   * Strict chat write gate: only positively classified chat models can be stored,
+   * activated or rebound. Legacy `allowUnclassified` confirmation cannot bypass it.
    */
   function requireWriteModality(
     accountId: string,
     upstreamModelId: string,
-    allowUnclassified?: boolean,
+    _allowUnclassified?: boolean,
   ): boolean {
     const classification = classifyModel(accountId, upstreamModelId);
-    if (isHardBlockedModality(classification))
+    if (!isModelChatEligible(classification, upstreamModelId))
       throw new SelfServiceError(400, 'model_modality_unsupported');
-    if (requiresOperatorConfirmation(classification)) {
-      if (allowUnclassified !== true) throw new SelfServiceError(400, 'model_modality_unsupported');
-      return true;
-    }
     return false;
   }
   async function audit(
@@ -1041,11 +1075,11 @@ export function createSelfServiceModels(
       /[\p{Cc}\p{Cf}]/u.test(term) ||
       (accountId !== '' && !id.safeParse(accountId).success) ||
       (enabled !== null && enabled !== 'true' && enabled !== 'false') ||
-      (modality !== null && !isModelModality(modality))
+      (modality !== null && (!isModelModality(modality) || !visibleManagedModality(modality)))
     )
       throw new SelfServiceError(400);
     const pageLimit = Number(size);
-    const sqlLimit = modality === null ? pageLimit + 1 : MODEL_LIMIT;
+    const sqlLimit = MODEL_LIMIT;
     const result = await connection.query(
       `SELECT definition, updated_at_ms::text AS updated_at_ms FROM self_service_registered_models
        WHERE model_id > $1 AND ($2 = '' OR account_id = $2)
@@ -1066,11 +1100,15 @@ export function createSelfServiceModels(
     );
     const matched: typeof parsedRows = [];
     for (const entry of parsedRows) {
-      if (
-        modality !== null &&
-        classifyModel(entry.model.accountId, entry.model.upstreamModelId).modality !== modality
-      )
+      const classification = classifyModel(entry.model.accountId, entry.model.upstreamModelId);
+      // Suppressed legacy non-chat/unknown rows never consume paged slots or counts.
+      if (modality === 'embeddings') {
+        if (classification.modality !== 'embeddings') continue;
+      } else if (modality === 'chat') {
+        if (!isModelChatEligible(classification, entry.model.upstreamModelId)) continue;
+      } else if (!visibleManagedModel(entry.model.accountId, entry.model.upstreamModelId)) {
         continue;
+      }
       matched.push(entry);
       if (matched.length > pageLimit) break;
     }
@@ -1152,6 +1190,7 @@ export function createSelfServiceModels(
     if (typeof row.credential_ref !== 'string' || !row.credential_ref)
       throw new SelfServiceError(400, 'account_credential_missing');
     const providerKind = String(row.provider_kind);
+    accountProviderKinds.set(accountId, providerKind);
     const catalog = getProviderCatalogEntry(providerKind);
     const dialect = selfServiceDialect(providerKind);
     if (!catalog) throw new SelfServiceError(400, 'account_provider_retired');
@@ -1311,22 +1350,54 @@ export function createSelfServiceModels(
     const account = await requireAccount(accountId);
     const policy = await readDiscoveryPolicy(connection, account);
     const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
-    const allowedEntries = entries.filter(
-      (entry): entry is CatalogEntry =>
-        'modality' in entry &&
-        (!freeOnly ||
-          verifiedFreeModelPath(account.providerKind, entry.id, entry.modality) !== undefined),
-    );
+    const classifiedEntries = entries.flatMap((entry) => {
+      if (!('modality' in entry)) return [];
+      const withEvidence = applyProviderChatEvidence(
+        entry as unknown as ModelClassification,
+        account.providerKind,
+        entry.id,
+      );
+      const { chat: _oldChat, modality: _oldModality, ...rest } = entry;
+      const modality = withEvidence.modality;
+      const normalized: CatalogEntry = {
+        ...(rest as Omit<
+          CatalogEntry,
+          'modality' | 'subModality' | 'supportedEndpoints' | 'classificationSource'
+        >),
+        id: entry.id,
+        ...(modality === 'chat' ? {} : { chat: false as const }),
+        modality,
+        ...(withEvidence.subModality !== undefined
+          ? { subModality: withEvidence.subModality }
+          : {}),
+        ...(withEvidence.inputModalities !== undefined
+          ? { inputModalities: withEvidence.inputModalities }
+          : {}),
+        ...(withEvidence.outputModalities !== undefined
+          ? { outputModalities: withEvidence.outputModalities }
+          : {}),
+        supportedEndpoints: withEvidence.supportedEndpoints,
+        classificationSource: withEvidence.classificationSource,
+      };
+      // Chat-scoped discovery: non-chat/unknown entries are filtered before recommendation and cap.
+      if (!isModelChatEligible(normalized, entry.id)) return [];
+      return [normalized];
+    });
+    const eligibleEntries = freeOnly
+      ? classifiedEntries.filter(
+          (entry) =>
+            verifiedFreeModelPath(account.providerKind, entry.id, entry.modality) !== undefined,
+        )
+      : classifiedEntries;
     const selected = new Set(
-      selectDiscoveryCandidates(policy.effective, allowedEntries).map((entry) => entry.id),
+      selectDiscoveryCandidates(policy.effective, eligibleEntries).map((entry) => entry.id),
     );
     return {
       policy,
-      data: entries.map((entry) => {
-        const basePath =
-          freeOnly && 'modality' in entry
-            ? verifiedFreeModelPath(account.providerKind, entry.id, entry.modality)
-            : undefined;
+      data: classifiedEntries.map((entry) => {
+        const basePath = freeOnly
+          ? verifiedFreeModelPath(account.providerKind, entry.id, entry.modality)
+          : undefined;
         return {
           ...entry,
           recommended: selected.has(entry.id),
@@ -1355,8 +1426,10 @@ export function createSelfServiceModels(
       const policy = await readDiscoveryPolicy(connection, account, tx);
       const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
       const eligibleEntries = entries.filter((entry) => {
+        const classification = classifyModel(accountId, entry.id);
+        if (!isModelChatEligible(classification, entry.id)) return false;
         if (!freeOnly) return true;
-        const modality = 'modality' in entry ? entry.modality : 'chat';
+        const modality = 'modality' in entry ? entry.modality : classification.modality;
         return verifiedFreeModelPath(account.providerKind, entry.id, modality) !== undefined;
       });
       const policyEntries =
@@ -1376,10 +1449,7 @@ export function createSelfServiceModels(
       const added: RegisteredModel[] = [];
       for (const entry of entries) {
         if (!selected.has(entry.id)) continue;
-        const isChat =
-          'modality' in entry
-            ? entry.modality === 'chat'
-            : entry.chat !== false && classifyModel(accountId, entry.id).modality === 'chat';
+        const isChat = isModelChatEligible(classifyModel(accountId, entry.id), entry.id);
         if (!isChat || known.has(entry.id)) continue;
         const basePath = freeOnly
           ? verifiedFreeModelPath(account.providerKind, entry.id, 'chat')
@@ -1710,17 +1780,18 @@ export function createSelfServiceModels(
               throw new SelfServiceError(400);
             if (
               mutation.model.enabled &&
-              isHardBlockedModality(
+              !isModelChatEligible(
                 classifyModel(mutation.model.accountId, mutation.model.upstreamModelId),
+                mutation.model.upstreamModelId,
               )
             )
               throw new SelfServiceError(400, 'model_modality_unsupported');
           } else if (mutation.model.enabled) {
-            // Settings edit on an already-enabled row: keep working without allowUnclassified,
-            // while still refusing provider-declared non-chat models.
+            // Strict gate also applies to settings edits on already-enabled legacy rows.
             if (
-              isHardBlockedModality(
+              !isModelChatEligible(
                 classifyModel(mutation.model.accountId, mutation.model.upstreamModelId),
+                mutation.model.upstreamModelId,
               )
             )
               throw new SelfServiceError(400, 'model_modality_unsupported');
@@ -1877,78 +1948,11 @@ export function createSelfServiceModels(
       return { id: parsed.data.id, health: projectModelHealth(record) };
     });
   }
-  async function setModelChatOptIn(context: ProviderAccountAuditContext, input: unknown) {
+  async function setModelChatOptIn(_context: ProviderAccountAuditContext, input: unknown) {
     const parsed = chatOptInMutationSchema.safeParse(input);
     if (!parsed.success) throw new SelfServiceError(400);
-    return durable.transaction(async (tx) => {
-      const current = await readRegisteredModel(parsed.data.id, tx, true);
-      if (!current) throw new SelfServiceError(404);
-      if (!sameModelRevision(current.revision, parsed.data.expectedRevision)) {
-        throw new SelfServiceError(409, 'model_revision_conflict', {
-          current: await conflictCurrent(current, tx),
-        });
-      }
-      await loadClassifications([current.model], tx, true);
-      const classification = classifyModel(current.model.accountId, current.model.upstreamModelId);
-      if (parsed.data.enabled) {
-        const account = await requireAccount(current.model.accountId, tx);
-        if (
-          !isAllowedCatalogModel(
-            account.providerKind,
-            current.model.upstreamModelId,
-            current.model.basePath,
-          )
-        )
-          throw new SelfServiceError(400);
-        if (isHardBlockedModality(classification) || !requiresOperatorConfirmation(classification))
-          throw new SelfServiceError(400, 'model_modality_unsupported');
-      }
-      const hadOptIn = current.model.chatOptIn === true;
-      if (hadOptIn === parsed.data.enabled) {
-        await audit(tx, context, 'registered-models-chat-opt-in', parsed.data.id, 'allowed');
-        return { id: parsed.data.id, revision: current.revision, chatOptIn: hadOptIn };
-      }
-      const { chatOptIn: _existingOptIn, ...withoutOptIn } = current.model;
-      const nextModel = registeredModelSchema.parse(
-        parsed.data.enabled ? { ...withoutOptIn, chatOptIn: true } : withoutOptIn,
-      );
-      const eventId = await audit(
-        tx,
-        context,
-        'registered-models-chat-opt-in',
-        parsed.data.id,
-        'allowed',
-      );
-      const updated = await tx.query(
-        `UPDATE self_service_registered_models
-         SET definition=$2::jsonb,
-             updated_at_ms=GREATEST($3::bigint, updated_at_ms + 1)
-         WHERE model_id=$1
-           AND updated_at_ms=$4::bigint
-           AND definition=$5::jsonb
-         RETURNING updated_at_ms::text AS updated_at_ms`,
-        [
-          parsed.data.id,
-          JSON.stringify(nextModel),
-          versionStamp(eventId),
-          current.updatedAtMs,
-          JSON.stringify(current.rawDefinition),
-        ],
-      );
-      if (updated.rows.length !== 1) {
-        const reread = await readRegisteredModel(parsed.data.id, tx);
-        if (!reread) throw new SelfServiceError(404);
-        throw new SelfServiceError(409, 'model_revision_conflict', {
-          current: await conflictCurrent(reread, tx),
-        });
-      }
-      const updatedAtMs = updatedAtMsSchema.parse(selfServiceRow(updated.rows[0]).updated_at_ms);
-      return {
-        id: parsed.data.id,
-        revision: computeModelRevision(nextModel, updatedAtMs),
-        chatOptIn: parsed.data.enabled,
-      };
-    });
+    // Strict chat gate: legacy chat-opt-in confirmation is closed and cannot bypass classification.
+    throw new SelfServiceError(400, 'model_modality_unsupported');
   }
   async function saveRouters(
     context: ProviderAccountAuditContext,
@@ -2040,9 +2044,7 @@ export function createSelfServiceModels(
       for (const { router, target } of validations) {
         const classification = classifyModel(target.accountId, target.upstreamModelId);
         if (router.purpose === 'chat') {
-          if (
-            !isModelChatEligible(classification, target.upstreamModelId, target.chatOptIn === true)
-          )
+          if (!isModelChatEligible(classification, target.upstreamModelId))
             throw new SelfServiceError(400, 'model_modality_unsupported');
         } else {
           const purpose = routerPurposeFor(
@@ -2082,7 +2084,6 @@ export function createSelfServiceModels(
         !isModelChatEligible(
           classifyModel(model.accountId, model.upstreamModelId),
           model.upstreamModelId,
-          model.chatOptIn === true,
         )
       )
         continue;

@@ -280,13 +280,12 @@ test('legacy account/model/router metadata reads preserve every row and order wh
     );
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
-        { id: 'saved/retired', accountId: 'retired', upstreamModelId: 'vendor/one' },
+        { id: 'saved/retired', accountId: 'retired', upstreamModelId: 'claude/vendor-one' },
         {
           id: 'saved/generic',
           accountId: 'generic',
-          upstreamModelId: 'openrouter-label/is-not-a-destination',
+          upstreamModelId: 'claude/openrouter-label',
         },
       ],
     });
@@ -304,11 +303,11 @@ test('legacy account/model/router metadata reads preserve every row and order wh
       ],
     });
     await f.connection.query(
-      "INSERT INTO self_service_model_metadata(account_id,upstream_model_id,primary_modality,classification_source,observed_at_ms) VALUES('retired','vendor/one','video','provider',1000)",
+      "INSERT INTO self_service_model_metadata(account_id,upstream_model_id,primary_modality,classification_source,observed_at_ms) VALUES('retired','claude/vendor-one','video','provider',1000)",
       [],
     );
     await f.connection.query(
-      "INSERT INTO openrouter_provider_mappings(provider_id,upstream_model_id,provider_slug,enabled,verified) VALUES('retired','vendor/one','vendor',true,true)",
+      "INSERT INTO openrouter_provider_mappings(provider_id,upstream_model_id,provider_slug,enabled,verified) VALUES('retired','claude/vendor-one','vendor',true,true)",
       [],
     );
     await f.connection.query(
@@ -686,9 +685,8 @@ test('ranking an unrelated disabled generic account retains its existing configu
     await f.addAccount({ accountId: 'future-generic' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
-        { id: 'future-model', accountId: 'future-generic', upstreamModelId: 'future-model' },
+        { id: 'future-model', accountId: 'future-generic', upstreamModelId: 'claude/future-model' },
       ],
     });
     assert.equal(

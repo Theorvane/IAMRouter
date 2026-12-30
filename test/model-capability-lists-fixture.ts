@@ -15,7 +15,7 @@ export function capabilityCatalog(kind: 'managed' | 'generic' = 'managed') {
       ...required,
       inputs: ['image', 'text'],
       parameters: ['temperature', 'tools'],
-      outputs: ['image'],
+      outputs: ['text'],
       created: 10,
     }),
     discoveryModel('third', { ...required, outputs: ['audio'], created: 30 }),
@@ -30,11 +30,11 @@ export function capabilityCatalog(kind: 'managed' | 'generic' = 'managed') {
 export const capabilityFields = {
   inputModalities: 'image,text',
   supportedParameters: 'temperature,tools',
-  outputModalities: 'image,text',
+  outputModalities: 'text',
   context: 8192,
   q: 'ATLAS',
   sort: 'newest',
   limit: 1,
 } as const;
 export const capabilityQuery =
-  '?input_modalities=image%2Ctext&supported_parameters=temperature%2Ctools&output_modalities=image%2Ctext&context=8192&q=ATLAS&sort=newest&limit=1';
+  '?input_modalities=image%2Ctext&supported_parameters=temperature%2Ctools&output_modalities=text&context=8192&q=ATLAS&sort=newest&limit=1';

@@ -191,8 +191,8 @@ test('hard quota/payment 429 veto and transient 429 failover through real runtim
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -221,7 +221,7 @@ test('hard quota/payment 429 veto and transient 429 failover through real runtim
         httpsRequest: syntheticUpstream(({ body: wire }) => {
           const model = (JSON.parse(wire) as { model: string }).model;
           calls.push(model);
-          if (model === 'org/primary') return { status: 429, body };
+          if (model === 'claude/primary') return { status: 429, body };
           return {
             body: JSON.stringify({
               id: 'r',
@@ -428,8 +428,8 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -471,7 +471,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       id: 'r',
       object: 'chat.completion',
       created: 1,
-      model: 'org/primary',
+      model: 'claude/primary',
       choices: [
         {
           index: 0,
@@ -490,7 +490,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       httpsRequest: syntheticUpstream(({ body }) => {
         const model = (JSON.parse(body) as { model: string }).model;
         preservedCalls.push(model);
-        return { status: 200, body: serviceErrorBody.replace('org/primary', model) };
+        return { status: 200, body: serviceErrorBody.replace('claude/primary', model) };
       }),
     });
     const preserved = await preservedRuntime.playground(
@@ -500,7 +500,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       'req-judgment-preserved',
     );
     assert.equal(preserved.status, 200);
-    assert.deepEqual(preservedCalls, ['org/primary']);
+    assert.deepEqual(preservedCalls, ['claude/primary']);
     const preservedTrace = (
       preserved.body as {
         trace?: {
@@ -534,7 +534,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       httpsRequest: syntheticUpstream(({ body }) => {
         const model = (JSON.parse(body) as { model: string }).model;
         retryCalls.push(model);
-        if (model === 'org/primary') return { status: 200, body: serviceErrorBody };
+        if (model === 'claude/primary') return { status: 200, body: serviceErrorBody };
         return {
           status: 200,
           body: JSON.stringify({
@@ -561,7 +561,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
       'req-judgment-retried',
     );
     assert.equal(retried.status, 200);
-    assert.deepEqual(retryCalls, ['org/primary', 'org/backup']);
+    assert.deepEqual(retryCalls, ['claude/primary', 'claude/backup']);
     const retryTrace = (
       retried.body as {
         trace?: {
@@ -613,7 +613,7 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
 
 test('compact Jev labels and 4-signal state shortlist 2,751 candidates within compact 350/400 headroom with exact ID mapping and cap telemetry', async () => {
   const candidates: StrategyCandidate[] = Array.from({ length: 2751 }, (_, i) => ({
-    id: `model/account-${i % 20}/org/model-${String(i).padStart(4, '0')}-instruct`,
+    id: `model/account-${i % 20}/claude/model-${String(i).padStart(4, '0')}-instruct`,
     priority: i,
     providerId: `provider-${i % 20}`,
     upstreamModelId:
@@ -623,7 +623,7 @@ test('compact Jev labels and 4-signal state shortlist 2,751 candidates within co
           ? 'meta-llama/Llama-3.1-8B-Instruct'
           : i === 2
             ? 'other/gpt-4o'
-            : `org/model-${String(i).padStart(4, '0')}-instruct`,
+            : `claude/model-${String(i).padStart(4, '0')}-instruct`,
     description: 'x'.repeat(256),
   }));
   let seen:
@@ -673,7 +673,7 @@ test('compact Jev labels and 4-signal state shortlist 2,751 candidates within co
   assert.ok(options.includes('gpt-4o'));
   assert.ok(options.some((option) => option.toLowerCase().includes('llama-3.1-8b')));
   assert.equal(options.filter((option) => option.startsWith('gpt-4o')).length >= 1, true);
-  assert.ok(!options.some((option) => option.includes('org/model-')));
+  assert.ok(!options.some((option) => option.includes('claude/model-')));
   // First option label maps back to the exact candidate id (raw returned label is not an id).
   assert.equal(selected.candidateId, candidates[options.length - 1]?.id);
   const stateLines = seen.state.split('\n');
@@ -839,7 +839,7 @@ async function runCompactShortlist(
     id: `candidate-${i}`,
     priority: i,
     providerId: `provider-${i}`,
-    upstreamModelId: `org/model-${String(i).padStart(4, '0')}${labelSuffix}`,
+    upstreamModelId: `claude/model-${String(i).padStart(4, '0')}${labelSuffix}`,
   }));
   const evidenceMap: Record<string, JevOptionEvidence> = {};
   if (evidence !== undefined) {
@@ -1057,8 +1057,8 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
     },
   });
   const skipped = await strategy.selectDetailed?.([
-    { id: 'a', priority: 0, providerId: 'p0', upstreamModelId: 'org/model-a' },
-    { id: 'b', priority: 1, providerId: 'p1', upstreamModelId: 'org/model-b' },
+    { id: 'a', priority: 0, providerId: 'p0', upstreamModelId: 'claude/model-a' },
+    { id: 'b', priority: 1, providerId: 'p1', upstreamModelId: 'claude/model-b' },
   ]);
   assert.equal(skipped?.candidateId, undefined);
   assert.equal(skipped?.jevDecision?.outcome, 'error');
@@ -1070,8 +1070,8 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
 
 test('compact decodeDecision remaps sorted score labels to exact candidate IDs', async () => {
   const candidates: StrategyCandidate[] = [
-    { id: 'cand-a', priority: 0, providerId: 'p1', upstreamModelId: 'org/alpha' },
-    { id: 'cand-b', priority: 1, providerId: 'p2', upstreamModelId: 'org/beta' },
+    { id: 'cand-a', priority: 0, providerId: 'p1', upstreamModelId: 'claude/alpha' },
+    { id: 'cand-b', priority: 1, providerId: 'p2', upstreamModelId: 'claude/beta' },
   ];
   const strategy = createJevStrategy({
     enabled: true,
@@ -1249,8 +1249,8 @@ test('runtime compact Jev wire and missing model_health degrade gracefully with 
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/model-a' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/model-b' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/model-a' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/model-b' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1415,8 +1415,8 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1454,7 +1454,7 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
       httpsRequest: syntheticUpstream(({ body }) => {
         const model = (JSON.parse(body) as { model: string }).model;
         calls.push(model);
-        if (model === 'org/primary') return { status: 200, body: primaryBody };
+        if (model === 'claude/primary') return { status: 200, body: primaryBody };
         return {
           status: 200,
           body: JSON.stringify({
@@ -1478,7 +1478,7 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
       id: 'r',
       object: 'chat.completion',
       created: 1,
-      model: 'org/primary',
+      model: 'claude/primary',
       choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }],
     };
     const run = async (body: string) => {
@@ -1498,7 +1498,7 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
     ]) {
       await t.test(body, async () => {
         assert.equal((await run(body)).status, 200);
-        assert.deepEqual(calls, ['org/primary', 'org/backup']);
+        assert.deepEqual(calls, ['claude/primary', 'claude/backup']);
       });
     }
     for (const body of [
@@ -1552,7 +1552,7 @@ test('HTTP 200 retries require a clean empty completion or affirmative service e
     ]) {
       await t.test(body, async () => {
         const result = await run(body);
-        assert.deepEqual(calls, ['org/primary']);
+        assert.deepEqual(calls, ['claude/primary']);
         assert.notEqual(result.status, 200);
       });
     }
@@ -1569,8 +1569,8 @@ test('compatible 404 contradictory statuses, payment, stream, and success stop w
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1600,7 +1600,7 @@ test('compatible 404 contradictory statuses, payment, stream, and success stop w
         httpsRequest: syntheticUpstream(({ body }) => {
           const model = (JSON.parse(body) as { model: string }).model;
           calls.push(model);
-          if (model === 'org/primary') return { status: 404, body: primaryBody };
+          if (model === 'claude/primary') return { status: 404, body: primaryBody };
           return {
             status: 200,
             body: JSON.stringify({
@@ -1644,7 +1644,7 @@ test('compatible 404 contradictory statuses, payment, stream, and success stop w
           `req-404-nested-${testSeq++}`,
         );
         assert.notEqual(result.status, 200, body);
-        assert.deepEqual(calls, ['org/primary'], body);
+        assert.deepEqual(calls, ['claude/primary'], body);
       });
     }
   } finally {
@@ -1660,8 +1660,12 @@ test('Jev collision labels never leak private account identifiers into serialize
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/ORG-model-a-instruct' },
-        { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'other/model-a' },
+        {
+          id: 'm-one',
+          accountId: 'tenant-private',
+          upstreamModelId: 'gemini/GEMINI-model-a-instruct',
+        },
+        { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'gemma/model-a' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1740,7 +1744,7 @@ test('Jev collision labels never leak private account identifiers into serialize
       `req-collision-${testSeq++}`,
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.deepEqual(seenOptions, ['model-a', 'model-a--other']);
+    assert.deepEqual(seenOptions, ['model-a', 'model-a--gemma']);
     assert.equal(new Set(seenOptions).size, 2);
     assert.equal(serialized.includes('tenant-private'), false);
     assert.equal(serialized.includes('m-one'), false);
@@ -1758,8 +1762,8 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1789,7 +1793,7 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
         httpsRequest: syntheticUpstream(({ body }) => {
           const model = (JSON.parse(body) as { model: string }).model;
           calls.push(model);
-          if (model === 'org/primary') return { status: 404, body: primaryBody };
+          if (model === 'claude/primary') return { status: 404, body: primaryBody };
           return {
             status: 200,
             body: JSON.stringify({
@@ -1838,7 +1842,7 @@ test('benign vendor 404 code/reason/status still walks to backup while strict Op
         `req-benign-404-${testSeq++}`,
       );
       assert.equal(result.status, 200, body);
-      assert.deepEqual(calls, ['org/primary', 'org/backup'], body);
+      assert.deepEqual(calls, ['claude/primary', 'claude/backup'], body);
     }
   } finally {
     await f.close();
@@ -1853,8 +1857,8 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1884,7 +1888,7 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
         httpsRequest: syntheticUpstream(({ body }) => {
           const model = (JSON.parse(body) as { model: string }).model;
           calls.push(model);
-          if (model === 'org/primary') return { status: 429, body: primaryBody };
+          if (model === 'claude/primary') return { status: 429, body: primaryBody };
           return {
             status: 200,
             body: JSON.stringify({
@@ -1929,7 +1933,7 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
           `req-429-transient-${testSeq++}`,
         );
         assert.equal(transient.status, 200, JSON.stringify(transient.body));
-        assert.deepEqual(calls, ['org/primary', 'org/backup']);
+        assert.deepEqual(calls, ['claude/primary', 'claude/backup']);
       });
     }
     for (const hardBody of [
@@ -1969,7 +1973,7 @@ test('429 distinguishes transient short-window quota pressure from exhausted cre
           `req-429-hard-${testSeq++}`,
         );
         assert.notEqual(hard.status, 200, hardBody);
-        assert.deepEqual(calls, ['org/primary'], hardBody);
+        assert.deepEqual(calls, ['claude/primary'], hardBody);
         assert.equal(isExplicitHardQuotaOrPaymentBody(Buffer.from(hardBody), true), true);
       });
     }
@@ -1990,8 +1994,8 @@ test('descriptor extraction rejects prototype names and non-ASCII substantive te
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -2070,7 +2074,7 @@ test('descriptor extraction rejects prototype names and non-ASCII substantive te
       );
       assert.equal(result.status, 200, `${content}: ${JSON.stringify(result.body)}`);
       assert.equal(judgeCalls, 0, content);
-      assert.deepEqual(calls, ['org/primary'], content);
+      assert.deepEqual(calls, ['claude/primary'], content);
     }
   } finally {
     await f.close();
@@ -2085,8 +2089,8 @@ test('optional judgment preserves a valid 200 across route deadline boundaries',
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
-        { id: 'backup', accountId: 'one', upstreamModelId: 'org/backup' },
+        { id: 'primary', accountId: 'one', upstreamModelId: 'claude/primary' },
+        { id: 'backup', accountId: 'one', upstreamModelId: 'claude/backup' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -2166,7 +2170,7 @@ test('optional judgment preserves a valid 200 across route deadline boundaries',
         `req-judgment-deadline-${testSeq++}`,
       );
       assert.equal(result.status, 200, JSON.stringify(result.body));
-      assert.deepEqual(calls, ['org/primary']);
+      assert.deepEqual(calls, ['claude/primary']);
       const trace = (
         result.body as {
           trace?: {
