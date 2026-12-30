@@ -197,12 +197,6 @@ type PanelEvidenceForm = {
   task: string;
   tier: string;
 };
-type PanelEvidencePreview = {
-  readonly action: 'import' | 'clear';
-  readonly etag: string;
-  readonly fingerprint: string;
-  readonly data: Record<string, unknown>;
-};
 type PanelSignalsLoad =
   | { readonly state: 'loading' | 'error' }
   | {
@@ -293,7 +287,10 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let probeRunning = false;
   const evidenceLoads = new Map<string, PanelEvidenceLoad>();
   const evidenceForms = new Map<string, PanelEvidenceForm>();
-  const evidencePreviews = new Map<string, PanelEvidencePreview>();
+  const evidencePreviews = new Map<
+    string,
+    { body: ReturnType<typeof evidencePayload>; fingerprint: string; data: Record<string, unknown> }
+  >();
   const evidenceWriting = new Set<string>();
   const signalsLoads = new Map<string, PanelSignalsLoad>();
   const MODALITIES: readonly ModelModality[] = ['chat', 'embeddings'];
@@ -2109,6 +2106,64 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         if (alive) repaint();
       });
   }
+  function evidencePayload(
+    id: string,
+    action: 'import' | 'clear',
+    f: PanelEvidenceForm,
+    etag: string,
+  ) {
+    const now = Date.now();
+    const sourceId = f.sourceId.trim() || 'reviewed';
+    const revision = f.revision.trim() || 'v1';
+    return action === 'import'
+      ? {
+          modelId: id,
+          expectedEtag: etag,
+          dryRun: true,
+          action,
+          reviewed: true,
+          price: {
+            sourceId,
+            revision,
+            inputRate: f.inputRate.trim() || '0',
+            outputRate: f.outputRate.trim() || '0',
+            observedAtMs: now,
+            expiresAtMs: now + 3_600_000,
+          },
+          benchmarks: [
+            {
+              sourceId,
+              revision,
+              task: f.task,
+              tier: f.tier,
+              reviewedAtMs: now,
+              expiresAtMs: now + 86_400_000,
+            },
+          ],
+        }
+      : {
+          modelId: id,
+          expectedEtag: etag,
+          dryRun: true,
+          action,
+          price: true as const,
+          tasks: ['chat', 'code', 'vision', 'reasoning'],
+        };
+  }
+  function currentPreview(id: string, form: PanelEvidenceForm) {
+    const preview = evidencePreviews.get(id);
+    if (!preview) return;
+    const { body } = preview;
+    if (
+      body.expectedEtag !== currentEvidenceEtag(id) ||
+      preview.fingerprint !== evidenceFingerprint(id, body.action, form) ||
+      (body.price !== true && Date.now() >= body.price.expiresAtMs)
+    ) {
+      evidencePreviews.delete(id);
+      return;
+    }
+    return preview;
+  }
   async function writeEvidence(
     id: string,
     action: 'import' | 'clear',
@@ -2120,63 +2175,18 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const fingerprint = evidenceFingerprint(id, action, f);
     const loadedEtag = currentEvidenceEtag(id);
     if (!loadedEtag) return;
-    let etag = loadedEtag;
-    if (!dryRun) {
-      const preview = evidencePreviews.get(id);
-      if (
-        !preview ||
-        preview.action !== action ||
-        preview.fingerprint !== fingerprint ||
-        preview.etag !== loadedEtag
-      ) {
-        evidencePreviews.delete(id);
-        repaint();
-        return;
-      }
-      etag = preview.etag;
+    const preview = dryRun ? undefined : currentPreview(id, f);
+    if (!dryRun && preview?.body.action !== action) {
+      repaint();
+      return;
     }
-    const now = Date.now();
-    const sourceId = f.sourceId.trim() || 'reviewed';
-    const revision = f.revision.trim() || 'v1';
-    const body: Record<string, unknown> =
-      action === 'import'
-        ? {
-            modelId: id,
-            expectedEtag: etag,
-            dryRun,
-            action,
-            reviewed: true,
-            price: {
-              sourceId,
-              revision,
-              inputRate: f.inputRate.trim() || '0',
-              outputRate: f.outputRate.trim() || '0',
-              observedAtMs: now,
-              expiresAtMs: now + 3_600_000,
-            },
-            benchmarks: [
-              {
-                sourceId,
-                revision,
-                task: f.task,
-                tier: f.tier,
-                reviewedAtMs: now,
-                expiresAtMs: now + 86_400_000,
-              },
-            ],
-          }
-        : {
-            modelId: id,
-            expectedEtag: etag,
-            dryRun,
-            action,
-            price: true,
-            tasks: ['chat', 'code', 'vision', 'reasoning'],
-          };
+    const body = preview
+      ? { ...preview.body, dryRun: false }
+      : evidencePayload(id, action, f, loadedEtag);
     evidenceWriting.add(id);
     try {
       const result = obj(await request('registered-models/evidence/write', body)) ?? {};
-      if (dryRun) evidencePreviews.set(id, { action, etag, fingerprint, data: result });
+      if (dryRun) evidencePreviews.set(id, { body, fingerprint, data: result });
       else {
         evidencePreviews.delete(id);
         await readModels();
@@ -2271,28 +2281,37 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         { className: 'mr-btn mr-btn-small', write: true, disabled },
       ),
     );
-    const preview = evidencePreviews.get(model.id);
-    if (
-      preview &&
-      (preview.etag !== currentEvidenceEtag(model.id) ||
-        preview.fingerprint !== evidenceFingerprint(model.id, preview.action, form))
-    )
-      evidencePreviews.delete(model.id);
-    const confirmedPreview = evidencePreviews.get(model.id);
-    if (confirmedPreview)
+    const preview = currentPreview(model.id, form);
+    box.append(grid);
+    if (preview) {
+      const proposed = obj(preview.data.price);
+      const tiers = Array.isArray(preview.data.benchmarks)
+        ? preview.data.benchmarks.map(obj).map((row) => `${str(row?.task)}=${str(row?.tier)}`)
+        : [];
+      const rates = proposed
+        ? `${str(proposed.sourceId)} · ${str(proposed.inputRate)}/${str(proposed.outputRate)} USD/M · ${formatTimestamp(evidenceNumber(proposed.expiresAtMs))} UTC`
+        : tr('No price', '요금 없음');
+      box.append(
+        el(
+          'p',
+          'mr-meta',
+          [tr('Proposed evidence', '변경 예정 근거'), rates, ...tiers].join(' · '),
+        ),
+      );
       controls.append(
         button(
-          `evidence-${confirmedPreview.action}:${model.id}`,
-          confirmedPreview.action === 'import'
+          `evidence-${preview.body.action}:${model.id}`,
+          preview.body.action === 'import'
             ? tr('Confirm import', '가져오기')
             : tr('Confirm clear', '삭제'),
           () => {
-            void writeEvidence(model.id, confirmedPreview.action, false, repaint);
+            void writeEvidence(model.id, preview.body.action, false, repaint);
           },
           { className: 'mr-btn mr-btn-primary mr-btn-small', write: true, disabled },
         ),
       );
-    box.append(grid, controls);
+    }
+    box.append(controls);
     return box;
   }
   function loadSignals(routerId: string, repaint: () => void) {

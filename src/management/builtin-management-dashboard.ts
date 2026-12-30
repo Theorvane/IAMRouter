@@ -1216,7 +1216,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
     if (
       providerAccounts.state === 'ready' &&
-      providerAccounts.data.length > 0 &&
       (providerQuotaAccountId === undefined ||
         !providerAccounts.data.some((account) => str(account.accountId) === providerQuotaAccountId))
     ) {
@@ -6772,7 +6771,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         picker,
       ];
       const state = providerQuota;
-      if (state.state === 'error')
+      const emptyQuota = () =>
+        emptyState(
+          tr('providers.observedQuota.empty', 'No fresh observations'),
+          tr('providers.observedQuota.emptyDetail', 'None'),
+        );
+      if (!ids.length) body.push(emptyQuota());
+      else if (state.state === 'error')
         body.push(errorState(state.status, tr('subject.quotaObservation', 'quota observations')));
       else if (state.state !== 'ready') body.push(loadingState());
       else if (state.data.available !== true)
@@ -6784,13 +6789,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         );
       else {
         const rows = list(state.data.observations);
-        if (!rows.length)
-          body.push(
-            emptyState(
-              tr('providers.observedQuota.empty', 'No fresh observations'),
-              tr('providers.observedQuota.emptyDetail', 'None'),
-            ),
-          );
+        if (!rows.length) body.push(emptyQuota());
         for (const r of rows)
           body.push(
             text(

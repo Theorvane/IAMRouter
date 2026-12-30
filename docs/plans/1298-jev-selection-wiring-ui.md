@@ -52,6 +52,7 @@
 - First behavior-focused test or contract case and expected red result:
   - Add `test/jev-selection-evidence.test.ts` for bucket boundaries, unknown never rewarded, `cacheWarm` absent/false/true, task derivation, and compact render/budget; it fails before the new module exists.
   - Extend runtime/UI tests for fail-closed vision, quota evidence, tie-break/deferral, trace redaction, and EN/KO panels; they fail before wiring/UI lands.
+  - Round 2 regressions: compare preview and confirmation across clock advances, display the proposed evidence and block expired imports. Clear loaded and pending quota when the last account disappears. Assert the exact tied Jev pool and invalid-response trace separately from singleton bypass.
 - Additional success, denial, failure, and edge cases:
   - `0/1/8/16/40/126` candidates, exact `291/372` fixture, `350/400` inclusive edges, shuffled IDs, collision labels.
   - Unknown vision rejected at first attempt and fallback; stale metadata removed before send; cross-priority winner/deferral rejection; equal-priority ordering; concurrent last local quota slot; advisory-only provider quota.

@@ -3977,7 +3977,9 @@ for (const locale of ['en', 'ko'] as const)
     p.controller.dispose();
   });
 
-test('Models reviewed evidence shows capability, source and expiry with explicit preview then confirmed import or clear', async () => {
+test('Models reviewed evidence shows capability, source and expiry with explicit preview then confirmed import or clear', async (t) => {
+  let now = Date.UTC(2026, 11, 12);
+  t.mock.method(Date, 'now', () => now);
   for (const locale of ['en', 'ko'] as const) {
     const writes: Json[] = [];
     const p = panel('models', {
@@ -3999,7 +4001,22 @@ test('Models reviewed evidence shows capability, source and expiry with explicit
           };
         if (path === 'registered-models/evidence/write') {
           writes.push(body ?? {});
-          return { status: 200, body: { dryRun: body?.dryRun === true } };
+          return {
+            status: 200,
+            body: {
+              dryRun: body?.dryRun === true,
+              price:
+                body?.action === 'import'
+                  ? {
+                      sourceId: 'preview-source',
+                      inputRate: '1',
+                      outputRate: '2',
+                      expiresAtMs: now + 3_600_000,
+                    }
+                  : null,
+              benchmarks: body?.action === 'import' ? [{ task: 'chat', tier: 'mid' }] : [],
+            },
+          };
         }
         return undefined;
       },
@@ -4022,20 +4039,33 @@ test('Models reviewed evidence shows capability, source and expiry with explicit
     const benchmarks = writes[0]?.benchmarks;
     assert.ok(Array.isArray(benchmarks));
     assert.equal(benchmarks[0]?.task, 'chat');
+    now += 23;
     await p.press(locale === 'en' ? 'Confirm import' : '가져오기');
+    assert.deepEqual(writes[1], { ...writes[0], dryRun: false });
     assert.equal(writes.length, 2);
-    assert.equal(writes[1]?.dryRun, false);
-    assert.equal(writes[1]?.action, 'import');
     await settle();
     await p.press(locale === 'en' ? 'Preview clear' : '삭제 미리보기');
     assert.equal(writes.length, 3);
     assert.equal(writes[2]?.dryRun, true);
     assert.equal(writes[2]?.action, 'clear');
     assert.deepEqual(writes[2]?.tasks, ['chat', 'code', 'vision', 'reasoning']);
+    assert.ok(p.text().includes(locale === 'en' ? 'No price' : '요금 없음'));
     await p.press(locale === 'en' ? 'Confirm clear' : '삭제');
     assert.equal(writes.length, 4);
     assert.equal(writes[3]?.dryRun, false);
-    assert.equal(writes[3]?.action, 'clear');
+    assert.deepEqual(writes[3], { ...writes[2], dryRun: false });
+    const preview = locale === 'en' ? 'Preview import' : '가져오기 미리보기';
+    const confirm = locale === 'en' ? 'Confirm import' : '가져오기';
+    await p.press(preview);
+    now += 3_600_000;
+    await p.press(confirm);
+    assert.equal(writes.length, 5);
+    assert.equal(p.has(confirm), false);
+    await p.press(preview);
+    assert.ok(p.text().includes(locale === 'en' ? 'Proposed evidence' : '변경 예정 근거'));
+    assert.match(p.text(), /preview-source · 1\/2 USD\/M .* UTC · chat=mid/u);
+    await p.press(confirm);
+    assert.deepEqual(writes[6], { ...writes[5], dryRun: false });
     p.controller.dispose();
   }
 });

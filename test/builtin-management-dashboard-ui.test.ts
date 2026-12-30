@@ -417,6 +417,69 @@ test('Providers shows Observed quota separate from configured limits using the a
   );
 });
 
+for (const pending of [false, true]) {
+  test(`Removing the last provider account clears ${pending ? 'pending' : 'loaded'} quota`, async () => {
+    let removed = false;
+    let resolveQuota: (reply: Reply) => void = () => {};
+    const quota = new Promise<Reply>((resolve) => {
+      resolveQuota = resolve;
+    });
+    const h = harness(
+      {
+        ...baseRoutes,
+        '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+        '/management/v1/provider-accounts': () => ({
+          status: 200,
+          body: {
+            data: removed
+              ? []
+              : [{ accountId: 'acct-one', providerKind: 'cerebras', label: 'One', enabled: true }],
+          },
+        }),
+        '/management/v1/provider-accounts/quota-observations': () => quota,
+      },
+      { providerAccounts: true },
+    );
+    h.dashboard.open(h.session);
+    await flush();
+    nav(h.root, 'providers').fire('click');
+    await flush();
+    const quotaCalls = () =>
+      h.calls.filter(({ path }) => path.endsWith('quota-observations?accountId=acct-one')).length;
+    assert.equal(quotaCalls(), 1);
+    const reply = {
+      status: 200,
+      body: {
+        available: true,
+        observations: [{ upstreamModelId: 'old-model', remaining: 9, limitUnits: 10 }],
+      },
+    };
+    if (!pending) {
+      resolveQuota(reply);
+      await flush();
+      assert.match(content(h.root), /old-model.*Remaining 9\/10/u);
+    }
+    removed = true;
+    byText(h.root, 'button', 'Refresh accounts').fire('click');
+    await flush();
+    if (pending) {
+      resolveQuota(reply);
+      await flush();
+    }
+    assert.doesNotMatch(content(h.root), /old-model|Remaining 9\/10/u);
+    assert.match(content(h.root), /No fresh observations/u);
+    assert.equal(
+      all(h.root).find((node) => node.attributes['data-field'] === 'observed-quota-account')?.value,
+      '',
+    );
+    // Restoring the same ID must fetch again, even if a late response arrived while empty.
+    removed = false;
+    byText(h.root, 'button', 'Refresh accounts').fire('click');
+    await flush();
+    assert.equal(quotaCalls(), 2);
+  });
+}
+
 test('Providers observed quota discards a late response after account selection changes', async () => {
   let resolveA: ((reply: Reply) => void) | undefined;
   let quotaCalls = 0;
