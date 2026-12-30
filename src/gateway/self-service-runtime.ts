@@ -1211,18 +1211,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       }
     }
     const accountsById = new Map<string, SelfServiceAccount>();
+    const missingAccountIds = new Set<string>();
     const compatible: RegisteredModel[] = [];
     for (const model of capable) {
       if (cacheScope?.hasFunctions === true && !model.capabilities.includes('tools')) continue;
-      let account: SelfServiceAccount | undefined;
-      try {
-        account = await models.account(model.accountId);
-      } catch (error) {
-        invalidateCacheWarm();
-        throw error;
+      let account = accountsById.get(model.accountId);
+      if (account === undefined && !missingAccountIds.has(model.accountId)) {
+        try {
+          account = await models.account(model.accountId);
+        } catch (error) {
+          invalidateCacheWarm();
+          throw error;
+        }
+        if (account) accountsById.set(model.accountId, account);
+        else missingAccountIds.add(model.accountId);
       }
       if (!account) continue;
-      accountsById.set(model.accountId, account);
       if (
         cacheScope &&
         (cacheScope.accountId !== model.accountId ||
