@@ -1185,7 +1185,10 @@ test('SQL contract declares non-deferrable keys, fail-closed constraints, nullab
   );
   assert.match(sql, /CREATE TABLE IF NOT EXISTS provider_retention_attestation/);
   assert.match(sql, /attestation_id text PRIMARY KEY NOT DEFERRABLE/);
-  assert.match(sql, /evidence_url text NOT NULL CHECK \(\s*evidence_url ~ '\^https:\/\//);
+  assert.match(
+    sql,
+    /evidence_url text NOT NULL CHECK \(\s*length\(evidence_url\) <= 512\s*AND evidence_url ~ '\^https:\/\//,
+  );
   assert.match(sql, /CHECK \(expires_at > verified_at\)/);
   assert.match(sql, /WHERE revoked_at IS NULL/);
   assert.match(
@@ -1440,6 +1443,95 @@ test('retention validation requires a strict HTTPS origin and a valid HTTPS evid
     requireZdr,
   );
   assert.equal(ok.allowed, true);
+});
+
+test('Round 2: strict host and port policy rejects bare hosts, invalid ports and IP literals identically in TS and SQL', async () => {
+  const requireZdr = { nowMs: NOW_MS, requireZdr: true };
+  const invalidOrigins = [
+    'https://vendor',
+    'https://vendor/legal',
+    'https://vendor.example:0',
+    'https://vendor.example:65536',
+    'https://vendor.example:99999',
+    'https://vendor.example:0443',
+    'https://127.0.0.1',
+    'https://127.0.0.1:443',
+    'https://[::1]',
+    'https://[::1]:8443',
+    'https://vendor.123',
+    'https://vendor.example.',
+  ];
+  for (const origin of invalidOrigins) {
+    const result = evaluateRetentionEligibility(target(), [attestation({ origin })], requireZdr);
+    assert.equal(result.allowed, false, origin);
+    assert.equal(result.reasonCode, 'zdr_evidence_invalid', origin);
+  }
+  const invalidEvidenceUrls = [
+    'https://vendor/legal',
+    'https://vendor.example:0/zdr',
+    'https://vendor.example:65536/zdr',
+    'https://vendor.example:99999/zdr',
+    'https://vendor.example:0443/zdr',
+    'https://127.0.0.1/legal',
+    'https://[::1]/legal',
+    'https://vendor.123/legal',
+  ];
+  for (const evidenceUrl of invalidEvidenceUrls) {
+    const result = evaluateRetentionEligibility(
+      target(),
+      [attestation({ evidenceUrl })],
+      requireZdr,
+    );
+    assert.equal(result.allowed, false, evidenceUrl);
+    assert.equal(result.reasonCode, 'zdr_evidence_invalid', evidenceUrl);
+  }
+  const validPairs: [string, string][] = [
+    ['https://vendor.example', 'https://vendor.example/legal'],
+    ['https://vendor.example:443', 'https://vendor.example/legal?rev=2'],
+    ['https://api.groq.com:8443', 'https://vendor.example:8443/legal/zdr?rev=2&lang=en'],
+  ];
+  for (const [origin, evidenceUrl] of validPairs) {
+    const result = evaluateRetentionEligibility(
+      target({ origin }),
+      [attestation({ origin, evidenceUrl })],
+      requireZdr,
+    );
+    assert.equal(result.allowed, true, `${origin} ${evidenceUrl}`);
+  }
+
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-policy.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    let counter = 0;
+    const insert = (origin: string, evidenceUrl: string) => {
+      counter++;
+      return db.exec(`INSERT INTO provider_retention_attestation (
+        attestation_id, provider_kind, origin, path, operation, account_id,
+        credential_revision_kind, credential_revision, upstream_model_id, model_version, region,
+        tier_or_plan, posture, training_policy, collection_policy, cache_policy, evidence_url,
+        contract_revision, reviewer, verified_at, expires_at, revoked_at, generation
+      ) VALUES ('r2-${counter}', 'groq', '${origin}', '/openai/v1/chat/completions',
+        'chat_completions', 'account-groq', 'string', 'rev-1', 'llama-3.1-8b-instant', NULL,
+        'us-east-1', 'standard', 'verified_zdr', 'no_training', 'no_collection',
+        'no_persistent_cache', '${evidenceUrl}', 'contract-2026-12', 'reviewer',
+        '2026-12-01T00:00:00Z', '2027-06-01T00:00:00Z', NULL, 1)`);
+    };
+    for (const [origin, evidenceUrl] of validPairs) {
+      await insert(origin, evidenceUrl);
+    }
+    for (const origin of invalidOrigins) {
+      await assert.rejects(insert(origin, 'https://vendor.example/legal'), origin);
+    }
+    for (const evidenceUrl of invalidEvidenceUrls) {
+      await assert.rejects(insert('https://vendor.example', evidenceUrl), evidenceUrl);
+    }
+  } finally {
+    await db.close();
+  }
 });
 
 test('credential revisions encode losslessly with an explicit kind discriminator and exact TS matching', () => {

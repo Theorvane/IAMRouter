@@ -224,12 +224,50 @@ function requireExactString(
   return value;
 }
 
-function isValidHttpsHostname(hostname: string): boolean {
-  if (hostname.length === 0) return false;
-  if (/^\[[0-9A-Fa-f:]+\]$/.test(hostname)) return true;
-  return /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(
-    hostname,
-  );
+function isValidQualifiedDnsHostname(hostname: string): boolean {
+  if (hostname.length === 0 || hostname.length > 253) return false;
+  if (hostname.includes('[') || hostname.includes(']') || hostname.includes(':')) return false;
+  const labels = hostname.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (
+      label.length === 0 ||
+      label.length > 63 ||
+      !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label)
+    ) {
+      return false;
+    }
+  }
+  const tld = labels[labels.length - 1] ?? '';
+  if (!/[A-Za-z]/.test(tld)) return false;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) return false;
+  return true;
+}
+
+function isValidPortText(port: string): boolean {
+  if (!/^[1-9][0-9]{0,4}$/.test(port)) return false;
+  const value = Number(port);
+  return value >= 1 && value <= 65535;
+}
+
+function parseRawHttpsAuthority(
+  authority: string,
+): { readonly host: string; readonly port?: string } | null {
+  if (authority.length === 0 || authority.includes('[') || authority.includes(']')) return null;
+  const colonIndex = authority.indexOf(':');
+  if (colonIndex === -1) return { host: authority };
+  if (authority.indexOf(':', colonIndex + 1) !== -1) return null;
+  const host = authority.slice(0, colonIndex);
+  const port = authority.slice(colonIndex + 1);
+  if (!isValidPortText(port)) return null;
+  return { host, port };
+}
+
+function rawHttpsAuthority(value: string): string | null {
+  if (!value.startsWith('https://')) return null;
+  const rest = value.slice('https://'.length);
+  const boundary = rest.search(/[/?#]/);
+  return boundary === -1 ? rest : rest.slice(0, boundary);
 }
 
 function requireHttpsOrigin(value: unknown, field: string, issues: string[]): string {
@@ -243,6 +281,12 @@ function requireHttpsOrigin(value: unknown, field: string, issues: string[]): st
     issues.push(`${field} must be a strict https origin without path, query, fragment or userinfo`);
     return '';
   }
+  const authority = rawHttpsAuthority(value);
+  const parts = authority === null ? null : parseRawHttpsAuthority(authority);
+  if (parts === null || !isValidQualifiedDnsHostname(parts.host)) {
+    issues.push(`${field} must use a qualified DNS hostname with an optional valid port`);
+    return '';
+  }
   try {
     const parsed = new URL(value);
     if (
@@ -252,12 +296,11 @@ function requireHttpsOrigin(value: unknown, field: string, issues: string[]): st
       parsed.pathname !== '/' ||
       parsed.search !== '' ||
       parsed.hash !== '' ||
-      !isValidHttpsHostname(parsed.hostname)
+      parsed.hostname.toLowerCase() !== parts.host.toLowerCase() ||
+      !isValidQualifiedDnsHostname(parsed.hostname)
     ) {
       throw new RangeError('invalid origin');
     }
-    const authority = value.slice('https://'.length);
-    if (authority.endsWith(':')) throw new RangeError('invalid port');
   } catch {
     issues.push(`${field} must be a strict https origin without path, query, fragment or userinfo`);
     return '';
@@ -274,7 +317,13 @@ function requireHttpsUrl(value: unknown, field: string, issues: string[]): strin
     hasControlChars(value) ||
     !/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/.test(value)
   ) {
-    issues.push(`${field} must be a valid https URL with a host`);
+    issues.push(`${field} must be a valid https URL with a qualified DNS host`);
+    return '';
+  }
+  const authority = rawHttpsAuthority(value);
+  const parts = authority === null ? null : parseRawHttpsAuthority(authority);
+  if (parts === null || !isValidQualifiedDnsHostname(parts.host)) {
+    issues.push(`${field} must use a qualified DNS hostname with an optional valid port`);
     return '';
   }
   try {
@@ -283,13 +332,14 @@ function requireHttpsUrl(value: unknown, field: string, issues: string[]): strin
       parsed.protocol !== 'https:' ||
       parsed.username !== '' ||
       parsed.password !== '' ||
-      !isValidHttpsHostname(parsed.hostname)
+      parsed.hostname.toLowerCase() !== parts.host.toLowerCase() ||
+      !isValidQualifiedDnsHostname(parsed.hostname)
     ) {
       issues.push(`${field} must be a valid https URL without credentials`);
       return '';
     }
   } catch {
-    issues.push(`${field} must be a valid https URL with a host`);
+    issues.push(`${field} must be a valid https URL with a qualified DNS host`);
     return '';
   }
   return value;

@@ -45,7 +45,9 @@ CREATE TABLE IF NOT EXISTS provider_retention_attestation (
   attestation_id text PRIMARY KEY NOT DEFERRABLE CHECK (length(attestation_id) BETWEEN 1 AND 256),
   provider_kind text NOT NULL CHECK (length(provider_kind) BETWEEN 1 AND 128),
   origin text NOT NULL CHECK (
-    origin ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$'
+    length(origin) <= 512
+    AND origin ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$'
+    AND origin !~ '[.][0-9]+(:[0-9]+)?$'
   ),
   path text NOT NULL CHECK (path LIKE '/%' AND length(path) BETWEEN 1 AND 512),
   operation text NOT NULL CHECK (length(operation) BETWEEN 1 AND 128),
@@ -72,7 +74,9 @@ CREATE TABLE IF NOT EXISTS provider_retention_attestation (
     cache_policy IN ('no_persistent_cache','persistent_allowed','unknown')
   ),
   evidence_url text NOT NULL CHECK (
-    evidence_url ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?([/?#][^[:space:]]*)?$'
+    length(evidence_url) <= 512
+    AND evidence_url ~ '^https://[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?([/?#][^[:space:]]*)?$'
+    AND evidence_url !~ '^https://[A-Za-z0-9.-]*[.][0-9]+(:[0-9]+)?([/?#]|$)'
   ),
   contract_revision text NOT NULL CHECK (length(contract_revision) BETWEEN 1 AND 256),
   reviewer text NOT NULL CHECK (length(reviewer) BETWEEN 1 AND 256),
