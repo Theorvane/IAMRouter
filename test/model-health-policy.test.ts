@@ -619,6 +619,32 @@ test('Layer 2 excludes live non-chat Google/Mistral IDs before provider metadata
     assert.notEqual(result.modality, 'chat', id);
     assert.equal(result.chatEligibleByDefault, false, id);
   }
+  for (const id of ['voxtral-small-latest', 'acme/voxtral-small-latest']) {
+    for (const metadata of [
+      undefined,
+      { capabilities: { chat: true } },
+      { output_modalities: ['text'] },
+    ]) {
+      const result = classifyModelHealthModality(id, metadata);
+      assert.notEqual(result.modality, 'chat', id);
+      assert.equal(result.chatEligibleByDefault, false, id);
+    }
+  }
+  for (const id of ['acme/lyrian-chat', 'gemini-lively-chat']) {
+    const result = classifyModelHealthModality(id);
+    assert.equal(result.modality, 'chat', id);
+    assert.equal(result.chatEligibleByDefault, true, id);
+  }
+  for (const [id, output, expected] of [
+    ['gemini-live-1', ['audio'], 'audio-tts'],
+    ['gemini-nano-banana-3', ['image'], 'image'],
+    ['gemini-transcribe-1', ['embeddings'], 'embeddings'],
+  ] as const) {
+    const result = classifyModelHealthModality(id, { output_modalities: [...output] });
+    assert.equal(result.modality, expected, id);
+    assert.equal(result.source, 'metadata', id);
+    assert.equal(result.chatEligibleByDefault, false, id);
+  }
   for (const id of [
     'gemini-2.5-flash',
     'gemini-3.5-flash',

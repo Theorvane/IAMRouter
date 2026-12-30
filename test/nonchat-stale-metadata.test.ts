@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import type { ManagementJevChoicePort } from '../src/gateway/builtin-management-jev-custody.ts';
+import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import { type CatalogEntry, parseModelCatalog } from '../src/providers/model-catalog-response.ts';
 import {
@@ -22,14 +23,27 @@ const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] 
 async function seedMetadata(
   f: Fixture,
   upstreamModelId: string,
-  modality: 'chat' | 'embeddings' | 'moderation' | 'unknown',
+  modality: 'chat' | 'embeddings' | 'moderation' | 'unknown' | 'audio' | 'image',
   source: 'provider' | 'heuristic' | 'unknown',
+  options: {
+    readonly accountId?: string;
+    readonly subModality?: string;
+    readonly outputModalities?: readonly string[] | undefined;
+  } = {},
 ) {
   await f.connection.query(
     `INSERT INTO self_service_model_metadata(
-      account_id, upstream_model_id, primary_modality, classification_source, observed_at_ms
-    ) VALUES('one', $1, $2, $3, 1000)`,
-    [upstreamModelId, modality, source],
+      account_id, upstream_model_id, primary_modality, sub_modality,
+      output_modalities, classification_source, observed_at_ms
+    ) VALUES($1, $2, $3, $4, $5::jsonb, $6, 1000)`,
+    [
+      options.accountId ?? 'one',
+      upstreamModelId,
+      modality,
+      options.subModality ?? null,
+      options.outputModalities === undefined ? null : JSON.stringify(options.outputModalities),
+      source,
+    ],
   );
 }
 
@@ -56,44 +70,6 @@ async function insertModel(
     'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
     [definition.id, definition.accountId, JSON.stringify(definition), 1000],
   );
-}
-
-async function seedLiveMetadata(
-  f: Fixture,
-  accountId: string,
-  upstreamModelId: string,
-  modality: 'chat' | 'embeddings' | 'moderation' | 'unknown',
-  source: 'provider' | 'heuristic' | 'unknown',
-  outputModalities?: readonly string[],
-) {
-  await f.connection.query(
-    `INSERT INTO self_service_model_metadata(
-      account_id, upstream_model_id, primary_modality, output_modalities,
-      classification_source, observed_at_ms
-    ) VALUES($1, $2, $3, $4::jsonb, $5, 1000)`,
-    [
-      accountId,
-      upstreamModelId,
-      modality,
-      outputModalities === undefined ? null : JSON.stringify(outputModalities),
-      source,
-    ],
-  );
-}
-
-function staleDiscoveryEntry(
-  id: string,
-  source: 'heuristic' | 'provider',
-  outputModalities?: readonly ['text'],
-): CatalogEntry {
-  return {
-    id,
-    modality: 'chat',
-    classificationSource: source,
-    inputModalities: ['text'],
-    ...(outputModalities === undefined ? {} : { outputModalities }),
-    supportedEndpoints: ['/v1/chat/completions'],
-  };
 }
 
 async function insertRouter(f: Fixture, id: string, modelIds: readonly string[]) {
@@ -469,13 +445,15 @@ for (const scenario of liveMetadataScenarios) {
       for (const entry of models) {
         await insertModel(f, entry.alias, entry.upstreamModelId, { accountId: entry.accountId });
         if (scenario.metadata) {
-          await seedLiveMetadata(
+          await seedMetadata(
             f,
-            entry.accountId,
             entry.upstreamModelId,
             scenario.metadata.modality,
             scenario.metadata.source,
-            scenario.metadata.outputModalities,
+            {
+              accountId: entry.accountId,
+              outputModalities: scenario.metadata.outputModalities,
+            },
           );
         }
       }
@@ -528,12 +506,17 @@ for (const scenario of liveMetadataScenarios) {
           const controlCatalog = parseModelCatalog(account.dialect, catalogIds(controls));
           assert.ok(controlCatalog);
           entries = [
-            ...live.map((entry) =>
-              staleDiscoveryEntry(
-                entry.upstreamModelId,
-                scenario.metadata.source,
-                scenario.metadata.outputModalities,
-              ),
+            ...live.map(
+              (entry): CatalogEntry => ({
+                id: entry.upstreamModelId,
+                modality: 'chat',
+                classificationSource: scenario.metadata.source,
+                inputModalities: ['text'],
+                ...(scenario.metadata.outputModalities === undefined
+                  ? {}
+                  : { outputModalities: scenario.metadata.outputModalities }),
+                supportedEndpoints: ['/v1/chat/completions'],
+              }),
             ),
             ...controlCatalog.models,
           ];
@@ -619,3 +602,86 @@ for (const scenario of liveMetadataScenarios) {
     }
   });
 }
+
+test('excluded models preserve authoritative provider non-chat observations alongside stale chat rows', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(metadataSql);
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+    });
+    await f.addAccount({
+      accountId: 'google-record',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+    });
+    await seedMetadata(f, 'gemini-live-1', 'audio', 'provider', {
+      accountId: 'google',
+      subModality: 'speech',
+      outputModalities: ['audio'],
+    });
+    await seedMetadata(f, 'gemini-live-duplex-1', 'chat', 'provider', { accountId: 'google' });
+    await seedMetadata(f, 'lyria-4', 'chat', 'provider', {
+      accountId: 'google',
+      outputModalities: ['text'],
+    });
+    await seedMetadata(f, 'voxtral-small-latest', 'chat', 'heuristic', { accountId: 'google' });
+    await insertModel(f, 'provider-audio', 'gemini-live-1', { accountId: 'google' });
+    await insertModel(f, 'stale-provider-absent', 'gemini-live-duplex-1', { accountId: 'google' });
+    await insertModel(f, 'stale-provider-text', 'lyria-4', { accountId: 'google' });
+    await insertModel(f, 'stale-heuristic', 'voxtral-small-latest', { accountId: 'google' });
+    await insertModel(f, 'recorded-audio', 'gemini-live-1', { accountId: 'google-record' });
+    await insertModel(f, 'recorded-image', 'gemini-nano-banana-3', { accountId: 'google-record' });
+
+    const recordedCatalog = parseModelCatalog('google', {
+      models: [
+        {
+          name: 'models/gemini-live-1',
+          architecture: { output_modalities: ['audio'] },
+        },
+        {
+          name: 'models/gemini-nano-banana-3',
+          architecture: { output_modalities: ['image'] },
+        },
+      ],
+    });
+    assert.ok(recordedCatalog);
+    assert.equal(recordedCatalog.models[0]?.modality, 'audio');
+    assert.equal(recordedCatalog.models[1]?.modality, 'image');
+    await f.service.recordClassifications('google-record', recordedCatalog.models);
+
+    const reloaded = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+    });
+    const projected = new Map(
+      (await reloaded.listProjectedModels()).map((entry) => [entry.id, entry]),
+    );
+    for (const [alias, modality, subModality, output] of [
+      ['provider-audio', 'audio', 'speech', ['audio']],
+      ['recorded-audio', 'audio', 'speech', ['audio']],
+      ['recorded-image', 'image', undefined, ['image']],
+    ] as const) {
+      const row = projected.get(alias);
+      assert.ok(row, alias);
+      assert.equal(row.modality, modality, alias);
+      assert.equal(row.classificationSource, 'provider', alias);
+      assert.equal(row.subModality, subModality, alias);
+      assert.deepEqual(row.outputModalities, output, alias);
+      assert.notEqual(row.healthModality, 'chat', alias);
+      assert.equal(row.execution.routingEligibility, 'unsupported_modality', alias);
+    }
+    for (const alias of ['stale-provider-absent', 'stale-provider-text', 'stale-heuristic']) {
+      const row = projected.get(alias);
+      assert.ok(row, alias);
+      assert.notEqual(row.modality, 'chat', alias);
+      assert.notEqual(row.healthModality, 'chat', alias);
+      assert.equal(row.execution.routingEligibility, 'unsupported_modality', alias);
+    }
+  } finally {
+    await f.close();
+  }
+});

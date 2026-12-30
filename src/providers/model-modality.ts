@@ -86,11 +86,11 @@ export function projectHealthModality(
   classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
   modelId: string,
 ): HealthModelModality {
-  if (isExcludedNonChatLiveModelId(modelId)) {
-    const fine = classifyModelHealthModality(modelId).modality;
-    return fine === 'chat' ? 'other' : fine;
-  }
   if (classification.modality === 'chat') {
+    if (isExcludedNonChatLiveModelId(modelId)) {
+      const fine = classifyModelHealthModality(modelId).modality;
+      return fine === 'chat' ? 'other' : fine;
+    }
     if (classification.classificationSource === 'provider') return 'chat';
     const fine = classifyModelHealthModality(modelId).modality;
     return fine === 'chat' || fine === 'unknown' ? 'chat' : fine;
@@ -1061,6 +1061,10 @@ export function classifyCatalogEntry(
   entry: Record<string, unknown>,
   providerKind?: string,
 ): ModelClassification {
-  if (isExcludedNonChatLiveModelId(id)) return classifyModelId(id, providerKind);
+  if (isExcludedNonChatLiveModelId(id)) {
+    const declared = classifyDeclared(dialect, id, entry);
+    if (declared && declared.modality !== 'chat') return declared;
+    return classifyModelId(id, providerKind);
+  }
   return classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
 }

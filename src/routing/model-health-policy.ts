@@ -738,18 +738,15 @@ const EXCLUDED_NON_CHAT_LIVE_MODEL_IDS = new Set<string>([
   'voxtral-small-2507',
   'voxtral-small-latest',
 ]);
-const EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY = /^(?:gemini-live|gemini-nano-banana|lyria)/u;
+const EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY =
+  /^(?:gemini-live|gemini-nano-banana|lyria)(?:$|[-_./:])/u;
 
 /**
  * One shared exclusion list for live non-chat IDs that must not inherit chat from
  * stale provider declarations, stored heuristic rows, or broad family heuristics.
- * Accepts either one model ID or `(providerOrAccount, upstreamModelId)`.
  */
-export function isExcludedNonChatLiveModelId(
-  providerOrAccountOrModelId: string | undefined,
-  upstreamModelId?: string,
-): boolean {
-  const raw = (upstreamModelId ?? providerOrAccountOrModelId ?? '').trim().toLowerCase();
+export function isExcludedNonChatLiveModelId(upstreamModelId: string): boolean {
+  const raw = upstreamModelId.trim().toLowerCase();
   if (!raw) return false;
   const slash = raw.lastIndexOf('/');
   const normalized = slash >= 0 ? raw.slice(slash + 1) : raw;
@@ -787,9 +784,9 @@ export function classifyModelHealthModality(
 ): ModalityClassificationResult {
   const value = modelId.trim();
   const excluded = isExcludedNonChatLiveModelId(value);
-  if (metadata && !excluded) {
+  if (metadata) {
     const fromMeta = classifyMetadata(metadata, value);
-    if (fromMeta) return fromMeta;
+    if (fromMeta && (!excluded || fromMeta.modality !== 'chat')) return fromMeta;
   }
   if (!value) return modalityResult('unknown', 'unknown', 'empty_model_id');
   if (OTHER_SPECIALIZED_ID.test(value)) {
