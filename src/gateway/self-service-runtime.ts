@@ -1071,6 +1071,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     const compatible: RegisteredModel[] = [];
     for (const model of capable) {
+      if (cacheScope?.hasFunctions === true && !model.capabilities.includes('tools')) continue;
       const account = await models.account(model.accountId);
       if (!account) continue;
       if (

@@ -1206,3 +1206,86 @@ test('Google cached function metadata blocks reasoning before create and on reus
     await f.close();
   }
 });
+
+test('cached function continuations require current tools capability while plain cached text continues', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-capabilities', 'google', { capabilities: ['text', 'tools'] })],
+    });
+    let creates = 0;
+    const gatewayFixture = await gateway(f, (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        creates++;
+        const parsed = JSON.parse(call.body) as { model?: string };
+        return {
+          body: JSON.stringify({ name: `cachedContents/cap-${creates}`, model: parsed.model }),
+        };
+      }
+      return googleReply('answer');
+    });
+    const tools = [
+      { type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } },
+    ];
+    const functionCache = await gatewayFixture.chat(
+      'gemini-capabilities',
+      { tools, google_cache: { mode: 'create', ttl_seconds: 60 } },
+      {
+        messages: [
+          { role: 'system', content: 'Static instructions' },
+          { role: 'user', content: 'Use lookup' },
+        ],
+      },
+    );
+    assert.equal(functionCache.status, 200, functionCache.text);
+    const plainCache = await gatewayFixture.chat(
+      'gemini-capabilities',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      {
+        messages: [
+          { role: 'system', content: 'Plain instructions' },
+          { role: 'user', content: 'Plain question' },
+        ],
+      },
+    );
+    assert.equal(plainCache.status, 200, plainCache.text);
+    assert.equal(creates, 2);
+    await f.service.writeModel(actor, {
+      action: 'update',
+      allowUnclassified: true,
+      model: {
+        id: 'gemini-capabilities',
+        accountId: 'google',
+        upstreamModelId: 'gemini-capabilities',
+        capabilities: ['text'],
+      },
+    });
+    const rejectedFunctionCache = await gatewayFixture.chat(
+      'gemini-capabilities',
+      { google_cache: { mode: 'reference', name: 'cachedContents/cap-1' } },
+      { messages: [{ role: 'user', content: 'Text-only function continuation' }] },
+    );
+    assert.equal(rejectedFunctionCache.status, 400);
+    assert.equal(rejectedFunctionCache.wire.length, 0);
+    assert.equal(creates, 2);
+    const plainContinuation = await gatewayFixture.chat(
+      'gemini-capabilities',
+      { google_cache: { mode: 'reference', name: 'cachedContents/cap-2' } },
+      { messages: [{ role: 'user', content: 'Text-only plain continuation' }] },
+    );
+    assert.equal(plainContinuation.status, 200, plainContinuation.text);
+    assert.equal(plainContinuation.wire.length, 1);
+    assert.equal(JSON.parse(plainContinuation.wire[0]!.body).cachedContent, 'cachedContents/cap-2');
+    assert.equal(creates, 2);
+  } finally {
+    await f.close();
+  }
+});

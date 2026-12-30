@@ -33,7 +33,7 @@ Ownership scopes bind the handle to the authenticated principal, provider accoun
 
 Reported Google `usageMetadata.cachedContentTokenCount` continues to project to `prompt_tokens_details.cached_tokens` for nonstream and stream paths; it is reported usage only and never bills or invents totals.
 
-Explicit cache metadata records whether the cached prefix contains function declarations or call/result history (including signed tool groups). That metadata is enforced through creation and owned reference lookup: explicit `reasoning_effort` rejects before paid cache creation and on reuse when the cached prefix has functions, and text-only tails preserve `generationConfig.thinkingConfig.thinkingBudget: 0` in line with [gemini-client-functions](gemini-client-functions.md).
+Explicit cache metadata records whether the cached prefix contains function declarations or call/result history (including signed tool groups). That metadata is enforced through creation and owned reference lookup: explicit `reasoning_effort` rejects before paid cache creation and on reuse when the cached prefix has functions, text-only tails preserve `generationConfig.thinkingConfig.thinkingBudget: 0` in line with [gemini-client-functions](gemini-client-functions.md), and owned reuse requires the current candidate registration to retain `tools` capability when the cached prefix has functions (otherwise `400` before dispatch), while plain-text cached references continue normally.
 
 ## Follow-up boundaries
 
