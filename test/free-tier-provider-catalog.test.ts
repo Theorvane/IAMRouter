@@ -104,7 +104,11 @@ test('native provider catalog includes stored metadata for every kind and live s
   assert.ok((QUOTA_UNITS as readonly string[]).includes('TPM'));
   assert.equal(isTokenQuotaUnit('TPM' as never), true);
   assert.equal(getProviderCatalogEntry('nvidia')?.forceSingleToolCall, true);
-  assert.equal(getProviderCatalogEntry('google')?.defaultQuota?.resetPolicy, 'midnight_pt');
+  assert.equal(getProviderCatalogEntry('google')?.category, 'standard');
+  assert.equal(getProviderCatalogEntry('google')?.billingTier, 'payg');
+  assert.equal(getProviderCatalogEntry('google')?.defaultQuota, null);
+  assert.equal(getStoredProviderCatalogEntry('google')?.billingTier, 'payg');
+  assert.equal(getStoredProviderCatalogEntry('google')?.defaultQuota, null);
   for (const closed of [
     'puter',
     'iteracompute',
@@ -129,6 +133,10 @@ test('native provider catalog includes stored metadata for every kind and live s
   const freeOnly = listProviderCatalog({ freeOnly: true });
   assert.ok(
     freeOnly.every((item) => item.billingTier === 'free' || item.billingTier === 'account'),
+  );
+  assert.equal(
+    freeOnly.some((item) => item.kind === 'google'),
+    false,
   );
 });
 

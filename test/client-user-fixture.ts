@@ -15,6 +15,9 @@ export function clientUserFixture(
               probabilityStreamPayloads(kind, {
                 mode: options.mode ?? 'text',
                 missingUsage: options.missingUsage ?? false,
+                ...(options.upstreamModelId === undefined
+                  ? {}
+                  : { model: options.upstreamModelId }),
               }),
             ),
         }

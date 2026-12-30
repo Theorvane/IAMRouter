@@ -56,6 +56,17 @@ function exact(value: Record<string, unknown>, allowed: readonly string[]): bool
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
+/** Keep validated caller property order on pass-through objects while dropping unknown/omitted keys. */
+function orderedObject(
+  source: Record<string, unknown>,
+  values: Record<string, unknown>,
+): Readonly<Record<string, unknown>> {
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) if (Object.hasOwn(values, key)) result[key] = values[key];
+  for (const key of Object.keys(values)) if (!Object.hasOwn(result, key)) result[key] = values[key];
+  return Object.freeze(result);
+}
+
 function snapshotCalls(value: unknown): readonly ChatFunctionCall[] {
   if (!Array.isArray(value)) throw new TypeError('Invalid chat messages');
   const length = value.length;
@@ -92,12 +103,12 @@ function snapshotCalls(value: unknown): readonly ChatFunctionCall[] {
     if (signatureUnits > MAX_GOOGLE_SIGNATURE_UNITS) throw new TypeError('Invalid chat messages');
     ids.add(id);
     calls.push(
-      Object.freeze({
+      orderedObject(call, {
         id,
         type: 'function',
         ...(extra === undefined ? {} : { extra_content: extra }),
-        function: Object.freeze({ name, arguments: argumentsValue }),
-      }),
+        function: orderedObject(operation, { name, arguments: argumentsValue }),
+      }) as unknown as ChatFunctionCall,
     );
   }
   return Object.freeze(calls);
@@ -139,7 +150,9 @@ export function snapshotChatMessages(value: unknown): readonly ChatMessage[] {
       )
         throw new TypeError('Invalid chat messages');
       pending.delete(toolCallId);
-      messages.push(Object.freeze({ role, content, tool_call_id: toolCallId }));
+      messages.push(
+        orderedObject(item, { role, content, tool_call_id: toolCallId }) as unknown as ChatMessage,
+      );
       continue;
     }
     const name = item.name;
@@ -186,7 +199,7 @@ export function snapshotChatMessages(value: unknown): readonly ChatMessage[] {
       const calls = snapshotCalls(toolCalls);
       for (const call of calls) pending.set(call.id, call.function.name);
       messages.push(
-        Object.freeze({
+        orderedObject(item, {
           role,
           content: content === undefined ? null : content,
           ...(name === undefined ? {} : { name }),
@@ -194,7 +207,7 @@ export function snapshotChatMessages(value: unknown): readonly ChatMessage[] {
           ...refusalContent,
           ...reasoningContent,
           ...detailContent,
-        }),
+        }) as unknown as ChatMessage,
       );
       continue;
     }
@@ -211,23 +224,23 @@ export function snapshotChatMessages(value: unknown): readonly ChatMessage[] {
       throw new TypeError('Invalid chat messages');
     if (role === 'assistant') {
       messages.push(
-        Object.freeze({
+        orderedObject(item, {
           role,
           content: content ?? null,
           ...(name === undefined ? {} : { name }),
           ...refusalContent,
           ...reasoningContent,
           ...detailContent,
-        }),
+        }) as unknown as ChatMessage,
       );
     } else {
       if (content === null || content === undefined) throw new TypeError('Invalid chat messages');
       messages.push(
-        Object.freeze({
+        orderedObject(item, {
           role,
           content,
           ...(name === undefined ? {} : { name }),
-        }),
+        }) as unknown as ChatMessage,
       );
     }
   }

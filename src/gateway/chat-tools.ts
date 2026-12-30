@@ -29,6 +29,17 @@ function keys(value: Record<string, unknown>, allowed: readonly string[]): boole
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
+/** Keep validated caller property order on pass-through objects while dropping omitted keys. */
+function orderedObject(
+  source: Record<string, unknown>,
+  values: Record<string, unknown>,
+): Readonly<Record<string, unknown>> {
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) if (Object.hasOwn(values, key)) result[key] = values[key];
+  for (const key of Object.keys(values)) if (!Object.hasOwn(result, key)) result[key] = values[key];
+  return Object.freeze(result);
+}
+
 function json(value: unknown, depth: number, seen: Set<object>, budget: { left: number }): unknown {
   if (--budget.left < 0 || depth > 64) throw new TypeError('Invalid function tool');
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
@@ -108,16 +119,16 @@ export function snapshotFunctionTools(value: unknown): readonly FunctionTool[] |
         rawParameters === undefined
           ? undefined
           : (json(rawParameters, 0, new Set(), budget) as Readonly<Record<string, unknown>>);
-      return Object.freeze({
-        type: 'function' as const,
+      return orderedObject(tool, {
+        type: 'function',
         ...(cacheControl === undefined ? {} : { cache_control: cacheControl }),
-        function: Object.freeze({
+        function: orderedObject(definition, {
           name,
           ...(description === undefined ? {} : { description }),
           ...(parameters === undefined ? {} : { parameters }),
           ...(strict === undefined ? {} : { strict }),
         }),
-      });
+      }) as unknown as FunctionTool;
     }),
   );
 }
@@ -140,7 +151,10 @@ export function snapshotToolChoice(value: unknown): ToolChoice | undefined {
     name.length > 64
   )
     throw new TypeError('Invalid tool choice');
-  return Object.freeze({ type: 'function', function: Object.freeze({ name }) });
+  return orderedObject(choice, {
+    type: 'function',
+    function: orderedObject(definition, { name }),
+  }) as unknown as ToolChoice;
 }
 
 export function snapshotParallelToolCalls(value: unknown): boolean | undefined {
