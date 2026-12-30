@@ -880,3 +880,19 @@ test('benign capability overflow cannot fall through to NVIDIA exact-ID promotio
     'chat',
   );
 });
+
+test('single-envelope text inputs preserve non-chat ID classifications', () => {
+  const ids = [
+    'text-embedding-3-small',
+    'mistral-embed',
+    'whisper-1',
+    'meta-llama/llama-prompt-guard-2-86m',
+  ];
+  const parsed = parseModelCatalog('openai', {
+    data: ids.map((id) => ({ id, input_modalities: ['text'] })),
+  });
+  assert.deepEqual(
+    parsed?.models.map((row) => row.modality),
+    ['embeddings', 'embeddings', 'audio', 'moderation'],
+  );
+});
