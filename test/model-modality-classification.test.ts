@@ -677,3 +677,89 @@ test('P2-2: modality labels enforce closed-set allow-list and drop credentials o
   assert.equal(catalog.models[1]?.modality, 'moderation');
   assert.equal(catalog.models[1]?.subModality, 'decision');
 });
+
+test('explicit denials and contrary output or endpoint evidence win over text and exact NVIDIA ID grants', () => {
+  const cases = [
+    {
+      id: 'poolside/laguna-xs-2.1',
+      entry: {
+        id: 'poolside/laguna-xs-2.1',
+        architecture: { output_modalities: ['text'] },
+        capabilities: { chat: false },
+      },
+      modality: 'unknown',
+    },
+    {
+      id: 'thinkingmachines/inkling-2-mini',
+      entry: {
+        id: 'thinkingmachines/inkling-2-mini',
+        architecture: { output_modalities: ['file'] },
+      },
+      modality: 'unknown',
+    },
+    {
+      id: 'thinkingmachines/inkling-2-small',
+      entry: {
+        id: 'thinkingmachines/inkling-2-small',
+        architecture: { output_modalities: ['text'] },
+        capabilities: { image_generation: true },
+      },
+      modality: 'image',
+    },
+    {
+      id: 'nvidia/cosmos-reason2-8b',
+      entry: {
+        id: 'nvidia/cosmos-reason2-8b',
+        architecture: { output_modalities: ['text'] },
+        supported_endpoint_types: ['/v1/embeddings'],
+      },
+      modality: 'embeddings',
+    },
+  ] as const;
+  for (const item of cases) {
+    const classified = classifyCatalogEntry('openai', item.id, item.entry, 'nvidia');
+    assert.equal(classified.modality, item.modality, item.id);
+    assert.equal(classified.classificationSource, 'provider', item.id);
+    assert.equal(isModelChatEligible(classified, item.id), false, item.id);
+    assert.equal(isModelChatEligible(classified, item.id, true), false, item.id);
+    const parsed = parseModelCatalog('openai', { data: [item.entry] });
+    assert.ok(parsed);
+    const discovered = parsed.models[0];
+    assert.ok(discovered);
+    assert.equal(discovered.chat, false, item.id);
+    assert.equal(discovered.modality, item.modality, item.id);
+    assert.equal(discovered.classificationSource, 'provider', item.id);
+    assert.equal(isModelChatEligible(discovered, item.id), false, item.id);
+  }
+  for (const id of [
+    'poolside/laguna-xs-2.1',
+    'thinkingmachines/inkling-2-mini',
+    'thinkingmachines/inkling-2-small',
+    'nvidia/cosmos-reason2-8b',
+  ]) {
+    const clean = classifyCatalogEntry('openai', id, { id }, 'nvidia');
+    assert.equal(clean.modality, 'chat', id);
+    assert.equal(clean.classificationSource, 'provider', id);
+    assert.equal(isModelChatEligible(clean, id), true, id);
+  }
+  const multimodal = classifyCatalogEntry('openai', 'gpt-4o', {
+    architecture: {
+      input_modalities: ['text', 'image', 'audio'],
+      output_modalities: ['text'],
+    },
+  });
+  assert.equal(multimodal.modality, 'chat');
+  assert.deepEqual(multimodal.inputModalities, ['text', 'image', 'audio']);
+  assert.deepEqual(multimodal.outputModalities, ['text']);
+  assert.equal(isModelChatEligible(multimodal, 'gpt-4o'), true);
+  const audioOnlyInputChat = classifyCatalogEntry('openai', 'gpt-4o-audio-preview', {
+    architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+  });
+  assert.equal(audioOnlyInputChat.modality, 'chat');
+  assert.equal(isModelChatEligible(audioOnlyInputChat, 'gpt-4o-audio-preview'), true);
+  const transcription = classifyCatalogEntry('openai', 'openai/whisper-large-v3', {
+    architecture: { input_modalities: ['audio'], output_modalities: ['text'] },
+  });
+  assert.equal(transcription.modality, 'audio');
+  assert.equal(transcription.subModality, 'transcription');
+});

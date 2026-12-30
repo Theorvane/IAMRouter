@@ -154,6 +154,8 @@ interface ModelRow {
   outputModalities?: string[];
   model?: RegisteredModel;
   recommended?: boolean;
+  /** A brand-new manual ID whose chat eligibility is left to the authoritative server write gate. */
+  serverValidate?: true;
 }
 /** What the last action on the Models page did, shown where the user is working. */
 interface Outcome {
@@ -233,6 +235,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   let models: RegisteredModel[] = [];
   let modelsById = new Map<string, RegisteredModel>();
   let limit: number | undefined;
+  let inventoryCount: number | undefined;
+  let suppressedModelIds = new Set<string>();
   let accounts: Account[] = [];
   let routers: Router[] = [];
   let saved = '[]';
@@ -352,8 +356,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     const raw = obj(value)?.healthStorage;
     return raw === 'available' || raw === 'missing' || raw === 'unavailable' ? raw : undefined;
   };
-  const isHardBlocked = (modality: ModelModality | undefined) => modality !== 'chat';
-  const needsConfirm = (_modality: ModelModality | undefined) => false;
   function executionOf(
     modality: ModelModality | undefined,
     _source: RegisteredModel['classificationSource'],
@@ -404,7 +406,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         ? tr(`Inferred: ${modalityLabel(modality)}`, `추정: ${modalityLabel(modality)}`)
         : modalityLabel(modality);
   }
-  let manualConfirm: undefined;
   function wireModel(model: RegisteredModel) {
     return {
       id: model.id,
@@ -777,7 +778,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
     if (code === 'reason:model_limit_reached') {
       const most = count(limit ?? 8192);
-      const now = count(models.length);
+      const now = count(inventory());
       return tr(
         `The limit is ${most} saved models and ${now} are saved. Turning models off does not free places; remove models you no longer need.`,
         `저장할 수 있는 모델은 최대 ${most}개이고 현재 ${now}개가 저장되어 있습니다. 모델을 꺼도 자리가 생기지 않으니 필요 없는 모델을 제거하세요.`,
@@ -861,6 +862,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (path === 'registered-models') {
       let first: Record<string, unknown> | undefined;
       const data: unknown[] = [];
+      const suppressed = new Set<string>();
       const cursors = new Set<string>();
       let after = '';
       do {
@@ -874,9 +876,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         if (!page || !Array.isArray(page.data) || page.data.length > 100)
           throw new Error('unavailable');
         first ??= page;
+        if (page.suppressedModelIds !== undefined) {
+          if (
+            !Array.isArray(page.suppressedModelIds) ||
+            !page.suppressedModelIds.every((entry) => isId(entry))
+          )
+            throw new Error('unavailable');
+          for (const entry of page.suppressedModelIds) suppressed.add(entry as string);
+        }
         data.push(...page.data);
         if (data.length > 8192) throw new Error('unavailable');
-        if (page.next === undefined) return { ...first, data };
+        if (page.next === undefined) return { ...first, data, suppressedModelIds: [...suppressed] };
         if (
           typeof page.next !== 'string' ||
           !isId(page.next) ||
@@ -1294,10 +1304,24 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       throw new Error('unavailable');
     return reported === undefined ? undefined : Number(reported);
   }
+  function parseInventory(value: unknown): number | undefined {
+    const reported = obj(value)?.inventoryCount;
+    if (reported !== undefined && !inside(reported, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error('unavailable');
+    return reported === undefined ? undefined : Number(reported);
+  }
+  function parseSuppressed(value: unknown): Set<string> {
+    const raw = obj(value)?.suppressedModelIds;
+    if (raw === undefined) return new Set();
+    if (!Array.isArray(raw) || !raw.every((entry) => isId(entry))) throw new Error('unavailable');
+    return new Set(raw as string[]);
+  }
   async function readModels() {
     const data = await request('registered-models');
     const next = parseModels(data);
     limit = parseLimit(data);
+    inventoryCount = parseInventory(data);
+    suppressedModelIds = parseSuppressed(data);
     sharedMetadata = parseSharedMetadata(data);
     healthStorage = parseHealthStorage(data);
     acceptModels(next);
@@ -1688,11 +1712,14 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     return ids;
   }
+  /** Total saved model inventory, including suppressed legacy rows hidden from primary menus. */
+  const inventory = () => inventoryCount ?? models.length;
   /** Places left for new models; undefined when the server does not report its limit. */
-  const places = () => (limit === undefined ? undefined : Math.max(0, limit - models.length));
+  const places = () => (limit === undefined ? undefined : Math.max(0, limit - inventory()));
   /** Turns rows on, reports the result and returns the IDs that the server confirmed. */
   async function turnOn(rows: readonly ModelRow[], providerSlug = ''): Promise<string[]> {
-    const canActivateRow = (row: ModelRow) => row.modality === 'chat';
+    const canActivateRow = (row: ModelRow) =>
+      row.modality === 'chat' || row.serverValidate === true;
     const usable = rows.filter((row) => canActivateRow(row) && row.account && !row.account.blocked);
     const free = places();
     if (free !== undefined && usable.filter((row) => !row.model).length > free)
@@ -1928,8 +1955,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       limit === undefined
         ? ''
         : tr(
-            ` ${count(models.length)} of ${count(limit)} saved.`,
-            ` ${count(limit)}개 중 ${count(models.length)}개 저장됨.`,
+            ` ${count(inventory())} of ${count(limit)} saved.`,
+            ` ${count(limit)}개 중 ${count(inventory())}개 저장됨.`,
           );
     report(
       [
@@ -2716,8 +2743,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       : {
           full: true,
           text: tr(
-            `${count(adding)} selected models are not saved yet, but only ${count(free)} ${free === 1 ? 'place is' : 'places are'} left (${count(models.length)} of ${count(limit)} saved). Select fewer, or remove saved models. Turning models off does not free places.`,
-            `선택한 모델 중 ${count(adding)}개가 아직 저장되지 않았지만 ${count(free)}자리만 남았습니다(${count(limit)}개 중 ${count(models.length)}개 저장됨). 선택을 줄이거나 저장된 모델을 제거하세요. 모델을 꺼도 자리가 생기지 않습니다.`,
+            `${count(adding)} selected models are not saved yet, but only ${count(free)} ${free === 1 ? 'place is' : 'places are'} left (${count(inventory())} of ${count(limit)} saved). Select fewer, or remove saved models. Turning models off does not free places.`,
+            `선택한 모델 중 ${count(adding)}개가 아직 저장되지 않았지만 ${count(free)}자리만 남았습니다(${count(limit)}개 중 ${count(inventory())}개 저장됨). 선택을 줄이거나 저장된 모델을 제거하세요. 모델을 꺼도 자리가 생기지 않습니다.`,
           ),
         };
   }
@@ -3119,8 +3146,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       limit === undefined
         ? ''
         : tr(
-            ` · ${count(models.length)} of ${count(limit)} saved`,
-            ` · ${count(limit)}개 중 ${count(models.length)}개 저장됨`,
+            ` · ${count(inventory())} of ${count(limit)} saved`,
+            ` · ${count(limit)}개 중 ${count(inventory())}개 저장됨`,
           )
     }${
       loading
@@ -3256,7 +3283,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                 manual.modelId,
                 (value) => {
                   manual.modelId = value;
-                  manualConfirm = undefined;
                 },
                 { commit: () => paintMore() },
               ),
@@ -3289,21 +3315,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               typedModel?.modality && modalitySet.has(typedModel.modality)
                 ? typedModel.modality
                 : typedDiscovered?.modality;
-            const typedSource =
-              typedModel?.classificationSource ?? typedDiscovered?.classificationSource;
-            const manualBlocked = typedId !== '' && typedModality !== 'chat';
             const manualNodes: PanelNode[] = [grid];
-            if (manualBlocked)
-              manualNodes.push(
-                el(
-                  'div',
-                  'mr-callout',
-                  tr(
-                    'Only provider-declared or positively classified chat models can be turned on.',
-                    '공급자가 채팅으로 명시했거나 채팅으로 분류된 모델만 켤 수 있습니다.',
-                  ),
-                ),
-              );
             const manualAdd = button(
               'manual:add',
               tr('Turn on model', '모델 켜기'),
@@ -3326,10 +3338,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   model?.modality && modalitySet.has(model.modality)
                     ? model.modality
                     : discovered?.modality;
-                if (modality !== 'chat') {
-                  report(reasonText('model_modality_unsupported').title, 'bad');
-                  return;
-                }
                 const slug = openRouter ? typed.slug.trim() : '';
                 const row: ModelRow = {
                   key: `${accountId}\n${newModelId(accountId, upstreamId)}`,
@@ -3337,8 +3345,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   accountId,
                   upstreamId,
                   ...(discovered?.basePath ? { basePath: discovered.basePath } : {}),
-                  chat: true,
-                  modality: 'chat',
+                  chat: modality === 'chat',
+                  // Known rows retain their modality; brand-new IDs are sent to the authoritative
+                  // server gate without being granted chat locally.
+                  modality: modality ?? 'embeddings',
+                  ...(modality === 'chat' ? {} : { serverValidate: true as const }),
                   ...(model?.classificationSource
                     ? { classificationSource: model.classificationSource }
                     : discovered?.classificationSource
@@ -3357,17 +3368,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               {
                 className: 'mr-btn mr-btn-primary',
                 write: true,
-                disabled: manualBlocked,
               },
             );
-            if (manualBlocked)
-              manualAdd.setAttribute(
-                'title',
-                tr(
-                  'Only chat models can be enabled for chat execution.',
-                  '채팅 모델만 채팅 실행을 위해 활성화할 수 있습니다.',
-                ),
-              );
             manualNodes.push(manualAdd);
 
             return manualNodes;
@@ -3548,9 +3550,13 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         // Validate everything first; one malformed part leaves the previous state in place.
         const nextModels = parseModels(modelData);
         const nextLimit = parseLimit(modelData);
+        const nextInventory = parseInventory(modelData);
+        const nextSuppressed = parseSuppressed(modelData);
         const nextRouters = parseRouters(routerData);
         accounts = parseAccounts(modelData, accountData);
         limit = nextLimit;
+        inventoryCount = nextInventory;
+        suppressedModelIds = nextSuppressed;
         sharedMetadata = parseSharedMetadata(modelData);
         healthStorage = parseHealthStorage(modelData);
         acceptModels(nextModels);
@@ -3862,7 +3868,12 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     const fitsPurpose = model ? modelFitsPurpose(router.purpose, model) : false;
     const warning = !model
-      ? tr('Model was removed', '삭제된 모델')
+      ? suppressedModelIds.has(entry.modelId)
+        ? tr(
+            'Hidden legacy model — unsupported, remove to clean up',
+            '숨겨진 레거시 모델 — 미지원, 정리하려면 제거',
+          )
+        : tr('Model was removed', '삭제된 모델')
       : !fitsPurpose
         ? tr('Skipped: not a chat model', '건너뜀: 채팅 모델이 아님')
         : !model.enabled
@@ -4628,6 +4639,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       const nextModels = parseModels(modelData);
       const nextRouters = parseRouters(routerData);
       accounts = parseAccounts(modelData, accountData);
+      inventoryCount = parseInventory(modelData);
+      suppressedModelIds = parseSuppressed(modelData);
       healthStorage = parseHealthStorage(modelData);
       acceptModels(nextModels);
       // Edits made while this was loading stay; saving them still checks the generation.

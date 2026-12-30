@@ -1765,9 +1765,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   ? await service.models.listModelPage(url.searchParams)
                   : await (async () => {
                       const full = await service.models.listProjectedModelsWithHealth();
+                      const suppressedModelIds = full.data
+                        .filter(
+                          (model) =>
+                            model.modality !== 'embeddings' &&
+                            model.execution.routingEligibility === 'unsupported_modality',
+                        )
+                        .map((model) => model.id);
                       return {
                         object: 'list' as const,
                         data: full.data,
+                        inventoryCount: full.data.length,
+                        suppressedModelIds,
                         healthStorage: full.healthStorage,
                       };
                     })()),

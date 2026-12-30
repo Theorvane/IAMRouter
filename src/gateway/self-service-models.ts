@@ -534,10 +534,31 @@ export function createSelfServiceModels(
   const durable = createDurableAuditConnection(connection, ['self_service_management_audit']);
   /** Bounded process-local provider classification cache; backed by optional shared SQL table when installed. */
   const MAX_OBSERVED_CLASSIFICATIONS = 65536;
-  const observedClassifications = new Map<string, ModelClassification>();
+  const observedClassifications = new Map<
+    string,
+    { readonly scope: string; readonly classification: ModelClassification }
+  >();
   const classificationKey = (accountId: string, upstreamModelId: string) =>
     `${accountId}\0${upstreamModelId}`;
   const accountProviderKinds = new Map<string, string>();
+  const accountScopes = new Map<string, string>();
+  const accountScope = (
+    providerKind: string,
+    updatedAtMs: unknown,
+    credentialUpdatedAtMs: unknown,
+  ) => `${providerKind}\0${updatedAtMs ?? ''}\0${credentialUpdatedAtMs ?? ''}`;
+  function invalidateAccountClassifications(accountId: string) {
+    const prefix = `${accountId}\0`;
+    for (const key of observedClassifications.keys())
+      if (key.startsWith(prefix)) observedClassifications.delete(key);
+    accountScopes.delete(accountId);
+  }
+  function setAccountIdentity(accountId: string, providerKind: string, scope: string) {
+    const previous = accountScopes.get(accountId);
+    if (previous !== undefined && previous !== scope) invalidateAccountClassifications(accountId);
+    accountProviderKinds.set(accountId, providerKind);
+    accountScopes.set(accountId, scope);
+  }
   async function loadProviderKinds(
     accountIds: readonly string[],
     client: Pick<MigrationTransaction, 'query'> = connection,
@@ -546,25 +567,36 @@ export function createSelfServiceModels(
     const found = new Map<string, string>();
     if (unique.length) {
       const result = await client.query(
-        'SELECT account_id,provider_kind FROM management_provider_accounts WHERE account_id=ANY($1::text[])',
+        `SELECT account_id,provider_kind,updated_at_ms::text AS updated_at_ms,
+          credential_updated_at_ms::text AS credential_updated_at_ms
+         FROM management_provider_accounts WHERE account_id=ANY($1::text[])`,
         [unique],
       );
+      const seen = new Set<string>();
       for (const value of result.rows) {
         const row = selfServiceRow(value);
         if (typeof row.account_id !== 'string' || typeof row.provider_kind !== 'string') continue;
-        accountProviderKinds.set(row.account_id, row.provider_kind);
+        const scope = accountScope(
+          row.provider_kind,
+          row.updated_at_ms,
+          row.credential_updated_at_ms,
+        );
+        setAccountIdentity(row.account_id, row.provider_kind, scope);
         found.set(row.account_id, row.provider_kind);
+        seen.add(row.account_id);
+      }
+      for (const accountId of unique) {
+        if (seen.has(accountId)) continue;
+        if (accountProviderKinds.has(accountId) || accountScopes.has(accountId))
+          invalidateAccountClassifications(accountId);
+        accountProviderKinds.delete(accountId);
+        accountScopes.delete(accountId);
       }
     }
     return found;
   }
   function visibleManagedModality(modality: ModelClassification['modality']): boolean {
     return modality === 'chat' || modality === 'embeddings';
-  }
-  function visibleManagedModel(accountId: string, upstreamModelId: string): boolean {
-    const classification = classifyModel(accountId, upstreamModelId);
-    if (classification.modality === 'embeddings') return true;
-    return isModelChatEligible(classification, upstreamModelId);
   }
   const metadataFailures = new Map<'read' | 'write', string>();
   const metadataRetryAt = new Map<'read' | 'write', number>();
@@ -607,7 +639,10 @@ export function createSelfServiceModels(
       const oldest = observedClassifications.keys().next().value;
       if (oldest !== undefined) observedClassifications.delete(oldest);
     }
-    observedClassifications.set(key, classification);
+    observedClassifications.set(key, {
+      scope: accountScopes.get(accountId) ?? '',
+      classification,
+    });
   }
   const EXPECTED_METADATA_COLUMNS = 9;
   async function probeMetadataTable(
@@ -899,10 +934,12 @@ export function createSelfServiceModels(
     }
   }
   function classifyModel(accountId: string, upstreamModelId: string): ModelClassification {
-    return (
-      observedClassifications.get(classificationKey(accountId, upstreamModelId)) ??
-      classifyModelId(upstreamModelId, accountProviderKinds.get(accountId))
-    );
+    const key = classificationKey(accountId, upstreamModelId);
+    const cached = observedClassifications.get(key);
+    const scope = accountScopes.get(accountId) ?? '';
+    if (cached && cached.scope === scope) return cached.classification;
+    if (cached) observedClassifications.delete(key);
+    return classifyModelId(upstreamModelId, accountProviderKinds.get(accountId));
   }
   function projectModel(
     model: RegisteredModel,
@@ -1099,14 +1136,19 @@ export function createSelfServiceModels(
       connection,
     );
     const matched: typeof parsedRows = [];
+    const suppressedModelIds: string[] = [];
     for (const entry of parsedRows) {
       const classification = classifyModel(entry.model.accountId, entry.model.upstreamModelId);
+      const globallyVisible =
+        classification.modality === 'embeddings' ||
+        isModelChatEligible(classification, entry.model.upstreamModelId);
+      if (!globallyVisible) suppressedModelIds.push(entry.model.id);
       // Suppressed legacy non-chat/unknown rows never consume paged slots or counts.
       if (modality === 'embeddings') {
         if (classification.modality !== 'embeddings') continue;
       } else if (modality === 'chat') {
         if (!isModelChatEligible(classification, entry.model.upstreamModelId)) continue;
-      } else if (!visibleManagedModel(entry.model.accountId, entry.model.upstreamModelId)) {
+      } else if (!globallyVisible) {
         continue;
       }
       matched.push(entry);
@@ -1133,6 +1175,8 @@ export function createSelfServiceModels(
       data,
       ...(matched.length > data.length ? { next: data.at(-1)?.id } : {}),
       limit: MODEL_LIMIT,
+      inventoryCount: parsedRows.length,
+      suppressedModelIds,
       healthStorage: health.status,
     };
   }
@@ -1173,7 +1217,11 @@ export function createSelfServiceModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
   ) {
     const result = await client.query(
-      'SELECT account_id,provider_kind,auth_mechanism,origin,enabled,credential_ref,credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy FROM management_provider_accounts WHERE account_id=$1',
+      `SELECT account_id,provider_kind,auth_mechanism,origin,enabled,credential_ref,
+        credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy,
+        updated_at_ms::text AS updated_at_ms,
+        credential_updated_at_ms::text AS credential_updated_at_ms
+       FROM management_provider_accounts WHERE account_id=$1`,
       [accountId],
     );
     if (result.rows.length !== 1) throw new SelfServiceError(404, 'account_not_found');
@@ -1190,7 +1238,11 @@ export function createSelfServiceModels(
     if (typeof row.credential_ref !== 'string' || !row.credential_ref)
       throw new SelfServiceError(400, 'account_credential_missing');
     const providerKind = String(row.provider_kind);
-    accountProviderKinds.set(accountId, providerKind);
+    setAccountIdentity(
+      accountId,
+      providerKind,
+      accountScope(providerKind, row.updated_at_ms, row.credential_updated_at_ms),
+    );
     const catalog = getProviderCatalogEntry(providerKind);
     const dialect = selfServiceDialect(providerKind);
     if (!catalog) throw new SelfServiceError(400, 'account_provider_retired');

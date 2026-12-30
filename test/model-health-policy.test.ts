@@ -583,3 +583,35 @@ test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
   assert.ok(MODEL_HEALTH_REASON_CODES.includes('origin_blocked'));
   assert.ok(MODEL_HEALTH_REASON_CODES.includes('manual_reset'));
 });
+
+test('Layer 2 prefers generated audio and non-text outputs over text while audio input to text output remains chat', () => {
+  const generatedAudio = classifyModelHealthModality('custom-model-v1', {
+    input_modalities: ['text'],
+    output_modalities: ['text', 'audio'],
+  });
+  assert.equal(generatedAudio.modality, 'audio-tts');
+  assert.equal(generatedAudio.chatEligibleByDefault, false);
+  assert.equal(isEligibleForChatRouting(generatedAudio, true), false);
+
+  const generatedFile = classifyModelHealthModality('custom-model-v1', {
+    input_modalities: ['text'],
+    output_modalities: ['text', 'file'],
+  });
+  assert.notEqual(generatedFile.modality, 'chat');
+  assert.equal(generatedFile.chatEligibleByDefault, false);
+
+  const multimodal = classifyModelHealthModality('gpt-4o-audio-preview', {
+    input_modalities: ['audio'],
+    output_modalities: ['text'],
+  });
+  assert.equal(multimodal.modality, 'chat');
+  assert.equal(multimodal.chatEligibleByDefault, true);
+  assert.equal(isEligibleForChatRouting(multimodal), true);
+
+  const contradiction = classifyModelHealthModality('custom-model-v1', {
+    output_modalities: ['text'],
+    capabilities: { image_generation: true },
+  });
+  assert.equal(contradiction.modality, 'image');
+  assert.equal(contradiction.chatEligibleByDefault, false);
+});
