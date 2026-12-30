@@ -7419,184 +7419,193 @@ for (const entry of conflictingDeclarations) {
     assert.equal(parsed?.models[0]?.chat, false);
   });
 }
-for (const [scenario, entries] of [
+const nonChatTasks = [
+  { id: 'poolside/laguna-xs-2.1', type: 'completion' },
+  { id: 'thinkingmachines/inkling-2-mini', task: 'text-completion' },
+  { id: 'thinkingmachines/inkling-2-small', pipeline_tag: 'token-classification' },
+  { id: 'nvidia/cosmos-reason2-8b', type: 'ner' },
+] as const;
+
+for (const [scenario, contradictoryEntries] of [
   ['original', originalExclusions],
+  ['bare task', nonChatTasks],
+  ['text-output task', nonChatTasks.map((entry) => ({ ...entry, output_modalities: ['text'] }))],
   ['conflicting', conflictingDeclarations],
 ] as const) {
-  test(`NVIDIA ${scenario} exclusions survive parsing, discovery, writes and reload while clean IDs stay chat`, () =>
-    verifyNvidiaExclusions(entries));
-}
-async function verifyNvidiaExclusions(contradictoryEntries: readonly { readonly id: string }[]) {
-  const f = await executionFixture();
-  try {
-    await f.db.exec(
-      await readFile(
-        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
-        'utf8',
-      ),
-    );
-    for (const accountId of ['nvidia-bad', 'nvidia-good']) {
-      await f.accounts.write(actor, {
-        action: 'create',
-        accountId,
-        providerKind: 'nvidia',
-        origin: 'https://integrate.api.nvidia.com',
-        label: accountId,
-        enabled: true,
-        credential: `synthetic-${accountId}-key`,
+  test(`NVIDIA ${scenario} exclusions survive parsing, discovery, writes and reload while clean IDs stay chat`, async () => {
+    const f = await executionFixture();
+    try {
+      await f.db.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+          'utf8',
+        ),
+      );
+      for (const accountId of ['nvidia-bad', 'nvidia-good']) {
+        await f.accounts.write(actor, {
+          action: 'create',
+          accountId,
+          providerKind: 'nvidia',
+          origin: 'https://integrate.api.nvidia.com',
+          label: accountId,
+          enabled: true,
+          credential: `synthetic-${accountId}-key`,
+        });
+      }
+      const parsed = parseModelCatalog('openai', { data: contradictoryEntries });
+      assert.ok(parsed);
+      assert.equal(parsed.models.length, 4);
+      assert.ok(!JSON.stringify(parsed).includes('mesh'));
+      for (const entry of parsed.models) {
+        assert.equal(entry.chat, false, entry.id);
+        assert.notEqual(entry.modality, 'chat', entry.id);
+        assert.equal(entry.classificationSource, 'provider', entry.id);
+      }
+      const runtime = f.runtime({
+        httpsRequest: syntheticHttps((body) =>
+          body
+            ? {
+                status: 200,
+                body: f.completion((JSON.parse(body) as { model: string }).model),
+              }
+            : {
+                status: 200,
+                body: JSON.stringify({
+                  data: contradictoryEntries.map((entry) => structuredClone(entry)),
+                }),
+              },
+        ),
       });
-    }
-    const parsed = parseModelCatalog('openai', { data: contradictoryEntries });
-    assert.ok(parsed);
-    assert.equal(parsed.models.length, 4);
-    assert.ok(!JSON.stringify(parsed).includes('mesh'));
-    for (const entry of parsed.models) {
-      assert.equal(entry.chat, false, entry.id);
-      assert.notEqual(entry.modality, 'chat', entry.id);
-      assert.equal(entry.classificationSource, 'provider', entry.id);
-    }
-    const runtime = f.runtime({
-      httpsRequest: syntheticHttps((body) =>
-        body
-          ? {
-              status: 200,
-              body: f.completion((JSON.parse(body) as { model: string }).model),
-            }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                data: contradictoryEntries.map((entry) => structuredClone(entry)),
-              }),
+      runtime.admitDiscovery('user:admin');
+      const discovered = await runtime.discover('nvidia-bad', { refresh: true });
+      assert.deepEqual(discovered.data, []);
+      const metadataRows = async (accountId: string) =>
+        (
+          await f.connection.query(
+            'SELECT upstream_model_id, primary_modality, classification_source FROM self_service_model_metadata WHERE account_id=$1 ORDER BY upstream_model_id',
+            [accountId],
+          )
+        ).rows as {
+          upstream_model_id: string;
+          primary_modality: string;
+          classification_source: string;
+        }[];
+      const stored = await metadataRows('nvidia-bad');
+      assert.equal(stored.length, 4);
+      assert.ok(stored.every((row) => row.primary_modality !== 'chat'));
+      assert.ok(stored.every((row) => row.classification_source === 'provider'));
+      for (const [index, entry] of contradictoryEntries.entries()) {
+        await assert.rejects(
+          f.service.writeModel(actor, {
+            action: 'create',
+            model: {
+              id: `bad-${index}`,
+              accountId: 'nvidia-bad',
+              upstreamModelId: entry.id,
+              enabled: true,
             },
-      ),
-    });
-    runtime.admitDiscovery('user:admin');
-    const discovered = await runtime.discover('nvidia-bad', { refresh: true });
-    assert.deepEqual(discovered.data, []);
-    const metadataRows = async (accountId: string) =>
-      (
+          }),
+          (error: unknown) =>
+            error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+          entry.id,
+        );
         await f.connection.query(
-          'SELECT upstream_model_id, primary_modality, classification_source FROM self_service_model_metadata WHERE account_id=$1 ORDER BY upstream_model_id',
-          [accountId],
-        )
-      ).rows as {
-        upstream_model_id: string;
-        primary_modality: string;
-        classification_source: string;
-      }[];
-    const stored = await metadataRows('nvidia-bad');
-    assert.equal(stored.length, 4);
-    assert.ok(stored.every((row) => row.primary_modality !== 'chat'));
-    assert.ok(stored.every((row) => row.classification_source === 'provider'));
-    for (const [index, entry] of contradictoryEntries.entries()) {
-      await assert.rejects(
-        f.service.writeModel(actor, {
+          'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
+          [
+            `legacy-bad-${index}`,
+            'nvidia-bad',
+            JSON.stringify({
+              id: `legacy-bad-${index}`,
+              accountId: 'nvidia-bad',
+              upstreamModelId: entry.id,
+              basePath: '/v1',
+              enabled: true,
+              capabilities: ['text'],
+              maxInputTokens: 32768,
+              maxOutputTokens: 4096,
+              liabilityCeilingUsd: '1',
+              timeoutMs: 30000,
+            }),
+            1000,
+          ],
+        );
+      }
+      const reloaded = createSelfServiceModels({
+        connection: f.connection,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+      });
+      const projected = new Map(
+        (await reloaded.listProjectedModels()).map((entry) => [entry.id, entry]),
+      );
+      for (const [index, entry] of contradictoryEntries.entries()) {
+        const row = projected.get(`legacy-bad-${index}`);
+        assert.notEqual(row?.modality, 'chat', entry.id);
+        assert.equal(row?.execution.routingEligibility, 'unsupported_modality', entry.id);
+      }
+      assert.ok(
+        !(await reloaded.registry()).mappings.some((entry) =>
+          entry.alias.startsWith('legacy-bad-'),
+        ),
+      );
+
+      const cleanIds = [
+        'poolside/laguna-xs-2.1',
+        'thinkingmachines/inkling-2-mini',
+        'thinkingmachines/inkling-2-small',
+        'nvidia/cosmos-reason2-8b',
+      ] as const;
+      const goodRuntime = f.runtime({
+        httpsRequest: syntheticHttps((body) =>
+          body
+            ? {
+                status: 200,
+                body: f.completion((JSON.parse(body) as { model: string }).model),
+              }
+            : {
+                status: 200,
+                body: JSON.stringify({
+                  data: cleanIds.map((id) => ({ id })),
+                }),
+              },
+        ),
+      });
+      goodRuntime.admitDiscovery('user:admin');
+      const goodDiscovered = await goodRuntime.discover('nvidia-good', { refresh: true });
+      assert.deepEqual(goodDiscovered.data.map((entry) => entry.id).sort(), [...cleanIds].sort());
+      assert.ok(
+        goodDiscovered.data.every((entry) => 'modality' in entry && entry.modality === 'chat'),
+      );
+      for (const [index, id] of cleanIds.entries()) {
+        await reloaded.writeModel(actor, {
           action: 'create',
           model: {
-            id: `bad-${index}`,
-            accountId: 'nvidia-bad',
-            upstreamModelId: entry.id,
+            id: `good-${index}`,
+            accountId: 'nvidia-good',
+            upstreamModelId: id,
             enabled: true,
           },
-        }),
-        (error: unknown) =>
-          error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
-        entry.id,
-      );
-      await f.connection.query(
-        'INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms) VALUES($1,$2,$3::jsonb,$4)',
-        [
-          `legacy-bad-${index}`,
-          'nvidia-bad',
-          JSON.stringify({
-            id: `legacy-bad-${index}`,
-            accountId: 'nvidia-bad',
-            upstreamModelId: entry.id,
-            basePath: '/v1',
-            enabled: true,
-            capabilities: ['text'],
-            maxInputTokens: 32768,
-            maxOutputTokens: 4096,
-            liabilityCeilingUsd: '1',
-            timeoutMs: 30000,
-          }),
-          1000,
-        ],
-      );
-    }
-    const reloaded = createSelfServiceModels({
-      connection: f.connection,
-      wrappingKeyFile: f.keyFile,
-      now: () => 1000,
-    });
-    const projected = new Map(
-      (await reloaded.listProjectedModels()).map((entry) => [entry.id, entry]),
-    );
-    for (const [index, entry] of contradictoryEntries.entries()) {
-      const row = projected.get(`legacy-bad-${index}`);
-      assert.notEqual(row?.modality, 'chat', entry.id);
-      assert.equal(row?.execution.routingEligibility, 'unsupported_modality', entry.id);
-    }
-    assert.ok(
-      !(await reloaded.registry()).mappings.some((entry) => entry.alias.startsWith('legacy-bad-')),
-    );
-
-    const cleanIds = [
-      'poolside/laguna-xs-2.1',
-      'thinkingmachines/inkling-2-mini',
-      'thinkingmachines/inkling-2-small',
-      'nvidia/cosmos-reason2-8b',
-    ] as const;
-    const goodRuntime = f.runtime({
-      httpsRequest: syntheticHttps((body) =>
-        body
-          ? {
-              status: 200,
-              body: f.completion((JSON.parse(body) as { model: string }).model),
-            }
-          : {
-              status: 200,
-              body: JSON.stringify({
-                data: cleanIds.map((id) => ({ id })),
-              }),
-            },
-      ),
-    });
-    goodRuntime.admitDiscovery('user:admin');
-    const goodDiscovered = await goodRuntime.discover('nvidia-good', { refresh: true });
-    assert.deepEqual(goodDiscovered.data.map((entry) => entry.id).sort(), [...cleanIds].sort());
-    assert.ok(
-      goodDiscovered.data.every((entry) => 'modality' in entry && entry.modality === 'chat'),
-    );
-    for (const [index, id] of cleanIds.entries()) {
-      await reloaded.writeModel(actor, {
-        action: 'create',
-        model: {
-          id: `good-${index}`,
-          accountId: 'nvidia-good',
-          upstreamModelId: id,
-          enabled: true,
-        },
+        });
+      }
+      const goodReader = createSelfServiceModels({
+        connection: f.connection,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
       });
+      const goodProjected = new Map(
+        (await goodReader.listProjectedModels()).map((entry) => [entry.id, entry]),
+      );
+      const mappings = (await goodReader.registry()).mappings;
+      for (const [index, id] of cleanIds.entries()) {
+        const row = goodProjected.get(`good-${index}`);
+        assert.ok(mappings.some((entry) => entry.alias === row?.id));
+        assert.equal(row?.modality, 'chat', id);
+        assert.equal(row?.execution.routingEligibility, 'eligible', id);
+      }
+    } finally {
+      await f.close();
     }
-    const goodReader = createSelfServiceModels({
-      connection: f.connection,
-      wrappingKeyFile: f.keyFile,
-      now: () => 1000,
-    });
-    const goodProjected = new Map(
-      (await goodReader.listProjectedModels()).map((entry) => [entry.id, entry]),
-    );
-    const mappings = (await goodReader.registry()).mappings;
-    for (const [index, id] of cleanIds.entries()) {
-      const row = goodProjected.get(`good-${index}`);
-      assert.ok(mappings.some((entry) => entry.alias === row?.id));
-      assert.equal(row?.modality, 'chat', id);
-      assert.equal(row?.execution.routingEligibility, 'eligible', id);
-    }
-  } finally {
-    await f.close();
-  }
+  });
 }
 
 for (const shared of [false, true]) {

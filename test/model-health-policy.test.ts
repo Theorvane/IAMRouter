@@ -615,3 +615,27 @@ test('Layer 2 prefers generated audio and non-text outputs over text while audio
   assert.equal(contradiction.modality, 'image');
   assert.equal(contradiction.chatEligibleByDefault, false);
 });
+
+for (const [media, modality] of [
+  ['audio', 'audio-tts'],
+  ['video', 'other'],
+] as const) {
+  test(`Layer 2 distinguishes ${media} generation from input-only support`, () => {
+    const metadata = { input_modalities: ['text', media], output_modalities: ['text'] };
+    const input = classifyModelHealthModality('gpt-4o', {
+      ...metadata,
+      capabilities: { [media]: true },
+    });
+    assert.equal(input.modality, 'chat');
+    assert.equal(isEligibleForChatRouting(input), true);
+    for (const flag of [`${media}_generation`, `text_to_${media}`]) {
+      const generated = classifyModelHealthModality('gpt-4o', {
+        ...metadata,
+        capabilities: { [media]: true, [flag]: true },
+      });
+      assert.equal(generated.modality, modality, flag);
+      assert.equal(generated.chatEligibleByDefault, false, flag);
+      assert.equal(isEligibleForChatRouting(generated, true), false, flag);
+    }
+  });
+}

@@ -57,6 +57,8 @@
 
 ## TDD plan
 
+- Round 3 covers completion and classification tasks before exact-ID or text grants, explicit audio and video generation versus input-only health controls, and a bounded test-only timer for the synthetic stalled request. Exercise bare and text-output task declarations through registry reload.
+
 - Round 2 regressions cover cooldown edits with and without shared metadata, contradictory provider declarations through reload, input-only media, and full saved counts across cursors and searches. Preserve provider and credential cache boundaries and remove duplicate checks.
 
 - First behavior-focused test or contract case and expected red result:

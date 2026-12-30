@@ -796,3 +796,28 @@ test('text output cannot override other declared outputs or generation methods',
     assert.equal(result.classificationSource, 'provider');
   }
 });
+
+test('provider completion and classification tasks override exact NVIDIA IDs and text output', () => {
+  const id = 'poolside/laguna-xs-2.1';
+  for (const type of [
+    'completion',
+    'completions',
+    'text-completion',
+    'token-classification',
+    'text-classification',
+    'ner',
+    'pii',
+    'moderation',
+    'guard',
+    'safety',
+    'video',
+    'text-to-video',
+  ]) {
+    for (const entry of [{ type }, { type, output_modalities: ['text'] }]) {
+      const classification = classifyCatalogEntry('openai', id, entry, 'nvidia');
+      assert.equal(classification.classificationSource, 'provider', type);
+      assert.notEqual(classification.modality, 'chat', type);
+      assert.equal(isModelChatEligible(classification, id), false, type);
+    }
+  }
+});

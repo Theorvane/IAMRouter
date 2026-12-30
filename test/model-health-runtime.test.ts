@@ -1949,7 +1949,11 @@ test('runtime propagates started timeout to defer remaining account rows while k
       if (modelId === 'beta-0') return { status: 503, body: '{}' };
       return { body: okCompletion(modelId) };
     });
-    const result = await chat(runtime, principal, 'router/defer');
+    // The hanging mock has no socket to keep the unreferenced runtime deadline alive.
+    const keepAlive = setTimeout(() => {}, 5_000);
+    const result = await chat(runtime, principal, 'router/defer').finally(() =>
+      clearTimeout(keepAlive),
+    );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.deepEqual(calls, ['alpha-0', 'beta-0', 'beta-1']);
     const trace = (

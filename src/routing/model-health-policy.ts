@@ -656,7 +656,15 @@ function classifyDeclaredMetadata(
     if (caps.transcription === true || caps.stt === true || caps.asr === true) {
       return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
     }
-    if (caps.tts === true || caps.speech === true) {
+    if (caps.video_generation === true || caps.text_to_video === true) {
+      return modalityResult('other', 'metadata', 'metadata_other');
+    }
+    if (
+      caps.audio_generation === true ||
+      caps.text_to_audio === true ||
+      caps.tts === true ||
+      caps.speech === true
+    ) {
       return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
     }
     if (caps.moderation === true) {

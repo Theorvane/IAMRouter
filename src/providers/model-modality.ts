@@ -508,6 +508,17 @@ function classifyDeclaredLabel(
       outputModalities: outputModalities ?? Object.freeze(['moderation'] as const),
     });
   }
+  // The provider schema has no dedicated completion or token-classification modality.
+  if (
+    value === 'completion' ||
+    value === 'completions' ||
+    value === 'text-completion' ||
+    value === 'token-classification' ||
+    value === 'ner' ||
+    value === 'pii'
+  ) {
+    return buildClassification('unknown', 'provider', io);
+  }
   if (value === 'decision' || value === 'decisions') {
     return buildClassification('moderation', 'provider', {
       ...io,
