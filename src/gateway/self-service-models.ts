@@ -36,6 +36,10 @@ import {
   verifiedFreeModelPath,
   verifiedFreeProviderBasePath,
 } from '../providers/provider-catalog.ts';
+import {
+  REVIEWED_VISION_CATALOG,
+  resolveVisionSupport,
+} from '../providers/reviewed-vision-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
 import type {
   HealthModelModality,
@@ -526,6 +530,10 @@ function isAllowedCatalogModel(
   if (!isFreeCatalogOnlyProviderKind(providerKind)) return true;
   return isVerifiedFreeModelPair(providerKind, upstreamModelId, basePath, 'chat');
 }
+// Console and inference services can use different pools in the same process.
+// A failed denial must outlive cache eviction and successful reads of older evidence.
+const failedVisionDenials = new Map<string, number>();
+
 export function createSelfServiceModels(
   ports: Omit<SelfServiceModelPorts, 'connection'> & {
     readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
@@ -541,6 +549,8 @@ export function createSelfServiceModels(
   >();
   const classificationKey = (accountId: string, upstreamModelId: string) =>
     `${accountId}\0${upstreamModelId}`;
+  const denialKey = (accountId: string, id: string) =>
+    `${ports.wrappingKeyFile}\0${classificationKey(accountId, id)}`;
   const accountProviderKinds = new Map<string, string>();
   const accountScopes = new Map<string, string>();
   const accountScope = (
@@ -744,7 +754,12 @@ export function createSelfServiceModels(
     if (!isModelModality(modality)) return undefined;
     const rawSub = row.sub_modality;
     const subModality = isModelSubModality(rawSub) ? rawSub : undefined;
-    const inputModalities = sanitizeIoModalityList(row.input_modalities);
+    // Earlier writers stored only nonempty sanitized lists or NULL. Reserve [] for
+    // confirmed Google omissions and restore the synthesized text default on read.
+    const omitted = Array.isArray(row.input_modalities) && row.input_modalities.length === 0;
+    const inputModalities = omitted
+      ? Object.freeze(['text'] as const)
+      : sanitizeIoModalityList(row.input_modalities);
     const outputModalities = sanitizeIoModalityList(row.output_modalities);
     const rawSource = row.classification_source;
     const classificationSource: ClassificationSource =
@@ -755,6 +770,7 @@ export function createSelfServiceModels(
       modality === 'chat' ? Object.freeze(['/v1/chat/completions'] as const) : Object.freeze([]);
     return Object.freeze({
       modality,
+      ...(omitted ? { googleInputOmitted: true as const } : {}),
       ...(subModality !== undefined ? { subModality } : {}),
       ...(inputModalities !== undefined ? { inputModalities } : {}),
       ...(outputModalities !== undefined ? { outputModalities } : {}),
@@ -767,8 +783,22 @@ export function createSelfServiceModels(
     entries: readonly (CatalogEntry | { readonly id: string; readonly chat?: boolean })[],
     client: Pick<MigrationTransaction, 'query'> = connection,
     inTransaction = false,
+    binding?: { readonly origin: string; readonly basePath: string },
   ): Promise<void> {
+    const observedAtMs = now();
     const providerKind = (await loadProviderKinds([accountId], client)).get(accountId);
+    const provider = getProviderCatalogEntry(providerKind ?? '');
+    const dialect = selfServiceDialect(providerKind ?? '');
+    const observation = {
+      origin: binding?.origin ?? provider?.defaultOrigin ?? '',
+      basePath:
+        binding?.basePath ?? (dialect === 'openai' && provider ? provider.apiBasePath : '/v1'),
+      providerKind: providerKind ?? '',
+      dialect: dialect ?? '',
+      nowMs: observedAtMs,
+    };
+    const deniedIds: string[] = [];
+    const unboundIds = new Set<string>();
     const persistable: {
       upstreamModelId: string;
       modality: string;
@@ -808,22 +838,56 @@ export function createSelfServiceModels(
             : Object.freeze([]),
       });
       cacheClassification(accountId, entry.id, normalized);
+      // Resolve before encoding Google omissions. Validate citations only for matching IDs.
+      const reviewed = REVIEWED_VISION_CATALOG.filter((row) => row.upstreamModelId === entry.id);
+      const support = resolveVisionSupport(
+        {
+          ...observation,
+          upstreamModelId: entry.id,
+          classification: entry.googleInputOmitted
+            ? { ...normalized, googleInputOmitted: true }
+            : normalized,
+        },
+        reviewed,
+      );
+      if (!support) {
+        deniedIds.push(entry.id);
+        // The shared key omits origin and path. A bare row that failed review here
+        // cannot attest a chat endpoint for image use on a different binding.
+        if (
+          reviewed.length &&
+          normalized.modality === 'chat' &&
+          (normalized.classificationSource !== 'provider' || entry.googleInputOmitted)
+        )
+          unboundIds.add(entry.id);
+      }
       persistable.push({
         upstreamModelId: entry.id,
         modality: normalized.modality,
         ...(normalized.subModality !== undefined ? { subModality: normalized.subModality } : {}),
         ...(normalized.inputModalities !== undefined
-          ? { inputModalities: normalized.inputModalities }
+          ? {
+              inputModalities:
+                providerKind === 'google' && entry.googleInputOmitted
+                  ? []
+                  : normalized.inputModalities,
+            }
           : {}),
         ...(normalized.outputModalities !== undefined
           ? { outputModalities: normalized.outputModalities }
           : {}),
-        supportedEndpoints: normalized.supportedEndpoints,
+        supportedEndpoints: unboundIds.has(entry.id) ? [] : normalized.supportedEndpoints,
         classificationSource: normalized.classificationSource,
       });
     }
     if (!persistable.length) return;
-    if (now() < (metadataRetryAt.get('write') ?? 0)) return;
+    const rememberDenials = () => {
+      for (const id of deniedIds) {
+        const key = denialKey(accountId, id);
+        failedVisionDenials.set(key, Math.max(observedAtMs, failedVisionDenials.get(key) ?? 0));
+      }
+    };
+    if (now() < (metadataRetryAt.get('write') ?? 0)) return rememberDenials();
     // Canonical PK ordering prevents deadlocks under concurrent reverse-order upserts.
     persistable.sort((a, b) =>
       a.upstreamModelId < b.upstreamModelId ? -1 : a.upstreamModelId > b.upstreamModelId ? 1 : 0,
@@ -859,11 +923,19 @@ export function createSelfServiceModels(
           supported_endpoints = EXCLUDED.supported_endpoints,
           classification_source = EXCLUDED.classification_source,
           observed_at_ms = EXCLUDED.observed_at_ms
-        WHERE self_service_model_metadata.observed_at_ms <= EXCLUDED.observed_at_ms`,
-          [accountId, now(), JSON.stringify(persistable)],
+        WHERE self_service_model_metadata.observed_at_ms < EXCLUDED.observed_at_ms
+           OR (self_service_model_metadata.observed_at_ms = EXCLUDED.observed_at_ms
+               AND EXCLUDED.upstream_model_id = ANY($4::text[])
+               AND (EXCLUDED.upstream_model_id <> ALL($5::text[])
+                    OR self_service_model_metadata.classification_source <> 'provider'
+                    OR self_service_model_metadata.input_modalities @> '["image"]'::jsonb
+                    OR self_service_model_metadata.input_modalities = '[]'::jsonb))
+        RETURNING upstream_model_id`,
+          [accountId, observedAtMs, JSON.stringify(persistable), deniedIds, [...unboundIds]],
         );
       },
     );
+    if (written === undefined || typeof written === 'string') rememberDenials();
     if (written === undefined) {
       lastWriteDegraded = true;
       noteMetadataStatus('unavailable', 'write_failed', 'write');
@@ -871,6 +943,16 @@ export function createSelfServiceModels(
     } else if (typeof written === 'string') {
       lastWriteDegraded = written === 'unavailable';
     } else {
+      // Only a committed upsert can supersede a failed denial. Skipped conflicts return no ID.
+      if (client === connection && !inTransaction && failedVisionDenials.size) {
+        for (const raw of written.rows) {
+          const id = selfServiceRow(raw).upstream_model_id;
+          if (typeof id !== 'string' || unboundIds.has(id)) continue;
+          const key = denialKey(accountId, id);
+          const failedAt = failedVisionDenials.get(key);
+          if (failedAt !== undefined && observedAtMs > failedAt) failedVisionDenials.delete(key);
+        }
+      }
       lastWriteDegraded = false;
       noteMetadataStatus('available', undefined, 'write');
     }
@@ -974,7 +1056,7 @@ export function createSelfServiceModels(
           return optionalClient.query(
             `SELECT m.account_id, m.upstream_model_id, m.primary_modality, m.sub_modality,
                     m.input_modalities, m.output_modalities, m.supported_endpoints,
-                    m.classification_source
+                    m.classification_source, m.observed_at_ms
              FROM self_service_model_metadata m
              JOIN unnest($1::text[], $2::text[]) AS k(account_id, upstream_model_id)
                ON m.account_id = k.account_id AND m.upstream_model_id = k.upstream_model_id`,
@@ -989,6 +1071,20 @@ export function createSelfServiceModels(
           continue;
         const parsed = parseMetadataRow(row);
         if (!parsed) continue;
+        // Keep unbound chat metadata available for text classification only.
+        if (
+          parsed.modality === 'chat' &&
+          (parsed.classificationSource !== 'provider' || parsed.googleInputOmitted) &&
+          Array.isArray(row.supported_endpoints) &&
+          !row.supported_endpoints.length
+        )
+          continue;
+        const key = denialKey(row.account_id, row.upstream_model_id);
+        const failedAt = failedVisionDenials.get(key);
+        if (failedAt !== undefined) {
+          if (!(Number(row.observed_at_ms) > failedAt)) continue;
+          failedVisionDenials.delete(key);
+        }
         const excluded = isExcludedNonChatLiveModelId(row.upstream_model_id);
         const keepParsed =
           !excluded || (parsed.classificationSource === 'provider' && parsed.modality !== 'chat');
@@ -1573,14 +1669,17 @@ export function createSelfServiceModels(
     )
       throw new SelfServiceError(400);
     await requireAccount(accountId);
-    await recordClassifications(accountId, entries);
+    // Only a fresh provider fetch records evidence. Inventory may come from a stale cache.
     return durable.transaction(async (tx) => {
       await lock(tx);
       const account = await requireAccount(accountId, tx);
       const policy = await readDiscoveryPolicy(connection, account, tx);
       const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
       const eligibleEntries = entries.filter((entry) => {
-        const classification = classifyModel(accountId, entry.id);
+        const classification =
+          'modality' in entry
+            ? applyProviderChatEvidence(entry, account.providerKind, entry.id)
+            : classifyModel(accountId, entry.id);
         if (!isModelChatEligible(classification, entry.id)) return false;
         if (!freeOnly) return true;
         const modality = 'modality' in entry ? entry.modality : classification.modality;
@@ -1603,8 +1702,7 @@ export function createSelfServiceModels(
       const added: RegisteredModel[] = [];
       for (const entry of entries) {
         if (!selected.has(entry.id)) continue;
-        const isChat = isModelChatEligible(classifyModel(accountId, entry.id), entry.id);
-        if (!isChat || known.has(entry.id)) continue;
+        if (known.has(entry.id)) continue;
         const basePath = freeOnly
           ? verifiedFreeModelPath(account.providerKind, entry.id, 'chat')
           : account.defaultBasePath;

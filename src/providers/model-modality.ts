@@ -46,6 +46,7 @@ export type ClassificationSource = 'provider' | 'heuristic' | 'unknown';
 export type InvocationEndpoint = '/v1/chat/completions';
 
 export interface ModelClassification {
+  readonly googleInputOmitted?: true;
   readonly modality: ModelModality;
   readonly subModality?: ModelSubModality;
   readonly inputModalities?: readonly CanonicalIoModality[];
@@ -301,7 +302,7 @@ function normalizeInternalTokenList(value: unknown): readonly string[] | undefin
   return out.length > 0 ? Object.freeze(out) : undefined;
 }
 
-function parseModalityArrow(value: unknown):
+export function parseModalityArrow(value: unknown):
   | {
       readonly input?: readonly CanonicalIoModality[];
       readonly output?: readonly CanonicalIoModality[];
@@ -865,10 +866,18 @@ function classifyDeclared(
             outputModalities: Object.freeze(['image'] as const),
           });
         }
-        return buildClassification('chat', 'provider', {
+        const chat = buildClassification('chat', 'provider', {
           inputModalities: inputModalities ?? Object.freeze(['text'] as const),
           outputModalities: Object.freeze(['text'] as const),
         });
+        // An empty or malformed declaration is still a declaration.
+        const omitted =
+          arch?.input_modalities === undefined &&
+          entry.input_modalities === undefined &&
+          entry.modalities === undefined &&
+          arch?.modality === undefined &&
+          entry.modality === undefined;
+        return omitted ? Object.freeze({ ...chat, googleInputOmitted: true as const }) : chat;
       }
       if (
         methods.has('embedContent') ||
@@ -1061,10 +1070,22 @@ export function classifyCatalogEntry(
   entry: Record<string, unknown>,
   providerKind?: string,
 ): ModelClassification {
-  if (isExcludedNonChatLiveModelId(id)) {
-    const declared = classifyDeclared(dialect, id, entry);
-    if (declared && declared.modality !== 'chat') return declared;
+  const classification = classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
+  if (classification.modality === 'chat' && isExcludedNonChatLiveModelId(id))
     return classifyModelId(id, providerKind);
-  }
-  return classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
+  if (classification.modality !== 'chat' || !deniesImageInput(entry)) return classification;
+  // Explicit denial outranks synthesized Google defaults and heuristic chat fallbacks.
+  return buildClassification('chat', 'provider', {
+    inputModalities: Object.freeze(
+      classification.inputModalities?.filter((token) => token !== 'image') ?? ['text'],
+    ),
+    outputModalities: classification.outputModalities ?? Object.freeze(['text'] as const),
+  });
+}
+
+export function deniesImageInput(entry: Record<string, unknown>): boolean {
+  const capabilities = asRecord(entry.capabilities);
+  return ['vision', 'image', 'image_input', 'supports_vision', 'supports_image_input'].some(
+    (key) => capabilities?.[key] === false || entry[key] === false,
+  );
 }
