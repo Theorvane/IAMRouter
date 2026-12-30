@@ -428,7 +428,7 @@ test('built-in dashboard keeps header/sidebar clean and switches locale and them
   assert.match(content(root), /토큰 사용량 및 무료 할당량/);
 });
 
-test('served /management preserves login input across locale changes and scopes Playground to the signed-in account', async () => {
+test('served /management preserves login input across locale changes and scopes Playground to the signed-in account', async (t) => {
   const origin = 'https://management.synthetic.test';
   const htmlRes = managementBrowserResponse(
     new Request(`${origin}/management`, {
@@ -567,6 +567,153 @@ test('served /management preserves login input across locale changes and scopes 
     assert.equal(session.scope, '');
     assert.equal(session.memoryKey(), '');
   }
+
+  for (const action of [
+    'sign-out',
+    'send 401',
+    'sign-out without Playground',
+    'session 401 without Playground',
+  ]) {
+    await t.test(action, async () => {
+      const mounted = !action.includes('without');
+      elements.clear();
+      let signedOut = false;
+      let restorePage: (() => void) | undefined;
+      const local = createFakeStorage();
+      local.setItem('iamrouter.playground.v2::alice', savedChat);
+      local.removeItem = local.setItem = () => {};
+      runInNewContext(js, {
+        ...browser,
+        Response,
+        AbortController,
+        setInterval,
+        clearInterval,
+        localStorage: local,
+        window: {
+          ...browser.window,
+          location: { hash: mounted ? '#playground' : '#settings' },
+          addEventListener(name: string, handler: (event: { persisted: boolean }) => void) {
+            if (name === 'pageshow') restorePage = () => handler({ persisted: true });
+          },
+        },
+        fetch: async (path: string) => {
+          if (path.endsWith('/logout') || path.endsWith('/playground/test')) {
+            signedOut = true;
+            return new Response(null, { status: path.endsWith('/logout') ? 204 : 401 });
+          }
+          if (path.endsWith('/auth/session'))
+            return signedOut
+              ? new Response(null, { status: 401 })
+              : Response.json({
+                  principalId: 'alice',
+                  permissions: { routingWrite: true },
+                  capabilities: { selfServiceModels: true, livePlayground: true },
+                });
+          if (path.includes('/registered-models'))
+            return Response.json({
+              accounts: [{ accountId: 'a', eligible: true }],
+              data: [
+                {
+                  id: 'one',
+                  accountId: 'a',
+                  upstreamModelId: 'one',
+                  enabled: true,
+                  modality: 'chat',
+                  maxInputTokens: 32768,
+                  maxOutputTokens: 4096,
+                },
+              ],
+            });
+          return Response.json({ routers: [], generation: 1, data: [{ id: 'one' }] });
+        },
+      });
+      await flush();
+      const root = getEl('dashboard-root');
+      const control = (key: string) =>
+        all(root).find((node) => node.attributes['data-key'] === key || node.attributes.id === key);
+      assert.ok(root.children.length);
+      assert.equal(content(root).includes('Private transcript'), mounted);
+      if (action === 'send 401') {
+        const input = control('input');
+        assert.ok(input);
+        input.value = 'Next';
+        input.fire('input');
+        control('send')?.click();
+      } else if (action.startsWith('session')) {
+        signedOut = true;
+        restorePage?.();
+      } else control('signout-btn')?.click();
+      await flush();
+      assert.ok(signedOut);
+      assert.equal(root.children.length, 0);
+      assert.equal(getEl('memory-warning').textContent, en['playground.memoryErase']);
+      assert.match(html, /id="login-view".*id="memory-warning" role="alert".*id="auth-tabs"/su);
+      getEl('login-lang-ko').click();
+      assert.equal(getEl('memory-warning').textContent, ko['playground.memoryErase']);
+    });
+  }
+});
+
+const savedChat = JSON.stringify({
+  optIn: true,
+  activeId: 'c1',
+  conversations: [
+    {
+      id: 'c1',
+      title: 'Private transcript',
+      target: 'one',
+      systemPrompt: '',
+      turns: [{ role: 'user', text: 'Private transcript' }],
+    },
+  ],
+});
+
+test('Shadcn signed-out boundary reports unconfirmed erasure without mounting Playground', async () => {
+  // SSR skips effects. Seed the authenticated identity and invoke the shell's real
+  // 401 handler during render so React renders its final, cleared state.
+  const dir = join(process.cwd(), 'src/management/shadcn');
+  const app = (await readFile(join(dir, 'App.tsx'), 'utf8'))
+    .replace(
+      "setCurrentPrincipalId] = useState<string>('')",
+      "setCurrentPrincipalId] = useState<string>('alice')",
+    )
+    .replace(
+      'if (unauthenticated) {',
+      'if (currentPrincipalId) handleUnauthenticated(); if (unauthenticated) {',
+    );
+  const build = await esbuild({
+    stdin: {
+      resolveDir: dir,
+      loader: 'tsx',
+      contents: `${app}
+      import { renderToStaticMarkup } from 'react-dom/server';
+      export function render() {
+        return renderToStaticMarkup(<ManagementShadcnApp initialLocale="ko" initialTheme="light" request={async () => new Response(null,{status:401})} />);
+      }`,
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    write: false,
+  });
+  const local = createFakeStorage();
+  const mod = { exports: {} as { render: () => string } };
+  new Function('module', 'require', 'localStorage', build.outputFiles[0]?.text ?? '')(
+    mod,
+    createRequire(import.meta.url),
+    local,
+  );
+  const key = 'iamrouter.playground.v2::alice';
+  local.setItem(key, savedChat);
+  assert.ok(!mod.exports.render().includes(ko['playground.memoryErase']));
+  assert.equal(local.getItem(key), null);
+  local.setItem(key, savedChat);
+  local.removeItem = local.setItem = () => {};
+  const html = mod.exports.render();
+  assert.ok(html.includes(ko['boundary.unauthenticated.title']));
+  assert.doesNotMatch(html, /Private transcript/u);
+  assert.ok(html.includes(ko['playground.memoryErase']));
 });
 
 test('shadcn management bundle builds cleanly with zero external URLs and includes dark theme + Settings', async () => {

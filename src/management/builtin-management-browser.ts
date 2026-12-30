@@ -672,6 +672,11 @@ const script = `(function () {
       : '';
 
   let playgroundSession = createPlaygroundSession();
+  function syncMemoryWarning() {
+    const warning = document.getElementById('memory-warning');
+    if (warning) warning.textContent = playgroundSession.eraseFailed ? tr('playground.memoryErase') : '';
+  }
+  i18n.subscribe(syncMemoryWarning);
   const dashboard = mountManagementDashboard({
     mountPlayground: function (root, options) {
       return mountPlaygroundPanel({ root: root, document: document,
@@ -732,6 +737,7 @@ const script = `(function () {
     sessionActiveState = false;
     dashboard.close();
     playgroundSession.clear();
+    syncMemoryWarning();
     clearSessionStatus();
     sessionView.classList.add('is-hidden');
     loginStage.classList.remove('is-hidden');
@@ -1134,6 +1140,7 @@ const document = `<!DOCTYPE html>
       <div class="header-copy">
         <h1 class="title" id="login-title"><span id="login-title-line1">Unified Built-in</span><br><span id="login-title-line2">Management Login Screen</span></h1>
         <p class="description" id="login-description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
+        <div id="memory-warning" role="alert" class="status-msg"></div>
       </div>
 
       <div class="auth-body">

@@ -9,7 +9,7 @@
 ## Scope and expected behavior
 
 - In scope:
-  - Default-off, per-principal and origin-scoped browser-local session memory; zero writes until the user opts in.
+  - Default-off, per-principal and origin-scoped browser-local session memory. Before opt-in, blocked reads during clear may trigger an empty replacement solely to erase data.
   - Compact EN/KO toggle, delete-saved-chats control and browser-local notice.
   - Immediate wipe on opt-out, Clear/Delete, explicit memory delete, sign-out/401/session clear.
   - Secret/token/header exclusion, strict restored-message validation and safe rejection/discard of malformed or oversized payloads.
@@ -33,6 +33,8 @@
 - Links to updated PRD, architecture, acceptance scenarios, contract cases, and ADRs where relevant: [contract](../../contracts/playground-session-memory.md).
 
 ## TDD plan
+
+- Round 3 tests inspect both signed-out hosts after teardown. Keep the localized erasure warning visible after sign-out or 401, including when Playground never mounted, without showing saved text.
 
 - Round 2 tests cover swallowed removal with writable and blocked fallback, conflicting deletes and retry, labeled API keys and live skip notices. Verify erasure, warn on uncertainty, check revisions before local deletion and offer explicit reload.
 
@@ -58,3 +60,4 @@
 - Bundle budget: served `/management.js` measured `1,024,293` bytes (`< 1,048,576`, `24,283` bytes headroom) after OpenAI-compatible/Shadcn edits and Biome formatting. Zero new DB migrations, zero billing/quota/reservation changes and zero retired `openrouter` changes.
 - Round 1 (#1307) red evidence included 14 new panel failures, a served-browser account replacement failure and a missing storage-loss notice. After the fixes all 111 tests across Playground, i18n, Shadcn and the built-in dashboard passed. The formatted script measured 1,045,446 bytes (3,130 bytes spare).
 - Round 2 (#1307) reproduced 14 initial failures plus failed-delete visibility and blocked readback/re-enable cases. The final Playground, i18n and Shadcn run passed 109/109. Formatted script size was 1,047,293 bytes (1,283 spare).
+- Round 3 reproduced missing signed-out warnings in the served login page (send 401 and sign-out) and Shadcn boundary. All four suites passed 132/132 after adding mounted and never-mounted cases. The formatted script measured 1,047,561 bytes (1,015 spare).

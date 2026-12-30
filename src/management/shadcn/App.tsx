@@ -116,6 +116,7 @@ function ManagementShadcnShell({
   const { t, locale } = useI18n();
   const [view, setView] = useState<ShadcnNavView>(initialView);
   const [unauthenticated, setUnauthenticated] = useState(false);
+  const [eraseFailed, setEraseFailed] = useState(false);
   const [scopedPrincipal, setScopedPrincipal] = useState('');
   const [accountIssues, setAccountIssues] = useState<readonly AccountIssue[] | undefined>(
     undefined,
@@ -281,6 +282,7 @@ function ManagementShadcnShell({
 
   const handleUnauthenticated = useCallback(() => {
     playgroundSession.clear();
+    setEraseFailed(playgroundSession.eraseFailed);
     setUnauthenticated(true);
     csrfRef.current = '';
     setRoutingAlias(undefined);
@@ -303,7 +305,16 @@ function ManagementShadcnShell({
   }, [playgroundSession]);
 
   if (unauthenticated) {
-    return <BoundaryCard kind="unauthenticated" />;
+    return (
+      <>
+        {eraseFailed && (
+          <p role="alert" className="mx-auto mt-6 max-w-md px-4 text-sm text-danger">
+            {t('playground.memoryErase')}
+          </p>
+        )}
+        <BoundaryCard kind="unauthenticated" />
+      </>
+    );
   }
 
   return (

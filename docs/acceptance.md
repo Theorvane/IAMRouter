@@ -2816,6 +2816,8 @@ An isolated regression process refuses OpenRouter/delegated module loading and p
 
 ## Client-held opt-in Playground session memory (#1306 / THE-290 PR 4)
 
+- Verify both hosts show a localized warning without chat content after sign-out or 401 if browser erasure fails, even without a mounted Playground.
+
 - Verify swallowed removals fall back to an empty record or show an erasure warning. Conflicting deletes preserve the newer record and offer reload and retry. Labeled API keys exclude chats and eligibility notices update on model changes.
 
 - Verify revoked or replaced sessions cannot restore saved chats through late replies, cleanup or settings changes. A failed deletion rewrite leaves no deleted text. Invalid identities and failed writes leave memory off. Credential-like text excludes the whole chat with a notice while live requests and remounted drafts remain intact.
