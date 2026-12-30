@@ -382,3 +382,47 @@ test('reviewed entries do not promote bare Ising or override explicit GLM text i
     );
   }
 });
+
+for (const [providerKind, origin, basePath, id] of [
+  ['google', GOOGLE_ORIGIN, GOOGLE_BASE, 'gemini-3.8-flash'],
+  ['nvidia', 'https://integrate.api.nvidia.com', '/v1', 'minimaxai/minimax-m3.1-flash'],
+  ['zhipu', 'https://api.z.ai', '/api/paas/v4', 'glm-5.4'],
+] as const) {
+  const google = providerKind === 'google';
+  const dialect = google ? 'google' : 'openai';
+  const row = google
+    ? { name: `models/${id}`, supportedGenerationMethods: ['generateContent'] }
+    : { id };
+  const support = (rows: unknown[]) => {
+    const classification = parseModelCatalog(
+      dialect,
+      google ? { models: rows } : { data: rows },
+      providerKind,
+    )?.models[0];
+    assert.ok(classification, 'persist the denial over any earlier observation');
+    return resolveVisionSupport({
+      providerKind,
+      dialect,
+      origin,
+      basePath,
+      upstreamModelId: id,
+      classification,
+      nowMs: reviewTime,
+    });
+  };
+  test(`${providerKind} respects explicit negative vision flags`, () => {
+    assert.equal(support([row])?.source, 'reviewed');
+    for (const flag of ['vision', 'image', 'image_input', 'supports_vision']) {
+      assert.equal(
+        support([{ ...row, capabilities: { ...(google ? { chat: true } : {}), [flag]: false } }]),
+        undefined,
+        flag,
+      );
+    }
+  });
+  test(`${providerKind} duplicate denial survives either order`, () => {
+    const text = { ...row, input_modalities: ['text'] };
+    assert.equal(support([row, text]), undefined);
+    assert.equal(support([text, row]), undefined);
+  });
+}

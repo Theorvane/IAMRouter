@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { hasExplicitFreePrice } from './discovery-policy.ts';
 import {
   classifyCatalogEntry,
   classifyModelId,
+  deniesImageInput,
   type ModelClassification,
   sanitizeIoModalityList,
 } from './model-modality.ts';
@@ -66,8 +68,9 @@ function mergeCatalogEntries(
       ...richOutputs,
     ];
   }
-  if (!Array.isArray(richEntry.input_modalities)) return merged;
-  const declarations = [...declaredInputLists(dataEntry), richEntry.input_modalities];
+  const richInputs = declaredInputLists(richEntry);
+  if (!richInputs.length) return merged;
+  const declarations = [...declaredInputLists(dataEntry), ...richInputs];
 
   // Every declaration must agree on image input. Conflicting or malformed declarations fail
   // closed to their canonical intersection, never to the richest list.
@@ -150,7 +153,15 @@ export function parseModelCatalog(
       }
     }
     const entry = match ? mergeCatalogEntries(id, base, match) : base;
-    const classification = classifyCatalogEntry(dialect, id, entry);
+    const rich = match && classifyCatalogEntry(dialect, id, match);
+    const classification =
+      rich?.classificationSource === 'provider' && rich.modality !== 'chat'
+        ? rich
+        : classifyCatalogEntry(
+            dialect,
+            id,
+            match && deniesImageInput(match) ? { ...entry, vision: false } : entry,
+          );
     // A known chat ID with a provider denial must not fall back to reviewed vision.
     const denied =
       (providerKind === 'nvidia' || providerKind === 'zhipu') &&
@@ -159,20 +170,33 @@ export function parseModelCatalog(
       declaredInputLists(base)
         .map(sanitizeIoModalityList)
         .find((list) => list && !list.includes('image'));
-    if (!models.has(id)) {
+    const previous = models.get(id);
+    const current: CatalogEntry = {
+      id,
+      ...(hasExplicitFreePrice(base) && (!previous || previous.freeEvidence)
+        ? { freeEvidence: true as const }
+        : {}),
+      ...(classification.modality === 'chat' ? {} : { chat: false as const }),
+      ...classification,
+      ...(denied ? { classificationSource: 'provider' as const, inputModalities: denied } : {}),
+    };
+    // Persist conflicts as exclusions so a previous discovery cannot remain authoritative.
+    if (
+      previous &&
+      !isDeepStrictEqual(
+        { ...previous, freeEvidence: undefined },
+        { ...current, freeEvidence: undefined },
+      )
+    ) {
       models.set(id, {
         id,
-        ...(hasExplicitFreePrice(base) ? { freeEvidence: true as const } : {}),
-        ...(classification.modality === 'chat' ? {} : { chat: false as const }),
-        ...classification,
-        ...(denied ? { classificationSource: 'provider' as const, inputModalities: denied } : {}),
+        chat: false,
+        modality: 'unknown',
+        classificationSource: 'provider',
+        supportedEndpoints: [],
       });
-    } else if (!hasExplicitFreePrice(base)) {
-      const previous = models.get(id);
-      if (previous?.freeEvidence) {
-        const { freeEvidence: _free, ...withoutEvidence } = previous;
-        models.set(id, withoutEvidence);
-      }
+    } else {
+      models.set(id, current);
     }
   }
   if (rows.length > 0 && models.size === 0) return undefined;

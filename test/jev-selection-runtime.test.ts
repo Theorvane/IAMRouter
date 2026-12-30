@@ -5,6 +5,7 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import { test } from 'node:test';
 import { createConfiguredJevChoiceClient } from '../src/gateway/builtin-management-jev-custody.ts';
 import type { ChatRequest } from '../src/gateway/chat-handler.ts';
+import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import type { HttpsRequestPort } from '../src/providers/public-endpoint-network.ts';
 import { REVIEWED_VISION_CATALOG } from '../src/providers/reviewed-vision-catalog.ts';
@@ -693,6 +694,113 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
     assert.equal(refreshed, true);
     assert.notEqual(changed.status, 200);
     assert.deepEqual(contacted, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('fresh negative vision evidence survives rediscovery and inventory synchronization', async (t) => {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    const principal = await f.principal('user:vision-refresh', ALLOW_ALL);
+    let time = 1;
+    let sends = 0;
+    const ports = { connection: f.connection, wrappingKeyFile: f.keyFile, now: () => time };
+    const a = createSelfServiceModels(ports);
+    const b = createSelfServiceModels(ports);
+    for (const [providerKind, origin, basePath, id] of [
+      ['google', 'https://generativelanguage.googleapis.com', '/v1', 'gemini-3.8-flash'],
+      ['nvidia', 'https://integrate.api.nvidia.com', '/v1', 'minimaxai/minimax-m3.1-flash'],
+      ['zhipu', 'https://api.z.ai', '/api/paas/v4', 'glm-5.4'],
+    ] as const) {
+      const google = providerKind === 'google';
+      const accountId = `refresh-${providerKind}`;
+      const model = `direct-${providerKind}`;
+      await f.addAccount({ accountId, providerKind, origin });
+      let fetches = 0;
+      const runtime = (models: typeof a, fields: Record<string, unknown>) =>
+        createSelfServiceRuntime({
+          ...ports,
+          models,
+          resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+          httpsRequest: syntheticUpstream(({ options }) => {
+            if (options.method !== 'GET') {
+              sends++;
+              return { status: 500 };
+            }
+            fetches++;
+            return {
+              status: 200,
+              body: JSON.stringify(
+                google
+                  ? {
+                      models: [
+                        {
+                          name: `models/${id}`,
+                          supportedGenerationMethods: ['generateContent'],
+                          ...fields,
+                        },
+                      ],
+                    }
+                  : { data: [{ id, ...fields }] },
+              ),
+            };
+          }),
+        });
+      const cached = runtime(a, {});
+      await cached.discover(accountId);
+      await a.writeModel(actor, {
+        action: 'activate',
+        models: [{ id: model, accountId, upstreamModelId: id, basePath }],
+      });
+      const blocked = async () => {
+        sends = 0;
+        const result = await cached.playground(
+          principal,
+          {
+            model,
+            messages: [
+              {
+                role: 'user',
+                content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+              },
+            ],
+          },
+          new AbortController().signal,
+          `req-${providerKind}-${time}`,
+        );
+        assert.equal(sends, 0);
+        assert.equal(result.status, 400, JSON.stringify(result.body));
+      };
+      if (google)
+        await t.test('stale inventory cannot overwrite a newer denial', async () => {
+          time = 2;
+          await runtime(b, { input_modalities: ['text'] }).discover(accountId, { refresh: true });
+          time = 3;
+          const saved = await cached.discover(accountId);
+          assert.equal(fetches, 2);
+          await a.synchronizeModels(actor, accountId, saved.data);
+          const stored = await f.connection.query(
+            'SELECT input_modalities,observed_at_ms::text AS observed FROM self_service_model_metadata WHERE account_id=$1',
+            [accountId],
+          );
+          assert.deepEqual(stored.rows, [{ input_modalities: ['text'], observed: '2' }]);
+          await blocked();
+        });
+      await t.test(`${providerKind} vision:false prevents a send after refresh`, async () => {
+        time++;
+        await runtime(b, {
+          capabilities: { ...(google ? { chat: true } : {}), vision: false },
+        }).discover(accountId, { refresh: true });
+        await blocked();
+      });
+    }
   } finally {
     await f.close();
   }

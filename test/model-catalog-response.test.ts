@@ -267,3 +267,20 @@ test('rich text cannot erase base audio output', () => {
   });
   assert.equal(result?.models[0]?.modality, 'audio');
 });
+
+for (const contrary of [
+  { capabilities: { chat: false } },
+  { type: 'embeddings' },
+  { supported_endpoint_types: ['embeddings'] },
+  { architecture: { output_modalities: ['audio'] } },
+  { modalities: { input: ['text'] } },
+]) {
+  test(`Ollama respects rich exclusions ${JSON.stringify(contrary)}`, () => {
+    const model = ollama({
+      data: [{ id: gemma4Rich.slug }],
+      models: [{ ...gemma4Rich, ...contrary }],
+    })?.models[0];
+    assert.ok(model);
+    assert.equal(model.modality === 'chat' && model.inputModalities?.includes('image'), false);
+  });
+}

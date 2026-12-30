@@ -1559,14 +1559,17 @@ export function createSelfServiceModels(
     )
       throw new SelfServiceError(400);
     await requireAccount(accountId);
-    await recordClassifications(accountId, entries);
+    // Only a fresh provider fetch records evidence. Inventory may come from a stale cache.
     return durable.transaction(async (tx) => {
       await lock(tx);
       const account = await requireAccount(accountId, tx);
       const policy = await readDiscoveryPolicy(connection, account, tx);
       const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
       const eligibleEntries = entries.filter((entry) => {
-        const classification = classifyModel(accountId, entry.id);
+        const classification =
+          'modality' in entry
+            ? applyProviderChatEvidence(entry, account.providerKind, entry.id)
+            : classifyModel(accountId, entry.id);
         if (!isModelChatEligible(classification, entry.id)) return false;
         if (!freeOnly) return true;
         const modality = 'modality' in entry ? entry.modality : classification.modality;
@@ -1589,8 +1592,7 @@ export function createSelfServiceModels(
       const added: RegisteredModel[] = [];
       for (const entry of entries) {
         if (!selected.has(entry.id)) continue;
-        const isChat = isModelChatEligible(classifyModel(accountId, entry.id), entry.id);
-        if (!isChat || known.has(entry.id)) continue;
+        if (known.has(entry.id)) continue;
         const basePath = freeOnly
           ? verifiedFreeModelPath(account.providerKind, entry.id, 'chat')
           : account.defaultBasePath;

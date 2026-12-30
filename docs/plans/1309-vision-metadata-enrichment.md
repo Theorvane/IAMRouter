@@ -42,6 +42,12 @@
 - Withhold pending exact hosted evidence `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-3.1-flash-lite-preview`, `gemini-3.5-flash`, `gemini-3.7-flash`, `gemini-flash-latest`, `gemini-flash-lite-latest`, `meta/llama-3.2-90b-vision-instruct`, `google/diffusiongemma-26b-a4b-it`, `glm-4.6v-flash`.
 - Reproduce Google omission versus denial via discovery, storage and fallback, both orders of ambiguous joins, rich pricing/output conflicts, single-envelope non-chat regressions and the exact roster before implementing corrections.
 
+## Round 2 review
+
+- Test negative image capabilities through discovery and sending for Google, NVIDIA and Zhipu. A conflicting duplicate must store a denial regardless of row order, even when an earlier observation was positive.
+- Only fresh upstream observations may persist classifications. Test a cached inventory synchronization after another runtime records a newer denial.
+- Check rich Ollama exclusions with the existing classifier and intersect nested inputs. Verify the served Google fixture and the withheld ID separately.
+
 ## TDD plan
 
 - First behavior-focused test or contract case and expected red result:

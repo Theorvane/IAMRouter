@@ -1057,5 +1057,20 @@ export function classifyCatalogEntry(
   entry: Record<string, unknown>,
   providerKind?: string,
 ): ModelClassification {
-  return classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
+  const classification = classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
+  if (classification.modality !== 'chat' || !deniesImageInput(entry)) return classification;
+  // Explicit denial outranks synthesized Google defaults and heuristic chat fallbacks.
+  return buildClassification('chat', 'provider', {
+    inputModalities: Object.freeze(
+      classification.inputModalities?.filter((token) => token !== 'image') ?? ['text'],
+    ),
+    outputModalities: classification.outputModalities ?? Object.freeze(['text'] as const),
+  });
+}
+
+export function deniesImageInput(entry: Record<string, unknown>): boolean {
+  const capabilities = asRecord(entry.capabilities);
+  return ['vision', 'image', 'image_input', 'supports_vision', 'supports_image_input'].some(
+    (key) => capabilities?.[key] === false || entry[key] === false,
+  );
 }
