@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { measureJevPromptBudget } from '../src/routing/jev-limits.ts';
 import {
+  appendRollingAttempt,
   bucketBench,
   bucketCacheWarm,
   bucketCost,
@@ -9,20 +10,31 @@ import {
   bucketLeftValue,
   bucketQuotaBounds,
   bucketReliability,
+  bucketRollingLatency,
   bucketRoom,
   bucketSpeed,
   buildJevSelectionRow,
+  classifyRoutingPrompt,
   combineLeftBuckets,
   compareJevSelectionRows,
+  compareRollingLatencyBuckets,
   emptyJevSelectionRow,
+  evaluateCandidateTierAndLanguage,
+  isSmallDenseModelId,
   JEV_SELECTION_INSTRUCTION,
   JEV_SELECTION_OPTION_ORDER,
   type JevSelectionRow,
+  ROLLING_RELIABILITY_MAX_ATTEMPTS,
+  ROLLING_RELIABILITY_WINDOW_MS,
+  type RollingAttemptSample,
+  type RoutingCandidateEvidence,
+  type RoutingPromptClassification,
   renderJevSelectionRow,
   renderJevSelectionState,
   requestUsesReasoning,
   selectionRowFromEvidence,
   selectJevTask,
+  summarizeRollingReliability,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
@@ -375,4 +387,1422 @@ test('compact Jev restricts Choice to lowest priority and best fallback tier nev
   assert.ok(!JSON.stringify(seen).includes('later-'));
   assert.ok(!JSON.stringify(seen).includes('tier1-'));
   assert.equal(selected?.candidateId, 'tier0-a');
+});
+
+test('prompt classifier flags the live Korean React/JSX incident as Korean code complex without retaining raw text', () => {
+  const result = classifyRoutingPrompt({ text: '리액트코드로 화면짜려는데 설명해줘' });
+  assert.equal(result.language, 'ko');
+  assert.deepEqual([...result.requiredLanguages], ['ko']);
+  assert.equal(result.task, 'code');
+  assert.equal(result.complexity, 'complex');
+  assert.ok(result.easyVetoes.includes('korean'));
+  assert.ok(result.easyVetoes.includes('code_cue'));
+  assert.ok(result.easyVetoes.includes('open_question'));
+  assert.ok(!JSON.stringify(result).includes('화면'));
+  assert.ok(!JSON.stringify(result).includes('리액트'));
+});
+
+test('prompt classifier allows only anchored reviewed greetings and arithmetic as easy', () => {
+  for (const text of ['hello', 'Hi!', 'hey', 'good morning.', 'thanks', 'thank you']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.deepEqual([...result.requiredLanguages], ['en'], text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  for (const text of [
+    '안녕',
+    '안녕하세요',
+    '안녕하세요!',
+    '반가워요',
+    '좋은 아침',
+    '고마워요',
+    '감사합니다',
+  ]) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'ko', text);
+    assert.deepEqual([...result.requiredLanguages], ['ko'], text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  for (const text of ['2 + 2', 'what is 7 * 8?', 'calculate 8 / 2']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  const twoOperations = classifyRoutingPrompt({ text: 'what is 7 * 8 + 2?' });
+  assert.notEqual(twoOperations.complexity, 'easy');
+  assert.ok(twoOperations.easyVetoes.includes('open_question'));
+});
+
+test('prompt classifier keeps non-greeting Korean prompts strict and requires high tier', () => {
+  const explain = classifyRoutingPrompt({ text: '한국어 설명해줘' });
+  assert.equal(explain.language, 'ko');
+  assert.deepEqual([...explain.requiredLanguages], ['ko']);
+  assert.equal(explain.complexity, 'standard');
+  assert.equal(explain.task, 'chat');
+  assert.ok(explain.easyVetoes.includes('korean'));
+  assert.ok(explain.easyVetoes.includes('open_question'));
+
+  const greetingWithHistory = classifyRoutingPrompt({ text: '안녕하세요', hasPriorHistory: true });
+  assert.equal(greetingWithHistory.language, 'ko');
+  assert.equal(greetingWithHistory.complexity, 'standard');
+  assert.ok(greetingWithHistory.easyVetoes.includes('prior_history'));
+
+  const extraKoreanGreeting = classifyRoutingPrompt({ text: '안녕하세요 반갑습니다' });
+  assert.notEqual(extraKoreanGreeting.complexity, 'easy');
+  assert.ok(extraKoreanGreeting.easyVetoes.includes('korean'));
+
+  const now = 1_000_000;
+  const evidence = {
+    tier: 'high' as const,
+    supportedLanguages: ['ko'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'qwen/qwen4-35b-a3b',
+  };
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: explain, evidence, nowMs: now }).requiredTier,
+    'high',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: explain, evidence, nowMs: now }).allowed,
+    true,
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: greetingWithHistory,
+      evidence,
+      nowMs: now,
+    }).requiredTier,
+    'high',
+  );
+});
+
+test('prompt classifier requires both source and target languages for translation', () => {
+  const spanish = classifyRoutingPrompt({ text: "translate 'hello' to spanish" });
+  assert.equal(spanish.language, 'en');
+  assert.ok(spanish.requiredLanguages.includes('en'));
+  assert.ok(spanish.requiredLanguages.includes('es'));
+  assert.equal(spanish.task, 'easy');
+  assert.equal(spanish.complexity, 'easy');
+  assert.deepEqual([...spanish.easyVetoes], []);
+
+  const korean = classifyRoutingPrompt({ text: "translate 'hello' to korean" });
+  assert.ok(korean.requiredLanguages.includes('en'));
+  assert.ok(korean.requiredLanguages.includes('ko'));
+  assert.notEqual(korean.complexity, 'easy');
+  assert.ok(korean.easyVetoes.includes('korean'));
+
+  for (const text of [
+    "translate 'hello'",
+    "translate 'hello' to",
+    "translate 'hello' to klingon",
+  ]) {
+    const missing = classifyRoutingPrompt({ text });
+    assert.equal(missing.language, 'unknown', text);
+    assert.notEqual(missing.complexity, 'easy', text);
+    assert.ok(missing.easyVetoes.includes('translation_missing_pair'), text);
+    assert.ok(missing.easyVetoes.includes('unknown_language'), text);
+  }
+
+  const longer = classifyRoutingPrompt({ text: "translate 'good morning friend' to spanish" });
+  assert.notEqual(longer.complexity, 'easy');
+  assert.ok(longer.requiredLanguages.includes('en'));
+  assert.ok(longer.requiredLanguages.includes('es'));
+
+  const sameLanguage = classifyRoutingPrompt({ text: "translate 'hello' to english" });
+  assert.notEqual(sameLanguage.complexity, 'easy');
+});
+
+test('prompt classifier keeps short open questions standard and applies code, multi-step, and context vetoes', () => {
+  for (const text of ['why is the sky blue?', 'explain closures']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.equal(result.task, 'chat', text);
+    assert.equal(result.complexity, 'standard', text);
+    assert.ok(result.easyVetoes.includes('open_question'), text);
+  }
+
+  const fenced = classifyRoutingPrompt({ text: '```ts\nconst x = 1\n```' });
+  assert.equal(fenced.task, 'code');
+  assert.equal(fenced.complexity, 'complex');
+  assert.ok(fenced.easyVetoes.includes('code_cue'));
+
+  const jsx = classifyRoutingPrompt({ text: '<div>hello</div>' });
+  assert.equal(jsx.task, 'code');
+  assert.equal(jsx.complexity, 'complex');
+  assert.ok(jsx.easyVetoes.includes('code_cue'));
+
+  const reactWord = classifyRoutingPrompt({ text: 'please explain react hooks' });
+  assert.equal(reactWord.task, 'code');
+  assert.equal(reactWord.complexity, 'complex');
+  assert.ok(reactWord.easyVetoes.includes('code_cue'));
+
+  const numbered = classifyRoutingPrompt({ text: '1. install dependencies 2. run tests' });
+  assert.equal(numbered.complexity, 'complex');
+  assert.ok(numbered.easyVetoes.includes('multi_step'));
+
+  const clauses = classifyRoutingPrompt({ text: 'explain closures; show examples' });
+  assert.equal(clauses.complexity, 'complex');
+  assert.ok(clauses.easyVetoes.includes('multi_step'));
+
+  const mixed = classifyRoutingPrompt({ text: '안녕 React 컴포넌트' });
+  assert.equal(mixed.language, 'mixed');
+  assert.ok(mixed.requiredLanguages.includes('ko'));
+  assert.ok(mixed.requiredLanguages.includes('en'));
+  assert.equal(mixed.task, 'code');
+  assert.equal(mixed.complexity, 'complex');
+  assert.ok(mixed.easyVetoes.includes('mixed_script'));
+  assert.ok(mixed.easyVetoes.includes('korean'));
+  assert.ok(mixed.easyVetoes.includes('code_cue'));
+
+  const unknown = classifyRoutingPrompt({ text: 'привет' });
+  assert.equal(unknown.language, 'unknown');
+  assert.equal(unknown.complexity, 'standard');
+  assert.ok(unknown.easyVetoes.includes('unknown_language'));
+
+  const explicitKorean = classifyRoutingPrompt({ text: 'hello', explicitOutputLanguage: 'ko-KR' });
+  assert.ok(explicitKorean.requiredLanguages.includes('en'));
+  assert.ok(explicitKorean.requiredLanguages.includes('ko'));
+  assert.notEqual(explicitKorean.complexity, 'easy');
+  assert.ok(explicitKorean.easyVetoes.includes('korean'));
+
+  const invalidExplicit = classifyRoutingPrompt({
+    text: 'hello',
+    explicitOutputLanguage: 'not a code!',
+  });
+  assert.equal(invalidExplicit.language, 'unknown');
+  assert.ok(invalidExplicit.easyVetoes.includes('unknown_language'));
+
+  const long = classifyRoutingPrompt({
+    text: 'hello '.repeat(12),
+  });
+  assert.ok(long.easyVetoes.includes('length'));
+  assert.notEqual(long.complexity, 'easy');
+
+  const prior = classifyRoutingPrompt({ text: 'hello', hasPriorHistory: true });
+  assert.equal(prior.complexity, 'standard');
+  assert.ok(prior.easyVetoes.includes('prior_history'));
+
+  const tools = classifyRoutingPrompt({ text: 'hello', hasTools: true });
+  assert.ok(tools.easyVetoes.includes('tools'));
+  assert.notEqual(tools.complexity, 'easy');
+
+  const images = classifyRoutingPrompt({ text: 'hello', hasImages: true });
+  assert.equal(images.task, 'vision');
+  assert.equal(images.complexity, 'complex');
+  assert.ok(images.easyVetoes.includes('images'));
+
+  const reasoning = classifyRoutingPrompt({ text: 'hello', hasReasoning: true });
+  assert.equal(reasoning.task, 'reasoning');
+  assert.equal(reasoning.complexity, 'complex');
+  assert.ok(reasoning.easyVetoes.includes('reasoning'));
+
+  const truncated = classifyRoutingPrompt({ text: 'hello', truncated: true });
+  assert.ok(truncated.easyVetoes.includes('truncated'));
+  assert.notEqual(truncated.complexity, 'easy');
+});
+
+test('small dense model detection ignores MoE active fragments and known large models', () => {
+  assert.equal(isSmallDenseModelId('allam-2-7b'), true);
+  assert.equal(isSmallDenseModelId('meta-llama/llama-3.1-8b-instruct'), true);
+  assert.equal(isSmallDenseModelId('google/gemma-2-2b'), true);
+  assert.equal(isSmallDenseModelId('microsoft/phi-3-mini'), true);
+  assert.equal(isSmallDenseModelId('qwen/qwen4-35b-a3b'), false);
+  assert.equal(isSmallDenseModelId('mistralai/mixtral-8x7b'), false);
+  assert.equal(isSmallDenseModelId('deepseek-ai/DeepSeek-V3'), false);
+  assert.equal(isSmallDenseModelId('meta-llama/llama-3.1-70b'), false);
+  assert.equal(isSmallDenseModelId('microsoft/phi-3-medium'), false);
+});
+
+test('tier and language gate allows low only for verified easy coverage and caps weak candidates', () => {
+  const now = 1_000_000;
+  const baseEvidence = {
+    tier: 'high' as const,
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+  const easyEnglish = classifyRoutingPrompt({ text: 'hello' });
+  const easyKorean = classifyRoutingPrompt({ text: '안녕하세요' });
+  const standardEnglish = classifyRoutingPrompt({ text: 'why is the sky blue?' });
+  const nonGreetingKorean = classifyRoutingPrompt({ text: '한국어 설명해줘' });
+  const incident = classifyRoutingPrompt({ text: '리액트코드로 화면짜려는데 설명해줘' });
+  const code = classifyRoutingPrompt({ text: '```ts\nconst x = 1\n```' });
+  const reasoning = classifyRoutingPrompt({ text: 'hello', hasReasoning: true });
+  const vision = classifyRoutingPrompt({ text: 'hello', hasImages: true });
+
+  const smallDense = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: { ...baseEvidence, upstreamModelId: 'allam-2-7b' },
+    nowMs: now,
+  });
+  assert.deepEqual(smallDense, {
+    allowed: true,
+    effectiveTier: 'low',
+    requiredTier: 'low',
+    reason: 'allowed',
+  });
+
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyEnglish,
+      evidence: { ...baseEvidence, upstreamModelId: 'qwen/qwen4-35b-a3b' },
+      nowMs: now,
+    }).effectiveTier,
+    'high',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyEnglish,
+      evidence: { ...baseEvidence, upstreamModelId: 'mistralai/mixtral-8x7b' },
+      nowMs: now,
+    }).effectiveTier,
+    'high',
+  );
+
+  const koreanGreetingWithVerifiedKo = evaluateCandidateTierAndLanguage({
+    prompt: easyKorean,
+    evidence: {
+      ...baseEvidence,
+      supportedLanguages: ['ko'],
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.deepEqual(koreanGreetingWithVerifiedKo, {
+    allowed: true,
+    effectiveTier: 'low',
+    requiredTier: 'low',
+    reason: 'allowed',
+  });
+
+  for (const supportedLanguages of [['en'], null, []]) {
+    const denied = evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: {
+        ...baseEvidence,
+        supportedLanguages,
+        upstreamModelId: 'allam-2-7b',
+      },
+      nowMs: now,
+    });
+    assert.equal(denied.allowed, false);
+    assert.equal(denied.effectiveTier, 'low');
+  }
+
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: { ...baseEvidence, supportedLanguages: ['en'], upstreamModelId: 'allam-2-7b' },
+      nowMs: now,
+    }).reason,
+    'language_unsupported',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: { ...baseEvidence, supportedLanguages: null, upstreamModelId: 'allam-2-7b' },
+      nowMs: now,
+    }).reason,
+    'supported_languages_missing',
+  );
+
+  const koreanHigh = evaluateCandidateTierAndLanguage({
+    prompt: nonGreetingKorean,
+    evidence: {
+      ...baseEvidence,
+      supportedLanguages: ['ko'],
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.equal(koreanHigh.requiredTier, 'high');
+  assert.equal(koreanHigh.effectiveTier, 'low');
+  assert.equal(koreanHigh.allowed, false);
+  assert.equal(koreanHigh.reason, 'tier_below_required');
+
+  const incidentHigh = evaluateCandidateTierAndLanguage({
+    prompt: incident,
+    evidence: { ...baseEvidence, supportedLanguages: ['ko'], upstreamModelId: 'allam-2-7b' },
+    nowMs: now,
+  });
+  assert.equal(incidentHigh.allowed, false);
+  assert.equal(incidentHigh.requiredTier, 'high');
+
+  for (const prompt of [code, reasoning, vision]) {
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...baseEvidence, supportedLanguages: ['en'], tier: 'mid' },
+      nowMs: now,
+    });
+    assert.equal(gate.requiredTier, 'high', prompt.task);
+    assert.equal(gate.allowed, false, prompt.task);
+  }
+
+  const standardLow = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'low' },
+    nowMs: now,
+  });
+  assert.equal(standardLow.requiredTier, 'mid');
+  assert.equal(standardLow.allowed, false);
+
+  const standardMid = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'mid' },
+    nowMs: now,
+  });
+  assert.equal(standardMid.allowed, true);
+  assert.equal(standardMid.effectiveTier, 'mid');
+
+  const explicitWeak = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'high', explicitWeak: true },
+    nowMs: now,
+  });
+  assert.equal(explicitWeak.effectiveTier, 'low');
+  assert.equal(explicitWeak.allowed, false);
+
+  const unknownNeverPromoted = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: {
+      ...baseEvidence,
+      tier: 'unknown',
+      explicitWeak: true,
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.equal(unknownNeverPromoted.effectiveTier, 'unknown');
+  assert.equal(unknownNeverPromoted.allowed, false);
+  assert.equal(unknownNeverPromoted.reason, 'tier_unknown');
+
+  const caseNormalized = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: {
+      ...baseEvidence,
+      tier: 'mid',
+      supportedLanguages: ['EN'],
+    },
+    nowMs: now,
+  });
+  assert.equal(caseNormalized.allowed, true);
+  assert.equal(caseNormalized.effectiveTier, 'mid');
+});
+
+test('tier and language gate fails closed on conflicting, missing, invalid, future, and expired evidence', () => {
+  const now = 1_000_000;
+  const prompt = classifyRoutingPrompt({ text: 'hello' });
+  const baseEvidence: RoutingCandidateEvidence = {
+    tier: 'high',
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+  const gate = (evidence: Partial<RoutingCandidateEvidence>) =>
+    evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...baseEvidence, ...evidence },
+      nowMs: now,
+    });
+
+  assert.equal(gate({ conflicting: true }).reason, 'evidence_conflicting');
+  assert.equal(gate({ tier: 'unknown' as const }).reason, 'tier_unknown');
+  assert.equal(gate({ supportedLanguages: null }).reason, 'supported_languages_missing');
+  assert.equal(gate({ supportedLanguages: [] }).reason, 'supported_languages_missing');
+  assert.equal(gate({ verifiedAtMs: null }).reason, 'verified_at_missing');
+  assert.equal(gate({ verifiedAtMs: Number.NaN }).reason, 'verified_at_invalid');
+  assert.equal(gate({ verifiedAtMs: now + 1 }).reason, 'verified_at_future');
+  assert.equal(gate({ expiresAtMs: null }).reason, 'expires_at_missing');
+  assert.equal(gate({ expiresAtMs: Number.NaN }).reason, 'expires_at_invalid');
+  assert.equal(gate({ expiresAtMs: now }).reason, 'evidence_expired');
+  assert.equal(gate({ expiresAtMs: now - 1 }).reason, 'evidence_expired');
+  assert.equal(
+    gate({ verifiedAtMs: now - 1_000, expiresAtMs: now - 5_000, conflicting: false }).reason,
+    'evidence_expired',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt, evidence: baseEvidence, nowMs: Number.NaN }).reason,
+    'now_invalid',
+  );
+
+  const unknownPrompt = classifyRoutingPrompt({ text: 'привет' });
+  const unknownLanguage = evaluateCandidateTierAndLanguage({
+    prompt: unknownPrompt,
+    evidence: baseEvidence,
+    nowMs: now,
+  });
+  assert.equal(unknownLanguage.allowed, false);
+  assert.equal(unknownLanguage.reason, 'language_unknown');
+
+  const mixedPrompt = classifyRoutingPrompt({ text: '안녕 React 컴포넌트' });
+  const missingOne = evaluateCandidateTierAndLanguage({
+    prompt: mixedPrompt,
+    evidence: { ...baseEvidence, supportedLanguages: ['ko'] },
+    nowMs: now,
+  });
+  assert.equal(missingOne.allowed, false);
+  assert.equal(missingOne.reason, 'language_unsupported');
+});
+
+test('rolling reliability summary handles empty prior, exact smoothed score, band, and quarantine integer boundaries', () => {
+  const now = 1_000_000;
+  assert.equal(ROLLING_RELIABILITY_WINDOW_MS, 300_000);
+  assert.equal(ROLLING_RELIABILITY_MAX_ATTEMPTS, 20);
+
+  const empty = summarizeRollingReliability([], now);
+  assert.equal(empty.n, 0);
+  assert.equal(empty.ok, 0);
+  assert.equal(empty.timeout, 0);
+  assert.equal(empty.rateLimited429, 0);
+  assert.equal(empty.server5xx, 0);
+  assert.equal(empty.otherFailure, 0);
+  assert.equal(empty.score, 0.5);
+  assert.equal(empty.status, 'unknown');
+  assert.equal(empty.band, 5);
+  assert.equal(empty.quarantined, false);
+  assert.equal(empty.p50Ms, null);
+  assert.equal(empty.p95Ms, null);
+  assert.equal(empty.latencyBucket, 'unknown');
+  assert.deepEqual(summarizeRollingReliability(undefined, now), empty);
+
+  const expiredAndFuture = [
+    { at: now - 300_001, outcome: 'ok' as const, durationMs: 100 },
+    { at: now + 1, outcome: 'ok' as const, durationMs: 100 },
+  ];
+  assert.equal(summarizeRollingReliability(expiredAndFuture, now).n, 0);
+  assert.equal(summarizeRollingReliability(expiredAndFuture, now).status, 'unknown');
+
+  const keptBoundaries = [
+    { at: now - 300_000, outcome: 'ok' as const, durationMs: 100 },
+    { at: now, outcome: 'timeout' as const, durationMs: 9999 },
+  ];
+  const boundarySummary = summarizeRollingReliability(keptBoundaries, now);
+  assert.equal(boundarySummary.n, 2);
+  assert.equal(boundarySummary.ok, 1);
+  assert.equal(boundarySummary.timeout, 1);
+
+  const mixedSamples: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'ok', durationMs: 200 },
+    { at: now - 3_000, outcome: 'ok', durationMs: 300 },
+    { at: now - 4_000, outcome: 'ok', durationMs: 400 },
+    { at: now - 5_000, outcome: 'timeout', durationMs: 5000 },
+    { at: now - 6_000, outcome: 'rate_limited_429', durationMs: 1000 },
+    { at: now - 7_000, outcome: 'server_5xx', durationMs: 2000 },
+    { at: now - 8_000, outcome: 'other_failure', durationMs: 3000 },
+  ];
+  const mixed = summarizeRollingReliability(mixedSamples, now);
+  assert.equal(mixed.n, 8);
+  assert.equal(mixed.ok, 4);
+  assert.equal(mixed.timeout, 1);
+  assert.equal(mixed.rateLimited429, 1);
+  assert.equal(mixed.server5xx, 1);
+  assert.equal(mixed.otherFailure, 1);
+  const expectedNumerator =
+    mixed.ok +
+    2 -
+    (2 * mixed.timeout + mixed.rateLimited429 + mixed.server5xx + mixed.otherFailure);
+  const expectedDenom = mixed.n + 4;
+  assert.equal(mixed.score, expectedNumerator / expectedDenom);
+  assert.equal(mixed.band, Math.floor((10 * expectedNumerator) / expectedDenom));
+  assert.equal(mixed.status, 'known');
+
+  const n4Ok0 = summarizeRollingReliability(
+    Array.from({ length: 4 }, (_, index) => ({
+      at: now - index,
+      outcome: 'timeout' as const,
+    })),
+    now,
+  );
+  assert.equal(n4Ok0.n, 4);
+  assert.equal(n4Ok0.quarantined, false);
+
+  const n5Ok0 = summarizeRollingReliability(
+    Array.from({ length: 5 }, (_, index) => ({
+      at: now - index,
+      outcome: 'timeout' as const,
+    })),
+    now,
+  );
+  assert.equal(n5Ok0.n, 5);
+  assert.equal(n5Ok0.ok, 0);
+  assert.equal(n5Ok0.quarantined, true);
+
+  const n5Ok1 = summarizeRollingReliability(
+    [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        at: now - index,
+        outcome: 'timeout' as const,
+      })),
+      { at: now - 10, outcome: 'ok' as const, durationMs: 100 },
+    ],
+    now,
+  );
+  assert.equal(n5Ok1.n, 5);
+  assert.equal(n5Ok1.ok, 1);
+  assert.ok(n5Ok1.score < 0.2);
+  assert.equal(n5Ok1.quarantined, false);
+
+  const n6Ok1 = summarizeRollingReliability(
+    [
+      ...Array.from({ length: 5 }, (_, index) => ({
+        at: now - index,
+        outcome: 'timeout' as const,
+      })),
+      { at: now - 10, outcome: 'ok' as const, durationMs: 100 },
+    ],
+    now,
+  );
+  assert.equal(n6Ok1.quarantined, true);
+});
+
+test('rolling reliability percentiles use successful durations only, nearest rank, ceil to 100ms, and latency buckets', () => {
+  const now = 1_000_000;
+  const withFailures: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'ok', durationMs: 250 },
+    { at: now - 3_000, outcome: 'ok', durationMs: 333 },
+    { at: now - 4_000, outcome: 'timeout', durationMs: 999_999 },
+    { at: now - 5_000, outcome: 'server_5xx', durationMs: 888_888 },
+    { at: now - 6_000, outcome: 'other_failure', durationMs: 777_777 },
+  ];
+  const summary = summarizeRollingReliability(withFailures, now);
+  assert.equal(summary.ok, 3);
+  assert.equal(summary.p50Ms, 300);
+  assert.equal(summary.p95Ms, 400);
+  assert.equal(summary.latencyBucket, 'le_1s');
+
+  const even = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 101 },
+      { at: now - 2, outcome: 'ok', durationMs: 250 },
+      { at: now - 3, outcome: 'ok', durationMs: 351 },
+      { at: now - 4, outcome: 'ok', durationMs: 999 },
+    ],
+    now,
+  );
+  assert.equal(even.p50Ms, 300);
+  assert.equal(even.p95Ms, 1000);
+
+  const belowThree = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 100 },
+      { at: now - 2, outcome: 'ok', durationMs: 200 },
+      { at: now - 3, outcome: 'timeout', durationMs: 30_000 },
+      { at: now - 4, outcome: 'rate_limited_429', durationMs: 40_000 },
+    ],
+    now,
+  );
+  assert.equal(belowThree.p50Ms, null);
+  assert.equal(belowThree.p95Ms, null);
+  assert.equal(belowThree.latencyBucket, 'unknown');
+
+  const missingDuration = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 100 },
+      { at: now - 2, outcome: 'ok', durationMs: 200 },
+      { at: now - 3, outcome: 'ok', durationMs: null },
+      { at: now - 4, outcome: 'timeout', durationMs: 5000 },
+    ],
+    now,
+  );
+  assert.equal(missingDuration.ok, 3);
+  assert.equal(missingDuration.p50Ms, null);
+  assert.equal(missingDuration.p95Ms, null);
+  assert.equal(missingDuration.latencyBucket, 'unknown');
+
+  assert.equal(bucketRollingLatency(null), 'unknown');
+  assert.equal(bucketRollingLatency(Number.NaN), 'unknown');
+  assert.equal(bucketRollingLatency(-1), 'unknown');
+  assert.equal(bucketRollingLatency(1000), 'le_1s');
+  assert.equal(bucketRollingLatency(1001), 'le_2s');
+  assert.equal(bucketRollingLatency(2000), 'le_2s');
+  assert.equal(bucketRollingLatency(2001), 'le_4s');
+  assert.equal(bucketRollingLatency(4000), 'le_4s');
+  assert.equal(bucketRollingLatency(4001), 'gt_4s');
+
+  const slowSummary = summarizeRollingReliability(
+    Array.from({ length: 3 }, (_, index) => ({
+      at: now - index,
+      outcome: 'ok' as const,
+      durationMs: 5000,
+    })),
+    now,
+  );
+  assert.equal(slowSummary.latencyBucket, 'gt_4s');
+
+  const buckets: Array<ReturnType<typeof bucketRollingLatency>> = [
+    'gt_4s',
+    'le_4s',
+    'le_1s',
+    'unknown',
+    'le_2s',
+  ];
+  assert.deepEqual([...buckets].sort(compareRollingLatencyBuckets), [
+    'le_1s',
+    'le_2s',
+    'unknown',
+    'le_4s',
+    'gt_4s',
+  ]);
+  assert.ok(compareRollingLatencyBuckets('le_2s', 'unknown') < 0);
+  assert.ok(compareRollingLatencyBuckets('unknown', 'le_4s') < 0);
+});
+
+test('rolling window append is pure, discards expired and future samples, and keeps at most 20 newest attempts', () => {
+  const now = 1_000_000;
+  let window: readonly RollingAttemptSample[] = [];
+  for (let index = 0; index < 25; index++) {
+    const sample: RollingAttemptSample = {
+      at: now - (25 - index) * 1000,
+      outcome: index % 5 === 0 ? 'timeout' : 'ok',
+      durationMs: index % 5 === 0 ? 9000 : 100 + index,
+    };
+    const before = window;
+    window = appendRollingAttempt(window, sample, now);
+    assert.ok(window.length <= 20);
+    assert.equal(before.length, Math.min(index, 20));
+    assert.equal(window.at(-1), sample);
+  }
+  assert.equal(window.length, 20);
+  assert.equal(window[0]?.at, now - 20_000);
+  assert.equal(window.at(-1)?.at, now - 1_000);
+  assert.equal(summarizeRollingReliability(window, now).n, 20);
+
+  const sorted = [...window].sort((left, right) => left.at - right.at);
+  assert.deepEqual(window, sorted);
+
+  const expired = { at: now - 300_001, outcome: 'ok' as const, durationMs: 100 };
+  const future = { at: now + 1, outcome: 'ok' as const, durationMs: 100 };
+  const boundary = { at: now - 300_000, outcome: 'ok' as const, durationMs: 100 };
+  const afterExpired = appendRollingAttempt(window, expired, now);
+  assert.deepEqual(afterExpired, window);
+  const afterFuture = appendRollingAttempt(window, future, now);
+  assert.deepEqual(afterFuture, window);
+  const afterBoundary = appendRollingAttempt(
+    [
+      { at: now - 300_001, outcome: 'ok', durationMs: 100 },
+      { at: now + 1, outcome: 'ok', durationMs: 100 },
+    ],
+    boundary,
+    now,
+  );
+  assert.deepEqual(afterBoundary, [boundary]);
+
+  const unsortedExisting: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 300_001, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'timeout', durationMs: 2000 },
+  ];
+  const appended = appendRollingAttempt(unsortedExisting, future, now);
+  assert.deepEqual(appended, [unsortedExisting[2], unsortedExisting[0]]);
+});
+
+test('unresolved explicit translation source or target fails closed through the gate', () => {
+  const now = 1_000_000;
+  const midEnglishEvidence: RoutingCandidateEvidence = {
+    tier: 'mid',
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+
+  const unresolvedSource = classifyRoutingPrompt({
+    text: "translate 'hei' from Finnish to English",
+  });
+  assert.equal(unresolvedSource.language, 'unknown');
+  assert.notEqual(unresolvedSource.complexity, 'easy');
+  assert.ok(unresolvedSource.easyVetoes.includes('translation_missing_pair'));
+  assert.ok(unresolvedSource.easyVetoes.includes('unknown_language'));
+  const unresolvedSourceGate = evaluateCandidateTierAndLanguage({
+    prompt: unresolvedSource,
+    evidence: midEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(unresolvedSourceGate.allowed, false);
+  assert.equal(unresolvedSourceGate.reason, 'language_unknown');
+
+  const unresolvedSourceComma = classifyRoutingPrompt({
+    text: "translate 'hei' from Finnish, to English",
+  });
+  assert.equal(unresolvedSourceComma.language, 'unknown');
+  assert.notEqual(unresolvedSourceComma.complexity, 'easy');
+  assert.ok(unresolvedSourceComma.easyVetoes.includes('translation_missing_pair'));
+
+  const prototypeTarget = classifyRoutingPrompt({ text: 'translate hello to constructor' });
+  assert.equal(prototypeTarget.language, 'unknown');
+  assert.notEqual(prototypeTarget.complexity, 'easy');
+  assert.ok(prototypeTarget.easyVetoes.includes('translation_missing_pair'));
+  assert.ok(
+    prototypeTarget.requiredLanguages.every(
+      (code) => typeof code === 'string' && /^[a-z]{2,3}$/u.test(code),
+    ),
+  );
+  const prototypeTargetGate = evaluateCandidateTierAndLanguage({
+    prompt: prototypeTarget,
+    evidence: midEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(prototypeTargetGate.allowed, false);
+  assert.equal(prototypeTargetGate.reason, 'language_unknown');
+
+  const resolved = classifyRoutingPrompt({ text: "translate 'hello' to spanish" });
+  assert.equal(resolved.task, 'easy');
+  const resolvedGate = evaluateCandidateTierAndLanguage({
+    prompt: resolved,
+    evidence: {
+      ...midEnglishEvidence,
+      tier: 'high',
+      supportedLanguages: ['en', 'es'],
+    },
+    nowMs: now,
+  });
+  assert.equal(resolvedGate.allowed, true);
+});
+
+const midEnglish: RoutingCandidateEvidence = {
+  tier: 'mid',
+  supportedLanguages: ['en'],
+  verifiedAtMs: 990_000,
+  expiresAtMs: 1_060_000,
+  upstreamModelId: 'org/model',
+};
+
+test('quoted translation names require coverage of both languages', () => {
+  for (const [text, languages] of [
+    ["Translate 'bonjour' from 'French' to English", ['fr', 'en']],
+    ['Translate "bonjour" from "French", into “English”.', ['fr', 'en']],
+    ["Translate 'hello' to 'Spanish'", ['en', 'es']],
+    ["Translate 'go to school' to 'Spanish'", ['en', 'es']],
+    ["Translate hello to 'Spanish' and to 'French'", ['en', 'es', 'fr']],
+  ] as const) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unsupported', text);
+    const covered = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(covered.allowed, true, text);
+  }
+  assert.equal(classifyRoutingPrompt({ text: "Translate 'hello' to 'Spanish'" }).task, 'easy');
+});
+
+test('a shared translation direction requires coverage of every coordinated language', () => {
+  for (const [text, languages] of [
+    ["Translate 'hello' into 'Spanish' and 'French'", ['en', 'es', 'fr']],
+    ['Translate hello to Spanish, "French" & German', ['en', 'es', 'fr', 'de']],
+    ['Translate hello into Spanish/“French”', ['en', 'es', 'fr']],
+    ['Translate hello to Spanish, French, and German', ['en', 'es', 'fr', 'de']],
+    ["Translate this from Spanish and 'French' to English", ['es', 'fr', 'en']],
+    ['Translate hello to Spanish and Japanese, please.', ['en', 'es', 'ja']],
+    ['Translate hello to Spanish and French and keep it short.', ['en', 'es', 'fr']],
+  ] as const) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const partial = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(partial.allowed, false, text);
+    assert.equal(partial.reason, 'language_unsupported', text);
+    const covered = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(covered.allowed, true, text);
+  }
+});
+
+test('courtesies and follow-up instructions end a translation list without adding languages', () => {
+  for (const text of [
+    'Translate hello to Spanish, please.',
+    "Translate 'hello' into Spanish and keep it formal.",
+    'Translate hello to Spanish, thanks!',
+    'Translate hello to Spanish, thank you very much.',
+    'Translate hello to Spanish, if possible.',
+    'Translate hello to Spanish and make it easy to read.',
+    'Translate hello to Spanish, preserve the tone and use plain words.',
+    'Translate hello to Spanish and do not add commentary.',
+    'Translate hello to Spanish, then format it as a list.',
+    'Translate hello to Spanish and explain how to pronounce it.',
+    'Translate hello to Spanish, and return only the result.',
+    'Translate hello to Spanish and give me an example, please.',
+    'Translate hello to Spanish and tell me about the grammar.',
+    'Translate hello to Spanish and show both versions.',
+    'Translate hello to Spanish. Keep it formal.',
+    'Translate how to Spanish, please.',
+    'Translate hello to Spanish and make it simple to understand.',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'es'], text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+test('translation styles preserve the verified language pair', () => {
+  for (const text of [
+    'Translate hello to Spanish and include a literal translation.',
+    'Translate hello to Spanish and provide a formal translation.',
+    'Translate hello to Spanish and include a concise and accurate translation.',
+    ...[
+      'casual',
+      'natural',
+      'idiomatic',
+      'word-for-word',
+      'verbatim',
+      'concise',
+      'brief',
+      'accurate',
+      'side-by-side',
+      'full-text',
+      'machine',
+      'original',
+      'revised',
+      'final',
+    ].map((style) => `Translate hello to Spanish and include a ${style} translation.`),
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'es'], text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+test('explicit translations in follow-up instructions require all additional targets', () => {
+  for (const [ending, extra] of [
+    ['and include a French translation.', ['fr']],
+    ['and include a literal French translation.', ['fr']],
+    ['and include a French literal translation.', ['fr']],
+    ['and provide a formal translation in French.', ['fr']],
+    ['and include a German and a formal French translation.', ['de', 'fr']],
+    [', also add a Japanese translation.', ['ja']],
+    ['and append German and French translations.', ['de', 'fr']],
+    ['and give me a translation in French.', ['fr']],
+    ['and include translation in French.', ['fr']],
+    [', then provide translation in German.', ['de']],
+    ['and provide a translation into German.', ['de']],
+    ['and return a translation to French.', ['fr']],
+    ['and translate it in Japanese.', ['ja']],
+    ['and translate this into French.', ['fr']],
+    ['and translate that to German.', ['de']],
+    ['and translate in French and German.', ['fr', 'de']],
+    ['and output a “French” translation, please.', ['fr']],
+    [', plus a French translation.', ['fr']],
+    [', with a German translation.', ['de']],
+    ['and also a French translation.', ['fr']],
+    ['and also French translations.', ['fr']],
+    ['and a translation in French.', ['fr']],
+    ['and include a German and a French translation.', ['de', 'fr']],
+    ['and include a German translation in French.', ['de', 'fr']],
+    ['and a German translation.', ['de']],
+    ['and include a French translation and translate that in German.', ['fr', 'de']],
+    ['and keep it formal, then include a Japanese translation.', ['ja']],
+  ] as const) {
+    const text = `Translate hello to Spanish${ending.startsWith(',') ? '' : ' '}${ending}`;
+    const prompt = classifyRoutingPrompt({ text });
+    const languages = ['en', 'es', ...extra];
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const evidence = { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] } as const;
+    const partial = evaluateCandidateTierAndLanguage({ prompt, evidence, nowMs: 1_000_000 });
+    assert.equal(partial.allowed, false, text);
+    assert.equal(partial.reason, 'language_unsupported', text);
+    const complete = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...evidence, supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(complete.allowed, true, text);
+  }
+});
+
+test('unresolved translation targets in follow-ups deny even fully covered initial requests', () => {
+  for (const ending of [
+    'include a Finnish translation.',
+    'include a finnish translation.',
+    'include a Klingon translation.',
+    'include a literal Finnish translation.',
+    'include a Finnish literal translation.',
+    'include a Finnish and a formal French translation.',
+    'provide a formal translation in Finnish.',
+    'include a German and Finnish translation.',
+    'include Finnish and German translations.',
+    'also add a "constructor" translation.',
+    'provide a translation in Finnish.',
+    'translate it in Finnish.',
+  ]) {
+    const text = `Translate hello to Spanish and ${ending}`;
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es', 'de'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
+test('an unresolved coordinated source or target denies even with the first language covered', () => {
+  for (const text of [
+    "Translate 'hello' into 'Spanish' and 'Finnish'",
+    'Translate hello to Spanish, Finnish, French',
+    "Translate hello into Spanish/'constructor'",
+    'Translate this from Spanish & "Finnish" to English',
+    'Translate hello to French and Finnish, please.',
+    'Translate hello to Spanish, German, and Klingon.',
+    'Translate hello to Spanish and "keep".',
+    'Translate hello to Spanish and keep it formal, then translate it to Finnish.',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'es', 'fr'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
+test('unresolved quoted language names fail closed through the gate', () => {
+  for (const text of [
+    "Translate 'hei' from 'Finnish' to English",
+    'Translate "hei" from “Finnish”, to English.',
+    'Translate hello to "Finnish"',
+    "Translate hello to 'constructor'",
+    "Translate hello from 'constructor' to English",
+    "Translate hello from 'French Canadian' to English",
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    assert.ok(prompt.easyVetoes.includes('translation_missing_pair'), text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
+test('ambiguous words in ordinary questions keep mid English candidates eligible', () => {
+  for (const text of [
+    'When does class start?',
+    'When is my class supposed to go?',
+    'Why do bikes rust?',
+    'How much is a ruby?',
+    'How fast can a swift go?',
+    'What is the function of vitamin C?',
+    'Which method is best for this soil type?',
+    'What is the main component of air?',
+    'Who can answer my query?',
+    'What is the interface between air and water?',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+test('musical keys and bare C in musical requests stay eligible for mid English', () => {
+  for (const text of [
+    'Can you write a melody in C major?',
+    'Write a short melody in C.',
+    'Can you write a melody in C#?',
+    'Write a sad piano song in C.',
+    'Write a melody in C♯.',
+    'Write a gentle tune in C♭.',
+    'Write a short ballad in C# minor.',
+    'Write a short sad piano melody in C#.',
+    'Write a sad piano ballad in C# minor',
+    'Please compose me a quiet acoustic duet in C♯.',
+    'Can you please generate a lo-fi riff in C#?',
+    'Arrange this simple folk tune in Cb.',
+    'Create a soft choral anthem in C♭!',
+    ...['major', 'minor', 'maj', 'min'].map((key) => `Write eight bars in C# ${key}.`),
+    'Write eight bars in C minor.',
+    'Write a refrain in C sharp.',
+    'Write a refrain in C flat.',
+    'Write something in C maj.',
+    'Write something in C min.',
+    'Write a piece in the key of C.',
+    'Write a melody in C# minor.',
+    'Write a song in the key of C.',
+    'Write a song in the key of C#.',
+    'Write a chord progression in C.',
+    'Write a musical piece in C major.',
+    'Write a score in C minor.',
+    'Write a chord in C sharp.',
+    'Write a verse in the key of C.',
+    ...['major', 'minor', 'sharp', 'flat'].map((key) => `Write a melody in C ${key}.`),
+    ...['dorian', 'lydian', 'mixolydian', 'phrygian', 'aeolian', 'locrian', 'ionian'].map(
+      (mode) => `Write eight bars in C ${mode}.`,
+    ),
+    ...[
+      'melody',
+      'song',
+      'symphony',
+      'sonata',
+      'ballad',
+      'tune',
+      'waltz',
+      'nocturne',
+      'etude',
+      'aria',
+      'duet',
+      'canon',
+      'fugue',
+      'jingle',
+      'anthem',
+      'lullaby',
+      'chorus',
+      'riff',
+    ].map((noun) => `Write a ${noun} in C.`),
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+for (const text of [
+  'Write a loop that updates the score in C#',
+  'Write a loop that calculates the score in C',
+  'Write a linked list storing a song in C',
+  'Write a function that plays a melody in C',
+  'Write a script that generates a song in C#',
+  'Write a game loop that tracks a high score in C',
+  'Write a tool to generate a melody in C#',
+]) {
+  test(`implementation requests retain the high tier when handling musical data: ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code');
+    assert.equal(prompt.complexity, 'complex');
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high');
+    assert.equal(mid.allowed, false);
+    assert.equal(mid.reason, 'tier_below_required');
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true);
+  });
+}
+
+test('programming targets span the inspected clause without crossing sentence boundaries', {
+  timeout: 2000,
+}, () => {
+  const suffix = ' in Rust';
+  const longRequest = 'Write quicksort '.padEnd(4096 - suffix.length, 'x') + suffix;
+  assert.equal(classifyRoutingPrompt({ text: longRequest }).task, 'code');
+  const repeated = 'write in words '.repeat(274).slice(0, 4096);
+  for (let i = 0; i < 100; i++) {
+    assert.equal(classifyRoutingPrompt({ text: repeated }).task, 'chat');
+  }
+  assert.equal(classifyRoutingPrompt({ text: 'Write a poem. What grows in Java?' }).task, 'chat');
+});
+
+test('explicit programming and query requests require high tier', () => {
+  const now = 1_000_000;
+  const prompts = [
+    classifyRoutingPrompt({ text: 'Write a Python function to reverse a list' }),
+    classifyRoutingPrompt({ text: 'Write a SQL query to select users' }),
+    classifyRoutingPrompt({ text: 'Write a Rust struct for a linked list' }),
+    classifyRoutingPrompt({ text: 'Explain this Ruby on Rails controller' }),
+    classifyRoutingPrompt({ text: 'Write a Go function to sort numbers' }),
+    classifyRoutingPrompt({ text: 'Write a Swift class' }),
+    classifyRoutingPrompt({ text: 'Write a script in Ruby' }),
+    classifyRoutingPrompt({ text: 'Implement a linked list in C' }),
+    classifyRoutingPrompt({ text: 'Write quicksort in Rust' }),
+    classifyRoutingPrompt({
+      text: 'Write quicksort for a list of integers with duplicate values and return the result in ascending order in Rust',
+    }),
+    classifyRoutingPrompt({
+      text: 'Write quicksort for a list of integers with duplicate values, missing entries and negative numbers, preserving every occurrence of each value and returning the result in ascending order using Rust.',
+    }),
+    classifyRoutingPrompt({ text: 'Write a parser in C' }),
+    classifyRoutingPrompt({ text: 'Write quicksort in C.' }),
+    classifyRoutingPrompt({ text: 'Write a CLI tool in C using gcc' }),
+    classifyRoutingPrompt({ text: 'Implement a hash map in C' }),
+    classifyRoutingPrompt({ text: 'Write a parser for chord symbols in C' }),
+    classifyRoutingPrompt({ text: 'Write a parser in C#' }),
+    classifyRoutingPrompt({ text: 'Write a hash map to store game scores in C' }),
+    classifyRoutingPrompt({ text: 'Write a music streaming server in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short parser in C' }),
+    classifyRoutingPrompt({ text: 'Write a fast audio engine in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short CLI tool in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short melody in C# and build a player in C' }),
+    classifyRoutingPrompt({ text: 'Write a MIDI player in C' }),
+    classifyRoutingPrompt({ text: 'Write a music player in C#' }),
+    classifyRoutingPrompt({ text: 'Write a song database in C' }),
+    classifyRoutingPrompt({ text: 'Write a chord analyzer in C#' }),
+    classifyRoutingPrompt({ text: 'Write a parser for a song in C' }),
+    classifyRoutingPrompt({ text: 'Write a hash map to store a game score in C' }),
+    classifyRoutingPrompt({ text: 'Write a melody in C and build a player in C#' }),
+    classifyRoutingPrompt({ text: 'Write a linked list in Java' }),
+    classifyRoutingPrompt({ text: 'Write a binary search in Ruby' }),
+    classifyRoutingPrompt({ text: 'Build a tokenizer using Go' }),
+    classifyRoutingPrompt({ text: 'Create a parser in Swift' }),
+    classifyRoutingPrompt({ text: 'Write a file watcher using Bash' }),
+    classifyRoutingPrompt({ text: 'Explain this stack trace' }),
+  ];
+  for (const prompt of prompts) {
+    assert.equal(prompt.language, 'en');
+    assert.equal(prompt.task, 'code');
+    assert.equal(prompt.complexity, 'complex');
+    assert.ok(prompt.easyVetoes.includes('code_cue'));
+    const midGate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: {
+        tier: 'mid',
+        supportedLanguages: ['en'],
+        verifiedAtMs: now - 10_000,
+        expiresAtMs: now + 60_000,
+        upstreamModelId: 'org/model',
+      },
+      nowMs: now,
+    });
+    assert.equal(midGate.requiredTier, 'high');
+    assert.equal(midGate.allowed, false);
+    assert.equal(midGate.reason, 'tier_below_required');
+    const highGate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: {
+        tier: 'high',
+        supportedLanguages: ['en'],
+        verifiedAtMs: now - 10_000,
+        expiresAtMs: now + 60_000,
+        upstreamModelId: 'org/model',
+      },
+      nowMs: now,
+    });
+    assert.equal(highGate.allowed, true);
+  }
+  const question = classifyRoutingPrompt({ text: 'why is the sky blue?' });
+  assert.equal(question.complexity, 'standard');
+});
+
+test('bounded prompt inspection detects trailing scripts at the cutoff and fails closed above 4096', () => {
+  const now = 1_000_000;
+  const highEnglishEvidence: RoutingCandidateEvidence = {
+    tier: 'high',
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+
+  const exactAscii = classifyRoutingPrompt({ text: 'a'.repeat(4096) });
+  assert.equal(exactAscii.language, 'en');
+  assert.ok(!exactAscii.easyVetoes.includes('truncated'));
+
+  const trailingAtCutoff = classifyRoutingPrompt({ text: `${'a'.repeat(4094)}中文` });
+  assert.equal(trailingAtCutoff.language, 'unknown');
+  assert.ok(trailingAtCutoff.easyVetoes.includes('unknown_language'));
+  assert.ok(!trailingAtCutoff.easyVetoes.includes('truncated'));
+  const cutoffGate = evaluateCandidateTierAndLanguage({
+    prompt: trailingAtCutoff,
+    evidence: highEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(cutoffGate.allowed, false);
+  assert.equal(cutoffGate.reason, 'language_unknown');
+
+  const trailingOverCutoff = classifyRoutingPrompt({ text: `${'a'.repeat(4096)}中文` });
+  assert.equal(trailingOverCutoff.language, 'unknown');
+  assert.ok(trailingOverCutoff.easyVetoes.includes('truncated'));
+  assert.ok(trailingOverCutoff.easyVetoes.includes('unknown_language'));
+  assert.notEqual(trailingOverCutoff.complexity, 'easy');
+  const overCutoffGate = evaluateCandidateTierAndLanguage({
+    prompt: trailingOverCutoff,
+    evidence: highEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(overCutoffGate.allowed, false);
+  assert.equal(overCutoffGate.reason, 'language_unknown');
+});
+
+test('gate rejects missing, empty, malformed, or language-inconsistent requiredLanguages', () => {
+  const now = 1_000_000;
+  const koreanGreeting = classifyRoutingPrompt({ text: '안녕하세요' });
+  const lowEnglishEvidence: RoutingCandidateEvidence = {
+    tier: 'low',
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+  const withRequiredLanguages = (requiredLanguages: unknown): RoutingPromptClassification => ({
+    ...koreanGreeting,
+    requiredLanguages: requiredLanguages as readonly string[],
+  });
+  const invalidCases: readonly [string, unknown][] = [
+    ['missing/undefined', undefined],
+    ['null', null],
+    ['empty array', []],
+    ['string', 'ko'],
+    ['number entry', [123]],
+    ['null entry', [null]],
+    ['empty entry', ['']],
+    ['mixed malformed entry', ['ko', '']],
+    ['uppercase entry', ['KO']],
+    ['duplicate entry', ['ko', 'ko']],
+    ['malformed code', ['ko!']],
+  ];
+  for (const [label, requiredLanguages] of invalidCases) {
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: withRequiredLanguages(requiredLanguages),
+      evidence: lowEnglishEvidence,
+      nowMs: now,
+    });
+    assert.equal(gate.allowed, false, label);
+    assert.equal(gate.reason, 'required_languages_invalid', label);
+    assert.equal(gate.requiredTier, 'high', label);
+  }
+
+  const inconsistentEnglishOnly = evaluateCandidateTierAndLanguage({
+    prompt: withRequiredLanguages(['en']),
+    evidence: lowEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(inconsistentEnglishOnly.allowed, false);
+  assert.equal(inconsistentEnglishOnly.reason, 'language_coverage_invalid');
+  assert.equal(inconsistentEnglishOnly.requiredTier, 'high');
+
+  const inconsistentExtraLanguage = evaluateCandidateTierAndLanguage({
+    prompt: withRequiredLanguages(['en', 'fr']),
+    evidence: lowEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(inconsistentExtraLanguage.allowed, false);
+  assert.equal(inconsistentExtraLanguage.reason, 'language_coverage_invalid');
+  assert.equal(inconsistentExtraLanguage.requiredTier, 'high');
+
+  const unverifiedKorean = evaluateCandidateTierAndLanguage({
+    prompt: withRequiredLanguages(['ko']),
+    evidence: lowEnglishEvidence,
+    nowMs: now,
+  });
+  assert.equal(unverifiedKorean.allowed, false);
+  assert.equal(unverifiedKorean.reason, 'language_unsupported');
+
+  const verifiedKorean = evaluateCandidateTierAndLanguage({
+    prompt: withRequiredLanguages(['ko']),
+    evidence: { ...lowEnglishEvidence, supportedLanguages: ['ko'] },
+    nowMs: now,
+  });
+  assert.equal(verifiedKorean.allowed, true);
+});
+
+test('rolling reliability uses exact integer numerator for score band and matches BigInt floor through n=20', () => {
+  const now = 1_000_000;
+  const bandCaseSamples: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 3_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 4_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 5_000, outcome: 'other_failure', durationMs: 5000 },
+    { at: now - 6_000, outcome: 'other_failure', durationMs: 6000 },
+  ];
+  const bandCase = summarizeRollingReliability(bandCaseSamples, now);
+  assert.equal(bandCase.n, 6);
+  assert.equal(bandCase.ok, 4);
+  assert.equal(bandCase.otherFailure, 2);
+  assert.equal(bandCase.score, 0.4);
+  assert.equal(bandCase.band, 4);
+
+  const floorDiv = (dividend: bigint, divisor: bigint): bigint => {
+    const quotient = dividend / divisor;
+    const remainder = dividend % divisor;
+    return remainder < 0n ? quotient - 1n : quotient;
+  };
+  const otherOutcomes = ['other_failure', 'rate_limited_429', 'server_5xx'] as const;
+  for (let n = 0; n <= 20; n++) {
+    for (let ok = 0; ok <= n; ok++) {
+      for (let timeout = 0; timeout <= n - ok; timeout++) {
+        const other = n - ok - timeout;
+        const samples: RollingAttemptSample[] = [];
+        let stamp = now;
+        for (let index = 0; index < ok; index++) {
+          samples.push({ at: stamp--, outcome: 'ok', durationMs: 100 });
+        }
+        for (let index = 0; index < timeout; index++) {
+          samples.push({ at: stamp--, outcome: 'timeout', durationMs: 9000 });
+        }
+        for (let index = 0; index < other; index++) {
+          samples.push({
+            at: stamp--,
+            outcome: otherOutcomes[index % otherOutcomes.length] ?? 'other_failure',
+            durationMs: 7000,
+          });
+        }
+        const summary = summarizeRollingReliability(samples, now);
+        const numerator = BigInt(ok + 2) - BigInt(2 * timeout + other);
+        const denom = BigInt(n + 4);
+        const expectedBand = Number(floorDiv(10n * numerator, denom));
+        const label = `n=${n} ok=${ok} timeout=${timeout} other=${other}`;
+        assert.equal(summary.n, n, label);
+        assert.equal(summary.band, expectedBand, label);
+        assert.equal(summary.score, Number(numerator) / Number(denom), label);
+        assert.equal(summary.status, n === 0 ? 'unknown' : 'known', label);
+      }
+    }
+  }
 });
