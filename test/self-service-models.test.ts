@@ -7381,7 +7381,52 @@ test('classification cache is scoped to the current account provider and invalid
   }
 });
 
-test('contradictory NVIDIA metadata is preserved as negative across parser, discovery, writes and reload while clean exact IDs stay chat', async () => {
+const originalExclusions = [
+  {
+    id: 'poolside/laguna-xs-2.1',
+    architecture: { output_modalities: ['text'] },
+    capabilities: { chat: false },
+  },
+  {
+    id: 'thinkingmachines/inkling-2-mini',
+    architecture: { output_modalities: ['file'] },
+  },
+  {
+    id: 'thinkingmachines/inkling-2-small',
+    architecture: { output_modalities: ['text'] },
+    capabilities: { image_generation: true },
+  },
+  {
+    id: 'nvidia/cosmos-reason2-8b',
+    architecture: { output_modalities: ['text'] },
+    supported_endpoint_types: ['/v1/embeddings'],
+  },
+] as const;
+
+const conflictingDeclarations = [
+  { id: 'poolside/laguna-xs-2.1', capabilities: { chat: false, text_generation: true } },
+  {
+    id: 'thinkingmachines/inkling-2-mini',
+    output_modalities: ['text'],
+    endpoints: ['/openai/v1/embeddings'],
+  },
+  { id: 'thinkingmachines/inkling-2-small', output_modalities: ['text'], type: 'rerank' },
+  { id: 'nvidia/cosmos-reason2-8b', output_modalities: ['text', 'mesh'] },
+] as const;
+for (const entry of conflictingDeclarations) {
+  test(`contradictory NVIDIA parser excludes ${entry.id}`, () => {
+    const parsed = parseModelCatalog('openai', { data: [entry] });
+    assert.equal(parsed?.models[0]?.chat, false);
+  });
+}
+for (const [scenario, entries] of [
+  ['original', originalExclusions],
+  ['conflicting', conflictingDeclarations],
+] as const) {
+  test(`NVIDIA ${scenario} exclusions survive parsing, discovery, writes and reload while clean IDs stay chat`, () =>
+    verifyNvidiaExclusions(entries));
+}
+async function verifyNvidiaExclusions(contradictoryEntries: readonly { readonly id: string }[]) {
   const f = await executionFixture();
   try {
     await f.db.exec(
@@ -7401,30 +7446,10 @@ test('contradictory NVIDIA metadata is preserved as negative across parser, disc
         credential: `synthetic-${accountId}-key`,
       });
     }
-    const contradictoryEntries = [
-      {
-        id: 'poolside/laguna-xs-2.1',
-        architecture: { output_modalities: ['text'] },
-        capabilities: { chat: false },
-      },
-      {
-        id: 'thinkingmachines/inkling-2-mini',
-        architecture: { output_modalities: ['file'] },
-      },
-      {
-        id: 'thinkingmachines/inkling-2-small',
-        architecture: { output_modalities: ['text'] },
-        capabilities: { image_generation: true },
-      },
-      {
-        id: 'nvidia/cosmos-reason2-8b',
-        architecture: { output_modalities: ['text'] },
-        supported_endpoint_types: ['/v1/embeddings'],
-      },
-    ] as const;
     const parsed = parseModelCatalog('openai', { data: contradictoryEntries });
     assert.ok(parsed);
     assert.equal(parsed.models.length, 4);
+    assert.ok(!JSON.stringify(parsed).includes('mesh'));
     for (const entry of parsed.models) {
       assert.equal(entry.chat, false, entry.id);
       assert.notEqual(entry.modality, 'chat', entry.id);
@@ -7562,11 +7587,101 @@ test('contradictory NVIDIA metadata is preserved as negative across parser, disc
     const goodProjected = new Map(
       (await goodReader.listProjectedModels()).map((entry) => [entry.id, entry]),
     );
+    const mappings = (await goodReader.registry()).mappings;
     for (const [index, id] of cleanIds.entries()) {
       const row = goodProjected.get(`good-${index}`);
+      assert.ok(mappings.some((entry) => entry.alias === row?.id));
       assert.equal(row?.modality, 'chat', id);
       assert.equal(row?.execution.routingEligibility, 'eligible', id);
     }
+  } finally {
+    await f.close();
+  }
+}
+
+for (const shared of [false, true]) {
+  test(`cooldown clear retains NVIDIA denial ${shared ? 'with' : 'without'} shared metadata`, async () => {
+    const f = await executionFixture();
+    try {
+      if (shared)
+        await f.db.exec(
+          await readFile(
+            new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+            'utf8',
+          ),
+        );
+      const accountId = 'nvidia-denied';
+      await f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind: 'nvidia',
+        origin: 'https://integrate.api.nvidia.com',
+        label: accountId,
+        enabled: true,
+        credential: 'synthetic-denied-key',
+      });
+      const upstreamModelId = 'poolside/laguna-xs-2.1';
+      const catalog = parseModelCatalog('openai', {
+        data: [{ id: upstreamModelId, capabilities: { chat: false } }],
+      });
+      assert.ok(catalog);
+      await f.service.recordClassifications(accountId, catalog.models);
+      const expectDenied = async () => {
+        await assert.rejects(
+          f.service.writeModel(actor, {
+            action: 'create',
+            model: { id: 'denied', accountId, upstreamModelId, enabled: true },
+          }),
+          (error: unknown) =>
+            error instanceof SelfServiceError && error.code === 'model_modality_unsupported',
+        );
+        assert.equal(f.service.classifyModel(accountId, upstreamModelId).modality, 'unknown');
+        assert.ok(!(await f.service.registry()).mappings.some((entry) => entry.alias === 'denied'));
+      };
+      await expectDenied();
+      assert.equal(
+        (
+          await f.accounts.write(actor, {
+            action: 'set-cooldown',
+            accountId,
+            cooldownUntilMs: null,
+          })
+        ).status,
+        'ok',
+      );
+      await expectDenied();
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('saved inventory counts hidden models across cursors and search', async () => {
+  const f = await executionFixture();
+  try {
+    await f.db.exec(
+      `INSERT INTO self_service_registered_models(model_id,account_id,definition,updated_at_ms)
+       SELECT n,account_id,definition || jsonb_build_object(
+         'id',n,'upstreamModelId',CASE WHEN n='item-8190' THEN 'dall-e-3' ELSE 'gpt-4o' END
+       ),updated_at_ms
+       FROM self_service_registered_models,
+         (SELECT 'item-'||lpad(i::text,4,'0') AS n FROM generate_series(1,8190) i) items
+       WHERE model_id='a'`,
+    );
+    const page = (query: string) => f.service.listModelPage(new URLSearchParams(query));
+    const first = await page('pageSize=100');
+    assert.equal(first.next, 'item-0098');
+    const second = await page(`after=${first.next}`);
+    const last = await page('after=item-8098');
+    const search = await page('search=item-010');
+    assert.deepEqual(
+      [first, second, last, search].map((p) => p.data.length),
+      [100, 100, 91, 10],
+    );
+    assert.deepEqual(
+      [first, second, last, search].map((p) => p.inventoryCount),
+      [8192, 8192, 8192, 8192],
+    );
   } finally {
     await f.close();
   }

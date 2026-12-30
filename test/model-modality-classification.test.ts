@@ -763,3 +763,36 @@ test('explicit denials and contrary output or endpoint evidence win over text an
   assert.equal(transcription.modality, 'audio');
   assert.equal(transcription.subModality, 'transcription');
 });
+
+for (const media of ['image', 'audio', 'video']) {
+  test(`input-only ${media} stays chat unless generation is declared`, () => {
+    const id = 'gpt-4o';
+    const classify = (generation: boolean, outputs: string[]) =>
+      classifyCatalogEntry('openai', id, {
+        architecture: { input_modalities: ['text', media], output_modalities: outputs },
+        capabilities: { [media]: true, [`${media}_generation`]: generation },
+      });
+    const inputOnly = classify(false, ['text']);
+    assert.equal(inputOnly.modality, 'chat');
+    assert.equal(isModelChatEligible(inputOnly, id), true);
+    assert.deepEqual(inputOnly.inputModalities, ['text', media]);
+    assert.equal(classify(true, ['text']).modality, media);
+    assert.equal(classify(false, ['text', media]).modality, media);
+  });
+}
+
+test('text output cannot override other declared outputs or generation methods', () => {
+  const architecture = { output_modalities: ['text'] };
+  for (const entry of [
+    { output_modalities: ['image'] },
+    { modalities: { output: ['video'] } },
+    { modality: 'text->text+mesh' },
+    { modality: 'text->audio' },
+    { modalities: ['image'] },
+    { supportedGenerationMethods: ['embedContent'] },
+  ]) {
+    const result = classifyCatalogEntry('google', 'gpt-4o', { architecture, ...entry });
+    assert.notEqual(result.modality, 'chat', JSON.stringify(entry));
+    assert.equal(result.classificationSource, 'provider');
+  }
+});

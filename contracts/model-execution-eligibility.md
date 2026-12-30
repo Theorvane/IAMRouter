@@ -2,6 +2,10 @@
 
 `modality`, `subModality`, `inputModalities`, `outputModalities` and `classificationSource` describe a sanitized classification observation. Only `classificationSource: provider` is provider-declared capability; `heuristic` and `unknown` are not provider attestations. Input image/audio support does not establish image/audio output or a non-chat endpoint. Existing `supportedEndpoints` is legacy classification metadata, not activation, route membership, provider health or execution authority.
 
+Explicit chat denials, generation flags, non-chat tasks and non-chat-only endpoints take precedence over text output and positive ID evidence. An unrecognized output blocks chat without retaining the raw label. Declared image, audio or video inputs with text-only output remain chat-compatible when the matching capability indicates media support without generation. Cooldown edits preserve these observations. A change in account provider or credential identity invalidates the local observation.
+
+Paged management responses report all saved rows in `inventoryCount`, including hidden rows, independent of cursor and search. Visible counts remain scoped to the menu.
+
 Provider I/O metadata does not certify that every advertised request codec or feature is implemented on the locally compatible endpoint.
 
 Registered-model read DTOs add `execution`, never stored in definition/router JSON:

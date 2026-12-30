@@ -544,9 +544,9 @@ export function createSelfServiceModels(
   const accountScopes = new Map<string, string>();
   const accountScope = (
     providerKind: string,
-    updatedAtMs: unknown,
+    credentialRef: unknown,
     credentialUpdatedAtMs: unknown,
-  ) => `${providerKind}\0${updatedAtMs ?? ''}\0${credentialUpdatedAtMs ?? ''}`;
+  ) => `${providerKind}\0${credentialRef ?? ''}\0${credentialUpdatedAtMs ?? ''}`;
   function invalidateAccountClassifications(accountId: string) {
     const prefix = `${accountId}\0`;
     for (const key of observedClassifications.keys())
@@ -567,7 +567,7 @@ export function createSelfServiceModels(
     const found = new Map<string, string>();
     if (unique.length) {
       const result = await client.query(
-        `SELECT account_id,provider_kind,updated_at_ms::text AS updated_at_ms,
+        `SELECT account_id,provider_kind,credential_ref,
           credential_updated_at_ms::text AS credential_updated_at_ms
          FROM management_provider_accounts WHERE account_id=ANY($1::text[])`,
         [unique],
@@ -578,7 +578,7 @@ export function createSelfServiceModels(
         if (typeof row.account_id !== 'string' || typeof row.provider_kind !== 'string') continue;
         const scope = accountScope(
           row.provider_kind,
-          row.updated_at_ms,
+          row.credential_ref,
           row.credential_updated_at_ms,
         );
         setAccountIdentity(row.account_id, row.provider_kind, scope);
@@ -1115,6 +1115,15 @@ export function createSelfServiceModels(
       (modality !== null && (!isModelModality(modality) || !visibleManagedModality(modality)))
     )
       throw new SelfServiceError(400);
+    const inventory = await connection.query(
+      'SELECT count(*)::int AS total FROM self_service_registered_models',
+      [],
+    );
+    const inventoryCount = z
+      .number()
+      .int()
+      .nonnegative()
+      .parse(selfServiceRow(inventory.rows[0]).total);
     const pageLimit = Number(size);
     const sqlLimit = MODEL_LIMIT;
     const result = await connection.query(
@@ -1175,7 +1184,7 @@ export function createSelfServiceModels(
       data,
       ...(matched.length > data.length ? { next: data.at(-1)?.id } : {}),
       limit: MODEL_LIMIT,
-      inventoryCount: parsedRows.length,
+      inventoryCount,
       suppressedModelIds,
       healthStorage: health.status,
     };
@@ -1219,7 +1228,6 @@ export function createSelfServiceModels(
     const result = await client.query(
       `SELECT account_id,provider_kind,auth_mechanism,origin,enabled,credential_ref,
         credential_configured,cooldown_until_ms,quota_unit,quota_limit,quota_reset_policy,
-        updated_at_ms::text AS updated_at_ms,
         credential_updated_at_ms::text AS credential_updated_at_ms
        FROM management_provider_accounts WHERE account_id=$1`,
       [accountId],
@@ -1241,7 +1249,7 @@ export function createSelfServiceModels(
     setAccountIdentity(
       accountId,
       providerKind,
-      accountScope(providerKind, row.updated_at_ms, row.credential_updated_at_ms),
+      accountScope(providerKind, row.credential_ref, row.credential_updated_at_ms),
     );
     const catalog = getProviderCatalogEntry(providerKind);
     const dialect = selfServiceDialect(providerKind);

@@ -667,30 +667,9 @@ function classifyDeclaredMetadata(
   if (labelClassified) return labelClassified;
   if (endpointClassified) return endpointClassified;
 
-  if (caps) {
-    if (caps.embeddings === true || caps.embedding === true) {
-      return modalityResult('embeddings', 'metadata', 'metadata_embeddings');
-    }
-    if (caps.rerank === true || caps.reranker === true) {
-      return modalityResult('rerank', 'metadata', 'metadata_rerank');
-    }
-    if (caps.image_generation === true || caps.text_to_image === true) {
-      return modalityResult('image', 'metadata', 'metadata_image');
-    }
-    if (caps.transcription === true || caps.stt === true || caps.asr === true) {
-      return modalityResult('audio-stt', 'metadata', 'metadata_audio_stt');
-    }
-    if (caps.tts === true || caps.speech === true) {
-      return modalityResult('audio-tts', 'metadata', 'metadata_audio_tts');
-    }
-    if (caps.moderation === true) {
-      return modalityResult('other', 'metadata', 'metadata_other');
-    }
-    if (caps.chat === true || caps.chat_completions === true) {
-      return modalityResult('chat', 'metadata', 'metadata_chat');
-    }
+  if (caps?.chat === true || caps?.chat_completions === true) {
+    return modalityResult('chat', 'metadata', 'metadata_chat');
   }
-
   return undefined;
 }
 

@@ -3304,17 +3304,6 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
                   },
                 ),
               );
-            const typedId = manual.modelId.trim();
-            const typedModel = models.find(
-              (entry) => entry.accountId === manual.accountId && entry.upstreamModelId === typedId,
-            );
-            const typedDiscovered = catalogs
-              .get(manual.accountId)
-              ?.models.find((entry) => entry.id === typedId);
-            const typedModality: ModelModality | undefined =
-              typedModel?.modality && modalitySet.has(typedModel.modality)
-                ? typedModel.modality
-                : typedDiscovered?.modality;
             const manualNodes: PanelNode[] = [grid];
             const manualAdd = button(
               'manual:add',

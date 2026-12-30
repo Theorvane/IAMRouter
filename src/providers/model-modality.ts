@@ -296,6 +296,7 @@ function parseModalityArrow(value: unknown):
   | {
       readonly input?: readonly CanonicalIoModality[];
       readonly output?: readonly CanonicalIoModality[];
+      readonly unknownOutput: boolean;
     }
   | undefined {
   if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) return undefined;
@@ -307,11 +308,10 @@ function parseModalityArrow(value: unknown):
   };
   const input = parseSide(parts[0]);
   const output = parseSide(parts[1]);
-  if (!input && !output) return undefined;
-  return {
-    ...(input ? { input } : {}),
-    ...(output ? { output } : {}),
-  };
+  const unknownOutput =
+    parts[1]?.split(/[+,]/u).some((token) => !sanitizeIoModality(token)) ?? false;
+  if (!input && !output && !unknownOutput) return undefined;
+  return { unknownOutput, ...(input ? { input } : {}), ...(output ? { output } : {}) };
 }
 
 function buildClassification(
@@ -518,6 +518,9 @@ function classifyDeclaredLabel(
   return undefined;
 }
 
+const CHAT_ENDPOINT =
+  /^(?:openai|anthropic|gemini)$|(?:^|[/_-])(?:chat(?:[/_-]completions)?|messages)\/?$/u;
+
 function classifyFromEndpoints(endpoints: readonly string[]): ModelClassification | undefined {
   const normalized = endpoints.map((e) => e.trim().toLowerCase());
   const has = (pattern: RegExp) => normalized.some((e) => pattern.test(e));
@@ -556,7 +559,7 @@ function classifyFromEndpoints(endpoints: readonly string[]): ModelClassificatio
     return buildClassification('audio', 'provider', {
       outputModalities: Object.freeze(['audio'] as const),
     });
-  if (has(/(?:^|[/_-])(?:chat(?:\/completions)?|openai|anthropic|gemini|messages)(?:$|[/_-])/u))
+  if (has(CHAT_ENDPOINT))
     return buildClassification('chat', 'provider', {
       inputModalities: Object.freeze(['text'] as const),
       outputModalities: Object.freeze(['text'] as const),
@@ -567,6 +570,7 @@ function classifyFromEndpoints(endpoints: readonly string[]): ModelClassificatio
 function classifyFromCapabilities(
   capabilities: unknown,
   id: string,
+  inputOnly: readonly CanonicalIoModality[],
 ): ModelClassification | undefined {
   if (Array.isArray(capabilities)) {
     const list = normalizeInternalTokenList(capabilities);
@@ -593,7 +597,12 @@ function classifyFromCapabilities(
       return buildClassification('moderation', 'provider', {
         outputModalities: Object.freeze(['moderation'] as const),
       });
-    if (set.has('tts') || set.has('speech'))
+    if (
+      set.has('audio_generation') ||
+      set.has('text_to_audio') ||
+      set.has('tts') ||
+      set.has('speech')
+    )
       return buildClassification('audio', 'provider', {
         subModality: 'speech',
         outputModalities: Object.freeze(['audio'] as const),
@@ -620,15 +629,15 @@ function classifyFromCapabilities(
         outputModalities: Object.freeze(['text'] as const),
       });
     }
-    if (set.has('video'))
+    if (set.has('video') && !inputOnly.includes('video'))
       return buildClassification('video', 'provider', {
         outputModalities: Object.freeze(['video'] as const),
       });
-    if (set.has('image'))
+    if (set.has('image') && !inputOnly.includes('image'))
       return buildClassification('image', 'provider', {
         outputModalities: Object.freeze(['image'] as const),
       });
-    if (set.has('audio'))
+    if (set.has('audio') && !inputOnly.includes('audio'))
       return buildClassification('audio', 'provider', {
         outputModalities: Object.freeze(['audio'] as const),
       });
@@ -658,7 +667,12 @@ function classifyFromCapabilities(
     return buildClassification('moderation', 'provider', {
       outputModalities: Object.freeze(['moderation'] as const),
     });
-  if (caps.tts === true || caps.speech === true)
+  if (
+    caps.audio_generation === true ||
+    caps.text_to_audio === true ||
+    caps.tts === true ||
+    caps.speech === true
+  )
     return buildClassification('audio', 'provider', {
       subModality: 'speech',
       outputModalities: Object.freeze(['audio'] as const),
@@ -669,6 +683,25 @@ function classifyFromCapabilities(
       inputModalities: Object.freeze(['audio'] as const),
       outputModalities: Object.freeze(['text'] as const),
     });
+
+  const chatDisabled =
+    caps.chat === false || caps.completion_chat === false || caps.chat_completions === false;
+  if (chatDisabled) {
+    // Provider explicitly marked chat unsupported: classify non-chat modality if recognizable,
+    // and mark classificationSource as 'provider' so it is never treated as chat or overridable.
+    const nonChat = classifyNonChatModelId(id);
+    return nonChat
+      ? buildClassification(nonChat.modality, 'provider', {
+          ...(nonChat.subModality !== undefined ? { subModality: nonChat.subModality } : {}),
+          ...(nonChat.inputModalities !== undefined
+            ? { inputModalities: nonChat.inputModalities }
+            : {}),
+          ...(nonChat.outputModalities !== undefined
+            ? { outputModalities: nonChat.outputModalities }
+            : {}),
+        })
+      : buildClassification('unknown', 'provider');
+  }
 
   // Explicit chat wins over input media capabilities such as image/video/vision/audio.
   if (
@@ -687,36 +720,18 @@ function classifyFromCapabilities(
     });
   }
 
-  const chatDisabled =
-    caps.chat === false || caps.completion_chat === false || caps.chat_completions === false;
-  if (caps.video === true)
+  if (caps.video === true && !inputOnly.includes('video'))
     return buildClassification('video', 'provider', {
       outputModalities: Object.freeze(['video'] as const),
     });
-  if (caps.image === true)
+  if (caps.image === true && !inputOnly.includes('image'))
     return buildClassification('image', 'provider', {
       outputModalities: Object.freeze(['image'] as const),
     });
-  if (caps.audio === true)
+  if (caps.audio === true && !inputOnly.includes('audio'))
     return buildClassification('audio', 'provider', {
       outputModalities: Object.freeze(['audio'] as const),
     });
-  if (chatDisabled) {
-    // Provider explicitly marked chat unsupported: classify non-chat modality if recognizable,
-    // and mark classificationSource as 'provider' so it is never treated as chat or overridable.
-    const nonChat = classifyNonChatModelId(id);
-    return nonChat
-      ? buildClassification(nonChat.modality, 'provider', {
-          ...(nonChat.subModality !== undefined ? { subModality: nonChat.subModality } : {}),
-          ...(nonChat.inputModalities !== undefined
-            ? { inputModalities: nonChat.inputModalities }
-            : {}),
-          ...(nonChat.outputModalities !== undefined
-            ? { outputModalities: nonChat.outputModalities }
-            : {}),
-        })
-      : buildClassification('unknown', 'provider');
-  }
   return undefined;
 }
 
@@ -737,46 +752,67 @@ function classifyDeclared(
     sanitizeIoModalityList(arch?.input_modalities) ??
     sanitizeIoModalityList(entry.input_modalities) ??
     sanitizeIoModalityList(modalitiesObj?.input);
-  const explicitOutput =
-    sanitizeIoModalityList(arch?.output_modalities) ??
-    sanitizeIoModalityList(entry.output_modalities) ??
-    sanitizeIoModalityList(modalitiesObj?.output);
+  const declaredOutputs = [arch?.output_modalities, entry.output_modalities, modalitiesObj?.output]
+    .filter(Array.isArray)
+    .flat();
   const inputModalities = explicitInput ?? arrow?.input;
-  const outputModalities = explicitOutput ?? arrow?.output;
+  const outputModalities = sanitizeIoModalityList([...declaredOutputs, ...(arrow?.output ?? [])]);
   const arrowOnly =
-    explicitInput === undefined && explicitOutput === undefined && arrow !== undefined;
+    explicitInput === undefined && declaredOutputs.length === 0 && arrow !== undefined;
   const endpointList =
     normalizeInternalTokenList(entry.supported_endpoint_types) ??
     normalizeInternalTokenList(entry.endpoints);
 
-  // Explicit provider denials and non-chat generation capabilities win over declared text output.
-  if (entry.capabilities !== undefined) {
-    const capabilityClassification = classifyFromCapabilities(entry.capabilities, id);
-    if (capabilityClassification && capabilityClassification.modality !== 'chat')
-      return capabilityClassification;
-  }
-  // Non-chat-only endpoint declarations win over declared text output.
-  if (outputModalities && endpointList && endpointList.length > 0) {
-    const hasChatEndpoint = endpointList.some((endpoint) =>
-      /(?:^|[/_-])(?:chat(?:\/completions)?|openai|anthropic|gemini|messages)(?:$|[/_-])/u.test(
-        endpoint,
-      ),
-    );
-    if (!hasChatEndpoint) {
-      const endpointClassification = classifyFromEndpoints(endpointList);
-      if (endpointClassification && endpointClassification.modality !== 'chat')
-        return endpointClassification;
-      return buildClassification('unknown', 'provider', {
-        ...(inputModalities ? { inputModalities } : {}),
-        outputModalities,
-      });
-    }
+  const inputOnly =
+    outputModalities?.length === 1 && outputModalities[0] === 'text' ? (inputModalities ?? []) : [];
+  const capability = classifyFromCapabilities(entry.capabilities, id, inputOnly);
+  if (capability && capability.modality !== 'chat') return capability;
+
+  let label: ModelClassification | undefined;
+  for (const field of [
+    entry.type,
+    entry.model_type,
+    entry.kind,
+    entry.pipeline_tag,
+    entry.task,
+    asRecord(entry.task)?.name,
+  ]) {
+    if (typeof field !== 'string') continue;
+    const classified = classifyDeclaredLabel(field, inputModalities, outputModalities);
+    if (classified && classified.modality !== 'chat') return classified;
+    label ??= classified;
   }
 
-  if (outputModalities) {
-    return classifyFromModalities(inputModalities, outputModalities, 'provider', {
+  const endpoint = endpointList && classifyFromEndpoints(endpointList);
+  if (endpointList && !endpointList.some((token) => CHAT_ENDPOINT.test(token))) {
+    return endpoint ?? buildClassification('unknown', 'provider');
+  }
+
+  // Preserve contrary evidence without exposing arbitrary output labels.
+  const unknownOutput =
+    arrow?.unknownOutput || declaredOutputs.some((token) => !sanitizeIoModality(token));
+  const output =
+    outputModalities &&
+    classifyFromModalities(inputModalities, outputModalities, 'provider', {
       modelId: id,
       audioInputIsTranscription: arrowOnly,
+    });
+  if (output && output.modality !== 'chat') return output;
+  if (unknownOutput)
+    return buildClassification('unknown', 'provider', {
+      ...(inputModalities ? { inputModalities } : {}),
+      ...(outputModalities ? { outputModalities } : {}),
+    });
+
+  // Top-level modalities array: unambiguously non-chat only when 'text' is absent
+  // (e.g. ["image"] or ["embeddings"]). Flat arrays containing 'text' alongside media
+  // (such as ["text", "image"] on vision LLMs like gpt-4o) are ambiguous between input and output,
+  // so fall through to endpoints, capabilities, or ID heuristics rather than hard-blocking as image.
+  const topModalities = sanitizeIoModalityList(entry.modalities);
+  if (topModalities && !topModalities.includes('text')) {
+    return classifyFromModalities(inputModalities, topModalities, 'provider', {
+      modelId: id,
+      audioInputIsTranscription: false,
     });
   }
 
@@ -832,6 +868,8 @@ function classifyDeclared(
     }
   }
 
+  if (output) return output;
+
   // Cloudflare Workers AI: task.name
   if (dialect === 'cloudflare') {
     const taskName = asRecord(entry.task)?.name;
@@ -843,37 +881,7 @@ function classifyDeclared(
     }
   }
 
-  // Generic provider-declared type / model_type / kind / pipeline_tag / task string
-  for (const field of [entry.type, entry.model_type, entry.kind, entry.pipeline_tag, entry.task]) {
-    if (typeof field === 'string') {
-      const classified = classifyDeclaredLabel(field, inputModalities, outputModalities);
-      if (classified) return classified;
-    }
-  }
-
-  // Top-level modalities array: unambiguously non-chat only when 'text' is absent
-  // (e.g. ["image"] or ["embeddings"]). Flat arrays containing 'text' alongside media
-  // (such as ["text", "image"] on vision LLMs like gpt-4o) are ambiguous between input and output,
-  // so fall through to endpoints, capabilities, or ID heuristics rather than hard-blocking as image.
-  const topModalities = sanitizeIoModalityList(entry.modalities);
-  if (topModalities && !topModalities.includes('text')) {
-    return classifyFromModalities(inputModalities, topModalities, 'provider', {
-      modelId: id,
-      audioInputIsTranscription: false,
-    });
-  }
-
-  if (endpointList) {
-    const classified = classifyFromEndpoints(endpointList);
-    if (classified) return classified;
-  }
-
-  if (entry.capabilities !== undefined) {
-    const classified = classifyFromCapabilities(entry.capabilities, id);
-    if (classified) return classified;
-  }
-
-  return undefined;
+  return label ?? endpoint ?? capability;
 }
 
 // Multimodal-input chat LLMs that must stay classified as chat despite containing "audio"/"omni"
