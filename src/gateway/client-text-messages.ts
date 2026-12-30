@@ -73,14 +73,18 @@ export function normalizeClientTextMessages(value: unknown): readonly Record<str
           ? snapshotCacheControl(part.cache_control)
           : undefined;
         if (marker !== undefined || directive !== undefined) marked = true;
-        captured.push(
-          Object.freeze({
-            type: 'text',
-            text: payload,
-            ...(marker === undefined ? {} : { prompt_cache_breakpoint: marker }),
-            ...(directive === undefined ? {} : { cache_control: directive }),
-          }),
-        );
+        const values: Record<string, unknown> = {
+          type: 'text',
+          text: payload,
+          ...(marker === undefined ? {} : { prompt_cache_breakpoint: marker }),
+          ...(directive === undefined ? {} : { cache_control: directive }),
+        };
+        const ordered: Record<string, unknown> = {};
+        for (const key of Object.keys(part))
+          if (Object.hasOwn(values, key)) ordered[key] = values[key];
+        for (const key of Object.keys(values))
+          if (!Object.hasOwn(ordered, key)) ordered[key] = values[key];
+        captured.push(Object.freeze(ordered) as unknown as ChatContentPart);
         text += payload;
       }
       if (refusal !== undefined) {

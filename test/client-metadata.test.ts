@@ -55,7 +55,7 @@ for (const kind of ['openai', 'openai-replay'] as const)
             if (stream) assert.ok(body.endsWith('data: [DONE]\n\n'));
             assert.deepEqual(f.sent[0]?.metadata, metadata);
             assert.equal(Object.hasOwn(f.sent[0] ?? {}, 'metadata'), metadata !== undefined);
-            assert.equal(f.sent[0]?.model, 'upstream-model');
+            assert.equal(f.sent[0]?.model, 'gpt-4o');
             assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.usage.totalTokens, 3);
             assert.equal(f.records[0]?.outcome, 'succeeded');

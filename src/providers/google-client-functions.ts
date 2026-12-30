@@ -167,6 +167,37 @@ export function prepareGoogleMessages(messages: readonly ChatMessage[]): readonl
   return native;
 }
 
+/** Build an explicit, bounded Google CachedContent resource without mutating caller history. */
+export function prepareGoogleCacheResource(
+  model: string,
+  system: readonly ChatMessage[],
+  prefixMessages: readonly ChatMessage[],
+  tools: readonly FunctionTool[] | undefined,
+  choice: ToolChoice | undefined,
+  parallel: boolean | undefined,
+  ttlSeconds: number,
+  displayName?: string,
+): object {
+  const functions = prepareGoogleFunctions(tools, choice, parallel);
+  const systemText = system
+    .map((message) => {
+      if (typeof message.content === 'string') return message.content;
+      if (message.content === null) return '';
+      return message.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    })
+    .join('\n');
+  const contents = prefixMessages.length ? prepareGoogleMessages(prefixMessages) : [];
+  if (!system.length && contents.length === 0 && (tools?.length ?? 0) === 0) invalid();
+  return {
+    model: `models/${model}`,
+    ...functions,
+    ...(system.length ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+    ...(contents.length ? { contents } : {}),
+    ttl: `${ttlSeconds}s`,
+    ...(displayName === undefined ? {} : { displayName }),
+  };
+}
+
 /** Complete custom function objects; signed nonstream mapping requires an explicit opt-in. */
 export function normalizeGoogleFunctionResponse(
   parts: readonly unknown[],

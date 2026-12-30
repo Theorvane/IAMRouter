@@ -271,7 +271,7 @@ for (const kind of ['anthropic', 'google'] as const)
               controller.enqueue(
                 new TextEncoder().encode(
                   kind === 'anthropic'
-                    ? anthropicFrames([anthropicStart('upstream-model')])
+                    ? anthropicFrames([anthropicStart('claude-sonnet-4-5')])
                     : googleFrames([
                         googleChunk([{ text: 'reply' }], undefined, undefined, 'upstream-model'),
                       ]),

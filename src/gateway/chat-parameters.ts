@@ -333,7 +333,11 @@ export function snapshotCacheControl(value: unknown): CacheControl | undefined {
   const ttl: unknown = Object.hasOwn(value, 'ttl') ? Reflect.get(value, 'ttl') : undefined;
   if (type !== 'ephemeral' || (ttl !== undefined && ttl !== '5m' && ttl !== '1h'))
     throw new TypeError('Invalid cache control');
-  return Object.freeze({ type, ...(ttl === undefined ? {} : { ttl }) });
+  const values: Record<string, unknown> = { type, ...(ttl === undefined ? {} : { ttl }) };
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) if (Object.hasOwn(values, key)) result[key] = values[key];
+  for (const key of Object.keys(values)) if (!Object.hasOwn(result, key)) result[key] = values[key];
+  return Object.freeze(result) as unknown as CacheControl;
 }
 
 export interface PredictionTextPart {
