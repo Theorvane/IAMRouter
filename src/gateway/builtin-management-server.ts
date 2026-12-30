@@ -26,6 +26,8 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/registered-models', { method: 'GET', maxBytes: 0, query: true }],
   ['/management/v1/registered-models/registry', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/registered-models/write', { method: 'POST', maxBytes: 262144 }],
+  ['/management/v1/registered-models/evidence', { method: 'GET', maxBytes: 0, query: true }],
+  ['/management/v1/registered-models/evidence/write', { method: 'POST', maxBytes: 32768 }],
   ['/management/v1/registered-models/reset-health', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/registered-models/chat-opt-in', { method: 'POST', maxBytes: 4096 }],
   [
@@ -78,6 +80,10 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/proxy-tokens/list', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/proxy-tokens/revoke', { method: 'POST', maxBytes: 4096 }],
   ['/management/v1/provider-accounts', { method: 'GET', maxBytes: 0 }],
+  [
+    '/management/v1/provider-accounts/quota-observations',
+    { method: 'GET', maxBytes: 0, query: true },
+  ],
   ['/management/v1/provider-accounts/write', { method: 'POST', maxBytes: 16384 }],
   ['/management/v1/providers/catalog', { method: 'GET', maxBytes: 0 }],
   ['/management/v1/iam/users', { method: 'GET', maxBytes: 0 }],

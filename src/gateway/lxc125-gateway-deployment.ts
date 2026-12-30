@@ -51,10 +51,13 @@ async function validateInferenceRole(connection: PostgresConnection, selfService
           AND NOT ((c.relname='reservation_principals' AND a.attname='blocked')
             OR (c.relname='routing_reservations' AND a.attname='owner_token')
             OR (c.relname='routing_reservation_attempts' AND a.attname IN
-              ('attempt_id','started_at_ms','handed_off','allow_fallback','debit','evidence'))))
+              ('attempt_id','started_at_ms','handed_off','allow_fallback','debit','evidence'))
+            OR ($1::boolean AND c.relname='self_service_jev_quota' AND a.attname IN
+              ('remaining','limit_units','reset_at_ms','observed_at_ms','expires_at_ms'))))
         OR (c.relname NOT IN ('usage_records','routing_reservations','routing_reservation_attempts',
           'live_gateway_settlement_resolutions','gateway_audit_events','live_gateway_authority_audit')
-          AND NOT ($1::boolean AND c.relname='self_service_attempt_liabilities')
+          AND NOT ($1::boolean AND c.relname IN
+            ('self_service_attempt_liabilities','self_service_jev_quota'))
           AND has_any_column_privilege(current_user,c.oid,'INSERT'))))
     AS permitted FROM pg_roles r WHERE r.rolname=current_user`,
     [selfServiceModels],
