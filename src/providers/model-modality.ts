@@ -1,9 +1,12 @@
 import {
   classifyModelHealthModality,
   type HealthModelModality,
+  isExcludedNonChatLiveModelId,
   normalizeCapabilityTokens,
 } from '../routing/model-health-policy.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
+
+export { isExcludedNonChatLiveModelId };
 
 export const MODEL_MODALITIES = [
   'chat',
@@ -83,6 +86,10 @@ export function projectHealthModality(
   classification: Pick<ModelClassification, 'modality' | 'classificationSource' | 'subModality'>,
   modelId: string,
 ): HealthModelModality {
+  if (isExcludedNonChatLiveModelId(modelId)) {
+    const fine = classifyModelHealthModality(modelId).modality;
+    return fine === 'chat' ? 'other' : fine;
+  }
   if (classification.modality === 'chat') {
     if (classification.classificationSource === 'provider') return 'chat';
     const fine = classifyModelHealthModality(modelId).modality;
@@ -120,6 +127,7 @@ export function isModelChatEligible(
   modelId: string,
   _chatOptIn = false,
 ): boolean {
+  if (isExcludedNonChatLiveModelId(modelId)) return false;
   if (classification.modality !== 'chat') return false;
   if (isHardBlockedModality(classification)) return false;
   if (hasContraryOutputEvidence(classification.outputModalities)) return false;
@@ -911,7 +919,7 @@ const EMBEDDING_ID =
 const VIDEO_ID =
   /(?:^|[^a-z])(?:sora|veo|kling|runway|wan(?=-?[0-9])|luma|hailuo|pika|seedance|cogvideo|hunyuan-video|mochi|vidu|pixverse|text-to-video|image-to-video|t2v|i2v|video-gen|video)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
-  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|nano-banana|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
 const TRANSCRIPTION_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|canary(?=-?[0-9])|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const SPEECH_ID =
@@ -980,6 +988,11 @@ function classifyNonChatModelId(value: string): ModelClassification | undefined 
 export function classifyModelId(id: string, providerKind?: string): ModelClassification {
   const value = id.trim();
   if (!value) return buildClassification('unknown', 'unknown');
+  if (isExcludedNonChatLiveModelId(value)) {
+    const excludedNonChat = classifyNonChatModelId(value);
+    if (excludedNonChat) return excludedNonChat;
+    return buildClassification('unknown', 'heuristic');
+  }
 
   // Phase 1 specialized other/completion heuristics precede legacy chat guesses.
   // IDs representable in the legacy taxonomy keep that modality; the fine health
@@ -1048,5 +1061,6 @@ export function classifyCatalogEntry(
   entry: Record<string, unknown>,
   providerKind?: string,
 ): ModelClassification {
+  if (isExcludedNonChatLiveModelId(id)) return classifyModelId(id, providerKind);
   return classifyDeclared(dialect, id, entry) ?? classifyModelId(id, providerKind);
 }
