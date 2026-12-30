@@ -1,3 +1,6 @@
+import type { JevSelectionRow, JevSelectionTask } from './jev-selection-evidence.ts';
+import { selectJevTask } from './jev-selection-evidence.ts';
+
 export const DEFAULT_MAX_JEV_MESSAGES = 8;
 export const DEFAULT_MAX_JEV_MESSAGE_CHARS = 2000;
 export const DEFAULT_MAX_JEV_TOTAL_CHARS = 8000;
@@ -52,12 +55,16 @@ export interface JevOptionEvidence {
   readonly quota?: JevOptionQuotaEvidence;
   readonly ages?: JevOptionAgeEvidence;
   readonly response?: JevOptionResponseEvidence;
-  /** Optional THE-290 PR 3 cache-warm hint consumed by THE-289 PR 2 (absent = unknown). */
-  readonly cacheWarm?: boolean | undefined;
+  /** Reviewed selection buckets; never prompt text or raw provider payloads. */
+  readonly selection?: JevSelectionRow;
+  /** Verified prefix-cache warmth from the request-scoped LRU lookup: true warm, false verified cold, absent unknown. */
+  readonly cacheWarm?: boolean;
 }
 
 export interface JevRequestState {
   readonly signals: JevRequestSignals;
+  /** Vision, explicit reasoning, explicit trusted code, or plain chat; never guessed from prompt. */
+  readonly task?: JevSelectionTask;
   readonly messages?: readonly JevRequestMessage[];
   /** Bounded per-candidate routing evidence; never prompt/response text. */
   readonly evidence?: Readonly<Record<string, JevOptionEvidence>>;
@@ -81,6 +88,8 @@ export interface JevChatRequestLike {
   readonly parallel_tool_calls?: unknown;
   readonly max_tokens?: number;
   readonly max_completion_tokens?: number;
+  readonly reasoning_effort?: unknown;
+  readonly reasoning?: unknown;
 }
 
 const HARNESS_TAG_NAMES = new Set([
@@ -454,7 +463,19 @@ export function buildJevRequestState(input: {
     ...(requestedMaxOutput === undefined ? {} : { requestedMaxOutput }),
   });
 
-  if (!sharePrompt) return Object.freeze({ signals });
+  const task = selectJevTask({
+    hasImage,
+    ...(request.reasoning_effort !== undefined
+      ? { reasoningEffort: request.reasoning_effort }
+      : {}),
+    ...(request.reasoning !== undefined &&
+    typeof request.reasoning === 'object' &&
+    request.reasoning !== null
+      ? { reasoning: request.reasoning as Record<string, unknown> }
+      : {}),
+  });
+
+  if (!sharePrompt) return Object.freeze({ signals, task });
 
   const recent = request.messages.slice(-Math.max(1, maxMessages));
   const boundedReversed: JevRequestMessage[] = [];
@@ -472,6 +493,7 @@ export function buildJevRequestState(input: {
 
   return Object.freeze({
     signals,
+    task,
     messages: Object.freeze(boundedReversed),
   });
 }

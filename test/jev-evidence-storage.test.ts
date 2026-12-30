@@ -4,6 +4,7 @@ import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import {
   createJevSelectionEvidenceStore,
+  jevRuntimeEvidenceKey,
   PRICE_RATE_PATTERN,
   scaledPriceRate,
   validPriceRate,
@@ -533,6 +534,84 @@ test('TTL bounds, missing tables, missing grants and audit failure degrade or ro
       price: e.priceInput,
     });
     assert.equal(missingWrite.status, 'unavailable');
+  } finally {
+    await e.f.close();
+  }
+});
+
+test('runtime evidence reads batch prices, benchmarks and fresh quota per binding and degrade one table independently', async () => {
+  const e = await evidenceFixture();
+  try {
+    const initial = await e.read();
+    const written = await e.store.writeModelEvidence(evidenceContext, {
+      action: 'import',
+      modelId: 'evidence-model',
+      expectedEtag: initial.etag,
+      dryRun: false,
+      price: e.priceInput,
+      benchmarks: [
+        e.benchmarkInput,
+        { ...e.benchmarkInput, task: 'reasoning' as const, tier: 'mid' as const },
+      ],
+    });
+    assert.equal(written.status, 'ok');
+    await e.f.exec(
+      `INSERT INTO self_service_jev_quota(account_id,canonical_origin,base_path,upstream_model_id,scope,source_header_kind,unit,remaining,limit_units,reset_at_ms,observed_at_ms,expires_at_ms)
+       VALUES
+       ('evidence-account','https://api.cerebras.ai','','gpt-4o-mini','model','x-ratelimit','requests',7,10,NULL,5000,65000),
+       ('evidence-account','https://api.cerebras.ai','','','account','x-ratelimit','tokens',700,1000,NULL,5000,65000),
+       ('evidence-account','https://api.cerebras.ai','','gpt-4o-mini','model','x-ratelimit','tokens',100,1000,2000,1000,2000)`,
+    );
+    const binding = {
+      modelId: 'evidence-model',
+      accountId: 'evidence-account',
+      canonicalOrigin: 'https://api.cerebras.ai',
+      basePath: '',
+      upstreamModelId: 'gpt-4o-mini',
+    };
+    const key = jevRuntimeEvidenceKey(binding);
+    const read = await e.store.readRuntimeEvidence([binding], 10_000);
+    assert.equal(read.prices.get(key)?.inputRate, '0.000000000001');
+    assert.equal(read.benchmarks.get(key)?.length, 2);
+    assert.deepEqual(
+      read.benchmarks
+        .get(key)
+        ?.map((row) => [row.task, row.tier])
+        .sort(),
+      [
+        ['chat', 'high'],
+        ['reasoning', 'mid'],
+      ],
+    );
+    assert.deepEqual(
+      read.quota
+        .map((row) => [row.scope, row.unit, row.remaining, row.limitUnits])
+        .sort((left, right) => String(left).localeCompare(String(right))),
+      [
+        ['account', 'tokens', 700, 1000],
+        ['model', 'requests', 7, 10],
+      ],
+    );
+
+    // One failing optional view degrades only its own evidence table.
+    await e.f.exec(
+      `ALTER TABLE self_service_jev_prices RENAME TO self_service_jev_prices_backing;
+       CREATE VIEW self_service_jev_prices AS
+       SELECT * FROM self_service_jev_prices_backing
+       WHERE 1 / (observed_at_ms - observed_at_ms) > 0;`,
+    );
+    const degraded = await e.store.readRuntimeEvidence([binding], 10_000);
+    assert.equal(degraded.prices.size, 0);
+    assert.equal(degraded.benchmarks.get(key)?.length, 2);
+    assert.equal(degraded.quota.length, 2);
+
+    // Unknown binding shape and invalid clock fail closed with empty evidence.
+    assert.deepEqual(await e.store.readRuntimeEvidence([], 10_000), {
+      prices: new Map(),
+      benchmarks: new Map(),
+      quota: [],
+    });
+    assert.equal((await e.store.readRuntimeEvidence([binding], -1)).prices.size, 0);
   } finally {
     await e.f.close();
   }

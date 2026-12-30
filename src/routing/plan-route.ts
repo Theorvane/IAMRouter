@@ -27,6 +27,8 @@ export interface PlannedCandidate {
   readonly weight?: number;
   /** Optional chat-verification tie-break tier (lower is more verified); never overrides stage. */
   readonly fallbackTier?: number;
+  /** Deterministic self-service evidence rank within an equal (priority, tier) group. */
+  readonly selectionRank?: number;
   readonly description?: string;
   /** Request-scoped same-tier tie-break hint; never overrides priority, tier or gates. */
   readonly cacheWarm?: boolean | undefined;
@@ -200,6 +202,11 @@ function orderLatency<T extends PlannedCandidate>(
 function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
   return (
     (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) ||
+    (typeof a.selectionRank === 'number' &&
+    typeof b.selectionRank === 'number' &&
+    a.selectionRank !== b.selectionRank
+      ? a.selectionRank - b.selectionRank
+      : 0) ||
     Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a)) ||
     compareId(a.id, b.id)
   );

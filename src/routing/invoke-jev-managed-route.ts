@@ -193,7 +193,7 @@ export type ManagedAttemptAdmission =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'cooldown' | 'circuit-open' | 'quota' | 'deadline';
+      readonly reason: 'cooldown' | 'circuit-open' | 'quota' | 'capability' | 'deadline';
       readonly untilMs?: number;
     };
 
@@ -392,7 +392,7 @@ export async function invokeManagedRoute<T>(
   };
   let earlierAttemptPossiblyBilled = false;
   let executedAttemptNumber = 0;
-  let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | undefined;
+  let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | 'capability' | undefined;
   const nowMs = () => input.ports.now?.() ?? Date.now();
   for (let index = 0; index < attempts.length; index++) {
     const candidate = pending.shift();

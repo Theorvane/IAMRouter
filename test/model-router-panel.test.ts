@@ -3976,3 +3976,238 @@ for (const locale of ['en', 'ko'] as const)
     assert.equal(p.has(locale === 'ko' ? '이미지 (1)' : 'Image (1)'), false);
     p.controller.dispose();
   });
+
+test('Models reviewed evidence shows capability, source and expiry with explicit preview then confirmed import or clear', async (t) => {
+  let now = Date.UTC(2026, 11, 12);
+  t.mock.method(Date, 'now', () => now);
+  for (const locale of ['en', 'ko'] as const) {
+    const writes: Json[] = [];
+    const p = panel('models', {
+      locale,
+      models: [registered('alpha')],
+      intercept: (path, body) => {
+        if (path === 'registered-models/evidence')
+          return {
+            status: 200,
+            body: {
+              etag: 'evidence-etag-1',
+              availability: { prices: 'available', benchmarks: 'available' },
+              price: {
+                sourceId: 'reviewed-source',
+                expiresAtMs: Date.UTC(2026, 11, 12, 1),
+              },
+              benchmarks: [{ task: 'chat', tier: 'high', status: 'current' }],
+            },
+          };
+        if (path === 'registered-models/evidence/write') {
+          writes.push(body ?? {});
+          return {
+            status: 200,
+            body: {
+              dryRun: body?.dryRun === true,
+              price:
+                body?.action === 'import'
+                  ? {
+                      sourceId: 'preview-source',
+                      inputRate: '1',
+                      outputRate: '2',
+                      expiresAtMs: now + 3_600_000,
+                    }
+                  : null,
+              benchmarks: body?.action === 'import' ? [{ task: 'chat', tier: 'mid' }] : [],
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.press(locale === 'en' ? 'Settings for alpha' : 'alpha 설정');
+    await settle();
+    assert.ok(
+      p
+        .text()
+        .includes(locale === 'en' ? 'Reviewed rates and benchmarks' : '검토된 요금 및 벤치마크'),
+    );
+    assert.match(p.text(), /reviewed-source/u);
+    assert.match(p.text(), /2026/u);
+    await p.press(locale === 'en' ? 'Preview import' : '가져오기 미리보기');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]?.dryRun, true);
+    assert.equal(writes[0]?.action, 'import');
+    assert.equal(writes[0]?.reviewed, true);
+    const benchmarks = writes[0]?.benchmarks;
+    assert.ok(Array.isArray(benchmarks));
+    assert.equal(benchmarks[0]?.task, 'chat');
+    now += 23;
+    await p.press(locale === 'en' ? 'Confirm import' : '가져오기');
+    assert.deepEqual(writes[1], { ...writes[0], dryRun: false });
+    assert.equal(writes.length, 2);
+    await settle();
+    await p.press(locale === 'en' ? 'Preview clear' : '삭제 미리보기');
+    assert.equal(writes.length, 3);
+    assert.equal(writes[2]?.dryRun, true);
+    assert.equal(writes[2]?.action, 'clear');
+    assert.deepEqual(writes[2]?.tasks, ['chat', 'code', 'vision', 'reasoning']);
+    assert.ok(p.text().includes(locale === 'en' ? 'No price' : '요금 없음'));
+    await p.press(locale === 'en' ? 'Confirm clear' : '삭제');
+    assert.equal(writes.length, 4);
+    assert.equal(writes[3]?.dryRun, false);
+    assert.deepEqual(writes[3], { ...writes[2], dryRun: false });
+    const preview = locale === 'en' ? 'Preview import' : '가져오기 미리보기';
+    const confirm = locale === 'en' ? 'Confirm import' : '가져오기';
+    await p.press(preview);
+    now += 3_600_000;
+    await p.press(confirm);
+    assert.equal(writes.length, 5);
+    assert.equal(p.has(confirm), false);
+    await p.press(preview);
+    assert.ok(p.text().includes(locale === 'en' ? 'Proposed evidence' : '변경 예정 근거'));
+    assert.match(p.text(), /preview-source · 1\/2 USD\/M .* UTC · chat=mid/u);
+    await p.press(confirm);
+    assert.deepEqual(writes[6], { ...writes[5], dryRun: false });
+    p.controller.dispose();
+  }
+});
+
+test('Routing exposes collapsible Jev signals, explicit same-priority tie control and singleton explanation without auto-renumbering', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const p = panel('routing', {
+      locale,
+      models: [registered('alpha'), registered('beta')],
+      routers: [
+        router('router/jev', ['alpha', 'beta'], {
+          strategy: 'jev',
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 0, weight: 1 },
+          ],
+        }),
+      ],
+      intercept: (path) =>
+        path === 'routing/traces'
+          ? {
+              status: 200,
+              body: {
+                object: 'list',
+                scope: 'self',
+                coverage: 'process-local',
+                data: [
+                  {
+                    requestId: 'r1',
+                    jev: {
+                      outcome: 'selected',
+                      selection: { version: 2, coverage: 'process-local', rows: [] },
+                    },
+                  },
+                ],
+              },
+            }
+          : undefined,
+    });
+    await settle();
+    const text = p.text();
+    assert.ok(text.includes(locale === 'en' ? 'Signals sent to Jev' : 'Jev에 전달한 신호'));
+    assert.match(
+      text,
+      locale === 'en'
+        ? /Saved priorities are never renumbered automatically/u
+        : /저장된 우선순위는 자동으로 다시 번호가 매겨지지 않으며/u,
+    );
+    const sameLabel =
+      locale === 'en' ? 'Same priority as previous for beta' : 'beta: 이전 대상과 같은 우선순위';
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), true);
+    await p.check(sameLabel, false);
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), false);
+    await p.press(locale === 'en' ? 'Save' : '저장');
+    const changed = item(p.writes('router-models/save').at(-1), 'routers');
+    assert.deepEqual(
+      (changed.candidates as Json[]).map((entry) => [entry.modelId, entry.priority]),
+      [
+        ['alpha', 0],
+        ['beta', 1],
+      ],
+    );
+    await p.check(sameLabel, true);
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), true);
+    await p.press(locale === 'en' ? 'Save' : '저장');
+    const tied = item(p.writes('router-models/save').at(-1), 'routers');
+    assert.deepEqual(
+      (tied.candidates as Json[]).map((entry) => [entry.modelId, entry.priority]),
+      [
+        ['alpha', 0],
+        ['beta', 0],
+      ],
+    );
+    await p.press(locale === 'en' ? 'Signals sent to Jev' : 'Jev에 전달한 신호');
+    assert.match(p.text(), /process-local/u);
+    assert.match(p.text(), /r1/u);
+    p.controller.dispose();
+  }
+});
+
+test('Models evidence confirmation is bound to the preview ETag and current inputs and is blocked after edits or stale ETag', async () => {
+  let etag = 'evidence-etag-1';
+  let staleConfirm = false;
+  const writes: Json[] = [];
+  const p = panel('models', {
+    models: [registered('alpha')],
+    intercept: (path, body) => {
+      if (path === 'registered-models/evidence')
+        return {
+          status: 200,
+          body: {
+            etag,
+            availability: { prices: 'available', benchmarks: 'available' },
+            price: { sourceId: 'reviewed-source', expiresAtMs: Date.UTC(2026, 11, 12, 1) },
+            benchmarks: [],
+          },
+        };
+      if (path === 'registered-models/evidence/write') {
+        writes.push(body ?? {});
+        if (body?.dryRun !== true && (staleConfirm || body?.expectedEtag !== etag))
+          return { status: 409, body: { reason: 'jev_evidence_conflict' } };
+        return { status: 200, body: { dryRun: body?.dryRun === true } };
+      }
+      return undefined;
+    },
+  });
+  await settle();
+  await p.press('Settings for alpha');
+  await settle();
+  await p.press('Preview import');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]?.expectedEtag, 'evidence-etag-1');
+  assert.ok(p.has('Confirm import'));
+  await p.type('Source', 'changed-source');
+  assert.equal(p.has('Confirm import'), false);
+  assert.equal(writes.length, 1);
+
+  await p.press('Preview import');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1]?.expectedEtag, 'evidence-etag-1');
+  await p.press('Confirm import');
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2]?.expectedEtag, 'evidence-etag-1');
+  assert.equal(writes[2]?.dryRun, false);
+  assert.equal(writes[2]?.price && (writes[2].price as Json).sourceId, 'changed-source');
+
+  // A stale confirmation against a changed server ETag fails and requires a fresh preview.
+  await settle();
+  await p.press('Preview import');
+  const previewCount = writes.length;
+  staleConfirm = true;
+  etag = 'evidence-etag-2';
+  await p.press('Confirm import');
+  assert.equal(writes.length, previewCount + 1);
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-1');
+  assert.equal(p.has('Confirm import'), false);
+  staleConfirm = false;
+  await settle();
+  await p.press('Preview import');
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-2');
+  await p.press('Confirm import');
+  assert.equal(writes.at(-1)?.dryRun, false);
+  assert.equal(writes.at(-1)?.expectedEtag, 'evidence-etag-2');
+  p.controller.dispose();
+});

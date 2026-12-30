@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { managementBrowserResponse } from '../management/builtin-management-browser.ts';
-import type { RoutingTraceStore } from '../routing/routing-trace.ts';
+import { createRoutingTraceStore, type RoutingTraceStore } from '../routing/routing-trace.ts';
 import type { RoutingTargetStateStore } from '../routing/target-state.ts';
 import type { PostgresConnection } from '../storage/postgres-connection.ts';
 import type { MigrationTransaction } from '../storage/postgres-migrations.ts';
@@ -198,6 +198,7 @@ export async function startBuiltinManagementRuntime(
     await Promise.allSettled([client.close(), ...writers.map((writer) => writer.close())]);
     throw new Error('Private management startup unavailable');
   }
+  const sharedTraceStore = ports.traceStore ?? createRoutingTraceStore();
   const handle = createBuiltinManagementHandler({
     client,
     connection: client,
@@ -239,7 +240,7 @@ export async function startBuiltinManagementRuntime(
                 now: ports.now,
                 log: (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`),
                 ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
-                ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
+                ...(sharedTraceStore ? { traceStore: sharedTraceStore } : {}),
                 ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
               }),
               evidence: createJevEvidenceManagement({
@@ -253,7 +254,7 @@ export async function startBuiltinManagementRuntime(
     ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
     ...(jevConfigPort ? { jevConfig: jevConfigPort } : {}),
     ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
-    ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
+    traceStore: sharedTraceStore,
     ...(ports.runtimeModelCatalog ? { runtimeModelCatalog: ports.runtimeModelCatalog } : {}),
   });
   const server = createBuiltinManagementServer(

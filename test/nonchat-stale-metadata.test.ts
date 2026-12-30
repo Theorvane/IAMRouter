@@ -67,7 +67,7 @@ async function insertRouter(f: Fixture, id: string, modelIds: readonly string[])
           purpose: 'chat',
           enabled: true,
           strategy: 'jev',
-          candidates: modelIds.map((modelId, priority) => ({ modelId, priority, weight: 1 })),
+          candidates: modelIds.map((modelId) => ({ modelId, priority: 0, weight: 1 })),
           maxAttempts: 4,
           totalTimeoutMs: 60000,
           sharePrompt: false,
@@ -192,19 +192,19 @@ test('base-version heuristic and unknown metadata rows are re-evaluated so all s
         alias: 'llama',
         upstream: 'meta/llama-3.3-70b-instruct',
         modality: 'chat' as const,
-        source: 'heuristic' as const,
+        source: 'provider' as const,
       },
       {
         alias: 'gemma',
         upstream: 'google/gemma-3-12b-it',
         modality: 'chat' as const,
-        source: 'heuristic' as const,
+        source: 'provider' as const,
       },
       {
         alias: 'nemotron',
         upstream: 'nvidia/nemotron-ultra-253b-instruct',
         modality: 'chat' as const,
-        source: 'heuristic' as const,
+        source: 'provider' as const,
       },
       {
         alias: 'cosmos',
@@ -216,7 +216,7 @@ test('base-version heuristic and unknown metadata rows are re-evaluated so all s
         alias: 'gpt',
         upstream: 'openai/gpt-4o-mini',
         modality: 'chat' as const,
-        source: 'heuristic' as const,
+        source: 'provider' as const,
       },
     ];
     for (const entry of [...specialists, ...controls]) {

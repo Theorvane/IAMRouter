@@ -8,6 +8,7 @@ import {
   createSelfServiceRuntime,
   type SelfServiceRuntimePorts,
 } from '../src/gateway/self-service-runtime.ts';
+import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
 import {
   actor,
   chatCompletion,
@@ -26,6 +27,7 @@ async function externalGateway(
   options: {
     readonly statements?: Parameters<Fixture['principal']>[1];
     readonly jevChoice?: SelfServiceRuntimePorts['jevChoice'];
+    readonly traceStore?: SelfServiceRuntimePorts['traceStore'];
     readonly reader?: string;
     readonly random?: () => number;
   } = {},
@@ -57,6 +59,7 @@ async function externalGateway(
       now: () => 1000,
       random: options.random ?? (() => 0),
       resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      ...(options.traceStore ? { traceStore: options.traceStore } : {}),
       ...(options.jevChoice ? { jevChoice: options.jevChoice } : {}),
       httpsRequest: syntheticUpstream(({ options: sent, body }) => {
         const path = String(sent.path);
@@ -256,6 +259,36 @@ test('only Models decides whether a model is used: routers skip it and cannot st
   }
 });
 
+test('Jev skips a singleton best tier even when a later candidate exists', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gamma'), model('alpha')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [{ id: 'router/jev', strategy: 'jev', candidates: ranked('gamma', 'alpha') }],
+    });
+    let decisions = 0;
+    const gateway = await externalGateway(f, ok, {
+      jevChoice: {
+        origin: 'https://jev.example.com',
+        decide: async () => {
+          decisions++;
+          throw new Error('unexpected Jev call');
+        },
+      },
+    });
+    assert.deepEqual((await gateway.chat('router/jev')).calls, ['gamma']);
+    assert.equal(decisions, 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test('rank meaning per mode: Jev falls back in rank order; weighted and fastest ignore it in one group', async () => {
   const f = await selfServiceFixture();
   try {
@@ -273,36 +306,65 @@ test('rank meaning per mode: Jev falls back in rank order; weighted and fastest 
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
       routers: [
-        { id: 'router/jev', strategy: 'jev', candidates: ranked('gamma', 'beta', 'alpha') },
+        {
+          id: 'router/jev',
+          strategy: 'jev',
+          candidates: [
+            { modelId: 'beta', priority: 0 },
+            { modelId: 'gamma', priority: 0 },
+            { modelId: 'alpha', priority: 1 },
+          ],
+        },
         { id: 'router/weighted', strategy: 'weighted', candidates: group },
         { id: 'router/latency', strategy: 'latency', candidates: group },
       ],
     });
+    const pools: string[][] = [];
     const chosen = await externalGateway(
       f,
-      (id) => (id === 'alpha' ? { status: 503, body: '{}' } : ok(id)),
+      (id) => (id === 'gamma' ? { status: 503, body: '{}' } : ok(id)),
       {
         jevChoice: {
           origin: 'https://jev.example.com',
-          decide: async () => ({
-            outcome: 'selected',
-            choice: 'alpha',
-            fallbackStrategy: 'priority',
-          }),
+          decide: async ({ candidates }) => {
+            pools.push(candidates.map((c) => c.id));
+            return { outcome: 'selected', choice: 'gamma', fallbackStrategy: 'priority' };
+          },
         },
       },
     );
-    assert.deepEqual((await chosen.chat('router/jev')).calls, ['alpha', 'gamma']);
+    assert.deepEqual((await chosen.chat('router/jev')).calls, ['gamma', 'beta']);
+    assert.deepEqual(pools.splice(0), [['beta', 'gamma']]);
     const broken = await externalGateway(f, ok, {
       reader: 'user:broken',
       jevChoice: {
         origin: 'https://jev.example.com',
-        decide: async () => {
+        decide: async ({ candidates }) => {
+          pools.push(candidates.map((c) => c.id));
           throw new Error('unavailable');
         },
       },
     });
-    assert.deepEqual((await broken.chat('router/jev')).calls, ['gamma']);
+    assert.deepEqual((await broken.chat('router/jev')).calls, ['beta']);
+    assert.deepEqual(pools.splice(0), [['beta', 'gamma']]);
+    const traceStore = createRoutingTraceStore();
+    const crossPriority = await externalGateway(f, ok, {
+      traceStore,
+      reader: 'user:cross-priority',
+      jevChoice: {
+        origin: 'https://jev.example.com',
+        decide: async ({ candidates }) => {
+          pools.push(candidates.map((c) => c.id));
+          return { outcome: 'selected', choice: 'alpha', fallbackStrategy: 'priority' };
+        },
+      },
+    });
+    assert.deepEqual((await crossPriority.chat('router/jev')).calls, ['beta']);
+    assert.deepEqual(pools, [['beta', 'gamma']]);
+    const decision = traceStore.list()[0]?.jev;
+    assert.equal(decision?.outcome, 'error');
+    assert.equal(decision?.choice, null);
+    assert.equal(decision?.fallbackReason, 'invalid-response');
     for (const router of ['router/weighted', 'router/latency'])
       assert.equal((await broken.chat(router)).calls.length, 1);
   } finally {
@@ -856,7 +918,16 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
     await f.service.saveRouters(actor, {
       expectedGeneration: 0,
       routers: [
-        { id: 'router/large-jev', strategy: 'jev', maxAttempts: 2, candidates: ranked(...ids) },
+        {
+          id: 'router/large-jev',
+          strategy: 'jev',
+          maxAttempts: 2,
+          candidates: ids.map((modelId, priority) => ({
+            modelId,
+            priority: priority < 16 ? 0 : priority,
+            weight: 1,
+          })),
+        },
       ],
     });
     let secrets = 0;

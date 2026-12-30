@@ -2265,6 +2265,23 @@ export const en = {
   'overview.v2.events.agoM': '{{n}}m ago',
   'overview.v2.events.agoH': '{{n}}h ago',
   'overview.v2.events.agoD': '{{n}}d ago',
+  'providers.observedQuota.title': 'Observed quota',
+  'providers.observedQuota.refresh': 'Refresh',
+  'providers.observedQuota.note':
+    'Observed quota is separate from configured limits. Only fresh parsed fields are shown.',
+  'providers.observedQuota.unavailable': 'Observed quota unavailable',
+  'providers.observedQuota.unavailableDetail':
+    'Quota observation storage is missing, denied, or unreadable.',
+  'providers.observedQuota.empty': 'No fresh observations',
+  'providers.observedQuota.emptyDetail': 'No fresh rate-limit observations are recorded.',
+  'providers.observedQuota.remaining': 'Remaining',
+  'providers.observedQuota.reset': 'Reset',
+  'providers.observedQuota.observed': 'Observed',
+  'providers.observedQuota.expires': 'Expires',
+  'subject.quotaObservation': 'quota observations',
+  'models.evidence.title': 'Reviewed rates and benchmarks',
+  'routing.signals.title': 'Signals sent to Jev',
+  'routing.settings.samePriority': 'Same priority as previous',
 } as const;
 
 export type TranslationKey = keyof typeof en;

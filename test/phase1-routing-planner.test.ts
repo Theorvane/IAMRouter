@@ -9,7 +9,12 @@ import {
 } from '../src/routing/owned-route.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
-import { createRoutingTraceStore, sanitizeRoutingTrace } from '../src/routing/routing-trace.ts';
+import {
+  createRoutingTraceStore,
+  type RoutingTraceRecord,
+  redactRoutingTraceForSelf,
+  sanitizeRoutingTrace,
+} from '../src/routing/routing-trace.ts';
 import {
   createSanhouseTransport,
   decodeSanhouseResearchDecision,
@@ -972,6 +977,133 @@ test('THE-263: 2,218-candidate Jev shortlist exposes bounded audit/trace metadat
     });
     assert.equal(sanitized.jev?.shortlist, undefined);
   }
+});
+
+test('bounded v2 selection traces close buckets/rows and redact rows for callers without configuration read', () => {
+  const row = {
+    candidateId: 'c1',
+    bench: 'high' as const,
+    cost: 'low' as const,
+    input: 'text' as const,
+    tools: 'no' as const,
+    room: 'wide' as const,
+    speed: 'fast' as const,
+    reliability: 'good' as const,
+    localLeft: 'high' as const,
+    provLeft: 'low' as const,
+    cacheWarm: 'unk' as const,
+    secret: 'must-not-survive',
+  };
+  const selection = {
+    version: 2 as const,
+    coverage: 'process-local' as const,
+    task: 'chat' as const,
+    tools: 'no' as const,
+    ctx: 12,
+    out: 512,
+    stream: false as const,
+    rows: Array.from({ length: 9 }, (_, index) => ({
+      ...row,
+      candidateId: `c${index + 1}`,
+    })),
+    candidateIds: Array.from({ length: 9 }, (_, index) => `c${index + 1}`),
+    eligibleCount: 16,
+    consideredCount: 8,
+    shortlistedCount: 8,
+    omittedCount: 8,
+    maxOptions: 8,
+    choice: 'c1',
+    margin: 0.4,
+  };
+  const baseTrace = {
+    requestId: 'req-v2',
+    occurredAtMs: 1000,
+    principalId: 'user-1',
+    modelAlias: 'router/custom-1',
+    routeVersion: 'v1',
+    mode: 'live' as const,
+    strategy: 'jev' as const,
+    outcome: 'succeeded' as const,
+    totalDurationMs: 10,
+    maxAttempts: 8,
+    plannedCandidates: [],
+    excluded: [
+      {
+        candidateId: 'c2',
+        stage: 0,
+        providerId: 'provider',
+        upstreamModelId: 'a',
+        reason: 'iam-denied' as const,
+      },
+    ],
+    attempts: [
+      {
+        attemptNumber: 1,
+        stage: 0,
+        candidateId: 'c1',
+        transportProviderId: 'internal-provider-ref',
+        providerId: 'provider',
+        upstreamModelId: 'a',
+        status: 'succeeded' as const,
+        latencyMs: 1,
+        possiblyBilled: false,
+        contentDelivered: true,
+        secret: 'drop-me',
+      },
+    ],
+    jev: {
+      outcome: 'selected' as const,
+      choice: 'c1',
+      fallbackStrategy: 'priority' as const,
+      selection,
+      secret: 'drop-me',
+    },
+  };
+  const sanitized = sanitizeRoutingTrace(baseTrace as unknown as RoutingTraceRecord);
+  assert.equal(sanitized.jev?.selection?.rows.length, 8);
+  assert.equal(sanitized.jev?.selection?.candidateIds.length, 8);
+  assert.equal(sanitized.jev?.selection?.coverage, 'process-local');
+  assert.equal(sanitized.jev?.selection?.rows[0]?.candidateId, 'c1');
+  assert.equal(JSON.stringify(sanitized).includes('must-not-survive'), false);
+  assert.equal(JSON.stringify(sanitized).includes('drop-me'), false);
+
+  const redacted = redactRoutingTraceForSelf(baseTrace as unknown as RoutingTraceRecord);
+  assert.deepEqual(redacted.jev?.selection?.rows, []);
+  assert.deepEqual(redacted.jev?.selection?.candidateIds, []);
+  assert.equal(redacted.jev?.selection?.coverage, 'process-local');
+  assert.equal(redacted.jev?.selection?.shortlistedCount, 8);
+  assert.equal(redacted.excluded.length, 0);
+  assert.equal(JSON.stringify(redacted).includes('internal-provider-ref'), false);
+  assert.equal(Object.hasOwn(redacted.attempts[0] ?? {}, 'transportProviderId'), false);
+
+  const badBucket = sanitizeRoutingTrace({
+    ...baseTrace,
+    jev: {
+      ...baseTrace.jev,
+      selection: {
+        ...selection,
+        rows: [{ ...row, bench: 'fabricated' }],
+        candidateIds: ['c1'],
+        shortlistedCount: 1,
+      },
+    },
+  } as unknown as RoutingTraceRecord);
+  assert.equal(badBucket.jev?.selection, undefined);
+
+  const mismatchedIds = sanitizeRoutingTrace({
+    ...baseTrace,
+    jev: {
+      ...baseTrace.jev,
+      selection: {
+        ...selection,
+        rows: [row],
+        candidateIds: ['other'],
+        shortlistedCount: 1,
+      },
+    },
+  } as unknown as RoutingTraceRecord);
+  assert.equal(mismatchedIds.jev?.selection, undefined);
+  assert.equal(JSON.stringify(redacted).includes('"secret"'), false);
 });
 
 test('HTTP 422 Jev rejection propagates sanitized invalid-request reason and status into trace and audit', async () => {
