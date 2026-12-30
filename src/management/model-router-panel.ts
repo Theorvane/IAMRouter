@@ -4813,6 +4813,28 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         maxAttempts = String(config.maxAttempts),
         timeout = String(config.totalTimeoutMs),
         ceiling = config.liabilityCeilingUsd;
+      const candidateLabel = tr('Embedding route candidates', '임베딩 라우트 후보');
+      const candidateInput = track(el('input', 'mr-input'), 'embedding-candidates');
+      candidateInput.type = 'text';
+      candidateInput.value = candidates;
+      candidateInput.setAttribute('aria-label', candidateLabel);
+      candidateInput.disabled = locked();
+      candidateInput.addEventListener('input', () => {
+        candidates = candidateInput.value;
+      });
+      const candidateWrap = el('label', 'mr-field');
+      candidateWrap.append(
+        el('span', 'mr-field-label', candidateLabel),
+        candidateInput,
+        el(
+          'span',
+          'mr-hint',
+          tr(
+            'Selecting a loaded binding appends it; manual entry remains available.',
+            '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
+          ),
+        ),
+      );
       const eligibleBindings = bindings.filter((row) => {
         const execution = obj(row?.execution);
         return (
@@ -4854,26 +4876,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
               .split(',')
               .map((entry) => entry.trim())
               .filter(Boolean);
-            if (!ordered.includes(value) && ordered.length < 3)
+            if (!ordered.includes(value) && ordered.length < 3) {
               candidates = [...ordered, value].join(', ');
+              candidateInput.value = candidates;
+            }
           },
           true,
           eligibleBindings.length === 0,
         ),
-        field(
-          'embedding-candidates',
-          tr('Embedding route candidates', '임베딩 라우트 후보'),
-          candidates,
-          (value) => {
-            candidates = value;
-          },
-          {
-            hint: tr(
-              'Selecting a loaded binding appends it; manual entry remains available.',
-              '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
-            ),
-          },
-        ),
+        candidateWrap,
         field(
           'embedding-attempts',
           tr('Embedding maximum attempts', '임베딩 최대 시도'),

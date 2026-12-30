@@ -378,6 +378,33 @@ test('embedding catalog authority fault, malicious port output and audit failure
   assert.doesNotMatch(await failed.text(), /private audit failure/u);
 });
 
+test('embedding catalog rejects changed created metadata and sparse list arrays before success audit', async () => {
+  for (const value of [
+    [{ id: 'embedding/default', object: 'model', created: 123, owned_by: 'iamrouter' }],
+    Array(1),
+  ]) {
+    const audit: unknown[] = [];
+    const handler = createChatHandler(
+      basePorts({
+        writeAudit: async (event: unknown) => {
+          audit.push(event);
+        },
+        listEmbeddingModels: async () => value,
+      }),
+    );
+    const response = await handler(catalogRequest());
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      audit.some((event) => (event as { kind?: string }).kind === 'models-listed'),
+      false,
+      'invalid catalog shape must never record a successful models-listed audit',
+    );
+    assert.equal((audit[0] as { kind?: string }).kind, 'model-list-unavailable');
+    assert.doesNotMatch(await response.text(), /created|123|null/u);
+  }
+});
+
 test('embedding catalog no-store holds across Node HTTP success and fallback responses', async () => {
   const server = createNodeRequestServer(async (request) => {
     if (new URL(request.url).pathname !== '/v1/embeddings/models') {

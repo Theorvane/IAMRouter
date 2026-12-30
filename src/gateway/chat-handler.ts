@@ -354,19 +354,28 @@ export interface ChatHandlerPorts<T> {
   readonly fetchJev?: JevFetcher;
 }
 
-function validEmbeddingCatalog(value: unknown): value is readonly EmbeddingCatalogModel[] {
-  if (!Array.isArray(value) || value.length > 1) return false;
-  return value.every(
-    (item) =>
-      isRecord(item) &&
-      Object.keys(item).length === 4 &&
-      item.id === EMBEDDING_ALIAS &&
-      item.object === 'model' &&
-      typeof item.created === 'number' &&
-      Number.isSafeInteger(item.created) &&
-      item.created >= 0 &&
-      item.owned_by === 'iamrouter',
-  );
+function snapshotEmbeddingCatalog(value: unknown): readonly EmbeddingCatalogModel[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (value.length === 0) return Object.freeze([]);
+  if (value.length !== 1 || !Object.hasOwn(value, 0)) return undefined;
+  const item: unknown = value[0];
+  if (
+    !isRecord(item) ||
+    Object.keys(item).length !== 4 ||
+    item.id !== EMBEDDING_ALIAS ||
+    item.object !== 'model' ||
+    item.created !== 0 ||
+    item.owned_by !== 'iamrouter'
+  )
+    return undefined;
+  return Object.freeze([
+    Object.freeze({
+      id: EMBEDDING_ALIAS,
+      object: 'model' as const,
+      created: 0 as const,
+      owned_by: 'iamrouter' as const,
+    }),
+  ]);
 }
 
 function snapshotPrincipal(value: unknown): AuthenticatedPrincipal | undefined {
@@ -944,17 +953,19 @@ export function createChatHandler<T>(
         }
         return errorResponse(503, 'catalog_unavailable', requestId);
       };
-      let data: readonly EmbeddingCatalogModel[];
+      let data: readonly EmbeddingCatalogModel[] | undefined;
       try {
-        data = await ports.listEmbeddingModels({
-          principal,
-          requestId,
-          signal: request.signal,
-        });
+        data = snapshotEmbeddingCatalog(
+          await ports.listEmbeddingModels({
+            principal,
+            requestId,
+            signal: request.signal,
+          }),
+        );
       } catch {
         return unavailable();
       }
-      if (!validEmbeddingCatalog(data)) return unavailable();
+      if (!data) return unavailable();
       try {
         await ports.writeAudit({
           ...attribution,

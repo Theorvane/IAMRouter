@@ -309,39 +309,30 @@ test('opt-in embeddings keeps activation in Models and configuration in Routing'
   assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
 });
 
-test('embedding section shows alias and endpoints and selects loaded eligible bindings', async () => {
+test('embedding section shows alias and endpoints and keeps visible candidate order synchronized', async () => {
+  const binding = (accountId: string, enabled: boolean) => ({
+    accountId,
+    enabled,
+    upstreamModelId: 'text-embedding-3-small',
+    family: 'text-embedding-3-small',
+    dimensions: 1536,
+    execution: {
+      liveEndpoint: '/v1/embeddings',
+      canActivate: true,
+      requiresConfirmation: false,
+      routingEligibility: enabled ? 'eligible' : 'model_disabled',
+    },
+  });
   const embeddings = {
     available: true,
     models: [
-      {
-        accountId: 'openai',
-        enabled: true,
-        upstreamModelId: 'text-embedding-3-small',
-        family: 'text-embedding-3-small',
-        dimensions: 1536,
-        execution: {
-          liveEndpoint: '/v1/embeddings',
-          canActivate: true,
-          requiresConfirmation: false,
-          routingEligibility: 'eligible',
-        },
-      },
-      {
-        accountId: 'backup',
-        enabled: false,
-        upstreamModelId: 'text-embedding-3-small',
-        family: 'text-embedding-3-small',
-        dimensions: 1536,
-        execution: {
-          liveEndpoint: '/v1/embeddings',
-          canActivate: true,
-          requiresConfirmation: false,
-          routingEligibility: 'model_disabled',
-        },
-      },
+      binding('openai', true),
+      binding('backup', false),
+      binding('third', false),
+      binding('fourth', false),
     ],
     routing: {
-      generation: 0,
+      generation: 7,
       candidates: [],
       maxAttempts: 1,
       totalTimeoutMs: 5000,
@@ -361,11 +352,36 @@ test('embedding section shows alias and endpoints and selects loaded eligible bi
   assert.match(r.text(), /GET \/v1\/embeddings\/models/u);
   assert.match(r.text(), /POST \/v1\/embeddings/u);
   assert.equal(r.has('Embedding route candidates'), true);
+  assert.equal(r.labelled('Embedding route candidates').value, '');
   await r.type('Eligible embedding binding', 'openai');
+  assert.equal(
+    r.labelled('Embedding route candidates').value,
+    'openai',
+    'visible route input must match the selector selection before Save',
+  );
+  assert.equal(r.writes('router-models/save').length, 0);
+  const visible = r.labelled('Embedding route candidates').value;
+  await r.type('Embedding route candidates', `${visible}, backup`);
+  assert.equal(r.labelled('Embedding route candidates').value, 'openai, backup');
   await r.press('Save embedding routing');
   const saved = r.writes('router-models/save').at(-1);
   assert.equal(saved?.action, 'embedding-routing');
-  assert.deepEqual(saved?.candidates, ['openai']);
+  assert.equal(saved?.expectedGeneration, 7);
+  assert.equal(saved?.maxAttempts, 1);
+  assert.equal(saved?.totalTimeoutMs, 5000);
+  assert.equal(saved?.liabilityCeilingUsd, '0.1');
+  assert.deepEqual(saved?.candidates, ['openai', 'backup']);
+
+  const limited = panel('routing', { embeddings });
+  await settle();
+  for (const value of ['openai', 'backup', 'third', 'fourth']) {
+    await limited.type('Eligible embedding binding', value);
+  }
+  assert.equal(limited.labelled('Embedding route candidates').value, 'openai, backup, third');
+  await limited.press('Save embedding routing');
+  const capped = limited.writes('router-models/save').at(-1);
+  assert.equal(capped?.expectedGeneration, 7);
+  assert.deepEqual(capped?.candidates, ['openai', 'backup', 'third']);
 });
 interface Reply {
   readonly status: number;
