@@ -306,3 +306,7 @@ test with `IAMROUTER_LXC125_TEST_SOCKET` set to that directory. One complete fix
 installs its own public schema and fixed test roles; use a new disposable cluster for
 each rerun. Stop the cluster with `pg_ctl -m fast -w stop` afterward. Never point this
 fixture at an existing database or LXC 125. Default tests use isolated PGlite instances.
+
+## Jev evidence grant boundary (#1289 / THE-289 PR 1)
+
+Migration `022` tables are read-only (`SELECT`) for base `iamrouter_lxc125_inference`. When self-service is explicitly enabled, the operator applies the self-service grant template with the effective runtime role mapped to the inference role to add only `INSERT` on `self_service_jev_quota` and `UPDATE(remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms)`. Startup rejects quota writes when `selfServiceModels` is not explicitly true and rejects any broader grant, including table-level `UPDATE`, extra update columns, `DELETE`, or price/benchmark writes. No inference membership, key updates, price/benchmark writes or history deletion is granted.

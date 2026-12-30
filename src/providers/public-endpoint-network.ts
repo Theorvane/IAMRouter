@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import { capturePublicEndpointTarget } from './administrator-endpoint-binding.ts';
 import { isKnownRetiredHostname } from './destination-policy.ts';
+import type { QuotaHeaderRecord } from './quota-observation.ts';
 
 /** Closed classification only; the message never carries resolver, socket or response detail. */
 export type EndpointFailureReason =
@@ -234,6 +235,7 @@ export async function sendPinnedJson(
     readonly maxErrorBodyBytes?: number;
     readonly onResponseStarted: () => void;
     readonly onHttpStatus?: (status: number) => void;
+    readonly onQuotaObservation?: (headersDistinct: QuotaHeaderRecord, status: number) => void;
     readonly request?: HttpsRequestPort;
   },
 ): Promise<PinnedJsonResponse> {
@@ -260,6 +262,7 @@ export async function sendPinnedJson(
   const errorLimit = ports.maxErrorBodyBytes ?? 0;
   const onStarted = ports.onResponseStarted;
   const onHttpStatus = ports.onHttpStatus;
+  const onQuotaObservation = ports.onQuotaObservation;
   const request = ports.request ?? nativeRequest;
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -333,6 +336,20 @@ export async function sendPinnedJson(
             onHttpStatus?.(status);
           } catch {
             return failure();
+          }
+          if ((status >= 200 && status < 300) || status === 429) {
+            try {
+              const observed: unknown = onQuotaObservation?.(response.headersDistinct, status);
+              if (
+                observed !== null &&
+                (typeof observed === 'object' || typeof observed === 'function') &&
+                typeof (observed as { then?: unknown }).then === 'function'
+              ) {
+                Promise.resolve(observed).catch(() => {});
+              }
+            } catch {
+              // Optional quota evidence must never alter the provider response or failover outcome.
+            }
           }
           const retryAfter = response.headers['retry-after'];
           const contentType = response.headers['content-type'];

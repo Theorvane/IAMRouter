@@ -13,6 +13,13 @@ GRANT SELECT ON schema_migrations,
   live_gateway_runtime_approvals, live_gateway_health_status,
   live_gateway_settlement_evidence
   TO iamrouter_lxc125_inference;
+-- Evidence tables are read-only for base inference. Self-service-enabled LXC
+-- deployments apply self-service-model-grants.sql with the effective runtime role
+-- mapped to iamrouter_lxc125_inference; that template adds only quota INSERT and
+-- UPDATE(remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms), never
+-- price/benchmark writes or DELETE.
+GRANT SELECT ON self_service_jev_prices, self_service_jev_benchmarks, self_service_jev_quota
+  TO iamrouter_lxc125_inference;
 GRANT SELECT, INSERT ON usage_records, routing_reservations,
   routing_reservation_attempts, live_gateway_settlement_resolutions
   TO iamrouter_lxc125_inference;

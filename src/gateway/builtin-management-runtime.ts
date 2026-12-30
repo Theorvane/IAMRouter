@@ -35,6 +35,7 @@ import {
 import { createBuiltinManagementServer } from './builtin-management-server.ts';
 import { validateBuiltinManagementSsoConfiguration } from './builtin-management-sso-config.ts';
 import { readProtectedWrappingKeyCustody } from './builtin-management-wrapping-key-custody.ts';
+import { createJevEvidenceManagement } from './jev-evidence-management.ts';
 import type { ManagementHealthPort } from './management-readback.ts';
 import { createPostgresBuiltinJevConfigStore } from './postgres-builtin-jev-config.ts';
 import { createPostgresBuiltinProviderAccountsPort } from './postgres-builtin-provider-accounts.ts';
@@ -240,6 +241,10 @@ export async function startBuiltinManagementRuntime(
                 ...(ports.targetStateStore ? { targetStateStore: ports.targetStateStore } : {}),
                 ...(ports.traceStore ? { traceStore: ports.traceStore } : {}),
                 ...(jevChoicePort ? { jevChoice: jevChoicePort } : {}),
+              }),
+              evidence: createJevEvidenceManagement({
+                connection: providerWriter,
+                now: ports.now,
               }),
             };
           })(),
