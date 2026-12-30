@@ -39,8 +39,10 @@ CREATE TABLE IF NOT EXISTS guardrail_budget_window (
   )
 );
 
--- Single-organization installation: at most one org scope ID can own a given
--- metric/window key; zero org rows remain valid for unconfigured deployments.
+-- Single-organization installation: at most one org scope ID can exist across
+-- ALL window metrics and windows; zero org rows remain valid for unconfigured
+-- deployments. The trigger below enforces the cross-bucket identity while this
+-- index still rejects duplicate org rows for the same budget key.
 CREATE UNIQUE INDEX IF NOT EXISTS guardrail_budget_window_single_org_idx
   ON guardrail_budget_window (metric, window_kind, window_key)
   WHERE scope_kind = 'org';
@@ -55,7 +57,7 @@ CREATE TABLE IF NOT EXISTS guardrail_budget_reservation (
     AND request_id = btrim(request_id)
   ),
   status text NOT NULL CHECK (
-    status IN ('held', 'settled', 'released', 'unknown_retained')
+    status IN ('held', 'settled', 'released', 'unknown_retained', 'denied')
   ),
   scopes_json jsonb NOT NULL CHECK (jsonb_typeof(scopes_json) = 'object'),
   requested_usd_micros bigint CHECK (requested_usd_micros >= 0),
@@ -84,6 +86,19 @@ CREATE TABLE IF NOT EXISTS guardrail_budget_reservation (
       AND reconciled_by = btrim(reconciled_by)
     )
   ),
+  denial_outcome jsonb CHECK (
+    denial_outcome IS NULL OR jsonb_typeof(denial_outcome) = 'object'
+  ),
+  transition_kind text CHECK (
+    transition_kind IS NULL
+    OR transition_kind IN ('settle', 'mark_unknown', 'release', 'reconcile')
+  ),
+  transition_payload jsonb CHECK (
+    transition_payload IS NULL OR jsonb_typeof(transition_payload) = 'object'
+  ),
+  transition_digest text CHECK (
+    transition_digest IS NULL OR length(transition_digest) BETWEEN 1 AND 128
+  ),
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   CHECK (
@@ -93,6 +108,21 @@ CREATE TABLE IF NOT EXISTS guardrail_budget_reservation (
       AND settled_tokens IS NULL
       AND reconciliation_reason IS NULL
       AND reconciled_by IS NULL
+      AND denial_outcome IS NULL
+      AND transition_kind IS NULL
+      AND transition_payload IS NULL
+      AND transition_digest IS NULL
+    )
+    OR (
+      status = 'denied'
+      AND settled_usd_micros IS NULL
+      AND settled_tokens IS NULL
+      AND reconciliation_reason IS NULL
+      AND reconciled_by IS NULL
+      AND denial_outcome IS NOT NULL
+      AND transition_kind IS NULL
+      AND transition_payload IS NULL
+      AND transition_digest IS NULL
     )
     OR (
       status = 'unknown_retained'
@@ -100,17 +130,29 @@ CREATE TABLE IF NOT EXISTS guardrail_budget_reservation (
       AND settled_tokens IS NULL
       AND reconciliation_reason IS NULL
       AND reconciled_by IS NULL
+      AND denial_outcome IS NULL
+      AND transition_kind IS NOT NULL
+      AND transition_payload IS NOT NULL
+      AND transition_digest IS NOT NULL
     )
     OR (
       status = 'settled'
       AND settled_usd_micros IS NOT NULL
       AND settled_tokens IS NOT NULL
+      AND denial_outcome IS NULL
+      AND transition_kind IS NOT NULL
+      AND transition_payload IS NOT NULL
+      AND transition_digest IS NOT NULL
     )
     OR (
       status = 'released'
       AND settled_usd_micros IS NULL
       AND settled_tokens IS NULL
       AND reconciliation_reason IS NOT NULL
+      AND denial_outcome IS NULL
+      AND transition_kind IS NOT NULL
+      AND transition_payload IS NOT NULL
+      AND transition_digest IS NOT NULL
     )
   )
 );
@@ -197,13 +239,48 @@ CREATE TRIGGER guardrail_budget_reservation_monotonic_update_trigger
   BEFORE UPDATE ON guardrail_budget_reservation
   FOR EACH ROW EXECUTE FUNCTION guardrail_budget_reservation_monotonic_update();
 
+CREATE OR REPLACE FUNCTION guardrail_budget_window_single_org()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.scope_kind = 'org' AND EXISTS (
+    SELECT 1
+    FROM guardrail_budget_window AS existing
+    WHERE existing.scope_kind = 'org'
+      AND existing.scope_id <> NEW.scope_id
+      AND NOT (
+        existing.scope_kind = NEW.scope_kind
+        AND existing.scope_id = NEW.scope_id
+        AND existing.metric = NEW.metric
+        AND existing.window_kind = NEW.window_kind
+        AND existing.window_key = NEW.window_key
+      )
+  ) THEN
+    RAISE EXCEPTION 'guardrail budget window org scope ID must be consistent across all buckets'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS guardrail_budget_window_single_org_trigger
+  ON guardrail_budget_window;
+CREATE TRIGGER guardrail_budget_window_single_org_trigger
+  BEFORE INSERT OR UPDATE ON guardrail_budget_window
+  FOR EACH ROW EXECUTE FUNCTION guardrail_budget_window_single_org();
+
 CREATE OR REPLACE FUNCTION guardrail_budget_reservation_single_org()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 DECLARE
   scope_array jsonb;
+  allocation_array jsonb;
+  json_org_id text;
+  org_scope_id text;
   org_count integer;
+  installed_org_id text;
 BEGIN
   IF jsonb_typeof(NEW.scopes_json) = 'array' THEN
     scope_array := NEW.scopes_json;
@@ -212,12 +289,59 @@ BEGIN
   ELSE
     scope_array := '[]'::jsonb;
   END IF;
-  SELECT count(DISTINCT entry ->> 'scopeId') INTO org_count
-  FROM jsonb_array_elements(scope_array) AS entry
-  WHERE entry ->> 'scopeKind' = 'org';
+  IF jsonb_typeof(NEW.scopes_json -> 'allocations') = 'array' THEN
+    allocation_array := NEW.scopes_json -> 'allocations';
+  ELSE
+    allocation_array := '[]'::jsonb;
+  END IF;
+  json_org_id := NULLIF(NEW.scopes_json ->> 'orgId', '');
+  IF NEW.scopes_json ? 'orgId'
+     AND NEW.scopes_json -> 'orgId' IS NOT NULL
+     AND jsonb_typeof(NEW.scopes_json -> 'orgId') <> 'string' THEN
+    RAISE EXCEPTION 'guardrail budget reservation orgId must be a string or null'
+      USING ERRCODE = '23514';
+  END IF;
+  SELECT count(DISTINCT scope_id), MIN(scope_id)
+  INTO org_count, org_scope_id
+  FROM (
+    SELECT entry ->> 'scopeId' AS scope_id
+    FROM jsonb_array_elements(scope_array) AS entry
+    WHERE entry ->> 'scopeKind' = 'org'
+    UNION ALL
+    SELECT entry ->> 'scopeId' AS scope_id
+    FROM jsonb_array_elements(allocation_array) AS entry
+    WHERE entry ->> 'scopeKind' = 'org'
+  ) AS orgs
+  WHERE scope_id IS NOT NULL;
   IF org_count > 1 THEN
     RAISE EXCEPTION 'multiple distinct org scope IDs are not allowed'
       USING ERRCODE = '23514';
+  END IF;
+  IF org_count = 1 AND json_org_id IS DISTINCT FROM org_scope_id THEN
+    RAISE EXCEPTION 'guardrail budget reservation orgId must match its org scope entries'
+      USING ERRCODE = '23514';
+  END IF;
+  SELECT org_id INTO installed_org_id
+  FROM (
+    SELECT scope_id AS org_id
+    FROM guardrail_budget_window
+    WHERE scope_kind = 'org'
+    UNION ALL
+    SELECT NULLIF(scopes_json ->> 'orgId', '') AS org_id
+    FROM guardrail_budget_reservation
+    WHERE reservation_id <> NEW.reservation_id
+  ) AS installed
+  WHERE org_id IS NOT NULL
+  LIMIT 1;
+  IF installed_org_id IS NOT NULL THEN
+    IF json_org_id IS NOT NULL AND json_org_id <> installed_org_id THEN
+      RAISE EXCEPTION 'guardrail budget reservation orgId must match the installed org'
+        USING ERRCODE = '23514';
+    END IF;
+    IF org_scope_id IS NOT NULL AND org_scope_id <> installed_org_id THEN
+      RAISE EXCEPTION 'guardrail budget reservation org scope must match the installed org'
+        USING ERRCODE = '23514';
+    END IF;
   END IF;
   RETURN NEW;
 END;

@@ -25,9 +25,11 @@ import {
   GUARDRAIL_BUDGET_WINDOW_KINDS,
   type GuardrailBudgetAlertEvaluationInput,
   type GuardrailBudgetAlertEvent,
+  type GuardrailBudgetExactInteger,
   type GuardrailBudgetMetric,
   type GuardrailBudgetWindowKind,
   recordBudgetAlertIfNew,
+  validateBudgetAlertEvent,
 } from './guardrail-alerts.ts';
 
 export type {
@@ -35,6 +37,7 @@ export type {
   GuardrailBudgetAlertEvaluationInput,
   GuardrailBudgetAlertEvent,
   GuardrailBudgetAlertKind,
+  GuardrailBudgetExactInteger,
   GuardrailBudgetMetric,
   GuardrailBudgetWindowKind,
 } from './guardrail-alerts.ts';
@@ -47,9 +50,15 @@ export {
   GUARDRAIL_BUDGET_WINDOW_KINDS,
   GuardrailBudgetAlertValidationError,
   recordBudgetAlertIfNew,
+  validateBudgetAlertEvent,
 } from './guardrail-alerts.ts';
 
-export type GuardrailReservationStatus = 'held' | 'settled' | 'released' | 'unknown_retained';
+export type GuardrailReservationStatus =
+  | 'held'
+  | 'settled'
+  | 'released'
+  | 'unknown_retained'
+  | 'denied';
 
 export interface GuardrailBudgetScope
   extends Pick<
@@ -97,9 +106,9 @@ export interface GuardrailBudgetBlockingScope extends GuardrailBudgetKey {
   readonly settled: number;
   readonly held: number;
   readonly unknownRetained: number;
-  readonly used: number;
+  readonly used: GuardrailBudgetExactInteger;
   readonly requested: number;
-  readonly projected: number;
+  readonly projected: GuardrailBudgetExactInteger;
   readonly remaining: number;
 }
 
@@ -131,6 +140,7 @@ export type ReserveBudgetsResult =
       readonly outcome: 'denied';
       readonly reasonCode: 'budget_exceeded' | 'reservation_conflict';
       readonly reservationId: string;
+      readonly replayed: boolean;
       readonly blocking?: GuardrailBudgetBlockingScope;
       readonly alerts: readonly GuardrailBudgetAlertEvent[];
       readonly insertedAlertKeys: readonly string[];
@@ -222,6 +232,7 @@ export interface GuardrailBudgetOutstandingReservation {
   readonly requestId: string;
   readonly status: 'held' | 'unknown_retained';
   readonly requested: GuardrailBudgetRequestAmounts;
+  readonly allocations: readonly GuardrailBudgetAllocation[];
   readonly windowDayKey: string;
   readonly windowMonthKey: string;
   readonly revision: number;
@@ -369,6 +380,19 @@ interface StoredReservationPayload {
   readonly requested: GuardrailBudgetRequestAmounts;
   readonly scopes: readonly CanonicalBudgetScope[];
   readonly allocations: readonly GuardrailBudgetAllocation[];
+}
+
+interface StoredDenialOutcome {
+  readonly reasonCode: 'budget_exceeded';
+  readonly blocking: GuardrailBudgetBlockingScope;
+  readonly alerts: readonly GuardrailBudgetAlertEvent[];
+  readonly insertedAlertKeys: readonly string[];
+}
+
+interface TransitionDescriptor {
+  readonly kind: 'settle' | 'mark_unknown' | 'release' | 'reconcile';
+  readonly payload: Record<string, unknown>;
+  readonly digest: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -974,6 +998,60 @@ function parseStoredPayload(value: unknown): StoredReservationPayload {
   if (!isPlainObject(parsed) || !Array.isArray(parsed.allocations)) {
     throw new GuardrailBudgetAdapterError();
   }
+  const orgId =
+    parsed.orgId === null || parsed.orgId === undefined
+      ? null
+      : typeof parsed.orgId === 'string' && isIdentifier(parsed.orgId)
+        ? parsed.orgId
+        : (() => {
+            throw new GuardrailBudgetAdapterError();
+          })();
+  const orgScopeIds = new Set<string>();
+  const recordOrgScope = (scopeKind: unknown, scopeId: unknown): void => {
+    if (scopeKind !== 'org') return;
+    if (!isIdentifier(scopeId)) throw new GuardrailBudgetAdapterError();
+    orgScopeIds.add(scopeId);
+  };
+  const scopes: CanonicalBudgetScope[] = [];
+  if (parsed.scopes !== undefined) {
+    if (!Array.isArray(parsed.scopes)) throw new GuardrailBudgetAdapterError();
+    for (const entry of parsed.scopes) {
+      if (!isPlainObject(entry) || !isScopeKind(entry.scopeKind) || !isIdentifier(entry.scopeId)) {
+        throw new GuardrailBudgetAdapterError();
+      }
+      recordOrgScope(entry.scopeKind, entry.scopeId);
+      const caps: Partial<Record<CapField, number>> = {};
+      if (entry.caps !== undefined) {
+        if (!isPlainObject(entry.caps)) throw new GuardrailBudgetAdapterError();
+        for (const spec of CAP_SPECS) {
+          const cap = entry.caps[spec.field];
+          if (cap === undefined) continue;
+          if (!isNonNegativeSafeInteger(cap) || cap < spec.minimum) {
+            throw new GuardrailBudgetAdapterError();
+          }
+          caps[spec.field] = cap;
+        }
+      }
+      let alertThresholdPercent: number | null = null;
+      if (entry.alertThresholdPercent !== undefined && entry.alertThresholdPercent !== null) {
+        if (
+          typeof entry.alertThresholdPercent !== 'number' ||
+          !Number.isInteger(entry.alertThresholdPercent) ||
+          entry.alertThresholdPercent < 1 ||
+          entry.alertThresholdPercent > 99
+        ) {
+          throw new GuardrailBudgetAdapterError();
+        }
+        alertThresholdPercent = entry.alertThresholdPercent;
+      }
+      scopes.push({
+        scopeKind: entry.scopeKind,
+        scopeId: entry.scopeId,
+        caps,
+        alertThresholdPercent,
+      });
+    }
+  }
   const allocations: GuardrailBudgetAllocation[] = [];
   for (const entry of parsed.allocations) {
     if (!isPlainObject(entry)) throw new GuardrailBudgetAdapterError();
@@ -984,23 +1062,120 @@ function parseStoredPayload(value: unknown): StoredReservationPayload {
       windowKind: entry.windowKind,
       windowKey: entry.windowKey,
     });
+    recordOrgScope(key.scopeKind, key.scopeId);
     if (!isNonNegativeSafeInteger(entry.amount) || !isNonNegativeSafeInteger(entry.cap)) {
       throw new GuardrailBudgetAdapterError();
     }
     allocations.push({ ...key, amount: entry.amount, cap: entry.cap });
   }
+  if (orgScopeIds.size > 1) throw new GuardrailBudgetAdapterError();
+  if (orgScopeIds.size === 1) {
+    const [orgScopeId] = [...orgScopeIds];
+    if (orgId !== orgScopeId) throw new GuardrailBudgetAdapterError();
+  }
   allocations.sort(compareBudgetKeys);
+  scopes.sort(
+    (left, right) =>
+      compareText(left.scopeKind, right.scopeKind) || compareText(left.scopeId, right.scopeId),
+  );
   const requested = isPlainObject(parsed.requested) ? parsed.requested : {};
   return {
     version: 1,
-    orgId: typeof parsed.orgId === 'string' ? parsed.orgId : null,
+    orgId,
     requested: {
       usdMicros: isNonNegativeSafeInteger(requested.usdMicros) ? requested.usdMicros : 0,
       tokens: isNonNegativeSafeInteger(requested.tokens) ? requested.tokens : 0,
       requests: isNonNegativeSafeInteger(requested.requests) ? requested.requests : 0,
     },
-    scopes: [],
+    scopes,
     allocations,
+  };
+}
+
+function serializeExactInteger(value: bigint): GuardrailBudgetExactInteger {
+  if (value < 0n) throw new GuardrailBudgetAdapterError();
+  if (value <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(value);
+  return value.toString();
+}
+
+function parseExactInteger(value: unknown): GuardrailBudgetExactInteger {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) throw new GuardrailBudgetAdapterError();
+    return value;
+  }
+  if (typeof value === 'string' && /^(?:0|[1-9][0-9]{0,38})$/.test(value)) return value;
+  throw new GuardrailBudgetAdapterError();
+}
+
+function parseNullableJsonObject(value: unknown): Record<string, unknown> | null {
+  if (value === null || value === undefined) return null;
+  let parsed: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      throw new GuardrailBudgetAdapterError();
+    }
+  }
+  if (!isPlainObject(parsed)) throw new GuardrailBudgetAdapterError();
+  return parsed;
+}
+
+function parseStoredBlocking(raw: unknown): GuardrailBudgetBlockingScope {
+  if (!isPlainObject(raw)) throw new GuardrailBudgetAdapterError();
+  const key = validateBudgetKey({
+    scopeKind: raw.scopeKind,
+    scopeId: raw.scopeId,
+    metric: raw.metric,
+    windowKind: raw.windowKind,
+    windowKey: raw.windowKey,
+  });
+  for (const field of [
+    'cap',
+    'settled',
+    'held',
+    'unknownRetained',
+    'requested',
+    'remaining',
+  ] as const) {
+    if (!isNonNegativeSafeInteger(raw[field])) throw new GuardrailBudgetAdapterError();
+  }
+  return {
+    ...key,
+    cap: raw.cap as number,
+    settled: raw.settled as number,
+    held: raw.held as number,
+    unknownRetained: raw.unknownRetained as number,
+    used: parseExactInteger(raw.used),
+    requested: raw.requested as number,
+    projected: parseExactInteger(raw.projected),
+    remaining: raw.remaining as number,
+  };
+}
+
+function parseStoredDenialOutcome(value: unknown): StoredDenialOutcome | null {
+  const parsed = parseNullableJsonObject(value);
+  if (parsed === null) return null;
+  if (parsed.reasonCode !== 'budget_exceeded' || !Array.isArray(parsed.alerts)) {
+    throw new GuardrailBudgetAdapterError();
+  }
+  if (
+    !Array.isArray(parsed.insertedAlertKeys) ||
+    parsed.insertedAlertKeys.some((entry) => typeof entry !== 'string')
+  ) {
+    throw new GuardrailBudgetAdapterError();
+  }
+  let alerts: GuardrailBudgetAlertEvent[];
+  try {
+    alerts = parsed.alerts.map((entry) => validateBudgetAlertEvent(entry));
+  } catch {
+    throw new GuardrailBudgetAdapterError();
+  }
+  return {
+    reasonCode: 'budget_exceeded',
+    blocking: parseStoredBlocking(parsed.blocking),
+    alerts,
+    insertedAlertKeys: parsed.insertedAlertKeys as string[],
   };
 }
 
@@ -1019,6 +1194,9 @@ interface ReservationRow {
   readonly revision: number;
   readonly reconciliationReason: string | null;
   readonly reconciledBy: string | null;
+  readonly denialOutcome: StoredDenialOutcome | null;
+  readonly transitionKind: string | null;
+  readonly transitionDigest: string | null;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -1029,7 +1207,8 @@ const reservationSelectColumns = `reservation_id, request_id, status, scopes_jso
   settled_usd_micros::text AS settled_usd_micros,
   settled_tokens::text AS settled_tokens,
   window_day_key, window_month_key, payload_digest, revision::text AS revision,
-  reconciliation_reason, reconciled_by, created_at, updated_at`;
+  reconciliation_reason, reconciled_by, denial_outcome,
+  transition_kind, transition_digest, created_at, updated_at`;
 
 function parseReservationRow(raw: unknown): ReservationRow {
   const row = rowObject(raw);
@@ -1038,11 +1217,26 @@ function parseReservationRow(raw: unknown): ReservationRow {
     status !== 'held' &&
     status !== 'settled' &&
     status !== 'released' &&
-    status !== 'unknown_retained'
+    status !== 'unknown_retained' &&
+    status !== 'denied'
   ) {
     throw new GuardrailBudgetAdapterError();
   }
   const payload = parseStoredPayload(row.scopes_json);
+  const denialOutcome = parseStoredDenialOutcome(row.denial_outcome);
+  if ((status === 'denied') !== (denialOutcome !== null)) {
+    throw new GuardrailBudgetAdapterError();
+  }
+  const transitionKind = rowNullableText(row, 'transition_kind');
+  if (
+    transitionKind !== null &&
+    transitionKind !== 'settle' &&
+    transitionKind !== 'mark_unknown' &&
+    transitionKind !== 'release' &&
+    transitionKind !== 'reconcile'
+  ) {
+    throw new GuardrailBudgetAdapterError();
+  }
   return {
     reservationId: rowText(row, 'reservation_id'),
     requestId: rowText(row, 'request_id'),
@@ -1058,6 +1252,9 @@ function parseReservationRow(raw: unknown): ReservationRow {
     revision: rowBigintNumber(row, 'revision'),
     reconciliationReason: rowNullableText(row, 'reconciliation_reason'),
     reconciledBy: rowNullableText(row, 'reconciled_by'),
+    denialOutcome,
+    transitionKind,
+    transitionDigest: rowNullableText(row, 'transition_digest'),
     createdAtMs: parseTimestampMs(row.created_at),
     updatedAtMs: parseTimestampMs(row.updated_at),
   };
@@ -1187,6 +1384,51 @@ function windowLockName(key: GuardrailBudgetKey): string {
   ])}`;
 }
 
+function buildTransition(
+  kind: TransitionDescriptor['kind'],
+  fields: Record<string, unknown>,
+): TransitionDescriptor {
+  const payload = { kind, ...fields };
+  const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  return { kind, payload, digest };
+}
+
+function transitionMatches(row: ReservationRow, transition: TransitionDescriptor): boolean {
+  return row.transitionDigest === transition.digest && row.transitionKind === transition.kind;
+}
+
+function replayTransitionResult(row: ReservationRow): ReservationTransitionResult {
+  return {
+    ok: true,
+    reservationId: row.reservationId,
+    status: row.status,
+    revision: row.revision,
+    replayed: true,
+    settledUsdMicros: row.settledUsdMicros,
+    settledTokens: row.settledTokens,
+    windowDayKey: row.windowDayKey,
+    windowMonthKey: row.windowMonthKey,
+  };
+}
+
+function conflictTransitionResult(row: ReservationRow): ReservationTransitionResult {
+  return {
+    ok: false,
+    reservationId: row.reservationId,
+    reasonCode: 'reservation_conflict',
+    currentStatus: row.status,
+  };
+}
+
+function invalidStateResult(row: ReservationRow): ReservationTransitionResult {
+  return {
+    ok: false,
+    reservationId: row.reservationId,
+    reasonCode: 'invalid_state',
+    currentStatus: row.status,
+  };
+}
+
 export function createGuardrailBudgetLedger(
   queryable: GuardrailBudgetQueryable,
 ): GuardrailBudgetLedger {
@@ -1314,6 +1556,7 @@ export function createGuardrailBudgetLedger(
       readonly allocation: GuardrailBudgetAllocation;
       readonly delta: WindowDelta;
     }[],
+    transition: TransitionDescriptor,
   ): Promise<ReservationTransitionResult> {
     if (expectedRevision !== undefined && expectedRevision !== row.revision) {
       return {
@@ -1334,8 +1577,11 @@ export function createGuardrailBudgetLedger(
            settled_tokens = $4,
            reconciliation_reason = $5,
            reconciled_by = $6,
+           transition_kind = $7,
+           transition_payload = $8::jsonb,
+           transition_digest = $9,
            revision = revision + 1,
-           updated_at = $7::timestamptz
+           updated_at = $10::timestamptz
        WHERE reservation_id = $1`,
       [
         row.reservationId,
@@ -1344,6 +1590,9 @@ export function createGuardrailBudgetLedger(
         newSettledTokens,
         reason,
         reconciledBy,
+        transition.kind,
+        JSON.stringify(transition.payload),
+        transition.digest,
         new Date(updatedAtMs).toISOString(),
       ],
     );
@@ -1363,6 +1612,16 @@ export function createGuardrailBudgetLedger(
   return {
     async reserveBudgets(input) {
       const validated = validateReserveInput(input);
+      const payload: StoredReservationPayload = {
+        version: 1,
+        orgId: validated.orgId,
+        requested: validated.requested,
+        scopes: validated.canonicalScopes,
+        allocations: validated.allocations,
+      };
+      const dayKey = utcCalendarDayWindow(validated.nowMs).key;
+      const monthKey = utcCalendarMonthWindow(validated.nowMs).key;
+      const timestamp = new Date(validated.nowMs).toISOString();
       await advisoryLock(reservationLockName(validated.reservationId));
       const existing = await loadReservation(validated.reservationId, true);
       if (existing !== null) {
@@ -1371,8 +1630,21 @@ export function createGuardrailBudgetLedger(
             outcome: 'denied',
             reasonCode: 'reservation_conflict',
             reservationId: validated.reservationId,
+            replayed: false,
             alerts: [],
             insertedAlertKeys: [],
+          };
+        }
+        if (existing.status === 'denied') {
+          if (existing.denialOutcome === null) throw new GuardrailBudgetAdapterError();
+          return {
+            outcome: 'denied',
+            reasonCode: 'budget_exceeded',
+            reservationId: existing.reservationId,
+            replayed: true,
+            blocking: existing.denialOutcome.blocking,
+            alerts: existing.denialOutcome.alerts,
+            insertedAlertKeys: existing.denialOutcome.insertedAlertKeys,
           };
         }
         return {
@@ -1403,10 +1675,9 @@ export function createGuardrailBudgetLedger(
         const held = state?.held ?? 0;
         const unknownRetained = state?.unknownRetained ?? 0;
         const requested = requestedForMetric(requirement.metric, validated.requested);
-        const projected =
-          BigInt(settled) + BigInt(held) + BigInt(unknownRetained) + BigInt(requested);
-        if (projected > BigInt(requirement.cap)) {
-          const used = settled + held + unknownRetained;
+        const usedBig = BigInt(settled) + BigInt(held) + BigInt(unknownRetained);
+        const projectedBig = usedBig + BigInt(requested);
+        if (projectedBig > BigInt(requirement.cap)) {
           blocking = {
             scopeKind: requirement.scopeKind,
             scopeId: requirement.scopeId,
@@ -1417,9 +1688,9 @@ export function createGuardrailBudgetLedger(
             settled,
             held,
             unknownRetained,
-            used,
+            used: serializeExactInteger(usedBig),
             requested,
-            projected: used + requested,
+            projected: serializeExactInteger(projectedBig),
             remaining: 0,
           };
           blockingRequirement = requirement;
@@ -1443,35 +1714,61 @@ export function createGuardrailBudgetLedger(
           alertThresholdPercent: blockingRequirement.alertThresholdPercent,
         });
         const { insertedKeys } = await recordEvents(events);
+        const denialOutcome: StoredDenialOutcome = {
+          reasonCode: 'budget_exceeded',
+          blocking,
+          alerts: events,
+          insertedAlertKeys: insertedKeys,
+        };
+        await queryable.query(
+          `INSERT INTO guardrail_budget_reservation (
+             reservation_id, request_id, status, scopes_json,
+             requested_usd_micros, requested_tokens, settled_usd_micros, settled_tokens,
+             window_day_key, window_month_key, payload_digest, revision,
+             reconciliation_reason, reconciled_by, denial_outcome,
+             transition_kind, transition_payload, transition_digest,
+             created_at, updated_at
+           ) VALUES (
+             $1, $2, 'denied', $3::jsonb, $4, $5, NULL, NULL,
+             $6, $7, $8, 1, NULL, NULL, $9::jsonb,
+             NULL, NULL, NULL, $10::timestamptz, $10::timestamptz
+           )`,
+          [
+            validated.reservationId,
+            validated.requestId,
+            JSON.stringify(payload),
+            validated.requested.usdMicros,
+            validated.requested.tokens,
+            dayKey,
+            monthKey,
+            validated.digest,
+            JSON.stringify(denialOutcome),
+            timestamp,
+          ],
+        );
         return {
           outcome: 'denied',
           reasonCode: 'budget_exceeded',
           reservationId: validated.reservationId,
+          replayed: false,
           blocking,
           alerts: events,
           insertedAlertKeys: insertedKeys,
         };
       }
 
-      const payload: StoredReservationPayload = {
-        version: 1,
-        orgId: validated.orgId,
-        requested: validated.requested,
-        scopes: validated.canonicalScopes,
-        allocations: validated.allocations,
-      };
-      const dayKey = utcCalendarDayWindow(validated.nowMs).key;
-      const monthKey = utcCalendarMonthWindow(validated.nowMs).key;
-      const timestamp = new Date(validated.nowMs).toISOString();
       await queryable.query(
         `INSERT INTO guardrail_budget_reservation (
            reservation_id, request_id, status, scopes_json,
            requested_usd_micros, requested_tokens, settled_usd_micros, settled_tokens,
            window_day_key, window_month_key, payload_digest, revision,
-           reconciliation_reason, reconciled_by, created_at, updated_at
+           reconciliation_reason, reconciled_by, denial_outcome,
+           transition_kind, transition_payload, transition_digest,
+           created_at, updated_at
          ) VALUES (
            $1, $2, 'held', $3::jsonb, $4, $5, NULL, NULL,
-           $6, $7, $8, 1, NULL, NULL, $9::timestamptz, $9::timestamptz
+           $6, $7, $8, 1, NULL, NULL, NULL,
+           NULL, NULL, NULL, $9::timestamptz, $9::timestamptz
          )`,
         [
           validated.reservationId,
@@ -1530,6 +1827,10 @@ export function createGuardrailBudgetLedger(
 
     async settleReservation(rawInput) {
       const input = validateSettleInput(rawInput);
+      const transition = buildTransition('settle', {
+        actualUsdMicros: input.actualUsdMicros,
+        actualTokens: input.actualTokens,
+      });
       await advisoryLock(reservationLockName(input.reservationId));
       const row = await loadReservation(input.reservationId, true);
       if (row === null) {
@@ -1538,89 +1839,17 @@ export function createGuardrailBudgetLedger(
           reservationId: input.reservationId,
           reasonCode: 'reservation_not_found',
         };
+      }
+      if (transitionMatches(row, transition)) return replayTransitionResult(row);
+      if (row.status === 'denied' || row.status === 'released') return invalidStateResult(row);
+      if (row.status === 'unknown_retained') return conflictTransitionResult(row);
+      if (row.status === 'settled') {
+        return row.transitionKind === 'settle'
+          ? conflictTransitionResult(row)
+          : invalidStateResult(row);
       }
       const bothNumbers = input.actualUsdMicros !== null && input.actualTokens !== null;
-      if (row.status === 'held') {
-        if (!bothNumbers) {
-          const deltas = row.payload.allocations.map((allocation) => ({
-            allocation,
-            delta: deltaForMarkUnknown(allocation),
-          }));
-          return transitionFromHeld(
-            row,
-            input.expectedRevision,
-            'unknown_retained',
-            null,
-            null,
-            null,
-            null,
-            input.settledAtMs,
-            deltas,
-          );
-        }
-        const actualUsd = input.actualUsdMicros as number;
-        const actualTokens = input.actualTokens as number;
-        const deltas = row.payload.allocations.map((allocation) => ({
-          allocation,
-          delta: deltaForSettle(allocation, actualUsd, actualTokens),
-        }));
-        return transitionFromHeld(
-          row,
-          input.expectedRevision,
-          'settled',
-          actualUsd,
-          actualTokens,
-          null,
-          null,
-          input.settledAtMs,
-          deltas,
-        );
-      }
-      if (row.status === 'settled') {
-        if (
-          bothNumbers &&
-          row.settledUsdMicros === input.actualUsdMicros &&
-          row.settledTokens === input.actualTokens
-        ) {
-          return {
-            ok: true,
-            reservationId: row.reservationId,
-            status: row.status,
-            revision: row.revision,
-            replayed: true,
-            settledUsdMicros: row.settledUsdMicros,
-            settledTokens: row.settledTokens,
-            windowDayKey: row.windowDayKey,
-            windowMonthKey: row.windowMonthKey,
-          };
-        }
-        return {
-          ok: false,
-          reservationId: row.reservationId,
-          reasonCode: 'reservation_conflict',
-          currentStatus: row.status,
-        };
-      }
-      return {
-        ok: false,
-        reservationId: row.reservationId,
-        reasonCode: 'invalid_state',
-        currentStatus: row.status,
-      };
-    },
-
-    async markReservationUnknown(rawInput) {
-      const input = validateMarkUnknownInput(rawInput);
-      await advisoryLock(reservationLockName(input.reservationId));
-      const row = await loadReservation(input.reservationId, true);
-      if (row === null) {
-        return {
-          ok: false,
-          reservationId: input.reservationId,
-          reasonCode: 'reservation_not_found',
-        };
-      }
-      if (row.status === 'held') {
+      if (!bothNumbers) {
         const deltas = row.payload.allocations.map((allocation) => ({
           allocation,
           delta: deltaForMarkUnknown(allocation),
@@ -1633,29 +1862,64 @@ export function createGuardrailBudgetLedger(
           null,
           null,
           null,
-          input.markedAtMs,
+          input.settledAtMs,
           deltas,
+          transition,
         );
       }
-      if (row.status === 'unknown_retained') {
+      const actualUsd = input.actualUsdMicros as number;
+      const actualTokens = input.actualTokens as number;
+      const deltas = row.payload.allocations.map((allocation) => ({
+        allocation,
+        delta: deltaForSettle(allocation, actualUsd, actualTokens),
+      }));
+      return transitionFromHeld(
+        row,
+        input.expectedRevision,
+        'settled',
+        actualUsd,
+        actualTokens,
+        null,
+        null,
+        input.settledAtMs,
+        deltas,
+        transition,
+      );
+    },
+
+    async markReservationUnknown(rawInput) {
+      const input = validateMarkUnknownInput(rawInput);
+      const transition = buildTransition('mark_unknown', {});
+      await advisoryLock(reservationLockName(input.reservationId));
+      const row = await loadReservation(input.reservationId, true);
+      if (row === null) {
         return {
-          ok: true,
-          reservationId: row.reservationId,
-          status: row.status,
-          revision: row.revision,
-          replayed: true,
-          settledUsdMicros: null,
-          settledTokens: null,
-          windowDayKey: row.windowDayKey,
-          windowMonthKey: row.windowMonthKey,
+          ok: false,
+          reservationId: input.reservationId,
+          reasonCode: 'reservation_not_found',
         };
       }
-      return {
-        ok: false,
-        reservationId: row.reservationId,
-        reasonCode: 'invalid_state',
-        currentStatus: row.status,
-      };
+      if (transitionMatches(row, transition)) return replayTransitionResult(row);
+      if (row.status === 'denied' || row.status === 'released' || row.status === 'settled') {
+        return invalidStateResult(row);
+      }
+      if (row.status === 'unknown_retained') return conflictTransitionResult(row);
+      const deltas = row.payload.allocations.map((allocation) => ({
+        allocation,
+        delta: deltaForMarkUnknown(allocation),
+      }));
+      return transitionFromHeld(
+        row,
+        input.expectedRevision,
+        'unknown_retained',
+        null,
+        null,
+        null,
+        null,
+        input.markedAtMs,
+        deltas,
+        transition,
+      );
     },
 
     async releaseReservation(rawInput) {
@@ -1667,6 +1931,7 @@ export function createGuardrailBudgetLedger(
           reasonCode: 'invalid_input',
         };
       }
+      const transition = buildTransition('release', { reason: input.reason });
       await advisoryLock(reservationLockName(input.reservationId));
       const row = await loadReservation(input.reservationId, true);
       if (row === null) {
@@ -1676,50 +1941,28 @@ export function createGuardrailBudgetLedger(
           reasonCode: 'reservation_not_found',
         };
       }
-      if (row.status === 'held') {
-        const deltas = row.payload.allocations.map((allocation) => ({
-          allocation,
-          delta: deltaForReleaseHeld(allocation),
-        }));
-        return transitionFromHeld(
-          row,
-          input.expectedRevision,
-          'released',
-          null,
-          null,
-          input.reason,
-          null,
-          input.releasedAtMs,
-          deltas,
-        );
+      if (transitionMatches(row, transition)) return replayTransitionResult(row);
+      if (row.status === 'denied' || row.status === 'unknown_retained') {
+        return invalidStateResult(row);
       }
-      if (row.status === 'released') {
-        if (row.reconciliationReason === input.reason) {
-          return {
-            ok: true,
-            reservationId: row.reservationId,
-            status: row.status,
-            revision: row.revision,
-            replayed: true,
-            settledUsdMicros: null,
-            settledTokens: null,
-            windowDayKey: row.windowDayKey,
-            windowMonthKey: row.windowMonthKey,
-          };
-        }
-        return {
-          ok: false,
-          reservationId: row.reservationId,
-          reasonCode: 'reservation_conflict',
-          currentStatus: row.status,
-        };
-      }
-      return {
-        ok: false,
-        reservationId: row.reservationId,
-        reasonCode: 'invalid_state',
-        currentStatus: row.status,
-      };
+      if (row.status === 'released') return conflictTransitionResult(row);
+      if (row.status === 'settled') return invalidStateResult(row);
+      const deltas = row.payload.allocations.map((allocation) => ({
+        allocation,
+        delta: deltaForReleaseHeld(allocation),
+      }));
+      return transitionFromHeld(
+        row,
+        input.expectedRevision,
+        'released',
+        null,
+        null,
+        input.reason,
+        null,
+        input.releasedAtMs,
+        deltas,
+        transition,
+      );
     },
 
     async reconcileUnknownReservation(rawInput) {
@@ -1735,6 +1978,12 @@ export function createGuardrailBudgetLedger(
           reasonCode: 'invalid_input',
         };
       }
+      const transition = buildTransition('reconcile', {
+        authoritativeUsdMicros: input.authoritativeUsdMicros,
+        authoritativeTokens: input.authoritativeTokens,
+        reconciledBy: input.reconciledBy,
+        reconciliationReason: input.reason ?? null,
+      });
       await advisoryLock(reservationLockName(input.reservationId));
       const row = await loadReservation(input.reservationId, true);
       if (row === null) {
@@ -1744,6 +1993,8 @@ export function createGuardrailBudgetLedger(
           reasonCode: 'reservation_not_found',
         };
       }
+      if (transitionMatches(row, transition)) return replayTransitionResult(row);
+      if (row.status === 'denied' || row.status === 'held') return invalidStateResult(row);
       if (row.status === 'unknown_retained') {
         if (input.expectedRevision !== undefined && input.expectedRevision !== row.revision) {
           return {
@@ -1753,6 +2004,7 @@ export function createGuardrailBudgetLedger(
             currentStatus: row.status,
           };
         }
+        if (row.transitionKind === 'reconcile') return conflictTransitionResult(row);
         const settledMode = input.mode === 'settled';
         const authoritativeUsd = input.authoritativeUsdMicros as number | null;
         const authoritativeTokens = input.authoritativeTokens as number | null;
@@ -1768,7 +2020,7 @@ export function createGuardrailBudgetLedger(
         }));
         return transitionFromHeld(
           row,
-          undefined,
+          input.expectedRevision,
           settledMode ? 'settled' : 'released',
           settledMode ? authoritativeUsd : null,
           settledMode ? authoritativeTokens : null,
@@ -1776,54 +2028,11 @@ export function createGuardrailBudgetLedger(
           input.reconciledBy,
           input.reconciledAtMs,
           deltas,
+          transition,
         );
       }
-      if (row.status === 'settled' && input.mode === 'settled') {
-        if (
-          row.settledUsdMicros === input.authoritativeUsdMicros &&
-          row.settledTokens === input.authoritativeTokens &&
-          row.reconciledBy === input.reconciledBy
-        ) {
-          return {
-            ok: true,
-            reservationId: row.reservationId,
-            status: row.status,
-            revision: row.revision,
-            replayed: true,
-            settledUsdMicros: row.settledUsdMicros,
-            settledTokens: row.settledTokens,
-            windowDayKey: row.windowDayKey,
-            windowMonthKey: row.windowMonthKey,
-          };
-        }
-        return {
-          ok: false,
-          reservationId: row.reservationId,
-          reasonCode: 'reservation_conflict',
-          currentStatus: row.status,
-        };
-      }
-      if (row.status === 'released' && input.mode === 'released') {
-        if (row.reconciliationReason === input.reason && row.reconciledBy === input.reconciledBy) {
-          return {
-            ok: true,
-            reservationId: row.reservationId,
-            status: row.status,
-            revision: row.revision,
-            replayed: true,
-            settledUsdMicros: null,
-            settledTokens: null,
-            windowDayKey: row.windowDayKey,
-            windowMonthKey: row.windowMonthKey,
-          };
-        }
-      }
-      return {
-        ok: false,
-        reservationId: row.reservationId,
-        reasonCode: 'invalid_state',
-        currentStatus: row.status,
-      };
+      if (row.transitionKind === 'reconcile') return conflictTransitionResult(row);
+      return invalidStateResult(row);
     },
 
     async getReservation(reservationId) {
@@ -1903,7 +2112,7 @@ export function createGuardrailBudgetLedger(
         filters.push(`metric = $${params.length}`);
       }
       if (options.includeSettled === false) {
-        filters.push('settled = 0');
+        filters.push('(held > 0 OR unknown_retained > 0)');
       }
       const windowRows = await queryable.query(
         `SELECT scope_kind, scope_id, metric, window_kind, window_key,
@@ -1955,13 +2164,29 @@ export function createGuardrailBudgetLedger(
          ORDER BY created_at, reservation_id`,
       );
       const parsedReservations = reservationRows.rows.map(parseReservationRow);
+      const filterActive =
+        options.scopeKind !== undefined ||
+        options.scopeId !== undefined ||
+        options.metric !== undefined;
+      const allocationMatches = (allocation: GuardrailBudgetAllocation): boolean =>
+        (options.scopeKind === undefined || allocation.scopeKind === options.scopeKind) &&
+        (options.scopeId === undefined || allocation.scopeId === options.scopeId) &&
+        (options.metric === undefined || allocation.metric === options.metric);
+      const filteredReservations = parsedReservations.flatMap((row) => {
+        const matchingAllocations = filterActive
+          ? row.payload.allocations.filter(allocationMatches)
+          : [...row.payload.allocations];
+        if (filterActive && matchingAllocations.length === 0) return [];
+        return [{ row, allocations: matchingAllocations }];
+      });
       let reservations: GuardrailBudgetOutstandingReservation[];
       if (nowMs === undefined) {
-        reservations = parsedReservations.map((row) => ({
+        reservations = filteredReservations.map(({ row, allocations }) => ({
           reservationId: row.reservationId,
           requestId: row.requestId,
           status: row.status as 'held' | 'unknown_retained',
           requested: row.payload.requested,
+          allocations,
           windowDayKey: row.windowDayKey,
           windowMonthKey: row.windowMonthKey,
           revision: row.revision,
@@ -1971,11 +2196,12 @@ export function createGuardrailBudgetLedger(
         }));
       } else {
         const retained = retainUnsettledHoldsAcrossRollover(
-          parsedReservations.map((row) => ({
+          filteredReservations.map(({ row, allocations }) => ({
             reservationId: row.reservationId,
             requestId: row.requestId,
             status: row.status as 'held' | 'unknown_retained',
             requested: row.payload.requested,
+            allocations,
             windowDayKey: row.windowDayKey,
             windowMonthKey: row.windowMonthKey,
             revision: row.revision,
@@ -2009,30 +2235,59 @@ export function createGuardrailBudgetLedger(
   };
 }
 
+type ExclusiveRunner = <T>(work: () => Promise<T>) => Promise<T>;
+
+function createExclusiveRunner(): ExclusiveRunner {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const run = tail.then(work, work);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
+const clientExclusiveRunners = new WeakMap<object, ExclusiveRunner>();
+
+function runnerForClient(client: GuardrailBudgetSqlClient): ExclusiveRunner {
+  const key = client as unknown as object;
+  let runner = clientExclusiveRunners.get(key);
+  if (runner === undefined) {
+    runner = createExclusiveRunner();
+    clientExclusiveRunners.set(key, runner);
+  }
+  return runner;
+}
+
 async function withTransaction<T>(
   client: GuardrailBudgetSqlClient,
   work: (ledger: GuardrailBudgetLedger) => Promise<T>,
 ): Promise<T> {
-  if (typeof client.transaction === 'function') {
-    return client.transaction(async (tx) => work(createGuardrailBudgetLedger(tx)));
-  }
-  await client.query('BEGIN');
-  try {
-    const ledger = createGuardrailBudgetLedger(client);
-    const result = await work(ledger);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch {
-      // Preserve the original failure when rollback itself fails.
+  return runnerForClient(client)(async () => {
+    if (typeof client.transaction === 'function') {
+      return client.transaction(async (tx) => work(createGuardrailBudgetLedger(tx)));
     }
-    throw error;
-  }
+    await client.query('BEGIN');
+    try {
+      const ledger = createGuardrailBudgetLedger(client);
+      const result = await work(ledger);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Preserve the original failure when rollback itself fails.
+      }
+      throw error;
+    }
+  });
 }
 
 export function createGuardrailBudgetStore(client: GuardrailBudgetSqlClient): GuardrailBudgetStore {
+  const runClientQuery = <T>(work: () => Promise<T>): Promise<T> => runnerForClient(client)(work);
   return {
     reserveBudgets: (input) => withTransaction(client, (ledger) => ledger.reserveBudgets(input)),
     settleReservation: (input) =>
@@ -2044,11 +2299,12 @@ export function createGuardrailBudgetStore(client: GuardrailBudgetSqlClient): Gu
     reconcileUnknownReservation: (input) =>
       withTransaction(client, (ledger) => ledger.reconcileUnknownReservation(input)),
     getReservation: (reservationId) =>
-      createGuardrailBudgetLedger(client).getReservation(reservationId),
-    getWindowState: (key) => createGuardrailBudgetLedger(client).getWindowState(key),
+      runClientQuery(() => createGuardrailBudgetLedger(client).getReservation(reservationId)),
+    getWindowState: (key) =>
+      runClientQuery(() => createGuardrailBudgetLedger(client).getWindowState(key)),
     summarizeOutstanding: (options) =>
-      createGuardrailBudgetLedger(client).summarizeOutstanding(options),
-    recordBudgetAlertIfNew: (event) => recordBudgetAlertIfNew(client, event),
+      runClientQuery(() => createGuardrailBudgetLedger(client).summarizeOutstanding(options)),
+    recordBudgetAlertIfNew: (event) => runClientQuery(() => recordBudgetAlertIfNew(client, event)),
     transaction: (work) => withTransaction(client, work),
   };
 }

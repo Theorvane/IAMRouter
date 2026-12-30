@@ -26,6 +26,9 @@ export type GuardrailBudgetWindowKind = (typeof GUARDRAIL_BUDGET_WINDOW_KINDS)[n
 
 export type GuardrailBudgetAlertKind = 'threshold_alert' | 'hard_stop';
 
+/** Safe integers stay numbers; exact sums beyond Number.MAX_SAFE_INTEGER serialize as decimal strings. */
+export type GuardrailBudgetExactInteger = number | string;
+
 export interface GuardrailBudgetAlertEvent {
   readonly kind: GuardrailBudgetAlertKind;
   readonly dedupKey: string;
@@ -40,7 +43,7 @@ export interface GuardrailBudgetAlertEvent {
   readonly settled: number;
   readonly held: number;
   readonly unknownRetained: number;
-  readonly projected: number;
+  readonly projected: GuardrailBudgetExactInteger;
   readonly occurredAt: number;
 }
 
@@ -205,11 +208,17 @@ function collectUnknownKeys(
   }
 }
 
-function safeNumber(value: bigint, label: string): number {
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new GuardrailBudgetAlertValidationError([`${label} exceeds safe integer range`]);
+function serializeExactInteger(value: bigint): GuardrailBudgetExactInteger {
+  if (value < 0n) {
+    throw new GuardrailBudgetAlertValidationError(['exact integer must be non-negative']);
   }
-  return Number(value);
+  if (value <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(value);
+  return value.toString();
+}
+
+function isExactNonNegativeInteger(value: unknown): value is GuardrailBudgetExactInteger {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0;
+  return typeof value === 'string' && /^(?:0|[1-9][0-9]{0,38})$/.test(value);
 }
 
 /** Collision-free tuple encoding: every part is length-prefixed before joining. */
@@ -340,7 +349,7 @@ export function evaluateBudgetAlert(
   const requested = BigInt(input.requestedAmount ?? 0);
   const projectedBig =
     BigInt(input.settled) + BigInt(input.held) + BigInt(input.unknownRetained) + requested;
-  const projected = safeNumber(projectedBig, 'projected');
+  const projected = serializeExactInteger(projectedBig);
   const base = {
     scopeKind: input.scopeKind,
     scopeId: input.scopeId,
@@ -400,7 +409,7 @@ export function evaluateAndBuildAlerts(
   return events;
 }
 
-function validateAlertEvent(raw: unknown): GuardrailBudgetAlertEvent {
+export function validateBudgetAlertEvent(raw: unknown): GuardrailBudgetAlertEvent {
   if (!isPlainObject(raw)) {
     throw new GuardrailBudgetAlertValidationError(['alert event must be an object']);
   }
@@ -432,10 +441,13 @@ function validateAlertEvent(raw: unknown): GuardrailBudgetAlertEvent {
       raw.thresholdPercent >= 1 &&
       raw.thresholdPercent <= 99);
   if (!kindMatchesThreshold) issues.push('kind does not match thresholdPercent');
-  for (const field of ['cap', 'settled', 'held', 'unknownRetained', 'projected'] as const) {
+  for (const field of ['cap', 'settled', 'held', 'unknownRetained'] as const) {
     if (!isNonNegativeSafeInteger(raw[field])) {
       issues.push(`${field} must be a non-negative safe integer`);
     }
+  }
+  if (!isExactNonNegativeInteger(raw.projected)) {
+    issues.push('projected must be an exact non-negative integer');
   }
   if (!isSafeTimestamp(raw.occurredAt)) issues.push('occurredAt must be a safe timestamp');
   if (typeof raw.dedupKey !== 'string' || raw.dedupKey.length === 0 || raw.dedupKey.length > 1024) {
@@ -456,7 +468,7 @@ function validateAlertEvent(raw: unknown): GuardrailBudgetAlertEvent {
     settled: raw.settled as number,
     held: raw.held as number,
     unknownRetained: raw.unknownRetained as number,
-    projected: raw.projected as number,
+    projected: raw.projected as GuardrailBudgetExactInteger,
     occurredAt: raw.occurredAt as number,
   };
   const expectedDedupKey = encodeBudgetAlertDedupKey({
@@ -480,13 +492,13 @@ export async function recordBudgetAlertIfNew(
   client: GuardrailBudgetAlertSqlClient,
   rawEvent: GuardrailBudgetAlertEvent,
 ): Promise<{ readonly inserted: boolean }> {
-  const event = validateAlertEvent(rawEvent);
+  const event = validateBudgetAlertEvent(rawEvent);
   const result = await client.query(
     `INSERT INTO guardrail_budget_alert (
       dedup_key, scope_kind, scope_id, metric, window_kind, window_key,
       threshold_percent, policy_version, kind, cap, settled, held,
       unknown_retained, projected, occurred_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::bigint, $15::timestamptz)
     ON CONFLICT (dedup_key) DO NOTHING
     RETURNING dedup_key`,
     [
@@ -503,7 +515,7 @@ export async function recordBudgetAlertIfNew(
       event.settled,
       event.held,
       event.unknownRetained,
-      event.projected,
+      String(event.projected),
       new Date(event.occurredAt).toISOString(),
     ],
   );

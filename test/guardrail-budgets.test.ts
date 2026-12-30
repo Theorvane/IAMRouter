@@ -1024,6 +1024,7 @@ test('SQL contract enforces non-deferrable keys, state checks, single-org consis
           options.status ?? 'held',
           options.scopesJson ??
             JSON.stringify({
+              orgId: 'org-1',
               scopes: [{ scopeKind: 'org', scopeId: 'org-1' }],
               allocations: [],
             }),
@@ -1150,4 +1151,697 @@ test('minute window keys are deterministic UTC buckets and evaluateAndBuildAlert
   assert.equal(events.length, 1);
   assert.equal(events[0]?.metric, 'tokens');
   assert.equal(new Set(events.map((event) => event.dedupKey)).size, 1);
+});
+
+const fiveScopes = (): GuardrailBudgetScope[] =>
+  (
+    [
+      ['org', 'org-1'],
+      ['principal', 'principal-1'],
+      ['key', 'key-1'],
+      ['router', 'router-1'],
+      ['provider_account', 'account-1'],
+    ] as const
+  ).map(([scopeKind, scopeId]) => ({
+    scopeKind,
+    scopeId,
+    dailyUsdMicros: 100,
+    monthlyUsdMicros: 100,
+    dailyTokens: 100,
+    requestsPerDay: 100,
+    requestsPerMinute: 100,
+  }));
+
+function concurrentReserveInputs(nowMs: number) {
+  const scopes = fiveScopes();
+  return [
+    {
+      reservationId: 'concurrent-a',
+      requestId: 'req-concurrent-a',
+      orgId: 'org-1',
+      nowMs,
+      policyVersion: 1,
+      scopes,
+      requested: { usdMicros: 60, tokens: 60, requests: 60 },
+    },
+    {
+      reservationId: 'concurrent-b',
+      requestId: 'req-concurrent-b',
+      orgId: 'org-1',
+      nowMs,
+      policyVersion: 1,
+      scopes: [...scopes].reverse(),
+      requested: { usdMicros: 60, tokens: 60, requests: 60 },
+    },
+  ] as const;
+}
+
+test('Round 1 P1: concurrent reservations on one shared single-client executor serialize and exactly one wins', async () => {
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    const store = createGuardrailBudgetStore({
+      query: (text, params) => db.query(text, params ? [...params] : []),
+    });
+    const [inputA, inputB] = concurrentReserveInputs(DEC_30);
+    const results = await Promise.all([store.reserveBudgets(inputA), store.reserveBudgets(inputB)]);
+    const outcomes = results.map((result) =>
+      result.outcome === 'reserved' ? 'reserved' : result.reasonCode,
+    );
+    assert.equal(outcomes.filter((entry) => entry === 'reserved').length, 1);
+    assert.equal(outcomes.filter((entry) => entry === 'budget_exceeded').length, 1);
+    const denied = results.find((result) => result.outcome === 'denied');
+    assert.equal(denied?.outcome === 'denied' && denied.reasonCode, 'budget_exceeded');
+    const summary = await store.summarizeOutstanding();
+    assert.equal(summary.windows.length, 25);
+    for (const window of summary.windows) {
+      assert.equal(window.held, 60, `${window.scopeKind}/${window.metric}/${window.windowKind}`);
+      assert.equal(window.settled, 0);
+      assert.equal(window.unknownRetained, 0);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P1: concurrent reservations on separate multi-connection client leases yield exactly one reservation', async () => {
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    const makeLeasedClient = () => ({
+      query: (text: string, params?: readonly unknown[]) =>
+        db.query(text, params ? [...params] : []),
+      transaction: <T>(work: (tx: GuardrailBudgetQueryable) => Promise<T>): Promise<T> =>
+        db.transaction(async (tx) => {
+          const queryable: GuardrailBudgetQueryable = {
+            query: (text, params) => tx.query(text, params ? [...params] : []),
+          };
+          return work(queryable);
+        }),
+    });
+    const storeA = createGuardrailBudgetStore(makeLeasedClient());
+    const storeB = createGuardrailBudgetStore(makeLeasedClient());
+    const [inputA, inputB] = concurrentReserveInputs(DEC_30);
+    const results = await Promise.all([
+      storeA.reserveBudgets(inputA),
+      storeB.reserveBudgets(inputB),
+    ]);
+    const outcomes = results.map((result) =>
+      result.outcome === 'reserved' ? 'reserved' : result.reasonCode,
+    );
+    assert.equal(outcomes.filter((entry) => entry === 'reserved').length, 1);
+    assert.equal(outcomes.filter((entry) => entry === 'budget_exceeded').length, 1);
+    const summary = await storeA.summarizeOutstanding();
+    assert.equal(summary.windows.length, 25);
+    for (const window of summary.windows) {
+      assert.equal(window.held, 60);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P2: denied reservation IDs persist digest and denial outcome across release and conflict on changed payload', async () => {
+  const { db, store } = await setup();
+  try {
+    const scopes = [ORG_SCOPE({ dailyTokens: 100 })];
+    const first = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-fill',
+        requestId: 'req-fill',
+        scopes,
+        requested: { usdMicros: 0, tokens: 100, requests: 1 },
+      }),
+    );
+    assert.equal(first.outcome, 'reserved');
+    const originalDenied = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-denied',
+        requestId: 'req-denied',
+        scopes,
+        requested: { usdMicros: 0, tokens: 1, requests: 1 },
+      }),
+    );
+    assert.equal(originalDenied.outcome, 'denied');
+    assert.equal(
+      originalDenied.outcome === 'denied' && originalDenied.reasonCode,
+      'budget_exceeded',
+    );
+    assert.equal(originalDenied.outcome === 'denied' && originalDenied.replayed, false);
+    const stored = await db.query<{
+      status: string;
+      payload_digest: string;
+      denial_outcome: unknown;
+      revision: number;
+      settled_usd_micros: number | null;
+      settled_tokens: number | null;
+    }>(
+      `SELECT status, payload_digest, denial_outcome, revision,
+         settled_usd_micros, settled_tokens
+       FROM guardrail_budget_reservation WHERE reservation_id = 'res-denied'`,
+    );
+    assert.equal(stored.rows.length, 1);
+    assert.equal(stored.rows[0]?.status, 'denied');
+    assert.equal(typeof stored.rows[0]?.payload_digest, 'string');
+    assert.ok(stored.rows[0]?.denial_outcome);
+    assert.equal(stored.rows[0]?.revision, 1);
+    assert.equal(stored.rows[0]?.settled_usd_micros, null);
+    assert.equal(stored.rows[0]?.settled_tokens, null);
+    assert.equal((await store.getReservation('res-denied'))?.status, 'denied');
+
+    const released = await store.releaseReservation({
+      reservationId: 'res-fill',
+      reason: 'provider rejected before contact',
+      releasedAtMs: DEC_30,
+    });
+    assert.equal(released.ok, true);
+    assert.equal(
+      (
+        await store.getWindowState({
+          scopeKind: 'org',
+          scopeId: 'org-1',
+          metric: 'tokens',
+          windowKind: 'day',
+          windowKey: 'utc-day:2026-12-30',
+        })
+      )?.held,
+      0,
+    );
+
+    const replay = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-denied',
+        requestId: 'req-denied',
+        scopes,
+        requested: { usdMicros: 0, tokens: 1, requests: 1 },
+      }),
+    );
+    assert.equal(replay.outcome, 'denied');
+    assert.equal(replay.outcome === 'denied' && replay.reasonCode, 'budget_exceeded');
+    assert.equal(replay.outcome === 'denied' && replay.replayed, true);
+    assert.deepEqual(
+      replay.outcome === 'denied' ? replay.blocking : null,
+      originalDenied.outcome === 'denied' ? originalDenied.blocking : null,
+    );
+    assert.equal(
+      (
+        await store.getWindowState({
+          scopeKind: 'org',
+          scopeId: 'org-1',
+          metric: 'tokens',
+          windowKind: 'day',
+          windowKey: 'utc-day:2026-12-30',
+        })
+      )?.held,
+      0,
+    );
+    assert.equal((await store.getReservation('res-denied'))?.status, 'denied');
+
+    const conflict = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-denied',
+        requestId: 'req-denied',
+        scopes,
+        requested: { usdMicros: 0, tokens: 2, requests: 1 },
+      }),
+    );
+    assert.equal(conflict.outcome, 'denied');
+    assert.equal(conflict.outcome === 'denied' && conflict.reasonCode, 'reservation_conflict');
+    assert.equal((await store.getReservation('res-denied'))?.status, 'denied');
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P2: transition payloads replay partial settle, markUnknown, release and reconcile exactly and reject changed fields', async () => {
+  const { db, store } = await setup();
+  try {
+    const scopes = [ORG_SCOPE({ dailyUsdMicros: 1_000_000, dailyTokens: 1_000_000 })];
+    const requested = { usdMicros: 500, tokens: 500, requests: 1 };
+
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-partial',
+        requestId: 'req-partial',
+        scopes,
+        requested,
+      }),
+    );
+    const partial = await store.settleReservation({
+      reservationId: 'res-partial',
+      actualUsdMicros: 10,
+      actualTokens: null,
+      settledAtMs: DEC_30,
+    });
+    assert.equal(partial.ok, true);
+    assert.equal(partial.ok && partial.status, 'unknown_retained');
+    assert.equal(partial.ok && partial.revision, 2);
+    const partialReplay = await store.settleReservation({
+      reservationId: 'res-partial',
+      actualUsdMicros: 10,
+      actualTokens: null,
+      settledAtMs: DEC_30,
+    });
+    assert.equal(partialReplay.ok, true);
+    assert.equal(partialReplay.ok && partialReplay.status, 'unknown_retained');
+    assert.equal(partialReplay.ok && partialReplay.revision, 2);
+    assert.equal(partialReplay.ok && partialReplay.replayed, true);
+    const partialConflict = await store.settleReservation({
+      reservationId: 'res-partial',
+      actualUsdMicros: 11,
+      actualTokens: null,
+      settledAtMs: DEC_30,
+    });
+    assert.equal(partialConflict.ok, false);
+    assert.equal(
+      partialConflict.ok === false && partialConflict.reasonCode,
+      'reservation_conflict',
+    );
+    const partialRow = await db.query<{
+      transition_kind: string;
+      transition_payload: { kind?: string; actualUsdMicros?: number; actualTokens?: null };
+      transition_digest: string;
+      revision: number;
+    }>(
+      `SELECT transition_kind, transition_payload, transition_digest, revision
+       FROM guardrail_budget_reservation WHERE reservation_id = 'res-partial'`,
+    );
+    assert.equal(partialRow.rows[0]?.transition_kind, 'settle');
+    assert.equal(partialRow.rows[0]?.transition_payload.kind, 'settle');
+    assert.equal(partialRow.rows[0]?.transition_payload.actualUsdMicros, 10);
+    assert.equal(partialRow.rows[0]?.transition_payload.actualTokens, null);
+    assert.equal(typeof partialRow.rows[0]?.transition_digest, 'string');
+    assert.equal(partialRow.rows[0]?.revision, 2);
+    assert.equal(
+      (
+        await store.getWindowState({
+          scopeKind: 'org',
+          scopeId: 'org-1',
+          metric: 'usd_micros',
+          windowKind: 'day',
+          windowKey: 'utc-day:2026-12-30',
+        })
+      )?.unknownRetained,
+      500,
+    );
+
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-mark',
+        requestId: 'req-mark',
+        scopes,
+        requested,
+      }),
+    );
+    const marked = await store.markReservationUnknown({
+      reservationId: 'res-mark',
+      markedAtMs: DEC_30,
+    });
+    assert.equal(marked.ok && marked.status, 'unknown_retained');
+    const markedReplay = await store.markReservationUnknown({
+      reservationId: 'res-mark',
+      markedAtMs: DEC_30,
+    });
+    assert.equal(markedReplay.ok && markedReplay.replayed, true);
+    assert.equal(markedReplay.ok && markedReplay.revision, 2);
+    const markRow = await db.query<{
+      transition_kind: string;
+      transition_payload: { kind?: string };
+    }>(
+      `SELECT transition_kind, transition_payload
+       FROM guardrail_budget_reservation WHERE reservation_id = 'res-mark'`,
+    );
+    assert.equal(markRow.rows[0]?.transition_kind, 'mark_unknown');
+    assert.equal(markRow.rows[0]?.transition_payload.kind, 'mark_unknown');
+
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-rel',
+        requestId: 'req-rel',
+        scopes,
+        requested,
+      }),
+    );
+    const released = await store.releaseReservation({
+      reservationId: 'res-rel',
+      reason: 'abort-a',
+      releasedAtMs: DEC_30,
+    });
+    assert.equal(released.ok && released.status, 'released');
+    const releaseReplay = await store.releaseReservation({
+      reservationId: 'res-rel',
+      reason: 'abort-a',
+      releasedAtMs: DEC_30,
+    });
+    assert.equal(releaseReplay.ok && releaseReplay.replayed, true);
+    const releaseConflict = await store.releaseReservation({
+      reservationId: 'res-rel',
+      reason: 'abort-b',
+      releasedAtMs: DEC_30,
+    });
+    assert.equal(releaseConflict.ok, false);
+    assert.equal(
+      releaseConflict.ok === false && releaseConflict.reasonCode,
+      'reservation_conflict',
+    );
+    const releaseRow = await db.query<{
+      transition_kind: string;
+      transition_payload: { kind?: string; reason?: string };
+      revision: number;
+    }>(
+      `SELECT transition_kind, transition_payload, revision
+       FROM guardrail_budget_reservation WHERE reservation_id = 'res-rel'`,
+    );
+    assert.equal(releaseRow.rows[0]?.transition_kind, 'release');
+    assert.equal(releaseRow.rows[0]?.transition_payload.kind, 'release');
+    assert.equal(releaseRow.rows[0]?.transition_payload.reason, 'abort-a');
+    assert.equal(releaseRow.rows[0]?.revision, 2);
+
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-rec',
+        requestId: 'req-rec',
+        scopes,
+        requested,
+      }),
+    );
+    await store.markReservationUnknown({ reservationId: 'res-rec', markedAtMs: DEC_30 });
+    const reconciled = await store.reconcileUnknownReservation({
+      reservationId: 'res-rec',
+      authoritativeUsdMicros: 7,
+      authoritativeTokens: 8,
+      reconciledBy: 'operator-1',
+      reconciledAtMs: DEC_30,
+      reason: 'audit-1',
+      expectedRevision: 2,
+    });
+    assert.equal(reconciled.ok && reconciled.status, 'settled');
+    assert.equal(reconciled.ok && reconciled.revision, 3);
+    const reconcileReplay = await store.reconcileUnknownReservation({
+      reservationId: 'res-rec',
+      authoritativeUsdMicros: 7,
+      authoritativeTokens: 8,
+      reconciledBy: 'operator-1',
+      reconciledAtMs: DEC_30,
+      reason: 'audit-1',
+    });
+    assert.equal(reconcileReplay.ok && reconcileReplay.replayed, true);
+    assert.equal(reconcileReplay.ok && reconcileReplay.revision, 3);
+    const reconcileConflict = await store.reconcileUnknownReservation({
+      reservationId: 'res-rec',
+      authoritativeUsdMicros: 7,
+      authoritativeTokens: 8,
+      reconciledBy: 'operator-1',
+      reconciledAtMs: DEC_30,
+      reason: 'audit-2',
+    });
+    assert.equal(reconcileConflict.ok, false);
+    assert.equal(
+      reconcileConflict.ok === false && reconcileConflict.reasonCode,
+      'reservation_conflict',
+    );
+    const reconcileRow = await db.query<{
+      transition_kind: string;
+      transition_payload: {
+        kind?: string;
+        authoritativeUsdMicros?: number;
+        authoritativeTokens?: number;
+        reconciledBy?: string;
+        reconciliationReason?: string;
+      };
+      transition_digest: string;
+      revision: number;
+    }>(
+      `SELECT transition_kind, transition_payload, transition_digest, revision
+       FROM guardrail_budget_reservation WHERE reservation_id = 'res-rec'`,
+    );
+    assert.equal(reconcileRow.rows[0]?.transition_kind, 'reconcile');
+    assert.equal(reconcileRow.rows[0]?.transition_payload.kind, 'reconcile');
+    assert.equal(reconcileRow.rows[0]?.transition_payload.authoritativeUsdMicros, 7);
+    assert.equal(reconcileRow.rows[0]?.transition_payload.authoritativeTokens, 8);
+    assert.equal(reconcileRow.rows[0]?.transition_payload.reconciledBy, 'operator-1');
+    assert.equal(reconcileRow.rows[0]?.transition_payload.reconciliationReason, 'audit-1');
+    assert.equal(typeof reconcileRow.rows[0]?.transition_digest, 'string');
+    assert.equal(reconcileRow.rows[0]?.revision, 3);
+    const reconciledWindow = await store.getWindowState({
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      metric: 'usd_micros',
+      windowKind: 'day',
+      windowKey: 'utc-day:2026-12-30',
+    });
+    assert.equal(reconciledWindow?.settled, 7);
+    assert.equal(reconciledWindow?.unknownRetained, 1000);
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P2: outstanding summary keeps held/unknown mixed rows without settled-only rows and isolates principal detail', async () => {
+  const { db, store } = await setup();
+  try {
+    const scopes = [ORG_SCOPE({ dailyTokens: 1000 })];
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'mixed-settled',
+        requestId: 'req-mixed-settled',
+        scopes,
+        requested: { usdMicros: 0, tokens: 20, requests: 0 },
+      }),
+    );
+    await store.settleReservation({
+      reservationId: 'mixed-settled',
+      actualUsdMicros: 0,
+      actualTokens: 20,
+      settledAtMs: DEC_30,
+    });
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'mixed-held',
+        requestId: 'req-mixed-held',
+        scopes,
+        requested: { usdMicros: 0, tokens: 50, requests: 0 },
+      }),
+    );
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'settled-only',
+        requestId: 'req-settled-only',
+        scopes: [{ scopeKind: 'key', scopeId: 'key-settled', dailyTokens: 100 }],
+        requested: { usdMicros: 0, tokens: 10, requests: 0 },
+      }),
+    );
+    await store.settleReservation({
+      reservationId: 'settled-only',
+      actualUsdMicros: 0,
+      actualTokens: 10,
+      settledAtMs: DEC_30,
+    });
+    const mixed = await store.summarizeOutstanding({ includeSettled: false });
+    assert.equal(mixed.windows.length, 1);
+    assert.equal(mixed.windows[0]?.scopeKind, 'org');
+    assert.equal(mixed.windows[0]?.settled, 20);
+    assert.equal(mixed.windows[0]?.held, 50);
+    assert.equal(mixed.totals.settled, 20);
+    assert.equal(mixed.totals.held, 50);
+
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-p',
+        requestId: 'req-p',
+        scopes: [{ scopeKind: 'principal', scopeId: 'p', dailyTokens: 1000 }],
+        requested: { usdMicros: 0, tokens: 100, requests: 0 },
+      }),
+    );
+    await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-q',
+        requestId: 'req-q',
+        scopes: [{ scopeKind: 'principal', scopeId: 'q', dailyTokens: 1000 }],
+        requested: { usdMicros: 0, tokens: 200, requests: 0 },
+      }),
+    );
+    const isolated = await store.summarizeOutstanding({
+      scopeKind: 'principal',
+      scopeId: 'p',
+      metric: 'tokens',
+    });
+    assert.equal(isolated.windows.length, 1);
+    assert.equal(isolated.windows[0]?.scopeId, 'p');
+    assert.equal(isolated.windows[0]?.held, 100);
+    assert.equal(isolated.reservations.length, 1);
+    assert.equal(isolated.reservations[0]?.reservationId, 'res-p');
+    assert.equal(isolated.reservations[0]?.requestId, 'req-p');
+    assert.ok(isolated.reservations[0]?.allocations.length);
+    for (const allocation of isolated.reservations[0]?.allocations ?? []) {
+      assert.equal(allocation.scopeKind, 'principal');
+      assert.equal(allocation.scopeId, 'p');
+      assert.equal(allocation.metric, 'tokens');
+    }
+    const serialized = JSON.stringify(isolated);
+    assert.equal(serialized.includes('req-q'), false);
+    assert.equal(serialized.includes('res-q'), false);
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P2: SQL single-org consistency spans window buckets and reservation JSON org context', async () => {
+  const { db, sql } = await setup();
+  try {
+    await db.exec(`
+      INSERT INTO guardrail_budget_window (
+        scope_kind, scope_id, metric, window_kind, window_key, updated_at
+      ) VALUES ('org', 'org-1', 'tokens', 'day', 'utc-day:2026-12-30', '2026-12-30T00:00:00Z');
+    `);
+    await assert.rejects(
+      db.exec(`INSERT INTO guardrail_budget_window (
+        scope_kind, scope_id, metric, window_kind, window_key, updated_at
+      ) VALUES ('org', 'org-2', 'usd_micros', 'month', 'utc-month:2026-12', '2026-12-30T00:00:00Z')`),
+    );
+    await db.exec(`INSERT INTO guardrail_budget_window (
+      scope_kind, scope_id, metric, window_kind, window_key, updated_at
+    ) VALUES ('org', 'org-1', 'usd_micros', 'month', 'utc-month:2026-12', '2026-12-30T00:00:00Z')`);
+
+    const insertReservation = (id: string, scopesJson: Record<string, unknown>) =>
+      db.query(
+        `INSERT INTO guardrail_budget_reservation (
+          reservation_id, request_id, status, scopes_json, requested_usd_micros,
+          requested_tokens, window_day_key, window_month_key, payload_digest,
+          created_at, updated_at
+        ) VALUES ($1, 'req-1', 'held', $2::jsonb, 0, 1,
+          'utc-day:2026-12-30', 'utc-month:2026-12', 'digest-1',
+          '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')`,
+        [id, JSON.stringify(scopesJson)],
+      );
+    const validPayload = {
+      orgId: 'org-1',
+      scopes: [{ scopeKind: 'org', scopeId: 'org-1' }],
+      allocations: [
+        {
+          scopeKind: 'org',
+          scopeId: 'org-1',
+          metric: 'tokens',
+          windowKind: 'day',
+          windowKey: 'utc-day:2026-12-30',
+          amount: 1,
+          cap: 100,
+        },
+      ],
+    };
+    await insertReservation('res-json-ok', validPayload);
+    await assert.rejects(insertReservation('res-json-bad', { ...validPayload, orgId: 'org-2' }));
+    await assert.rejects(
+      db.exec(
+        `UPDATE guardrail_budget_reservation
+         SET scopes_json = jsonb_set(scopes_json, '{orgId}', '"org-2"')
+         WHERE reservation_id = 'res-json-ok'`,
+      ),
+    );
+    await assert.rejects(
+      db.query(
+        `UPDATE guardrail_budget_reservation
+         SET scopes_json = '{"orgId":null,"scopes":[{"scopeKind":"org","scopeId":"org-1"}],"allocations":[]}'::jsonb
+         WHERE reservation_id = 'res-json-ok'`,
+      ),
+    );
+
+    const zeroOrgDb = new PGlite();
+    try {
+      await zeroOrgDb.exec(sql);
+      await zeroOrgDb.exec(`INSERT INTO guardrail_budget_window (
+        scope_kind, scope_id, metric, window_kind, window_key, updated_at
+      ) VALUES ('principal', 'p', 'tokens', 'day', 'utc-day:2026-12-30', '2026-12-30T00:00:00Z')`);
+      await zeroOrgDb.exec(`INSERT INTO guardrail_budget_window (
+        scope_kind, scope_id, metric, window_kind, window_key, updated_at
+      ) VALUES ('org', 'org-1', 'tokens', 'day', 'utc-day:2026-12-30', '2026-12-30T00:00:00Z')`);
+    } finally {
+      await zeroOrgDb.close();
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('Round 1 P3: MAX_SAFE_INTEGER cap plus one returns clean denial with exact bigint projected hard_stop alert', async () => {
+  const { db, store } = await setup();
+  try {
+    const cap = Number.MAX_SAFE_INTEGER;
+    const scopes = [ORG_SCOPE({ dailyTokens: cap })];
+    const fill = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-max',
+        requestId: 'req-max',
+        scopes,
+        requested: { usdMicros: 0, tokens: cap, requests: 0 },
+      }),
+    );
+    assert.equal(fill.outcome, 'reserved');
+    const overflow = await store.reserveBudgets(
+      reserveInput({
+        reservationId: 'res-max-plus-one',
+        requestId: 'req-max-plus-one',
+        scopes,
+        requested: { usdMicros: 0, tokens: 1, requests: 0 },
+      }),
+    );
+    assert.equal(overflow.outcome, 'denied');
+    assert.equal(overflow.outcome === 'denied' && overflow.reasonCode, 'budget_exceeded');
+    assert.ok(overflow.outcome === 'denied' && overflow.blocking);
+    assert.equal(overflow.outcome === 'denied' && overflow.blocking?.cap, cap);
+    assert.equal(overflow.outcome === 'denied' && overflow.blocking?.held, cap);
+    assert.equal(overflow.outcome === 'denied' && overflow.blocking?.requested, 1);
+    assert.equal(overflow.outcome === 'denied' && overflow.blocking?.projected, '9007199254740992');
+    const hardStop =
+      overflow.outcome === 'denied'
+        ? overflow.alerts.find((event) => event.kind === 'hard_stop')
+        : undefined;
+    assert.ok(hardStop);
+    assert.equal(hardStop?.projected, '9007199254740992');
+    const exactEvent = evaluateBudgetAlert({
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      metric: 'tokens',
+      windowKind: 'day',
+      windowKey: 'utc-day:2026-12-30',
+      cap,
+      settled: cap,
+      held: 0,
+      unknownRetained: 0,
+      requestedAmount: 1,
+      policyVersion: 9,
+      occurredAtMs: DEC_30,
+    }).find((event) => event.kind === 'hard_stop');
+    assert.ok(exactEvent);
+    assert.equal(exactEvent?.projected, '9007199254740992');
+    assert.equal((await recordBudgetAlertIfNew(db, exactEvent)).inserted, true);
+    const alertRow = await db.query<{ projected: string }>(
+      `SELECT projected::text AS projected FROM guardrail_budget_alert
+       WHERE dedup_key = $1`,
+      [exactEvent?.dedupKey],
+    );
+    assert.deepEqual(alertRow.rows, [{ projected: '9007199254740992' }]);
+    assert.equal(
+      (
+        await store.getWindowState({
+          scopeKind: 'org',
+          scopeId: 'org-1',
+          metric: 'tokens',
+          windowKind: 'day',
+          windowKey: 'utc-day:2026-12-30',
+        })
+      )?.held,
+      cap,
+    );
+  } finally {
+    await db.close();
+  }
 });
