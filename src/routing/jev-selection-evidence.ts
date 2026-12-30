@@ -552,6 +552,10 @@ const LANGUAGE_NAME_TO_CODE: Readonly<Record<string, string>> = {
   태국어: 'th',
   인도네시아어: 'id',
 };
+function lookupLanguageCode(name: string): string | null {
+  if (!Object.hasOwn(LANGUAGE_NAME_TO_CODE, name)) return null;
+  return LANGUAGE_NAME_TO_CODE[name] ?? null;
+}
 const ENGLISH_OPEN_QUESTION_PATTERN =
   /^(?:why|how|what|when|where|who|which|whose|can|could|would|should|is|are|do|does|did|explain|describe|compare|summarize|tell|show|teach|help)\b/u;
 const KOREAN_OPEN_QUESTION_CUES = [
@@ -579,7 +583,8 @@ const ENGLISH_ARITHMETIC_PATTERN =
 const CODE_FENCE_PATTERN = /```|~~~|`/u;
 const JSX_HTML_PATTERN = /<[a-z][^>]{0,200}>|<\/[a-z][^>]{0,200}>/u;
 const REACT_PATTERN = /\breact(?:js|dom)?\b|리액트/u;
-const CODE_WORD_PATTERN = /\bcode\b|\bcoding\b|코드|코딩/u;
+const CODE_WORD_PATTERN =
+  /\b(?:code|coding|python|sql|query|function|javascript|typescript|java|rust|golang|bash|regex|api|algorithm|class|method|component|module|interface|kotlin|swift|ruby|php|perl|scala|docker|graphql)\b|\bc\+\+|\bc#|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
 const DEBUG_PATTERN =
   /\bdebug(?:ging|ger)?\b|\berror\b|\bexception\b|\bstack\s*trace\b|\bstacktrace\b|\btraceback\b|\btypeerror\b|\breferenceerror\b|\bsyntaxerror\b|\bbug\b|\bcrash(?:es|ed|ing)?\b|\bfix\b|\bfailing\b|디버그|디버깅|오류|에러|버그|예외|스택\s*트레이스/u;
 const ARCHITECTURE_PATTERN =
@@ -601,6 +606,7 @@ export function classifyRoutingPrompt(
     if (codePointLength < ROUTING_PROMPT_INSPECTION_CODE_POINTS) inspection += character;
     codePointLength++;
   }
+  const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
   inspection = inspection.replace(/\s+/gu, ' ').trim().toLowerCase();
 
   const hasHangul = HANGUL_PATTERN.test(text);
@@ -625,15 +631,20 @@ export function classifyRoutingPrompt(
     const toMatches = [...inspection.matchAll(TRANSLATION_TO_LANGUAGE_PATTERN)];
     const lastToMatch = toMatches.at(-1);
     if (lastToMatch !== undefined) {
-      translationTargetCode = LANGUAGE_NAME_TO_CODE[lastToMatch[1] ?? ''] ?? null;
+      translationTargetCode = lookupLanguageCode(lastToMatch[1] ?? '');
     } else {
       const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
-      const koreanTargetName = koreanTargetMatch?.[1] ?? '';
-      translationTargetCode = LANGUAGE_NAME_TO_CODE[koreanTargetName] ?? null;
+      translationTargetCode = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
     }
     const fromMatch = TRANSLATION_FROM_LANGUAGE_PATTERN.exec(inspection);
-    const fromCode = fromMatch !== null ? LANGUAGE_NAME_TO_CODE[fromMatch[1] ?? ''] : undefined;
-    if (fromCode !== undefined) addLanguage(fromCode);
+    if (fromMatch !== null) {
+      const fromCode = lookupLanguageCode(fromMatch[1] ?? '');
+      if (fromCode === null) {
+        translationMissingPair = true;
+      } else {
+        addLanguage(fromCode);
+      }
+    }
     if (translationTargetCode === null) {
       translationMissingPair = true;
     } else {
@@ -653,13 +664,13 @@ export function classifyRoutingPrompt(
       if (translationMatch !== null) {
         const translatedWord = translationMatch[1] ?? '';
         const targetName = translationMatch[2] ?? '';
-        const targetCode = LANGUAGE_NAME_TO_CODE[targetName];
+        const targetCode = lookupLanguageCode(targetName);
         const sourceCode = HANGUL_PATTERN.test(translatedWord)
           ? 'ko'
           : LATIN_PATTERN.test(translatedWord)
             ? 'en'
             : null;
-        if (targetCode !== undefined && sourceCode !== null && targetCode !== sourceCode) {
+        if (targetCode !== null && sourceCode !== null && targetCode !== sourceCode) {
           anchoredEasy = 'translation';
         }
       }
@@ -702,6 +713,7 @@ export function classifyRoutingPrompt(
       language = 'unknown';
     }
   }
+  if (inspectionTruncated) language = 'unknown';
 
   const hasCodeCue =
     CODE_FENCE_PATTERN.test(inspection) ||
@@ -728,7 +740,7 @@ export function classifyRoutingPrompt(
   if (input.hasTools === true) easyVetoes.push('tools');
   if (input.hasImages === true) easyVetoes.push('images');
   if (input.hasReasoning === true) easyVetoes.push('reasoning');
-  if (input.truncated === true) easyVetoes.push('truncated');
+  if (input.truncated === true || inspectionTruncated) easyVetoes.push('truncated');
   if (hasCodeCue) easyVetoes.push('code_cue');
   if (multiStep) easyVetoes.push('multi_step');
   if (language === 'mixed') easyVetoes.push('mixed_script');
@@ -829,14 +841,40 @@ export function evaluateCandidateTierAndLanguage(input: {
     effectiveTier = tier;
   }
 
-  const requiredLanguageCodes = Array.isArray(prompt.requiredLanguages)
-    ? prompt.requiredLanguages
-        .filter((entry): entry is string => typeof entry === 'string')
-        .map((entry) => entry.trim().toLowerCase())
-        .filter((entry) => entry.length > 0)
-    : [];
+  const rawRequiredLanguages: unknown = prompt.requiredLanguages;
+  let requiredLanguagesValid =
+    Array.isArray(rawRequiredLanguages) && rawRequiredLanguages.length > 0;
+  const requiredLanguageCodes: string[] = [];
+  if (Array.isArray(rawRequiredLanguages)) {
+    for (const entry of rawRequiredLanguages) {
+      if (
+        typeof entry !== 'string' ||
+        !/^[a-z]{2,3}$/u.test(entry) ||
+        requiredLanguageCodes.includes(entry)
+      ) {
+        requiredLanguagesValid = false;
+        break;
+      }
+      requiredLanguageCodes.push(entry);
+    }
+  }
+  const promptLanguageKnown =
+    prompt.language === 'ko' || prompt.language === 'en' || prompt.language === 'mixed';
+  const consistentWithPromptLanguage =
+    prompt.language === 'ko'
+      ? requiredLanguageCodes.includes('ko')
+      : prompt.language === 'en'
+        ? requiredLanguageCodes.includes('en')
+        : prompt.language === 'mixed'
+          ? requiredLanguageCodes.includes('ko') && requiredLanguageCodes.includes('en')
+          : false;
   const requiresKorean = prompt.language === 'ko' || requiredLanguageCodes.includes('ko');
-  const easyPrompt = prompt.task === 'easy' && prompt.complexity === 'easy';
+  const easyPrompt =
+    prompt.task === 'easy' &&
+    prompt.complexity === 'easy' &&
+    requiredLanguagesValid &&
+    promptLanguageKnown &&
+    consistentWithPromptLanguage;
   let requiredTier: RoutingCapabilityTier;
   if (
     prompt.task === 'code' ||
@@ -885,7 +923,9 @@ export function evaluateCandidateTierAndLanguage(input: {
     return deny('supported_languages_missing');
   }
 
-  if (prompt.language === 'unknown') return deny('language_unknown');
+  if (!promptLanguageKnown) return deny('language_unknown');
+  if (!requiredLanguagesValid) return deny('required_languages_invalid');
+  if (!consistentWithPromptLanguage) return deny('language_coverage_invalid');
   if (!requiredLanguageCodes.every((code) => supportedLanguages.includes(code))) {
     return deny('language_unsupported');
   }
@@ -1052,15 +1092,11 @@ export function summarizeRollingReliability(
     }
   }
   const n = bounded.length;
-  let score = 0.5;
-  let band = 5;
-  let quarantined = false;
-  if (n > 0) {
-    score =
-      (ok + 2) / (n + 4) - (2 * timeout + rateLimited429 + server5xx + otherFailure) / (n + 4);
-    band = Math.floor(10 * score);
-    quarantined = n >= 5 && ok * 5 < n;
-  }
+  const denom = n + 4;
+  const numerator = ok + 2 - (2 * timeout + rateLimited429 + server5xx + otherFailure);
+  const score = numerator / denom;
+  const band = Math.floor((10 * numerator) / denom);
+  const quarantined = n >= 5 && ok * 5 < n;
 
   let p50Ms: number | null = null;
   let p95Ms: number | null = null;
