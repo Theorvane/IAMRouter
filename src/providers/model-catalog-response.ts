@@ -95,6 +95,8 @@ function mergeCatalogEntries(
     return Object.freeze(common.filter((token) => allowed.has(token)));
   });
   merged.input_modalities = resolved;
+  // An empty list sanitizes to undefined. Never let an arrow restore image permission.
+  if (resolved.length === 0) merged.vision = false;
   // Infer chat only for matched rich inputs, after excluding known non-chat IDs.
   const fallback = classifyModelId(id);
   if (

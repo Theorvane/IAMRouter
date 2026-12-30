@@ -31,24 +31,28 @@ test('fresh Ollama exclusions revoke stored image permission without entering in
     let time = 1;
     const ports = { connection: f.connection, wrappingKeyFile: f.keyFile, now: () => time };
     const models = createSelfServiceModels(ports);
+    const reader = createSelfServiceModels(ports);
     const sends: string[] = [];
     let excludeDuringAttempt = false;
     let catalog: unknown;
-    const runtime = createSelfServiceRuntime({
-      ...ports,
-      models,
-      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
-      httpsRequest: syntheticUpstream(async ({ options, body }) => {
-        if (options.method === 'GET') return { body: JSON.stringify(catalog) };
-        const model = (JSON.parse(body) as { model: string }).model;
-        sends.push(model);
-        if (model === survivor) {
-          if (excludeDuringAttempt) await refresh([disabled]);
-          return { status: 503, body: '{"error":"busy"}' };
-        }
-        return { body: chatCompletion(model) };
-      }),
-    });
+    const runtimeFor = (models: typeof reader) =>
+      createSelfServiceRuntime({
+        ...ports,
+        models,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(async ({ options, body }) => {
+          if (options.method === 'GET') return { body: JSON.stringify(catalog) };
+          const model = (JSON.parse(body) as { model: string }).model;
+          sends.push(model);
+          if (model === survivor) {
+            if (excludeDuringAttempt) await refresh([disabled]);
+            return { status: 503, body: '{"error":"busy"}' };
+          }
+          return { body: chatCompletion(model) };
+        }),
+      });
+    const runtime = runtimeFor(models);
+    const independent = runtimeFor(reader);
     async function refresh(rows: unknown[], only = false) {
       time++;
       catalog = {
@@ -80,21 +84,24 @@ test('fresh Ollama exclusions revoke stored image permission without entering in
         },
       ],
     });
-    async function invoke(model: string) {
+    let requestNumber = 0;
+    async function invoke(model: string, image = true, target = runtime) {
       sends.length = 0;
-      return runtime.playground(
+      return target.playground(
         principal,
         {
           model,
           messages: [
             {
               role: 'user',
-              content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+              content: image
+                ? [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }]
+                : 'Hello',
             },
           ],
         },
         new AbortController().signal,
-        `req-ollama-${time}`,
+        `req-ollama-${++requestNumber}`,
       );
     }
     for (const [name, rows, only] of [
@@ -113,6 +120,60 @@ test('fresh Ollama exclusions revoke stored image permission without entering in
         assert.notEqual(result.status, 200);
       });
     }
+    for (const exclusionFirst of [true, false]) {
+      await t.test(
+        `same-time exclusion wins (first=${exclusionFirst}) and a newer positive recovers`,
+        async () => {
+          await refresh([exclusionFirst ? disabled : vision]);
+          time--;
+          await refresh([exclusionFirst ? vision : disabled]);
+          await invoke('backup', true, independent);
+          assert.deepEqual(sends, []);
+          await refresh([vision]);
+          assert.equal((await invoke('backup', true, independent)).status, 200);
+        },
+      );
+    }
+    await t.test(
+      'failed revocation and retry backoff block only affected image sends until recovery',
+      async () => {
+        await refresh([vision]);
+        assert.equal((await invoke('backup')).status, 200);
+        await f.exec(`CREATE FUNCTION reject_vision_write() RETURNS trigger LANGUAGE plpgsql AS $trigger$ BEGIN RAISE EXCEPTION 'write denied'; END $trigger$;
+        CREATE TRIGGER deny_write BEFORE INSERT OR UPDATE OR DELETE ON self_service_model_metadata FOR EACH ROW EXECUTE FUNCTION reject_vision_write()`);
+        try {
+          assert.deepEqual(await refresh([disabled]), [survivor]);
+          assert.equal(await models.sharedMetadataStatus(), 'unavailable');
+          for (const target of [runtime, independent]) {
+            await invoke('backup', true, target);
+            assert.deepEqual(sends, []);
+            const text = await invoke('backup', false, target);
+            assert.equal(text.status, 200, JSON.stringify(text.body));
+          }
+          await invoke('primary', true, independent);
+          assert.deepEqual(sends, [survivor]);
+        } finally {
+          await f.exec('DROP TRIGGER deny_write ON self_service_model_metadata');
+        }
+        // The survivor is now excluded during backoff. Neither model may borrow the old rows.
+        time++;
+        catalog = {
+          data: [{ id }, { id: survivor }],
+          models: [vision, { ...disabled, slug: survivor }],
+        };
+        assert.deepEqual(
+          (await runtime.discover(accountId, { refresh: true })).data.map((row) => row.id),
+          [id],
+        );
+        await invoke('primary', true, independent);
+        assert.deepEqual(sends, []);
+        await invoke('backup', true, independent);
+        assert.deepEqual(sends, []);
+        time += 1001;
+        await refresh([vision]);
+        assert.equal((await invoke('backup', true, independent)).status, 200);
+      },
+    );
     await t.test('refresh between attempts removes an eligible fallback', async () => {
       await refresh([vision]);
       await invoke('router/vision');

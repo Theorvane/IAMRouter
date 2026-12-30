@@ -53,6 +53,13 @@
 - Keep disabled or ambiguous Ollama data IDs out of inventory and persist their exclusions alongside survivors using the existing observation-time guard. Test a positive observation followed by disabled, duplicate, cross-keyed or all-excluded refreshes, including refresh during fallback.
 - Intersect both recognized modality arrow locations on each side of the Ollama join with array declarations. Test text-only arrows against rich image inputs.
 
+## Round 4 review
+
+- Start with a stored positive. Reject affected image attempts after failed exclusion writes and during backoff, including from a separate reader. Preserve text traffic and unrelated evidence. Restore image permission only with a newer persisted observation.
+- During write failure the additional denial guard is shared by services in the same process using the same wrapping-key path. Separate processes and restarts cannot see a denial that shared storage refused. The existing degraded metadata indicator remains observable.
+- Make denial win equal observation times in either completion order. Test a strictly newer positive after both orders.
+- Treat a disjoint Ollama input intersection as an explicit image denial without dropping output exclusions. Exercise top-level and architecture arrows.
+
 ## TDD plan
 
 - First behavior-focused test or contract case and expected red result:

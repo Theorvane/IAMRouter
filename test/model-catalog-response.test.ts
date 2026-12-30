@@ -296,3 +296,18 @@ for (const side of ['base', 'rich']) {
     });
   }
 }
+
+for (const nested of [false, true]) {
+  test(`disjoint Ollama arrows cannot restore image input (nested=${nested})`, () => {
+    const arrow = (modality: string) => (nested ? { architecture: { modality } } : { modality });
+    const parse = (output: string) =>
+      ollama({
+        data: [{ id: gemma4Rich.slug, ...arrow(`image->${output}`) }],
+        models: [{ ...gemma4Rich, ...arrow('text->text') }],
+      })?.models[0];
+    const chat = parse('text');
+    assert.ok(chat);
+    assert.notEqual(chat.inputModalities?.includes('image'), true);
+    assert.equal(parse('audio')?.modality, 'audio');
+  });
+}

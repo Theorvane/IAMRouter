@@ -454,10 +454,16 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
     const googleModel = 'gemini-3.8-flash';
     const nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
     const deniedModel = 'minimaxai/minimax-m3.1-flash';
+    let observedAt = 1000;
+    const discoveryModels = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => ++observedAt,
+    });
     const discoverGoogle = async (inputs?: string[]) => {
       const runtime = createSelfServiceRuntime({
         connection: f.connection,
-        models: f.service,
+        models: discoveryModels,
         wrappingKeyFile: f.keyFile,
         now: () => 1000,
         resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],

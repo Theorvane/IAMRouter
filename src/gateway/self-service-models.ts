@@ -525,6 +525,10 @@ function isAllowedCatalogModel(
   if (!isFreeCatalogOnlyProviderKind(providerKind)) return true;
   return isVerifiedFreeModelPair(providerKind, upstreamModelId, basePath, 'chat');
 }
+// Console and inference services can use different pools in the same process.
+// A failed denial must outlive cache eviction and successful reads of older evidence.
+const failedVisionDenials = new Map<string, number>();
+
 export function createSelfServiceModels(
   ports: Omit<SelfServiceModelPorts, 'connection'> & {
     readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
@@ -540,6 +544,8 @@ export function createSelfServiceModels(
   >();
   const classificationKey = (accountId: string, upstreamModelId: string) =>
     `${accountId}\0${upstreamModelId}`;
+  const denialKey = (accountId: string, id: string) =>
+    `${ports.wrappingKeyFile}\0${classificationKey(accountId, id)}`;
   const accountProviderKinds = new Map<string, string>();
   const accountScopes = new Map<string, string>();
   const accountScope = (
@@ -826,7 +832,24 @@ export function createSelfServiceModels(
       });
     }
     if (!persistable.length) return;
-    if (now() < (metadataRetryAt.get('write') ?? 0)) return;
+    // Use the same negative evidence for write failures and equal-time conflicts.
+    // Google omissions and heuristic reviewed candidates can still permit images.
+    const deniedIds = persistable
+      .filter(
+        (row) =>
+          row.modality !== 'chat' ||
+          (row.classificationSource === 'provider'
+            ? row.inputModalities?.length !== 0 && !row.inputModalities?.includes('image')
+            : providerKind !== 'nvidia' && providerKind !== 'zhipu'),
+      )
+      .map((row) => row.upstreamModelId);
+    const rememberDenials = () => {
+      for (const id of deniedIds) {
+        const key = denialKey(accountId, id);
+        failedVisionDenials.set(key, Math.max(observedAtMs, failedVisionDenials.get(key) ?? 0));
+      }
+    };
+    if (now() < (metadataRetryAt.get('write') ?? 0)) return rememberDenials();
     // Canonical PK ordering prevents deadlocks under concurrent reverse-order upserts.
     persistable.sort((a, b) =>
       a.upstreamModelId < b.upstreamModelId ? -1 : a.upstreamModelId > b.upstreamModelId ? 1 : 0,
@@ -862,11 +885,14 @@ export function createSelfServiceModels(
           supported_endpoints = EXCLUDED.supported_endpoints,
           classification_source = EXCLUDED.classification_source,
           observed_at_ms = EXCLUDED.observed_at_ms
-        WHERE self_service_model_metadata.observed_at_ms <= EXCLUDED.observed_at_ms`,
-          [accountId, observedAtMs, JSON.stringify(persistable)],
+        WHERE self_service_model_metadata.observed_at_ms < EXCLUDED.observed_at_ms
+           OR (self_service_model_metadata.observed_at_ms = EXCLUDED.observed_at_ms
+               AND EXCLUDED.upstream_model_id = ANY($4::text[]))`,
+          [accountId, observedAtMs, JSON.stringify(persistable), deniedIds],
         );
       },
     );
+    if (written === undefined || typeof written === 'string') rememberDenials();
     if (written === undefined) {
       lastWriteDegraded = true;
       noteMetadataStatus('unavailable', 'write_failed', 'write');
@@ -976,7 +1002,7 @@ export function createSelfServiceModels(
           return optionalClient.query(
             `SELECT m.account_id, m.upstream_model_id, m.primary_modality, m.sub_modality,
                     m.input_modalities, m.output_modalities, m.supported_endpoints,
-                    m.classification_source
+                    m.classification_source, m.observed_at_ms
              FROM self_service_model_metadata m
              JOIN unnest($1::text[], $2::text[]) AS k(account_id, upstream_model_id)
                ON m.account_id = k.account_id AND m.upstream_model_id = k.upstream_model_id`,
@@ -991,6 +1017,12 @@ export function createSelfServiceModels(
           continue;
         const parsed = parseMetadataRow(row);
         if (!parsed) continue;
+        const key = denialKey(row.account_id, row.upstream_model_id);
+        const failedAt = failedVisionDenials.get(key);
+        if (failedAt !== undefined) {
+          if (!(Number(row.observed_at_ms) > failedAt)) continue;
+          failedVisionDenials.delete(key);
+        }
         fresh.set(classificationKey(row.account_id, row.upstream_model_id), parsed);
       }
     } catch {
