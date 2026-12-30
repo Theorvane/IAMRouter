@@ -294,7 +294,7 @@ function normalizeInternalTokenList(value: unknown): readonly string[] | undefin
   return out.length > 0 ? Object.freeze(out) : undefined;
 }
 
-function parseModalityArrow(value: unknown):
+export function parseModalityArrow(value: unknown):
   | {
       readonly input?: readonly CanonicalIoModality[];
       readonly output?: readonly CanonicalIoModality[];

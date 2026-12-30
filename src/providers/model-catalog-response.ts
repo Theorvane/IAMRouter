@@ -5,6 +5,7 @@ import {
   classifyModelId,
   deniesImageInput,
   type ModelClassification,
+  parseModalityArrow,
   sanitizeIoModalityList,
 } from './model-modality.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
@@ -25,6 +26,16 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+
+function excludedEntry(id: string): CatalogEntry {
+  return {
+    id,
+    chat: false,
+    modality: 'unknown',
+    classificationSource: 'provider',
+    supportedEndpoints: [],
+  };
+}
 
 function buildRichCatalogIndex(rows: readonly unknown[]) {
   // null poisons every key of a cross-keyed or duplicate row, in either order.
@@ -50,9 +61,13 @@ function buildRichCatalogIndex(rows: readonly unknown[]) {
 function declaredInputLists(entry: Record<string, unknown>): readonly unknown[][] {
   const architecture = record(entry.architecture);
   const modalities = record(entry.modalities);
-  return [architecture?.input_modalities, entry.input_modalities, modalities?.input].filter(
-    (value): value is unknown[] => Array.isArray(value),
-  );
+  return [
+    architecture?.input_modalities,
+    entry.input_modalities,
+    modalities?.input,
+    parseModalityArrow(architecture?.modality)?.input,
+    parseModalityArrow(entry.modality)?.input,
+  ].filter((value): value is unknown[] => Array.isArray(value));
 }
 
 function mergeCatalogEntries(
@@ -111,7 +126,13 @@ export function parseModelCatalog(
   dialect: SelfServiceDialect,
   body: unknown,
   providerKind?: string,
-): { readonly models: readonly CatalogEntry[]; readonly skipped: number } | undefined {
+):
+  | {
+      readonly models: readonly CatalogEntry[];
+      readonly excluded?: readonly CatalogEntry[];
+      readonly skipped: number;
+    }
+  | undefined {
   const envelope = record(body);
   let rows: readonly unknown[] | undefined;
   let richRows: readonly unknown[] | undefined;
@@ -129,7 +150,7 @@ export function parseModelCatalog(
   if (!rows || rows.length > MAX_CATALOG_MODELS) return undefined;
   if (richRows && richRows.length > MAX_CATALOG_MODELS) return undefined;
   const richIndex = richRows && buildRichCatalogIndex(richRows);
-  const seen = new Set<string>();
+  const excluded = new Map<string, CatalogEntry>();
   const models = new Map<string, CatalogEntry>();
   let skipped = 0;
   for (const row of rows) {
@@ -144,9 +165,8 @@ export function parseModelCatalog(
     }
     const match = typeof base.id === 'string' ? richIndex?.get(base.id) : undefined;
     if (richIndex) {
-      const duplicate = seen.has(id);
-      seen.add(id);
-      if (duplicate || match === null || base.supported_in_api === false) {
+      if (models.has(id) || excluded.has(id) || match === null || base.supported_in_api === false) {
+        excluded.set(id, excludedEntry(id));
         if (models.delete(id)) skipped++;
         skipped++;
         continue;
@@ -188,19 +208,17 @@ export function parseModelCatalog(
         { ...current, freeEvidence: undefined },
       )
     ) {
-      models.set(id, {
-        id,
-        chat: false,
-        modality: 'unknown',
-        classificationSource: 'provider',
-        supportedEndpoints: [],
-      });
+      models.set(id, excludedEntry(id));
     } else {
       models.set(id, current);
     }
   }
-  if (rows.length > 0 && models.size === 0) return undefined;
-  return { models: [...models.values()], skipped };
+  if (rows.length > 0 && models.size === 0 && !excluded.size) return undefined;
+  return {
+    models: [...models.values()],
+    ...(excluded.size ? { excluded: [...excluded.values()] } : {}),
+    skipped,
+  };
 }
 
 /** Distinct final-provider slugs from OpenRouter's endpoint tags, without variant suffixes. */

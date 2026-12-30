@@ -3209,17 +3209,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }
     const catalog = parseModelCatalog(account.dialect, parsed, account.providerKind);
+    if (!catalog) throw new SelfServiceError(503, 'discovery_response_invalid');
+    // Validate and persist exclusions with the same observation as the visible inventory.
+    const observed = catalog.excluded ? [...catalog.models, ...catalog.excluded] : catalog.models;
     if (
-      !catalog?.models ||
-      catalog.models.some(
+      observed.some(
         ({ id }) =>
           id.includes(account.credentialRef) ||
           (!account.keyless && (id.includes(secret) || id.includes(request.key))),
       )
     )
       throw new SelfServiceError(503, 'discovery_response_invalid');
-    if (modelId === undefined)
-      await models.recordClassifications(accountId, catalog.models as readonly CatalogEntry[]);
+    if (modelId === undefined) await models.recordClassifications(accountId, observed);
     return {
       object: 'list',
       data: catalog.models,

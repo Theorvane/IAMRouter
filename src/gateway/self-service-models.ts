@@ -773,6 +773,7 @@ export function createSelfServiceModels(
     client: Pick<MigrationTransaction, 'query'> = connection,
     inTransaction = false,
   ): Promise<void> {
+    const observedAtMs = now();
     const providerKind = (await loadProviderKinds([accountId], client)).get(accountId);
     const persistable: {
       upstreamModelId: string;
@@ -862,7 +863,7 @@ export function createSelfServiceModels(
           classification_source = EXCLUDED.classification_source,
           observed_at_ms = EXCLUDED.observed_at_ms
         WHERE self_service_model_metadata.observed_at_ms <= EXCLUDED.observed_at_ms`,
-          [accountId, now(), JSON.stringify(persistable)],
+          [accountId, observedAtMs, JSON.stringify(persistable)],
         );
       },
     );

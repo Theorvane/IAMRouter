@@ -48,6 +48,11 @@
 - Only fresh upstream observations may persist classifications. Test a cached inventory synchronization after another runtime records a newer denial.
 - Check rich Ollama exclusions with the existing classifier and intersect nested inputs. Verify the served Google fixture and the withheld ID separately.
 
+## Round 3 review
+
+- Keep disabled or ambiguous Ollama data IDs out of inventory and persist their exclusions alongside survivors using the existing observation-time guard. Test a positive observation followed by disabled, duplicate, cross-keyed or all-excluded refreshes, including refresh during fallback.
+- Intersect both recognized modality arrow locations on each side of the Ollama join with array declarations. Test text-only arrows against rich image inputs.
+
 ## TDD plan
 
 - First behavior-focused test or contract case and expected red result:

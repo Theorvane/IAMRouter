@@ -284,3 +284,15 @@ for (const contrary of [
     assert.equal(model.modality === 'chat' && model.inputModalities?.includes('image'), false);
   });
 }
+
+for (const side of ['base', 'rich']) {
+  for (const arrow of [{ architecture: { modality: 'text->text' } }, { modality: 'text->text' }]) {
+    test(`Ollama respects ${side} ${JSON.stringify(arrow)} against rich image inputs`, () => {
+      const result = ollama({
+        data: [{ id: gemma4Rich.slug, ...(side === 'base' ? arrow : {}) }],
+        models: [{ ...gemma4Rich, ...(side === 'rich' ? arrow : {}) }],
+      });
+      assert.deepEqual(result?.models[0]?.inputModalities, ['text']);
+    });
+  }
+}
