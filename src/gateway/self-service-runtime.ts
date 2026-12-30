@@ -3220,7 +3220,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       )
     )
       throw new SelfServiceError(503, 'discovery_response_invalid');
-    if (modelId === undefined) await models.recordClassifications(accountId, observed);
+    if (modelId === undefined)
+      await models.recordClassifications(accountId, observed, undefined, false, {
+        origin: account.origin,
+        basePath,
+      });
     return {
       object: 'list',
       data: catalog.models,

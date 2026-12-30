@@ -60,6 +60,11 @@
 - Make denial win equal observation times in either completion order. Test a strictly newer positive after both orders.
 - Treat a disjoint Ollama input intersection as an explicit image denial without dropping output exclusions. Exercise top-level and architecture arrows.
 
+## Round 5 review
+
+- Apply the vision resolver at the observed binding and time for equal timestamps and failed writes. Test unlisted NVIDIA and Zhipu rows in both orders, plus eligible and expired MiniMax evidence.
+- Retire failed denials after a strictly newer write returns the affected ID, including six embedding IDs with no image reads. Verify failed, stale and equal writes preserve the guard.
+
 ## TDD plan
 
 - First behavior-focused test or contract case and expected red result:

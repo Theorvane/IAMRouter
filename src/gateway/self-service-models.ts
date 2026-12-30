@@ -35,6 +35,10 @@ import {
   verifiedFreeModelPath,
   verifiedFreeProviderBasePath,
 } from '../providers/provider-catalog.ts';
+import {
+  REVIEWED_VISION_CATALOG,
+  resolveVisionSupport,
+} from '../providers/reviewed-vision-catalog.ts';
 import { selfServiceDialect, supportsStaticCredential } from '../providers/self-service-dialect.ts';
 import type {
   HealthModelModality,
@@ -778,9 +782,21 @@ export function createSelfServiceModels(
     entries: readonly (CatalogEntry | { readonly id: string; readonly chat?: boolean })[],
     client: Pick<MigrationTransaction, 'query'> = connection,
     inTransaction = false,
+    binding?: { readonly origin: string; readonly basePath: string },
   ): Promise<void> {
     const observedAtMs = now();
     const providerKind = (await loadProviderKinds([accountId], client)).get(accountId);
+    const provider = getProviderCatalogEntry(providerKind ?? '');
+    const dialect = selfServiceDialect(providerKind ?? '');
+    const observation = {
+      origin: binding?.origin ?? provider?.defaultOrigin ?? '',
+      basePath:
+        binding?.basePath ?? (dialect === 'openai' && provider ? provider.apiBasePath : '/v1'),
+      providerKind: providerKind ?? '',
+      dialect: dialect ?? '',
+      nowMs: observedAtMs,
+    };
+    const deniedIds: string[] = [];
     const persistable: {
       upstreamModelId: string;
       modality: string;
@@ -812,6 +828,20 @@ export function createSelfServiceModels(
             : Object.freeze([]),
       });
       cacheClassification(accountId, entry.id, normalized);
+      // Resolve before encoding Google omissions. Validate citations only for matching IDs.
+      if (
+        !resolveVisionSupport(
+          {
+            ...observation,
+            upstreamModelId: entry.id,
+            classification: entry.googleInputOmitted
+              ? { ...normalized, googleInputOmitted: true }
+              : normalized,
+          },
+          REVIEWED_VISION_CATALOG.filter((row) => row.upstreamModelId === entry.id),
+        )
+      )
+        deniedIds.push(entry.id);
       persistable.push({
         upstreamModelId: entry.id,
         modality: normalized.modality,
@@ -832,17 +862,6 @@ export function createSelfServiceModels(
       });
     }
     if (!persistable.length) return;
-    // Use the same negative evidence for write failures and equal-time conflicts.
-    // Google omissions and heuristic reviewed candidates can still permit images.
-    const deniedIds = persistable
-      .filter(
-        (row) =>
-          row.modality !== 'chat' ||
-          (row.classificationSource === 'provider'
-            ? row.inputModalities?.length !== 0 && !row.inputModalities?.includes('image')
-            : providerKind !== 'nvidia' && providerKind !== 'zhipu'),
-      )
-      .map((row) => row.upstreamModelId);
     const rememberDenials = () => {
       for (const id of deniedIds) {
         const key = denialKey(accountId, id);
@@ -887,7 +906,8 @@ export function createSelfServiceModels(
           observed_at_ms = EXCLUDED.observed_at_ms
         WHERE self_service_model_metadata.observed_at_ms < EXCLUDED.observed_at_ms
            OR (self_service_model_metadata.observed_at_ms = EXCLUDED.observed_at_ms
-               AND EXCLUDED.upstream_model_id = ANY($4::text[]))`,
+               AND EXCLUDED.upstream_model_id = ANY($4::text[]))
+        RETURNING upstream_model_id`,
           [accountId, observedAtMs, JSON.stringify(persistable), deniedIds],
         );
       },
@@ -900,6 +920,16 @@ export function createSelfServiceModels(
     } else if (typeof written === 'string') {
       lastWriteDegraded = written === 'unavailable';
     } else {
+      // Only a committed upsert can supersede a failed denial. Skipped conflicts return no ID.
+      if (client === connection && !inTransaction && failedVisionDenials.size) {
+        for (const raw of written.rows) {
+          const id = selfServiceRow(raw).upstream_model_id;
+          if (typeof id !== 'string') continue;
+          const key = denialKey(accountId, id);
+          const failedAt = failedVisionDenials.get(key);
+          if (failedAt !== undefined && observedAtMs > failedAt) failedVisionDenials.delete(key);
+        }
+      }
       lastWriteDegraded = false;
       noteMetadataStatus('available', undefined, 'write');
     }
