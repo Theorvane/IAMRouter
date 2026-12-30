@@ -1215,6 +1215,8 @@ test('a shared translation direction requires coverage of every coordinated lang
     ['Translate hello into Spanish/“French”', ['en', 'es', 'fr']],
     ['Translate hello to Spanish, French, and German', ['en', 'es', 'fr', 'de']],
     ["Translate this from Spanish and 'French' to English", ['es', 'fr', 'en']],
+    ['Translate hello to Spanish and Japanese, please.', ['en', 'es', 'ja']],
+    ['Translate hello to Spanish and French and keep it short.', ['en', 'es', 'fr']],
   ] as const) {
     const prompt = classifyRoutingPrompt({ text });
     assert.deepEqual(prompt.requiredLanguages, languages, text);
@@ -1234,12 +1236,48 @@ test('a shared translation direction requires coverage of every coordinated lang
   }
 });
 
+test('courtesies and follow-up instructions end a translation list without adding languages', () => {
+  for (const text of [
+    'Translate hello to Spanish, please.',
+    "Translate 'hello' into Spanish and keep it formal.",
+    'Translate hello to Spanish, thanks!',
+    'Translate hello to Spanish, thank you very much.',
+    'Translate hello to Spanish, if possible.',
+    'Translate hello to Spanish and make it easy to read.',
+    'Translate hello to Spanish, preserve the tone and use plain words.',
+    'Translate hello to Spanish and do not add commentary.',
+    'Translate hello to Spanish, then format it as a list.',
+    'Translate hello to Spanish and explain how to pronounce it.',
+    'Translate hello to Spanish, and return only the result.',
+    'Translate hello to Spanish and give me an example, please.',
+    'Translate hello to Spanish and tell me about the grammar.',
+    'Translate hello to Spanish and show both versions.',
+    'Translate hello to Spanish. Keep it formal.',
+    'Translate how to Spanish, please.',
+    'Translate hello to Spanish and make it simple to understand.',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'es'], text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
 test('an unresolved coordinated source or target denies even with the first language covered', () => {
   for (const text of [
     "Translate 'hello' into 'Spanish' and 'Finnish'",
     'Translate hello to Spanish, Finnish, French',
     "Translate hello into Spanish/'constructor'",
     'Translate this from Spanish & "Finnish" to English',
+    'Translate hello to French and Finnish, please.',
+    'Translate hello to Spanish, German, and Klingon.',
+    'Translate hello to Spanish and "keep".',
+    'Translate hello to Spanish and keep it formal, then translate it to Finnish.',
   ]) {
     const prompt = classifyRoutingPrompt({ text });
     assert.equal(prompt.language, 'unknown', text);
@@ -1301,6 +1339,55 @@ test('ambiguous words in ordinary questions keep mid English candidates eligible
   }
 });
 
+test('musical keys and bare C in musical requests stay eligible for mid English', () => {
+  for (const text of [
+    'Can you write a melody in C major?',
+    'Write eight bars in C minor.',
+    'Write a refrain in C sharp.',
+    'Write a refrain in C flat.',
+    'Write something in C maj.',
+    'Write something in C min.',
+    'Write a piece in the key of C.',
+    'Write a melody in C# minor.',
+    ...[
+      'melody',
+      'song',
+      'chord',
+      'score',
+      'symphony',
+      'sonata',
+      'piece',
+      'ballad',
+      'tune',
+      'verse',
+    ].map((noun) => `Write a ${noun} in C.`),
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+test('programming targets span the inspected clause without crossing sentence boundaries', {
+  timeout: 2000,
+}, () => {
+  const suffix = ' in Rust';
+  const longRequest = 'Write quicksort '.padEnd(4096 - suffix.length, 'x') + suffix;
+  assert.equal(classifyRoutingPrompt({ text: longRequest }).task, 'code');
+  const repeated = 'write in words '.repeat(274).slice(0, 4096);
+  for (let i = 0; i < 100; i++) {
+    assert.equal(classifyRoutingPrompt({ text: repeated }).task, 'chat');
+  }
+  assert.equal(classifyRoutingPrompt({ text: 'Write a poem. What grows in Java?' }).task, 'chat');
+});
+
 test('explicit programming and query requests require high tier', () => {
   const now = 1_000_000;
   const prompts = [
@@ -1313,6 +1400,18 @@ test('explicit programming and query requests require high tier', () => {
     classifyRoutingPrompt({ text: 'Write a script in Ruby' }),
     classifyRoutingPrompt({ text: 'Implement a linked list in C' }),
     classifyRoutingPrompt({ text: 'Write quicksort in Rust' }),
+    classifyRoutingPrompt({
+      text: 'Write quicksort for a list of integers with duplicate values and return the result in ascending order in Rust',
+    }),
+    classifyRoutingPrompt({
+      text: 'Write quicksort for a list of integers with duplicate values, missing entries and negative numbers, preserving every occurrence of each value and returning the result in ascending order using Rust.',
+    }),
+    classifyRoutingPrompt({ text: 'Write a parser in C' }),
+    classifyRoutingPrompt({ text: 'Write quicksort in C.' }),
+    classifyRoutingPrompt({ text: 'Write a CLI tool in C using gcc' }),
+    classifyRoutingPrompt({ text: 'Implement a hash map in C' }),
+    classifyRoutingPrompt({ text: 'Write a parser for chord symbols in C' }),
+    classifyRoutingPrompt({ text: 'Write a parser in C#' }),
     classifyRoutingPrompt({ text: 'Write a linked list in Java' }),
     classifyRoutingPrompt({ text: 'Write a binary search in Ruby' }),
     classifyRoutingPrompt({ text: 'Build a tokenizer using Go' }),

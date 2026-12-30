@@ -574,9 +574,15 @@ const KOREAN_OPEN_QUESTION_CUES = [
 const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslation\b|\btranslating\b|번역/u;
 const TRANSLATION_QUOTED_TEXT_PATTERN = /\btranslate\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”)/u;
 const TRANSLATION_DIRECTION_PATTERN = /\b(from|to|into)\s+/gu;
+const TRANSLATION_INFINITIVE_PATTERN =
+  /\b(?:how|easy|simple|hard|difficult) to (?=read\b|understand\b|say\b|pronounce\b|use\b|follow\b|remember\b)/gu;
 // Keep quoted names whole so an unsupported name cannot resolve by its first word.
 const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
 const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
+const TRANSLATION_CLOSING_PATTERN =
+  /^(?:please|thanks|thank you|if possible|if you (?:can|could|would)|when possible|much appreciated)\b/u;
+const TRANSLATION_INSTRUCTION_PATTERN =
+  /^(?:(?:then|also|next|finally|kindly) )?(?:keep|make|preserve|use|do|don't|format|explain|return|give|tell|show|include|exclude|avoid|add|provide|maintain|ensure|leave|write|summarize|translate|compare|list|output|spell|pronounce|note|retain|omit|put)\b/u;
 const TRANSLATION_KOREAN_TARGET_PATTERN = /([가-힣]{1,8})(?:으로|로)\s*번역/u;
 const TRANSLATION_EASY_PATTERN =
   /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+['"‘“]?[a-z][a-z-]{1,20}['"’”]?[.!?]*$/u;
@@ -587,13 +593,36 @@ const CODE_FENCE_PATTERN = /```|~~~|`/u;
 const JSX_HTML_PATTERN = /<[a-z][^>]{0,200}>|<\/[a-z][^>]{0,200}>/u;
 const REACT_PATTERN = /\breact(?:js|dom)?\b|리액트/u;
 const CODE_WORD_PATTERN =
-  /\b(?:code|coding|python|sql|javascript|typescript|golang|regex|api|algorithm|kotlin|php|perl|scala|docker|graphql|struct|ruby on rails)\b|\bc\+\+|\bc#|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
+  /\b(?:code|coding|python|sql|javascript|typescript|golang|regex|api|algorithm|kotlin|php|perl|scala|docker|graphql|struct|ruby on rails)\b|\bc\+\+|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
 const PROGRAMMING_LANGUAGE_CONTEXT_PATTERN =
   /\b(?:rust|ruby|go|swift|c|java|bash) (?:program(?:ming)?|compiler|syntax|script|function|class|query|method|component|module|interface|type|enum|trait|crate|package|library|controller|implementation)\b/u;
 const PROGRAMMING_REQUEST_PATTERN =
   /\b(?:write|implement|declare|define|create|generate|optimize|rewrite|compile) (?:an? |the |this )?(?:function|script|class|query|method|component|module|interface|program)\b/u;
-const PROGRAMMING_TARGET_PATTERN =
-  /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b.{0,80}\b(?:in|using) (?:rust|ruby|go|swift|c|java|bash)\b/u;
+const PROGRAMMING_SUBJECT_PATTERN =
+  /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
+const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
+const MUSICAL_CONTEXT_PATTERN =
+  /\b(?:melody|melodies|songs?|chords?|scores?|symphony|sonatas?|pieces?|ballads?|tunes?|verses?|music|key of c)\b/u;
+const IMPLEMENTATION_CONTEXT_PATTERN =
+  /\b(?:implement|compile|program|software|parser|cli|gcc|clang|compiler)\b/u;
+const C_SHARP_PATTERN = /\bc#(?![ -](?:maj(?:or)?|min(?:or)?)\b)/u;
+const C_TARGET_PATTERN = /\b(?:in|using) c\b(?![#♯♭]|[ -](?:maj(?:or)?|min(?:or)?|sharp|flat)\b)/u;
+
+function hasProgrammingTarget(inspection: string): boolean {
+  // Search each clause once for a request, then scan only the suffix for its target.
+  for (const clause of inspection.split(/[.!?;](?:\s|$)/u)) {
+    const musical =
+      MUSICAL_CONTEXT_PATTERN.test(clause) && !IMPLEMENTATION_CONTEXT_PATTERN.test(clause);
+    if (!musical && C_SHARP_PATTERN.test(clause)) return true;
+    const subject = PROGRAMMING_SUBJECT_PATTERN.exec(clause);
+    if (subject === null) continue;
+    const request = clause.slice(subject.index + subject[0].length);
+    if (PROGRAMMING_TARGET_PATTERN.test(request)) return true;
+    if (!musical && C_TARGET_PATTERN.test(request)) return true;
+  }
+  return false;
+}
+
 const DEBUG_PATTERN =
   /\bdebug(?:ging|ger)?\b|\berror\b|\bexception\b|\bstack\s*trace\b|\bstacktrace\b|\btraceback\b|\btypeerror\b|\breferenceerror\b|\bsyntaxerror\b|\bbug\b|\bcrash(?:es|ed|ing)?\b|\bfix\b|\bfailing\b|디버그|디버깅|오류|에러|버그|예외|스택\s*트레이스/u;
 const ARCHITECTURE_PATTERN =
@@ -634,7 +663,9 @@ export function classifyRoutingPrompt(
   let translationMissingPair = false;
   const translationTargets: string[] = [];
   if (translationIntent) {
-    const instructions = inspection.replace(TRANSLATION_QUOTED_TEXT_PATTERN, '');
+    const instructions = inspection
+      .replace(TRANSLATION_QUOTED_TEXT_PATTERN, '')
+      .replace(TRANSLATION_INFINITIVE_PATTERN, '');
     for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
       let rest = instructions.slice(direction.index + direction[0].length);
       while (true) {
@@ -652,8 +683,14 @@ export function classifyRoutingPrompt(
         const separator = TRANSLATION_LIST_SEPARATOR_PATTERN.exec(rest);
         if (separator === null) break;
         rest = rest.slice(separator[0].length);
-        // A repeated direction starts its own list, as in "from French, to English".
-        if (/^(?:from|to|into)\s+/u.test(rest)) break;
+        // Only unquoted clause starters can end a list. Unknown names still deny.
+        if (
+          /^(?:from|to|into)\s+/u.test(rest) ||
+          TRANSLATION_CLOSING_PATTERN.test(rest) ||
+          TRANSLATION_INSTRUCTION_PATTERN.test(rest)
+        ) {
+          break;
+        }
       }
     }
     if (translationTargets.length === 0) {
@@ -739,7 +776,7 @@ export function classifyRoutingPrompt(
     CODE_WORD_PATTERN.test(inspection) ||
     PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
     PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
-    PROGRAMMING_TARGET_PATTERN.test(inspection) ||
+    hasProgrammingTarget(inspection) ||
     DEBUG_PATTERN.test(inspection) ||
     ARCHITECTURE_PATTERN.test(inspection);
   const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
