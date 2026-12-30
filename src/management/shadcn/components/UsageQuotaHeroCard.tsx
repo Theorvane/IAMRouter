@@ -113,7 +113,7 @@ export function UsageQuotaHeroCard({
   const isSelf = overview?.scope === 'self';
 
   const usage = overview?.providerUsage;
-  const cache = usage?.cache;
+  const cache = state === 'ready' ? usage?.cache : undefined;
   const cachePct = (value: number | null | undefined) =>
     value == null ? t('common.unknown') : `${value}%`;
   const cacheCount = (value: number | null | undefined) =>

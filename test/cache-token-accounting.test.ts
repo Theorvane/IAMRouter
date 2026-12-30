@@ -16,6 +16,8 @@ import {
 } from '../src/management/shadcn/lib/provider-usage.ts';
 import { summarizeUsageAnalytics } from '../src/management/usage-page-summary.ts';
 import { renderUsageRecordDetails } from '../src/management/usage-record-view.ts';
+import { normalizeAnthropicChatUsage } from '../src/providers/anthropic-chat-usage.ts';
+import { normalizeGoogleChatUsage } from '../src/providers/google-chat-usage.ts';
 import { invokeManagedRoute } from '../src/routing/invoke-jev-managed-route.ts';
 import {
   createRoutingTraceStore,
@@ -1115,6 +1117,64 @@ test('overview summary computes scoped cache metrics and UsageQuotaHeroCard rend
     possiblyBilledAttempts: 1,
   });
 
+  const reservationsOnly = {
+    id: 'human:reservations-only',
+    statements: [
+      {
+        effect: 'Allow' as const,
+        actions: ['reservations:ReadSelf'],
+        resources: ['principal:human:reservations-only'],
+      },
+    ],
+    policyVersions: [],
+  };
+  const reservationOnlyCalls: string[] = [];
+  const reservationsResult = await readOverviewSummary(
+    {
+      async query(sql) {
+        reservationOnlyCalls.push(sql);
+        return { rows: [] };
+      },
+    },
+    reservationsOnly,
+    now,
+  );
+  assert.equal(reservationsResult.status, 'ok');
+  if (reservationsResult.status !== 'ok') return;
+  assert.equal(Object.hasOwn(reservationsResult.body.providerUsage, 'cache'), false);
+  assert.equal(
+    reservationOnlyCalls.some((sql) => sql.includes('FROM usage_records')),
+    false,
+  );
+  const emptyAuthorized = await readOverviewSummary(
+    {
+      async query() {
+        return { rows: [] };
+      },
+    },
+    member,
+    now,
+  );
+  assert.equal(emptyAuthorized.status, 'ok');
+  if (emptyAuthorized.status !== 'ok') return;
+  assert.deepEqual(emptyAuthorized.body.providerUsage.cache, {
+    attempts: 0,
+    cacheReadReportedAttempts: 0,
+    cacheReadPositiveAttempts: 0,
+    hitRate: null,
+    hitRatePct: null,
+    cacheReadTokensTotal: null,
+    cacheWriteReportedAttempts: 0,
+    cacheWriteTokensTotal: null,
+    cacheReadPromptMatchedAttempts: 0,
+    cacheReadMatchedTokensTotal: 0,
+    promptMatchedTokensTotal: 0,
+    tokenFraction: null,
+    tokenFractionPct: null,
+    possibleDuplicateAttempts: 0,
+    possiblyBilledAttempts: 0,
+  });
+
   const deniedCallsBefore = calls.length;
   assert.deepEqual(await readOverviewSummary(client, denied, now), { status: 'denied' });
   assert.equal(calls.length, deniedCallsBefore);
@@ -1137,11 +1197,80 @@ test('overview summary computes scoped cache metrics and UsageQuotaHeroCard rend
   const ko = await renderUsageQuotaHero('ko', result.body);
   assert.match(ko, /캐시 적중률: 100%/u);
   assert.match(ko, /캐시 읽기 비중: 16\.7%/u);
+  for (const locale of ['en', 'ko'] as const) {
+    const ready = await renderUsageQuotaHero(locale, result.body, 'ready');
+    assert.match(ready, locale === 'en' ? /Cache hit rate: 100%/u : /캐시 적중률: 100%/u);
+    // A populated card followed by a denied/failed refresh must hide stale cache metrics.
+    for (const failedState of ['unavailable', 'loading'] as const) {
+      const stale = await renderUsageQuotaHero(locale, result.body, failedState);
+      assert.doesNotMatch(
+        stale,
+        locale === 'en'
+          ? /Cache (?:read coverage|hit rate|read share|writes)/u
+          : /캐시 (?:읽기 보고|적중률|읽기 비중|쓰기)/u,
+      );
+    }
+  }
   const unavailableHtml = await renderUsageQuotaHero('en', null, 'unavailable');
   assert.match(unavailableHtml, /The usage summary is unavailable\./u);
   assert.doesNotMatch(unavailableHtml, /Cache hit rate|Cache read share/u);
   const loadingHtml = await renderUsageQuotaHero('en', null, 'loading');
   assert.doesNotMatch(loadingHtml, /Cache hit rate|Cache read share/u);
+});
+
+test('managed route trace cache counters match invalid normalized usage', async () => {
+  for (const [index, normalized] of [
+    normalizeAnthropicChatUsage({
+      input_tokens: 3,
+      output_tokens: 2,
+      cache_read_input_tokens: 5,
+      cache_creation_input_tokens: -1,
+    }),
+    normalizeGoogleChatUsage({
+      promptTokenCount: -1,
+      candidatesTokenCount: 2,
+      cachedContentTokenCount: 4,
+    }),
+  ].entries()) {
+    const records: UsageRecord[] = [];
+    const outcomes: {
+      readonly cacheReadTokens?: number | null;
+      readonly cacheWriteTokens?: number | null;
+    }[] = [];
+    const result = await invokeManagedRoute<Record<string, unknown>>({
+      principalId: 'person-1',
+      credentialId: 'credential-1',
+      policyVersions: [],
+      requestId: `req-invalid-usage-${index}`,
+      routeVersion: 'v1',
+      modelAlias: 'chat',
+      principalActive: true,
+      statements: [{ effect: 'Allow', actions: ['*'], resources: ['*'] }],
+      candidates: [{ id: 'one', kind: 'managed', providerId: 'openai', upstreamModelId: 'gpt-4o' }],
+      ports: {
+        checkLimit: async () => true,
+        resolveSecret: async () => undefined,
+        writeAudit: async () => {},
+        writeUsage: async (record) => {
+          records.push(record);
+        },
+        invokeDirect: async () => ({ usage: normalized }),
+        onAttemptOutcome: (outcome) => outcomes.push(outcome),
+      },
+    });
+    assert.equal(result.status, 'invoked');
+    assert.equal(records.length, 1);
+    assert.deepEqual(records[0]?.usage, {
+      status: 'invalid',
+      promptTokens: null,
+      completionTokens: null,
+      totalTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+    });
+    assert.equal(outcomes[0]?.cacheReadTokens, null);
+    assert.equal(outcomes[0]?.cacheWriteTokens, null);
+  }
 });
 
 test('routing trace sanitizer preserves bounded cache counters and drops invalid values', () => {

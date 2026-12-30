@@ -141,7 +141,7 @@ export interface OverviewSummaryPayload {
     readonly totalTokens: number;
     readonly totalRequests: number;
     readonly providers: readonly OverviewProviderUsageItem[];
-    readonly cache: CacheTokenMetrics;
+    readonly cache?: CacheTokenMetrics;
     readonly freePool: {
       readonly unit: QuotaUnit;
       readonly totalCapacity: number;
@@ -404,7 +404,7 @@ export async function readOverviewSummary(
       if (scope === 'self' && rec.principalId !== actor.id) continue;
       scopedRows.push(rec);
     }
-    const cache = summarizeCacheTokenMetrics(scopedRows);
+    const cache = perms.canReadUsage ? summarizeCacheTokenMetrics(scopedRows) : undefined;
 
     for (const rec of scopedRows) {
       if (oldestOccurredAt === null || rec.occurredAt < oldestOccurredAt) {
@@ -940,7 +940,7 @@ export async function readOverviewSummary(
           totalTokens,
           totalRequests,
           providers: providerUsageList,
-          cache,
+          ...(cache === undefined ? {} : { cache }),
           freePool: {
             unit: poolUnit,
             totalCapacity: freePoolTotalCapacity,

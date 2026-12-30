@@ -5,6 +5,7 @@ import type {
   AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
   AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
 } from '../shared/audit/event-projection.ts';
+import { normalizeTokenUsage } from '../shared/usage/record-usage.ts';
 import { captureAttemptUsage, type UsageHandoff } from '../usage/capture-attempt.ts';
 import {
   authorizeCandidates,
@@ -657,23 +658,11 @@ export async function invokeManagedRoute<T>(
           snapshot.prompt_tokens_details = details;
         }
         responseUsage = snapshot;
-        const details = snapshot.prompt_tokens_details as Record<string, unknown> | undefined;
-        if (details) {
-          const rawCacheRead = details.cached_tokens;
-          const rawCacheWrite = details.cache_write_tokens;
+        if (snapshot.prompt_tokens_details !== undefined) {
+          const normalized = normalizeTokenUsage(snapshot);
           cacheCounters = {
-            cacheReadTokens:
-              typeof rawCacheRead === 'number' &&
-              Number.isSafeInteger(rawCacheRead) &&
-              rawCacheRead >= 0
-                ? rawCacheRead
-                : null,
-            cacheWriteTokens:
-              typeof rawCacheWrite === 'number' &&
-              Number.isSafeInteger(rawCacheWrite) &&
-              rawCacheWrite >= 0
-                ? rawCacheWrite
-                : null,
+            cacheReadTokens: normalized.cacheReadTokens ?? null,
+            cacheWriteTokens: normalized.cacheWriteTokens ?? null,
           };
         }
       } else {

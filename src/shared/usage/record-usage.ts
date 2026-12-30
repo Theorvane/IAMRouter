@@ -145,7 +145,7 @@ function billed(value: unknown): UpstreamBilledCost | null {
   };
 }
 
-function tokens(value: unknown): TokenUsage {
+export function normalizeTokenUsage(value: unknown): TokenUsage {
   const unknownCounts = {
     promptTokens: null,
     completionTokens: null,
@@ -199,7 +199,7 @@ export function buildUsageRecord(input: BuildUsageRecordInput): UsageRecord {
     (input.outcome === 'unknown' &&
       (input.possiblyBilled !== true ||
         input.actualInferenceProviderId !== undefined ||
-        tokens(input.providerUsage).status !== 'missing' ||
+        normalizeTokenUsage(input.providerUsage).status !== 'missing' ||
         input.estimatedCost != null ||
         input.upstreamBilledCost != null)) ||
     typeof input.possiblyBilled !== 'boolean' ||
@@ -224,7 +224,7 @@ export function buildUsageRecord(input: BuildUsageRecordInput): UsageRecord {
     outcome: input.outcome,
     possiblyBilled: input.possiblyBilled,
     possibleDuplicate: input.possibleDuplicate,
-    usage: tokens(input.providerUsage),
+    usage: normalizeTokenUsage(input.providerUsage),
     estimatedCost: estimate(input.estimatedCost),
     upstreamBilledCost: billed(input.upstreamBilledCost),
   };
