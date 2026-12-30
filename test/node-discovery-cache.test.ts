@@ -25,6 +25,7 @@ async function socket(
 }
 const discovery = [
   '/v1/models',
+  '/v1/embeddings/models',
   '/api/v1/models',
   '/api/v1/models/count',
   '/api/v1/model/fixture/chat',
@@ -68,7 +69,12 @@ for (const scenario of ['normal', 'throw', 'custom-error'] as const)
             assert.deepEqual(body, { error: 'fixed fixture error' });
           else assert.doesNotMatch(JSON.stringify(body), /private|fixture/u);
         }
-        for (const path of ['/api/v1/models-extra', '/api/v1/model', '/v1/chat/completions']) {
+        for (const path of [
+          '/api/v1/models-extra',
+          '/api/v1/model',
+          '/v1/embeddings/models-extra',
+          '/v1/chat/completions',
+        ]) {
           const response = await fetch(`${base}${path}`);
           assert.equal(
             response.headers.get('cache-control'),

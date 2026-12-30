@@ -1,12 +1,18 @@
 # Opt-in embeddings (#1237 / THE-245)
 
-This vertical depends on THE-244 PR #1236 at fce10d1a4e13eb42476ca83e1a222804f36f84d4 and extends [model execution eligibility](model-execution-eligibility.md). Metadata PR #1234 is inherited through main 97b983a48280caab13349bddc6f5cc97c7460cbe, rather than a separate feature prerequisite. Default-off requests to `POST /v1/embeddings` return 404 without authentication, SQL, secret access or provider contact through that path. No other endpoint alias is introduced.
+This vertical depends on THE-244 PR #1236 at fce10d1a4e13eb42476ca83e1a222804f36f84d4 and extends [model execution eligibility](model-execution-eligibility.md). Metadata PR #1234 is inherited through main 97b983a48280caab13349bddc6f5cc97c7460cbe, rather than a separate feature prerequisite. Default-off requests to `POST /v1/embeddings` and `GET /v1/embeddings/models` return 404 without authentication, SQL, secret access or provider contact through those paths. No other endpoint alias is introduced.
 
 ## Explicit scope and enablement
 
 Trusted gateway database bindings must set both `selfServiceModels: true` and `embeddingsEnabled: true`. Console bootstrap separately uses `IAMROUTER_EMBEDDINGS_ENABLED=true` or the equivalent trusted boolean port. Neither flag activates any model. The optional [SQL contract](sql/self-service-embeddings.sql), least-privilege role grants, an active registered OpenAI API-key account, explicit Models activation, Routing membership and a current durable reservation policy are all prerequisites. An absent table or unavailable authority closes execution; there is no heuristic or chat fallback. No production enablement is part of this change.
 
 The single client alias is `embedding/default`. Every binding uses the registered provider kind `openai`, exact origin `https://api.openai.com`, POST `/v1/embeddings`, exact upstream `text-embedding-3-small`, float output and 1536 dimensions. Custom origins, OpenRouter, alternate models/providers, dimension transformations, vector normalization and user URL overrides are unsupported. Family compatibility here means that exact model and dimension tuple, not merely matching vector lengths. Future provider or model additions require their own reviewed compatibility decision.
+
+## Embedding catalog
+
+When enabled, `GET /v1/embeddings/models` is the isolated OpenRouter-style embedding catalog. It authenticates through the same proxy credential as execution and rechecks current identity and policy authority. Model IAM (`llm:InvokeModel` on `model:embedding/default`), direct transport/final provider IAM (`llm:UseProvider` on each exact `provider:<accountId>`), current configuration and a current enabled routed registered OpenAI binding must all pass. An authenticated principal with at least one authorized current binding receives `{ "object": "list", "data": [{ "id": "embedding/default", "object": "model", "created": 0, "owned_by": "iamrouter" }] }`; zero authorized bindings return an empty `data` array. The response exposes only that fixed safe alias metadata and never account IDs, credentials, DNS answers, upstream hostnames, provider payloads or inference usage. Listing resolves no secrets, contacts no provider, reserves no liability and writes no usage record.
+
+Listing commits the required `models-listed` audit event with the returned count and fails closed with 503 when authority, configuration or required audit is unavailable. Every success and error response on `GET /v1/embeddings/models`, including the Node HTTP fallback, carries `Cache-Control: no-store`. The fixed alias `embedding/default` is reserved against chat aliases: chat catalogs reject or omit collisions, public `GET /v1/models` remains strictly chat-only with no embedding, image, audio, video, moderation or unknown entries, and chat routing rejects `embedding/default` without consulting Jev or inference.
 
 ## Request and response
 
@@ -42,7 +48,16 @@ Bodies and vectors exist only for the bounded exchange/response. They are not st
 
 See [plan](../docs/plans/1237-opt-in-embeddings.md) and [verification](../docs/verification/1237-opt-in-embeddings.md). Synthetic tests exercise protocol success/denial/failure, strict old-client writes, precontact fallback, stopped contacted failure, missing usage, quota/budget authority and b7dbba81 rollback with separate embedding state. FreeLLMAPI [cd65d648 embeddings.ts:493–575](https://github.com/tashfeenahmed/freellmapi/blob/cd65d6485788dfc7828f06c1147cdea207b28322/server/src/services/embeddings.ts#L493-L575) supplies historical family/dimension evidence only; no live provider validity or complete compatibility is claimed. Its broader source-ledger codec remains inert and is not turned into execution authority.
 
-Further providers/families, embeddings discovery in general model catalogs, semantic equivalence beyond the exact tuple, per-input provider tokenizer admission, content auditing and provider-billed reconciliation remain separate decisions. Image/video/audio/rerank/moderation and `/v1/responses` remain unsupported. THE-244 is merged; checks and independent review must pass on the actual main-targeting head.
+Further providers/families, embeddings discovery in general chat model catalogs, semantic equivalence beyond the exact tuple, per-input provider tokenizer admission, content auditing and provider-billed reconciliation remain separate decisions. Embedding discovery is exposed only through the isolated `GET /v1/embeddings/models` endpoint above. Image/video/audio/rerank/moderation and `/v1/responses` remain unsupported. THE-244 is merged; checks and independent review must pass on the actual main-targeting head.
+
+## Deferred Option A follow-up ranges
+
+Active overlapping pull requests keep these ranges unchanged in this change:
+
+- `src/gateway/self-service-runtime.ts` (`reservedAliases` and `listPublishedModels` at 785-795, 861, 934-972): fixed `embedding/default` reservation against stored chat aliases and shared strict chat scope remain deferred behind active PR #1303.
+- `src/gateway/self-service-models.ts` (paged modality visibility and list filtering at 598-600, 1098-1170): follow-up cleanup remains deferred behind active PR #1298/#1303.
+- `src/management/builtin-management-dashboard.ts` (modality filter/display ranges at 3474-3619) and its i18n key migration remain deferred behind active PR #1298.
+- `docs/PRD.md`, `docs/acceptance.md`, `docs/architecture.md`, `docs/openrouter-compatibility.md`: shared contract-document folds remain deferred behind active PR #1303.
 
 ## Deadline and binding inventory review corrections
 

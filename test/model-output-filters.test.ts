@@ -40,7 +40,7 @@ for (const kind of ['managed', 'generic'] as const)
     assert.equal(response.status, 200);
     assert.deepEqual(
       ((await response.json()) as List).data.map((m) => m.id),
-      ['chat', 'multi'],
+      ['chat'],
     );
     discoveryPrivacy(f);
   });

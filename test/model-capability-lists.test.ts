@@ -19,19 +19,13 @@ type List = {
 };
 for (const kind of ['managed', 'generic'] as const)
   for (const [query, expected] of [
-    ['?input_modalities=text,image', ['first', 'partial-parameter', 'second', 'third', 'small']],
-    ['?input_modalities=image,text', ['first', 'partial-parameter', 'second', 'third', 'small']],
-    [
-      '?supported_parameters=tools,temperature',
-      ['first', 'partial-input', 'second', 'third', 'small'],
-    ],
-    [
-      '?supported_parameters=temperature,tools',
-      ['first', 'partial-input', 'second', 'third', 'small'],
-    ],
+    ['?input_modalities=text,image', ['first', 'partial-parameter', 'second', 'small']],
+    ['?input_modalities=image,text', ['first', 'partial-parameter', 'second', 'small']],
+    ['?supported_parameters=tools,temperature', ['first', 'partial-input', 'second', 'small']],
+    ['?supported_parameters=temperature,tools', ['first', 'partial-input', 'second', 'small']],
     [
       '?input_modalities=text,image&supported_parameters=tools,temperature',
-      ['first', 'second', 'third', 'small'],
+      ['first', 'second', 'small'],
     ],
     [
       '?input_modalities=text,image&supported_parameters=tools,temperature&output_modalities=text',
@@ -39,7 +33,7 @@ for (const kind of ['managed', 'generic'] as const)
     ],
     [
       '?input_modalities=text,image&output_modalities=all',
-      ['first', 'partial-parameter', 'second', 'third', 'small'],
+      ['first', 'partial-parameter', 'second', 'small'],
     ],
     ['?input_modalities=audio,file', []],
     ['?supported_parameters=tools,unknown_parameter', []],

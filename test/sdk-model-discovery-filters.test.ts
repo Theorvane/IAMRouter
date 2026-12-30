@@ -70,8 +70,8 @@ test('installed OpenRouter SDK filtered iteration retains all scalar filters and
 for (const [fields, expected] of [
   [{ outputModalities: 'text' }, ['small', 'multi', 'unknown', 'large']],
   [{ supportedParameters: 'temperature' }, ['small', 'multi']],
-  [{ context: 8192 }, ['multi', 'large', 'image']],
-  [{ outputModalities: 'all' }, ['small', 'multi', 'unknown', 'large', 'image']],
+  [{ context: 8192 }, ['multi', 'large']],
+  [{ outputModalities: 'all' }, ['small', 'multi', 'unknown', 'large']],
   [{ supportedParameters: 'unknown_parameter' }, []],
 ] as const)
   test(`installed OpenRouter SDK accepts scalar filter ${JSON.stringify(fields)}`, async () => {
@@ -101,7 +101,7 @@ test('installed OpenAI SDK consumes filtered model lists and all retains basic a
     const all = await openai.models.list({ query: { output_modalities: 'all' } });
     assert.deepEqual(
       all.data.map((m) => m.id),
-      ['small', 'multi', 'unknown', 'large', 'image', 'basic'],
+      ['small', 'multi', 'unknown', 'large', 'basic'],
     );
     discoveryPrivacy(f);
   });

@@ -24,7 +24,7 @@ import {
   createDurableReservations,
   type ReservationHandle,
 } from '../usage/durable-reservations.ts';
-import type { AuthenticatedPrincipal } from './chat-handler.ts';
+import type { AuthenticatedPrincipal, EmbeddingCatalogModel } from './chat-handler.ts';
 import type { EmbeddingConfiguration } from './embedding-configuration.ts';
 import {
   createEmbeddingDeadline,
@@ -52,9 +52,64 @@ export interface EmbeddingInvocation {
   readonly body: unknown;
   readonly signal: AbortSignal;
 }
+const EMBEDDING_CATALOG_DATA: readonly EmbeddingCatalogModel[] = Object.freeze([
+  Object.freeze({
+    id: EMBEDDING_ALIAS,
+    object: 'model' as const,
+    created: 0,
+    owned_by: 'iamrouter' as const,
+  }),
+]);
 export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
   const { configuration, connection: baseConnection, now } = ports;
   const running = new Map<string, number>();
+  async function listModels(input: {
+    readonly principal: AuthenticatedPrincipal;
+    readonly signal?: AbortSignal;
+  }): Promise<readonly EmbeddingCatalogModel[]> {
+    if (!configuration.enabled) return [];
+    const { principal, signal = new AbortController().signal } = input;
+    await waitForStreamOperation(ports.assertPrincipal(principal, baseConnection), signal);
+    if (
+      evaluate({
+        principalId: principal.id,
+        principalActive: principal.active,
+        statements: principal.statements,
+        action: 'llm:InvokeModel',
+        resource: `model:${EMBEDDING_ALIAS}`,
+      }).effect !== 'Allow'
+    )
+      return [];
+    const config = await waitForStreamOperation(configuration.read(baseConnection), signal);
+    if (!config.available || !config.routing) return [];
+    const enabled = new Set(
+      config.models.filter((model) => model.enabled).map((model) => model.accountId),
+    );
+    for (const accountId of config.routing.candidates) {
+      if (!enabled.has(accountId)) continue;
+      if (
+        evaluate({
+          principalId: principal.id,
+          principalActive: principal.active,
+          statements: principal.statements,
+          action: 'llm:UseProvider',
+          resource: `provider:${accountId}`,
+        }).effect !== 'Allow'
+      )
+        continue;
+      try {
+        await waitForStreamOperation(
+          configuration.requireAccount(accountId, baseConnection),
+          signal,
+        );
+      } catch (error) {
+        if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
+        continue;
+      }
+      return EMBEDDING_CATALOG_DATA;
+    }
+    return [];
+  }
   async function invoke(input: EmbeddingInvocation): Promise<Response> {
     const { principal, requestId } = input;
     const response = (status: number, code: string) =>
@@ -443,5 +498,5 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
       return response(503, 'embedding_unavailable');
     }
   }
-  return { enabled: configuration.enabled, configuration, invoke };
+  return { enabled: configuration.enabled, configuration, invoke, listModels };
 }

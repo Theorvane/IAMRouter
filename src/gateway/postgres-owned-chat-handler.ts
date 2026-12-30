@@ -14,6 +14,7 @@ import {
 import { type ChatCompletion, createDirectChatInvoker } from '../providers/direct-chat.ts';
 import { createRegisteredDirectFunctionStreamInvoker } from '../providers/direct-function-stream.ts';
 import { createRegisteredDirectTextStreamInvoker } from '../providers/direct-text-stream.ts';
+import { EMBEDDING_ALIAS } from '../providers/openai-embeddings.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import type { HealthDestination, HealthEvidence } from '../routing/automatic-health.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
@@ -874,7 +875,10 @@ export function createPostgresOwnedChatHandler(
   };
   return createChatHandler<ChatCompletion>({
     ...(ports.selfServiceRuntime?.embeddings.enabled
-      ? { invokeEmbeddings: ports.selfServiceRuntime.embeddings.invoke }
+      ? {
+          invokeEmbeddings: ports.selfServiceRuntime.embeddings.invoke,
+          listEmbeddingModels: ports.selfServiceRuntime.embeddings.listModels,
+        }
       : {}),
     ...ports.legacy,
     newRequestId,
@@ -902,7 +906,10 @@ export function createPostgresOwnedChatHandler(
         if (!selfService.length) throw error;
       }
       const all = [...attested, ...selfService];
-      if (new Set(all.map((model) => model.alias)).size !== all.length)
+      if (
+        new Set(all.map((model) => model.alias)).size !== all.length ||
+        all.some((model) => model.alias === EMBEDDING_ALIAS)
+      )
         throw new OwnedRuntimeUnavailable();
       return all;
     },
