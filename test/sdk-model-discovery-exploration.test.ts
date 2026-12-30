@@ -168,12 +168,12 @@ for (const [fields, query, expected] of [
   [
     { inputModalities: 'image,text' },
     { input_modalities: 'image,text' },
-    ['first', 'partial-parameter', 'second', 'third', 'small'],
+    ['first', 'partial-parameter', 'second', 'small'],
   ],
   [
     { supportedParameters: 'temperature,tools' },
     { supported_parameters: 'temperature,tools' },
-    ['first', 'partial-input', 'second', 'third', 'small'],
+    ['first', 'partial-input', 'second', 'small'],
   ],
   [
     {

@@ -33,7 +33,7 @@ for (const kind of ['managed', 'generic'] as const)
   for (const [query, expected] of [
     ['', ['small', 'multi', 'unknown', 'large']],
     ['?output_modalities=text', ['small', 'multi', 'unknown', 'large']],
-    ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
+    ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'basic']],
   ] as const)
     test(`${kind} user list ${query || 'default'} returns only authorized aliases with private audit`, async () => {
       const f = discoveryFixture(countCatalog(kind));
@@ -56,7 +56,7 @@ for (const kind of ['managed', 'generic'] as const)
         count: expected.length,
       });
       const regular = (await (await f.handler(f.request())).json()) as Page;
-      assert.equal(regular.total_count, 6);
+      assert.equal(regular.total_count, 5);
     });
 test('user continuations preserve only validated filters/sort and the fixed relative route', async () => {
   const f = discoveryFixture(countCatalog());

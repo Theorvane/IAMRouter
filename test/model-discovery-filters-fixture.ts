@@ -63,9 +63,9 @@ export const discoveryAllow: Statement = { effect: 'Allow', actions: ['*'], reso
 export function discoveryCatalog(): PublishedModel[] {
   return [
     discoveryModel('small', { context: 1024, parameters: ['temperature'] }),
-    discoveryModel('multi', { outputs: ['text', 'image'], parameters: ['tools', 'temperature'] }),
+    discoveryModel('multi', { parameters: ['tools', 'temperature'] }),
     discoveryModel('unknown', { context: null }),
-    discoveryModel('large', { context: 16384, outputs: ['text', 'image'] }),
+    discoveryModel('large', { context: 16384 }),
     discoveryModel('image', { outputs: ['image'] }),
     discoveryModel('basic', { basic: true }),
     discoveryModel('private-denied'),

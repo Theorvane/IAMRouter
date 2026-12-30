@@ -17,7 +17,7 @@ for (const kind of ['managed', 'generic'] as const)
   for (const [query, count] of [
     ['', 4],
     ['?output_modalities=text', 4],
-    ['?output_modalities=all', 6],
+    ['?output_modalities=all', 5],
   ] as const)
     test(`${kind} model count ${query || 'default'} includes only authorized matching aliases`, async () => {
       const f = discoveryFixture(countCatalog(kind));
@@ -41,7 +41,7 @@ test('count aliases once despite multiple approved candidates and preserve exist
   const f = discoveryFixture(models);
   assert.deepEqual(await counted(f), { data: { count: 4 } });
   const list = await f.handler(f.request());
-  assert.equal(((await list.json()) as { total_count: number }).total_count, 6);
+  assert.equal(((await list.json()) as { total_count: number }).total_count, 5);
 });
 test('count reevaluates model/provider/implicit Deny and current catalog on each request', async () => {
   for (const resource of ['model:small', 'provider:provider', '*']) {

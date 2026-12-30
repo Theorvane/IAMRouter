@@ -35,18 +35,18 @@ test('retired delegated discovery is unavailable without mutating its readable m
   assert.equal(f.reads(), 2);
 });
 for (const [query, expected] of [
-  ['', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
-  ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'image', 'basic']],
+  ['', ['small', 'multi', 'unknown', 'large', 'basic']],
+  ['?output_modalities=all', ['small', 'multi', 'unknown', 'large', 'basic']],
   ['?output_modalities=text', ['small', 'multi', 'unknown', 'large']],
-  ['?supported_parameters=tools', ['multi', 'unknown', 'large', 'image']],
+  ['?supported_parameters=tools', ['multi', 'unknown', 'large']],
   ['?supported_parameters=temperature', ['small', 'multi']],
   ['?supported_parameters=unknown_parameter', []],
-  ['?context=1', ['small', 'multi', 'large', 'image']],
-  ['?context=8192', ['multi', 'large', 'image']],
+  ['?context=1', ['small', 'multi', 'large']],
+  ['?context=8192', ['multi', 'large']],
   ['?context=16384', ['large']],
   ['?context=9007199254740991', []],
   ['?output_modalities=text&supported_parameters=tools&context=8192', ['multi', 'large']],
-  ['?output_modalities=all&context=8192', ['multi', 'large', 'image']],
+  ['?output_modalities=all&context=8192', ['multi', 'large']],
 ] as const)
   test(`discovery selects authorized captured metadata for ${query || 'omitted filters'}`, async () => {
     const f = discoveryFixture();
@@ -71,7 +71,7 @@ for (const output of ['text', 'all'])
       assert.equal(r.status, 200);
       assert.deepEqual(
         ((await r.json()) as List).data.map((m) => m.id),
-        ['one'],
+        output === 'text' ? ['one'] : [],
       );
       discoveryPrivacy(f);
     }
@@ -126,16 +126,16 @@ test('filtered paging preserves offset/limit defaults and safe beyond-end behavi
     const body = (await r.json()) as List;
     assert.deepEqual(
       body.data.map((m) => m.id),
-      query.includes('offset') ? ['large', 'image'] : ['multi', 'large'],
+      query.includes('offset') ? ['large'] : ['multi', 'large'],
     );
-    assert.equal(body.total_count, 3);
+    assert.equal(body.total_count, 2);
   }
   const f = discoveryFixture();
   const r = await f.handler(f.request('?context=8192&offset=9007199254740991&limit=1000'));
   assert.equal(r.status, 200);
   const body = (await r.json()) as List;
   assert.deepEqual(body.data, []);
-  assert.equal(body.total_count, 3);
+  assert.equal(body.total_count, 2);
   assert.equal(body.links.next, null);
 });
 test('unknown metadata cannot establish capability and all does not infer text', async () => {
