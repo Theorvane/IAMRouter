@@ -670,9 +670,9 @@ const PROGRAMMING_SUBJECT_PATTERN =
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
 const MUSICAL_KEY_PATTERN =
   /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
-// Do not consume a new phrase such as "a parser for a song" as one musical work.
+// Match only a directly requested work. A program can store or generate a song in C.
 const MUSICAL_WORK_IN_C_PATTERN =
-  /\b(write|create|compose|arrange|play|give me) (?:(?:a|an|the|this|my) )?(?:(?!(?:for|to|of|and|with|in) )[a-z]+ ){0,4}(?:melody|song|chord(?: progression)?|score|symphony|sonata|(?:musical )?piece|ballad|tune|verse) in c\b[#♯♭]?/gu;
+  /^\s*(?:can you )?(?:please )?(write|compose|create|generate|arrange) (?:me )?(?:(?:a|an|the|this|my) )?(?:(?:short|long|brief|simple|sad|happy|calm|upbeat|slow|fast|quiet|soft|bright|dark|sweet|gentle|catchy|piano|guitar|violin|vocal|jazz|blues|rock|pop|classical|folk|ambient|lo-fi|lofi|choral|acoustic|orchestral|instrumental|original|little|new|easy|hard) ){0,3}(?:melody|song|tune|ballad|sonata|symphony|chord progression|waltz|nocturne|etude|aria|duet|canon|fugue|jingle|anthem|lullaby|chorus|riff) in c[#♯♭b]?(?=\s*(?:[.,!?;:)]|$))/u;
 
 function hasProgrammingTarget(inspection: string): boolean {
   // Search each clause once for a request, then scan only the suffix for its target.

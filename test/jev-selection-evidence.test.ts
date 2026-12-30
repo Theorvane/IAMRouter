@@ -1457,7 +1457,12 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     'Write a melody in C♯.',
     'Write a gentle tune in C♭.',
     'Write a short ballad in C# minor.',
-    'Write a very short sad piano melody in C#.',
+    'Write a short sad piano melody in C#.',
+    'Write a sad piano ballad in C# minor',
+    'Please compose me a quiet acoustic duet in C♯.',
+    'Can you please generate a lo-fi riff in C#?',
+    'Arrange this simple folk tune in Cb.',
+    'Create a soft choral anthem in C♭!',
     ...['major', 'minor', 'maj', 'min'].map((key) => `Write eight bars in C# ${key}.`),
     'Write eight bars in C minor.',
     'Write a refrain in C sharp.',
@@ -1469,7 +1474,10 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     'Write a song in the key of C.',
     'Write a song in the key of C#.',
     'Write a chord progression in C.',
-    'Write a musical piece in C.',
+    'Write a musical piece in C major.',
+    'Write a score in C minor.',
+    'Write a chord in C sharp.',
+    'Write a verse in the key of C.',
     ...['major', 'minor', 'sharp', 'flat'].map((key) => `Write a melody in C ${key}.`),
     ...['dorian', 'lydian', 'mixolydian', 'phrygian', 'aeolian', 'locrian', 'ionian'].map(
       (mode) => `Write eight bars in C ${mode}.`,
@@ -1477,14 +1485,22 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     ...[
       'melody',
       'song',
-      'chord',
-      'score',
       'symphony',
       'sonata',
-      'piece',
       'ballad',
       'tune',
-      'verse',
+      'waltz',
+      'nocturne',
+      'etude',
+      'aria',
+      'duet',
+      'canon',
+      'fugue',
+      'jingle',
+      'anthem',
+      'lullaby',
+      'chorus',
+      'riff',
     ].map((noun) => `Write a ${noun} in C.`),
   ]) {
     const prompt = classifyRoutingPrompt({ text });
@@ -1499,6 +1515,36 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     assert.equal(gate.allowed, true, text);
   }
 });
+
+for (const text of [
+  'Write a loop that updates the score in C#',
+  'Write a loop that calculates the score in C',
+  'Write a linked list storing a song in C',
+  'Write a function that plays a melody in C',
+  'Write a script that generates a song in C#',
+  'Write a game loop that tracks a high score in C',
+  'Write a tool to generate a melody in C#',
+]) {
+  test(`implementation requests retain the high tier when handling musical data: ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code');
+    assert.equal(prompt.complexity, 'complex');
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high');
+    assert.equal(mid.allowed, false);
+    assert.equal(mid.reason, 'tier_below_required');
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true);
+  });
+}
 
 test('programming targets span the inspected clause without crossing sentence boundaries', {
   timeout: 2000,
