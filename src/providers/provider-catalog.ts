@@ -300,15 +300,15 @@ const STORED_PROVIDER_CATALOG_ENTRIES: readonly ProviderCatalogEntry[] = Object.
   {
     kind: 'google',
     name: 'Google AI Studio',
-    category: 'free_tier',
-    billingTier: 'free',
+    category: 'standard',
+    billingTier: 'payg',
     protocol: 'google',
     defaultOrigin: 'https://generativelanguage.googleapis.com',
     apiBasePath: '/v1beta',
     signupUrl: 'https://aistudio.google.com/apikey',
     authMechanism: 'api_key',
     keylessAllowed: false,
-    defaultQuota: { unit: 'RPD', limit: 1500, rpm: 15, resetPolicy: 'midnight_pt' },
+    defaultQuota: null,
     colorSlot: 1,
   },
   {
