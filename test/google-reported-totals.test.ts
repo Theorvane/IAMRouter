@@ -122,6 +122,8 @@ for (const base of ['/v1', '/api/v1'])
           promptTokens: 3,
           completionTokens: completion,
           totalTokens: reported ? total : null,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
         });
         assert.equal(records[0]?.actualInferenceProviderId, 'google');
         assert.equal(records[0]?.outcome, 'succeeded');

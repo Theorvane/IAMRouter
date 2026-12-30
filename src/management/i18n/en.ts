@@ -1123,6 +1123,13 @@ export const en = {
   'history.nextPage': 'Next page',
   'history.endOfResults': 'End of results',
   'history.groupTokensPartial': '{{tokens}} ({{measured}} of {{attempts}})',
+  'history.cacheAccounting': 'Cache accounting',
+  'history.cacheReadCoverage': 'Read coverage: {{reported}} of {{attempts}} records',
+  'history.cacheReadHitRate': 'Hit rate: {{rate}} ({{positive}}/{{reported}} reporting)',
+  'history.cacheTokenFraction': 'Token fraction: {{fraction}} ({{read}}/{{prompt}} matched)',
+  'history.cacheWriteTokens': 'Write tokens: {{tokens}} ({{reported}} reporting)',
+  'history.cacheDuplicateNote': 'Possible duplicates kept separate: {{count}}; no savings inferred',
+  'history.cacheReadWrite': 'Cache read / write: {{read}} / {{write}}',
 
   // Account
   'account.shadcnSubtitle':
@@ -2205,6 +2212,11 @@ export const en = {
   'overview.v2.hero.badgePaid': 'Paid',
   'overview.v2.hero.otherUnitsNote':
     '{{count}} more free accounts use other quota units and are listed below.',
+  'overview.v2.hero.cacheCoverage': 'Cache read coverage: {{reported}} of {{attempts}} attempts',
+  'overview.v2.hero.cacheHitRate': 'Cache hit rate: {{rate}} ({{positive}}/{{reported}} reporting)',
+  'overview.v2.hero.cacheTokenFraction': 'Cache read share: {{fraction}} ({{read}}/{{prompt}})',
+  'overview.v2.hero.cacheWriteTokens': 'Cache writes: {{tokens}} ({{reported}} reporting)',
+  'overview.v2.hero.cacheDuplicates': 'Possible duplicates kept separate: {{count}}',
   'overview.v2.quota.title': 'Quota-limited providers ({{count}})',
   'overview.v2.quota.filterAria': 'Filter quota-limited providers',
   'overview.v2.quota.filterAll': 'All ({{count}})',

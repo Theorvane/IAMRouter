@@ -147,6 +147,10 @@ test('default and explicit Deny stop self reads before storage', async () => {
     const response = await handler(request());
     assert.equal(response.status, 403);
     assert.deepEqual(state.queries, []);
+    const denied = await response.text();
+    assert.equal(denied.includes('cacheReadTokens'), false);
+    assert.equal(denied.includes('cacheWriteTokens'), false);
+    assert.equal(denied.includes('cache'), false);
     assert.equal((state.audit[0] as { kind: string }).kind, 'usage-read-denied');
   }
 });

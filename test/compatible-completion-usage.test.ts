@@ -165,6 +165,8 @@ test('official SDK accepts compatible partial usage without invented counters', 
     promptTokens: 2,
     completionTokens: null,
     totalTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
 });
 
@@ -251,6 +253,8 @@ for (const kind of ['anthropic', 'google'] as const)
       promptTokens: 2,
       completionTokens: null,
       totalTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
     });
     const legacy = await f.handler(request('/v1'));
     assert.equal(legacy.status, 200);
@@ -332,6 +336,8 @@ for (const kind of ['openai', 'openai-replay'] as const) {
         promptTokens: 2,
         completionTokens: 1,
         totalTokens: 3,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 0,
       });
       assert.doesNotMatch(
         JSON.stringify([f.usage, f.audit]),

@@ -66,6 +66,8 @@ test('managed route hands off one content-free usage record for an upstream succ
     promptTokens: 3,
     completionTokens: 4,
     totalTokens: 7,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
   });
   assert.equal(JSON.stringify(records).includes('private response'), false);
   assert.equal(JSON.stringify(records).includes('secret'), false);

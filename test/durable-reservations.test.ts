@@ -189,6 +189,60 @@ async function admitted(service: ReturnType<typeof createDurableReservations>, v
   return result.handle;
 }
 
+test('reservation handoff persists validated cache counters without altering reservation state', async () => {
+  const f = await setup();
+  try {
+    const handle = await admitted(f.service, input());
+    const attempt = await f.service.start(handle, 'a');
+    const before = await f.db.query<{
+      liability: string;
+      debit: string | null;
+      evidence: unknown;
+      allow_fallback: boolean;
+    }>(
+      'SELECT liability::text,debit::text,evidence,allow_fallback FROM routing_reservation_attempts WHERE attempt_id=$1',
+      [attempt],
+    );
+    await f.service.handoff('person', 'r1', {
+      ...usage(attempt),
+      outcome: 'succeeded',
+      possiblyBilled: true,
+      usage: {
+        status: 'reported',
+        promptTokens: 12,
+        completionTokens: 2,
+        totalTokens: 14,
+        cacheReadTokens: 5,
+        cacheWriteTokens: 0,
+      },
+    });
+    const stored = await f.db.query<{ record: Record<string, unknown> }>(
+      'SELECT record FROM usage_records WHERE attempt_id=$1',
+      [attempt],
+    );
+    assert.deepEqual(stored.rows[0]?.record.usage, {
+      status: 'reported',
+      promptTokens: 12,
+      completionTokens: 2,
+      totalTokens: 14,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 0,
+    });
+    const after = await f.db.query<{
+      liability: string;
+      debit: string | null;
+      evidence: unknown;
+      allow_fallback: boolean;
+    }>(
+      'SELECT liability::text,debit::text,evidence,allow_fallback FROM routing_reservation_attempts WHERE attempt_id=$1',
+      [attempt],
+    );
+    assert.deepEqual(after.rows, before.rows);
+  } finally {
+    await f.db.close();
+  }
+});
+
 test('administrator expected limit version is required at actual locked admission', async () => {
   const f = await setup();
   try {

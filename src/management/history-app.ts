@@ -429,7 +429,7 @@ export function mountHistoryWorkspace(
           ),
           element(
             'span',
-            `Usage: ${row.usage.status}; total tokens: ${row.usage.totalTokens ?? 'Unknown'}`,
+            `Usage: ${row.usage.status}; total tokens: ${row.usage.totalTokens ?? 'Unknown'}; cache read: ${row.usage.cacheReadTokens ?? 'Unknown'}; cache write: ${row.usage.cacheWriteTokens ?? 'Unknown'}`,
             row.usage.status === 'reported'
               ? 'og-badge og-badge-success'
               : 'og-badge og-badge-warn',

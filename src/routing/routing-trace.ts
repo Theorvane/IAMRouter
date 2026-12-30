@@ -105,6 +105,8 @@ export interface RoutingAttemptTrace {
   readonly diagnosticReason?: string;
   readonly retryBlockedBy?: (typeof AUDIT_ATTEMPT_RETRY_BLOCKED_BY)[number];
   readonly contentDelivered: boolean;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
   readonly jevJudgment?: JevJudgmentSummary;
 }
 
@@ -406,6 +408,24 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
             ? { retryBlockedBy: a.retryBlockedBy }
             : {}),
           contentDelivered: Boolean(a.contentDelivered),
+          ...(a.cacheReadTokens === undefined ||
+          !(
+            a.cacheReadTokens === null ||
+            (typeof a.cacheReadTokens === 'number' &&
+              Number.isSafeInteger(a.cacheReadTokens) &&
+              a.cacheReadTokens >= 0)
+          )
+            ? {}
+            : { cacheReadTokens: a.cacheReadTokens }),
+          ...(a.cacheWriteTokens === undefined ||
+          !(
+            a.cacheWriteTokens === null ||
+            (typeof a.cacheWriteTokens === 'number' &&
+              Number.isSafeInteger(a.cacheWriteTokens) &&
+              a.cacheWriteTokens >= 0)
+          )
+            ? {}
+            : { cacheWriteTokens: a.cacheWriteTokens }),
           ...(attemptJudgment === undefined ? {} : { jevJudgment: attemptJudgment }),
         });
       }),

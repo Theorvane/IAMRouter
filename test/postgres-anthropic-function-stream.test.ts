@@ -158,8 +158,22 @@ for (const mode of ['direct', 'dual'] as const)
         assert.deepEqual(
           records.rows.map((row) => row.record.usage),
           [
-            { status: 'reported', promptTokens: 11, completionTokens: 3, totalTokens: 14 },
-            { status: 'reported', promptTokens: 11, completionTokens: 3, totalTokens: 14 },
+            {
+              status: 'reported',
+              promptTokens: 11,
+              completionTokens: 3,
+              totalTokens: 14,
+              cacheReadTokens: 5,
+              cacheWriteTokens: 4,
+            },
+            {
+              status: 'reported',
+              promptTokens: 11,
+              completionTokens: 3,
+              totalTokens: 14,
+              cacheReadTokens: 5,
+              cacheWriteTokens: 4,
+            },
           ],
         );
         for (const reason of ['usage', 'malformed'] as const) {
