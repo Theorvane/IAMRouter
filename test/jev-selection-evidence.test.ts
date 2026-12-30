@@ -1208,6 +1208,51 @@ test('quoted translation names require coverage of both languages', () => {
   assert.equal(classifyRoutingPrompt({ text: "Translate 'hello' to 'Spanish'" }).task, 'easy');
 });
 
+test('a shared translation direction requires coverage of every coordinated language', () => {
+  for (const [text, languages] of [
+    ["Translate 'hello' into 'Spanish' and 'French'", ['en', 'es', 'fr']],
+    ['Translate hello to Spanish, "French" & German', ['en', 'es', 'fr', 'de']],
+    ['Translate hello into Spanish/“French”', ['en', 'es', 'fr']],
+    ['Translate hello to Spanish, French, and German', ['en', 'es', 'fr', 'de']],
+    ["Translate this from Spanish and 'French' to English", ['es', 'fr', 'en']],
+  ] as const) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.deepEqual(prompt.requiredLanguages, languages, text);
+    const partial = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(partial.allowed, false, text);
+    assert.equal(partial.reason, 'language_unsupported', text);
+    const covered = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: languages },
+      nowMs: 1_000_000,
+    });
+    assert.equal(covered.allowed, true, text);
+  }
+});
+
+test('an unresolved coordinated source or target denies even with the first language covered', () => {
+  for (const text of [
+    "Translate 'hello' into 'Spanish' and 'Finnish'",
+    'Translate hello to Spanish, Finnish, French',
+    "Translate hello into Spanish/'constructor'",
+    'Translate this from Spanish & "Finnish" to English',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'es', 'fr'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false, text);
+    assert.equal(gate.reason, 'language_unknown', text);
+  }
+});
+
 test('unresolved quoted language names fail closed through the gate', () => {
   for (const text of [
     "Translate 'hei' from 'Finnish' to English",
@@ -1267,6 +1312,12 @@ test('explicit programming and query requests require high tier', () => {
     classifyRoutingPrompt({ text: 'Write a Swift class' }),
     classifyRoutingPrompt({ text: 'Write a script in Ruby' }),
     classifyRoutingPrompt({ text: 'Implement a linked list in C' }),
+    classifyRoutingPrompt({ text: 'Write quicksort in Rust' }),
+    classifyRoutingPrompt({ text: 'Write a linked list in Java' }),
+    classifyRoutingPrompt({ text: 'Write a binary search in Ruby' }),
+    classifyRoutingPrompt({ text: 'Build a tokenizer using Go' }),
+    classifyRoutingPrompt({ text: 'Create a parser in Swift' }),
+    classifyRoutingPrompt({ text: 'Write a file watcher using Bash' }),
     classifyRoutingPrompt({ text: 'Explain this stack trace' }),
   ];
   for (const prompt of prompts) {

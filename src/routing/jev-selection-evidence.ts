@@ -573,9 +573,10 @@ const KOREAN_OPEN_QUESTION_CUES = [
 ];
 const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslation\b|\btranslating\b|번역/u;
 const TRANSLATION_QUOTED_TEXT_PATTERN = /\btranslate\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”)/u;
+const TRANSLATION_DIRECTION_PATTERN = /\b(from|to|into)\s+/gu;
 // Keep quoted names whole so an unsupported name cannot resolve by its first word.
-const TRANSLATION_LANGUAGE_PATTERN =
-  /\b(from|to|into)\s+(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))?/gu;
+const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
+const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
 const TRANSLATION_KOREAN_TARGET_PATTERN = /([가-힣]{1,8})(?:으로|로)\s*번역/u;
 const TRANSLATION_EASY_PATTERN =
   /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+['"‘“]?[a-z][a-z-]{1,20}['"’”]?[.!?]*$/u;
@@ -592,7 +593,7 @@ const PROGRAMMING_LANGUAGE_CONTEXT_PATTERN =
 const PROGRAMMING_REQUEST_PATTERN =
   /\b(?:write|implement|declare|define|create|generate|optimize|rewrite|compile) (?:an? |the |this )?(?:function|script|class|query|method|component|module|interface|program)\b/u;
 const PROGRAMMING_TARGET_PATTERN =
-  /\b(?:function|script|class|query|method|component|module|interface|program|implement|compile|rewrite|convert)\b.{0,80}\b(?:in|using) (?:rust|ruby|go|swift|c|java|bash)\b/u;
+  /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b.{0,80}\b(?:in|using) (?:rust|ruby|go|swift|c|java|bash)\b/u;
 const DEBUG_PATTERN =
   /\bdebug(?:ging|ger)?\b|\berror\b|\bexception\b|\bstack\s*trace\b|\bstacktrace\b|\btraceback\b|\btypeerror\b|\breferenceerror\b|\bsyntaxerror\b|\bbug\b|\bcrash(?:es|ed|ing)?\b|\bfix\b|\bfailing\b|디버그|디버깅|오류|에러|버그|예외|스택\s*트레이스/u;
 const ARCHITECTURE_PATTERN =
@@ -634,14 +635,25 @@ export function classifyRoutingPrompt(
   const translationTargets: string[] = [];
   if (translationIntent) {
     const instructions = inspection.replace(TRANSLATION_QUOTED_TEXT_PATTERN, '');
-    for (const [, direction, ...names] of instructions.matchAll(TRANSLATION_LANGUAGE_PATTERN)) {
-      const code = lookupLanguageCode(names.find((name) => name !== undefined) ?? '');
-      if (code === null) {
-        translationMissingPair = true;
-      } else if (direction === 'from') {
-        addLanguage(code);
-      } else {
-        translationTargets.push(code);
+    for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
+      let rest = instructions.slice(direction.index + direction[0].length);
+      while (true) {
+        const item = TRANSLATION_LANGUAGE_PATTERN.exec(rest);
+        if (item === null) {
+          translationMissingPair = true;
+          break;
+        }
+        const code = lookupLanguageCode(item.slice(1).find((name) => name !== undefined) ?? '');
+        if (code === null) translationMissingPair = true;
+        else if (direction[1] === 'from') addLanguage(code);
+        else translationTargets.push(code);
+
+        rest = rest.slice(item[0].length);
+        const separator = TRANSLATION_LIST_SEPARATOR_PATTERN.exec(rest);
+        if (separator === null) break;
+        rest = rest.slice(separator[0].length);
+        // A repeated direction starts its own list, as in "from French, to English".
+        if (/^(?:from|to|into)\s+/u.test(rest)) break;
       }
     }
     if (translationTargets.length === 0) {
