@@ -1353,23 +1353,20 @@ export function createSelfServiceModels(
       await lock(tx);
       const account = await requireAccount(accountId, tx);
       const policy = await readDiscoveryPolicy(connection, account, tx);
+      const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
+      const eligibleEntries = entries.filter((entry) => {
+        if (!freeOnly) return true;
+        const modality = 'modality' in entry ? entry.modality : 'chat';
+        return verifiedFreeModelPath(account.providerKind, entry.id, modality) !== undefined;
+      });
       const policyEntries =
         policy.effective === 'all'
-          ? entries
+          ? eligibleEntries
           : selectDiscoveryCandidates(
               policy.effective,
-              entries.filter((entry): entry is CatalogEntry => 'modality' in entry),
+              eligibleEntries.filter((entry): entry is CatalogEntry => 'modality' in entry),
             );
-      const freeOnly = isFreeCatalogOnlyProviderKind(account.providerKind);
-      const selected = new Set(
-        policyEntries
-          .filter((entry) => {
-            if (!freeOnly) return true;
-            const modality = 'modality' in entry ? entry.modality : 'chat';
-            return verifiedFreeModelPath(account.providerKind, entry.id, modality) !== undefined;
-          })
-          .map((entry) => entry.id),
-      );
+      const selected = new Set(policyEntries.map((entry) => entry.id));
       const existing = await listModels(tx);
       const known = new Set(
         existing
@@ -1468,6 +1465,13 @@ export function createSelfServiceModels(
         };
         const account = accounts.get(next.accountId) ?? (await requireAccount(next.accountId, tx));
         accounts.set(next.accountId, account);
+        if (
+          saved &&
+          isFreeCatalogOnlyProviderKind(account.providerKind) &&
+          model.basePath !== undefined &&
+          model.basePath !== saved.basePath
+        )
+          throw new SelfServiceError(400);
         if (
           !isAllowedCatalogModel(
             account.providerKind,
