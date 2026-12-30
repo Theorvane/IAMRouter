@@ -58,6 +58,14 @@ const script = `(function () {
     } catch {}
   }
 
+  function safeStorageRemove(key) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && localStorage.removeItem)
+        localStorage.removeItem(key);
+    } catch {}
+  }
+  const PAGE_ORIGIN = typeof location !== 'undefined' && location ? String(location.origin) : '';
+
   function detectInitialLocale() {
     const stored = normalizeLocale(safeStorageGet(LOCALE_KEY));
     if (stored) return stored;
@@ -663,8 +671,12 @@ const script = `(function () {
       ? window.location.hash.replace(/^#/, '')
       : '';
 
-  let playgroundPrincipal = '';
   let playgroundSession = createPlaygroundSession();
+  function syncMemoryWarning() {
+    const warning = document.getElementById('memory-warning');
+    if (warning) warning.textContent = playgroundSession.eraseFailed ? tr('playground.memoryErase') : '';
+  }
+  i18n.subscribe(syncMemoryWarning);
   const dashboard = mountManagementDashboard({
     mountPlayground: function (root, options) {
       return mountPlaygroundPanel({ root: root, document: document,
@@ -672,7 +684,8 @@ const script = `(function () {
         canSend: options.canSend, enabled: options.enabled, navigate: options.navigate, canOpen: options.canOpen,
         t: function (key, vars) { return i18n.t(key, key, vars); },
         now: function () { return Date.now(); },
-        storage: { get: safeStorageGet, set: safeStorageSet },
+        storage: { get: key => localStorage.getItem(key), set: safeStorageSet, remove: safeStorageRemove },
+        origin: PAGE_ORIGIN,
         request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { playgroundSession.clear(); void refresh().catch(showUnavailable); } });
@@ -724,6 +737,7 @@ const script = `(function () {
     sessionActiveState = false;
     dashboard.close();
     playgroundSession.clear();
+    syncMemoryWarning();
     clearSessionStatus();
     sessionView.classList.add('is-hidden');
     loginStage.classList.remove('is-hidden');
@@ -744,9 +758,14 @@ const script = `(function () {
     }
     if (!result.ok) throw new Error();
     const session = await result.json();
-    if (playgroundPrincipal !== String(session.principalId)) {
-      playgroundPrincipal = String(session.principalId);
-      playgroundSession = createPlaygroundSession(playgroundPrincipal);
+    const playgroundPrincipal = typeof session.principalId === 'string' && session.principalId.trim() ? session.principalId : '';
+    if (playgroundSession.scope !== playgroundPrincipal) {
+      playgroundSession.clear();
+      playgroundSession = createPlaygroundSession(
+        playgroundPrincipal,
+        { get: key => localStorage.getItem(key), set: safeStorageSet, remove: safeStorageRemove },
+        PAGE_ORIGIN,
+      );
     }
     csrf = session.csrf;
 
@@ -1121,6 +1140,7 @@ const document = `<!DOCTYPE html>
       <div class="header-copy">
         <h1 class="title" id="login-title"><span id="login-title-line1">Unified Built-in</span><br><span id="login-title-line2">Management Login Screen</span></h1>
         <p class="description" id="login-description">Sign in to access the private LLM routing and IAM console. Authorized operators only.</p>
+        <div id="memory-warning" role="alert" class="status-msg"></div>
       </div>
 
       <div class="auth-body">
