@@ -65,6 +65,11 @@
 - Apply the vision resolver at the observed binding and time for equal timestamps and failed writes. Test unlisted NVIDIA and Zhipu rows in both orders, plus eligible and expired MiniMax evidence.
 - Retire failed denials after a strictly newer write returns the affected ID, including six embedding IDs with no image reads. Verify failed, stale and equal writes preserve the guard.
 
+## Round 6 review
+
+- On one account and upstream ID, test both orders of a text-only denial and a bare observation from a different path. A mismatched path or origin must never supply reviewed evidence for the registered binding.
+- Keep a failed denial active across a newer mismatched observation. Confirm a strictly newer eligible observation at the exact binding restores reviewed vision.
+
 ## TDD plan
 
 - First behavior-focused test or contract case and expected red result:

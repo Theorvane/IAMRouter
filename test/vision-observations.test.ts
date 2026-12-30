@@ -45,19 +45,96 @@ test('vision observations respect exact reviewed bindings and retire recovered d
       resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
       httpsRequest: syntheticUpstream(() => ({ body: JSON.stringify({ data: [row] }) })),
     });
-    async function observe(value: typeof bare) {
+    async function observe(value: typeof bare, path: string = basePath) {
       row = value;
-      await runtime.discover(accountId, { refresh: true, basePath });
+      await runtime.discover(accountId, { refresh: true, basePath: path });
     }
-    async function source() {
+    async function source(path: string = basePath) {
       const fresh = await reader.readFreshClassifications([{ accountId, upstreamModelId }]);
       return resolveVisionSupport({
         origin,
-        basePath,
+        basePath: path,
         upstreamModelId,
         nowMs: time,
         classification: fresh.get(`${accountId}\0${upstreamModelId}`),
       })?.source;
+    }
+    if (reviewed) {
+      const text = { ...bare, input_modalities: ['text'], output_modalities: ['text'] };
+      for (const otherFirst of [true, false]) {
+        await t.test(
+          `one account keeps the explicit denial, other path first = ${otherFirst}`,
+          async () => {
+            time++;
+            if (otherFirst) await observe(bare, '/other');
+            await observe(text);
+            if (!otherFirst) await observe(bare, '/other');
+            assert.equal(await source(), undefined);
+            assert.equal(await source('/other'), undefined);
+            const fresh = await reader.readFreshClassifications([{ accountId, upstreamModelId }]);
+            assert.equal(
+              fresh.get(`${accountId}\0${upstreamModelId}`)?.classificationSource,
+              'provider',
+            );
+          },
+        );
+      }
+      await t.test(
+        'only the exact binding can recover a failed text denial on the same account',
+        async (t) => {
+          time++;
+          await observe(bare);
+          assert.equal(await source(), 'reviewed');
+          time++;
+          await failWrites();
+          const sets = t.mock.method(Map.prototype, 'set');
+          try {
+            await observe(text);
+          } finally {
+            sets.mock.restore();
+            await restoreWrites();
+          }
+          const key = `${f.keyFile}\0${accountId}\0${upstreamModelId}`;
+          const guard = sets.mock.calls.find((call) => call.arguments[0] === key)?.this;
+          assert.ok(guard instanceof Map);
+          const failedAt = time;
+          assert.equal(await source(), undefined);
+          time++;
+          await observe(bare, '/other');
+          assert.equal(await source(), undefined);
+          assert.equal(await source('/other'), undefined);
+          assert.equal(guard.get(key), failedAt);
+          time++;
+          await observe(bare);
+          assert.equal(await source(), 'reviewed');
+          assert.equal(guard.has(key), false);
+        },
+      );
+      await t.test(
+        'legacy empty endpoints do not erase explicit provider image support',
+        async () => {
+          time++;
+          await observe(positive);
+          await f.connection.query(
+            "UPDATE self_service_model_metadata SET supported_endpoints = '[]' WHERE account_id = $1 AND upstream_model_id = $2",
+            [accountId, upstreamModelId],
+          );
+          assert.equal(await source(), 'provider');
+        },
+      );
+      await t.test('a bare row from another origin cannot supply reviewed evidence', async () => {
+        const catalog = parseModelCatalog('openai', { data: [bare] }, providerKind);
+        assert.ok(catalog);
+        time++;
+        await models.recordClassifications(accountId, catalog.models, undefined, false, {
+          origin: 'https://example.com',
+          basePath,
+        });
+        assert.equal(await source(), undefined);
+        time++;
+        await observe(bare);
+        assert.equal(await source(), 'reviewed');
+      });
     }
     for (const bareFirst of [true, false]) {
       await t.test(`${accountId} tie, bare first = ${bareFirst}`, async () => {

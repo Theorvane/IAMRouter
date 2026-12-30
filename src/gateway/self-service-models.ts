@@ -797,6 +797,7 @@ export function createSelfServiceModels(
       nowMs: observedAtMs,
     };
     const deniedIds: string[] = [];
+    const unboundIds = new Set<string>();
     const persistable: {
       upstreamModelId: string;
       modality: string;
@@ -829,19 +830,28 @@ export function createSelfServiceModels(
       });
       cacheClassification(accountId, entry.id, normalized);
       // Resolve before encoding Google omissions. Validate citations only for matching IDs.
-      if (
-        !resolveVisionSupport(
-          {
-            ...observation,
-            upstreamModelId: entry.id,
-            classification: entry.googleInputOmitted
-              ? { ...normalized, googleInputOmitted: true }
-              : normalized,
-          },
-          REVIEWED_VISION_CATALOG.filter((row) => row.upstreamModelId === entry.id),
-        )
-      )
+      const reviewed = REVIEWED_VISION_CATALOG.filter((row) => row.upstreamModelId === entry.id);
+      const support = resolveVisionSupport(
+        {
+          ...observation,
+          upstreamModelId: entry.id,
+          classification: entry.googleInputOmitted
+            ? { ...normalized, googleInputOmitted: true }
+            : normalized,
+        },
+        reviewed,
+      );
+      if (!support) {
         deniedIds.push(entry.id);
+        // The shared key omits origin and path. A bare row that failed review here
+        // cannot attest a chat endpoint for image use on a different binding.
+        if (
+          reviewed.length &&
+          normalized.modality === 'chat' &&
+          (normalized.classificationSource !== 'provider' || entry.googleInputOmitted)
+        )
+          unboundIds.add(entry.id);
+      }
       persistable.push({
         upstreamModelId: entry.id,
         modality: normalized.modality,
@@ -857,7 +867,7 @@ export function createSelfServiceModels(
         ...(normalized.outputModalities !== undefined
           ? { outputModalities: normalized.outputModalities }
           : {}),
-        supportedEndpoints: normalized.supportedEndpoints,
+        supportedEndpoints: unboundIds.has(entry.id) ? [] : normalized.supportedEndpoints,
         classificationSource: normalized.classificationSource,
       });
     }
@@ -906,9 +916,13 @@ export function createSelfServiceModels(
           observed_at_ms = EXCLUDED.observed_at_ms
         WHERE self_service_model_metadata.observed_at_ms < EXCLUDED.observed_at_ms
            OR (self_service_model_metadata.observed_at_ms = EXCLUDED.observed_at_ms
-               AND EXCLUDED.upstream_model_id = ANY($4::text[]))
+               AND EXCLUDED.upstream_model_id = ANY($4::text[])
+               AND (EXCLUDED.upstream_model_id <> ALL($5::text[])
+                    OR self_service_model_metadata.classification_source <> 'provider'
+                    OR self_service_model_metadata.input_modalities @> '["image"]'::jsonb
+                    OR self_service_model_metadata.input_modalities = '[]'::jsonb))
         RETURNING upstream_model_id`,
-          [accountId, observedAtMs, JSON.stringify(persistable), deniedIds],
+          [accountId, observedAtMs, JSON.stringify(persistable), deniedIds, [...unboundIds]],
         );
       },
     );
@@ -924,7 +938,7 @@ export function createSelfServiceModels(
       if (client === connection && !inTransaction && failedVisionDenials.size) {
         for (const raw of written.rows) {
           const id = selfServiceRow(raw).upstream_model_id;
-          if (typeof id !== 'string') continue;
+          if (typeof id !== 'string' || unboundIds.has(id)) continue;
           const key = denialKey(accountId, id);
           const failedAt = failedVisionDenials.get(key);
           if (failedAt !== undefined && observedAtMs > failedAt) failedVisionDenials.delete(key);
@@ -1047,6 +1061,14 @@ export function createSelfServiceModels(
           continue;
         const parsed = parseMetadataRow(row);
         if (!parsed) continue;
+        // Keep unbound chat metadata available for text classification only.
+        if (
+          parsed.modality === 'chat' &&
+          (parsed.classificationSource !== 'provider' || parsed.googleInputOmitted) &&
+          Array.isArray(row.supported_endpoints) &&
+          !row.supported_endpoints.length
+        )
+          continue;
         const key = denialKey(row.account_id, row.upstream_model_id);
         const failedAt = failedVisionDenials.get(key);
         if (failedAt !== undefined) {
