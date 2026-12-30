@@ -478,7 +478,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
              SET credential_configured = $2,
                  credential_key_version = $3,
                  credential_updated_at_ms = $4,
-                 updated_at_ms = $5
+                 updated_at_ms = GREATEST(updated_at_ms + 1, $5)
              WHERE account_id = $1
              RETURNING ${selectColumns}`,
             [

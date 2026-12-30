@@ -298,6 +298,10 @@ test('evidence read/write enforces strict payloads, ETag races, preview invarian
       assert.equal(response.status, 200);
       return (await response.json()) as {
         modelId: string;
+        accountId: string;
+        canonicalOrigin: string;
+        basePath: string;
+        upstreamModelId: string;
         modelRevision: string;
         price: null | {
           status: string;
@@ -319,7 +323,23 @@ test('evidence read/write enforces strict payloads, ETag races, preview invarian
         body,
       });
     const initial = await get();
+    assert.deepEqual(Object.keys(initial).sort(), [
+      'accountId',
+      'availability',
+      'basePath',
+      'benchmarks',
+      'canonicalOrigin',
+      'etag',
+      'modelId',
+      'modelRevision',
+      'price',
+      'upstreamModelId',
+    ]);
     assert.equal(initial.modelId, 'mg-model');
+    assert.equal(initial.accountId, 'mg-account');
+    assert.equal(initial.canonicalOrigin, 'https://api.cerebras.ai');
+    assert.equal(initial.basePath, '');
+    assert.equal(initial.upstreamModelId, 'gpt-4o-mini');
     assert.match(initial.modelRevision, /^[0-9a-f]{64}$/u);
     assert.equal(initial.price, null);
     assert.deepEqual(initial.benchmarks, []);
@@ -502,10 +522,12 @@ test('evidence reads degrade on missing tables, quota observations return fresh 
        VALUES
        ('mg-account','https://api.cerebras.ai','','gpt-4o-mini','model','x-ratelimit','requests',5,10,NULL,15000,75000),
        ('mg-account','https://api.cerebras.ai','','gpt-4o-mini','model','x-ratelimit','tokens',100,200,NULL,14000,74000),
+       ('mg-account','https://api.cerebras.ai','','digit-ten','model','x-ratelimit','requests',5,10,NULL,10000,70000),
+       ('mg-account','https://api.cerebras.ai','','digit-nine','model','x-ratelimit','requests',5,10,NULL,9999,69999),
        ('mg-account','https://api.cerebras.ai','','old-model','model','x-ratelimit','requests',1,10,NULL,1000,61000)`,
       [],
     );
-    m.setNow(70_000);
+    m.setNow(65_000);
     const quota = await m.send(
       '/management/v1/provider-accounts/quota-observations?accountId=mg-account',
       { cookie: writer.cookie },
@@ -518,7 +540,7 @@ test('evidence reads degrade on missing tables, quota observations return fresh 
     assert.equal(quotaBody.available, true);
     assert.deepEqual(
       quotaBody.observations.map((row) => row.observedAtMs),
-      [15000, 14000],
+      [15000, 14000, 10000, 9999],
     );
     assert.equal(quotaBody.observations[0]?.remaining, 5);
 
@@ -575,6 +597,62 @@ test('evidence reads degrade on missing tables, quota observations return fresh 
     );
     assert.equal(quotaMissing.status, 200);
     assert.deepEqual(await quotaMissing.json(), { available: false, observations: [] });
+  } finally {
+    await m.close();
+  }
+});
+
+test('constrained numeric price columns degrade reads and return 503 for preview and import', async () => {
+  const m = await managementEvidenceFixture();
+  try {
+    const writer = await m.login('writer');
+    const get = async () => {
+      const response = await m.send('/management/v1/registered-models/evidence?modelId=mg-model', {
+        cookie: writer.cookie,
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()) as {
+        etag: string;
+        price: unknown;
+        availability: { prices: string; benchmarks: string };
+      };
+    };
+    const write = (dryRun: boolean) =>
+      m.send('/management/v1/registered-models/evidence/write', {
+        method: 'POST',
+        cookie: writer.cookie,
+        csrf: writer.csrf,
+        body: {
+          modelId: 'mg-model',
+          expectedEtag: initialEtag,
+          dryRun,
+          action: 'import',
+          reviewed: true,
+          price: {
+            sourceId: 'reviewed',
+            revision: 'r1',
+            inputRate: '1',
+            outputRate: '2',
+            observedAtMs: 10_000,
+            expiresAtMs: 100_000,
+          },
+        },
+      });
+    let initialEtag = '';
+    for (const column of ['input_rate', 'output_rate']) {
+      await m.f.exec(
+        `ALTER TABLE self_service_jev_prices ALTER COLUMN ${column} TYPE numeric(9,2) USING round(${column}::numeric, 2)`,
+      );
+      const degraded = await get();
+      initialEtag = degraded.etag;
+      assert.equal(degraded.price, null);
+      assert.equal(degraded.availability.prices, 'unavailable');
+      assert.equal((await write(true)).status, 503);
+      assert.equal((await write(false)).status, 503);
+      await m.f.exec(
+        `ALTER TABLE self_service_jev_prices ALTER COLUMN ${column} TYPE numeric USING ${column}::numeric`,
+      );
+    }
   } finally {
     await m.close();
   }

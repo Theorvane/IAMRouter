@@ -9,7 +9,6 @@ import { isExecutableProviderDestination } from '../providers/destination-policy
 import { getProviderCatalogEntry } from '../providers/provider-catalog.ts';
 import {
   QUOTA_SOURCE_HEADER_KIND,
-  type QuotaObservation,
   type QuotaScope,
   type QuotaUnit,
   resolveQuotaScope,
@@ -148,6 +147,10 @@ export type ModelEvidenceReadResult =
       readonly status: 'ok';
       readonly body: {
         readonly modelId: string;
+        readonly accountId: string;
+        readonly canonicalOrigin: string;
+        readonly basePath: string;
+        readonly upstreamModelId: string;
         readonly modelRevision: string;
         readonly price: JevPriceEvidenceRow | null;
         readonly benchmarks: readonly JevBenchmarkEvidenceRow[];
@@ -165,6 +168,10 @@ export type ModelEvidenceWriteResult =
       readonly status: 'ok';
       readonly body: {
         readonly modelId: string;
+        readonly accountId: string;
+        readonly canonicalOrigin: string;
+        readonly basePath: string;
+        readonly upstreamModelId: string;
         readonly modelRevision: string;
         readonly price: JevPriceEvidenceRow | null;
         readonly benchmarks: readonly JevBenchmarkEvidenceRow[];
@@ -502,6 +509,17 @@ async function probeEvidenceTable(
   const expectedColumns = EVIDENCE_TABLE_COLUMNS[table]
     .map(([name, type]) => `('${name}','${type}'::regtype)`)
     .join(',');
+  const numericUnconstrained =
+    table === 'self_service_jev_prices'
+      ? `CASE WHEN to_regclass('${table}') IS NOT NULL THEN (
+          SELECT count(*)::int = 2 AND bool_and(a.atttypmod = -1)
+          FROM pg_attribute a
+          WHERE a.attrelid = to_regclass('${table}')
+            AND a.attnum > 0 AND NOT a.attisdropped
+            AND a.atttypid = 'numeric'::regtype
+            AND a.attname IN ('input_rate','output_rate')
+        ) ELSE false END`
+      : 'true';
   const privileged =
     mode === 'read'
       ? `has_table_privilege(current_user, to_regclass('${table}'), 'SELECT')`
@@ -535,7 +553,8 @@ async function probeEvidenceTable(
         WHERE attrelid = to_regclass('${table}')
           AND attnum > 0 AND NOT attisdropped
           AND (attname, atttypid) IN (${expectedColumns})
-      ) ELSE 0 END AS col_count`,
+      ) ELSE 0 END AS col_count,
+      ${numericUnconstrained} AS numeric_unconstrained`,
     [],
   );
   if (result.rows.length !== 1) throw new Error('Evidence probe unavailable');
@@ -545,7 +564,8 @@ async function probeEvidenceTable(
     row.ordinary !== true ||
     row.privileged !== true ||
     row.rls_usable !== true ||
-    Number(row.col_count) !== EVIDENCE_TABLE_COLUMNS[table].length
+    Number(row.col_count) !== EVIDENCE_TABLE_COLUMNS[table].length ||
+    row.numeric_unconstrained !== true
   )
     return 'unavailable';
   return 'available';
@@ -1072,6 +1092,10 @@ export function createJevSelectionEvidenceStore(ports: {
           status: 'ok' as const,
           body: {
             modelId,
+            accountId: binding.accountId,
+            canonicalOrigin: binding.canonicalOrigin,
+            basePath: binding.basePath,
+            upstreamModelId: binding.upstreamModelId,
             modelRevision,
             price: price ? projectPrice(price, nowMs) : null,
             benchmarks: benchmarks.map((row) => projectBenchmark(row, nowMs)),
@@ -1113,8 +1137,12 @@ export function createJevSelectionEvidenceStore(ports: {
                       observed_at_ms::text AS observed_at_ms, expires_at_ms::text AS expires_at_ms
                FROM self_service_jev_quota
                WHERE account_id=$1 AND observed_at_ms <= $2 AND expires_at_ms > $2
-               ORDER BY observed_at_ms DESC, account_id ASC, canonical_origin ASC, base_path ASC,
-                        upstream_model_id ASC, unit ASC
+               ORDER BY self_service_jev_quota.observed_at_ms DESC,
+                        self_service_jev_quota.account_id ASC,
+                        self_service_jev_quota.canonical_origin ASC,
+                        self_service_jev_quota.base_path ASC,
+                        self_service_jev_quota.upstream_model_id ASC,
+                        self_service_jev_quota.unit ASC
                LIMIT 100`,
               [accountId, nowMs],
             );
@@ -1191,15 +1219,14 @@ export function createJevSelectionEvidenceStore(ports: {
     if (mutationsInvalid(mutation)) return { status: 'invalid' };
     try {
       return await durable.transaction(async (tx) => {
-        const nowMs = currentTime();
         await tx.query(PROVIDER_ACCOUNT_ADMISSION_LOCK_SQL, []);
         const resolved = await resolveModelBinding(tx, mutation.modelId);
         if (resolved.status === 'not_found') {
-          await appendAudit(tx, nowMs, context, operation, mutation.modelId, 'not_found');
+          await appendAudit(tx, currentTime(), context, operation, mutation.modelId, 'not_found');
           return { status: 'not_found' as const };
         }
         if (resolved.status !== 'ok') {
-          await appendAudit(tx, nowMs, context, operation, mutation.modelId, 'unavailable');
+          await appendAudit(tx, currentTime(), context, operation, mutation.modelId, 'unavailable');
           return { status: 'unavailable' as const };
         }
         const { binding, modelRevision } = resolved.value;
@@ -1255,9 +1282,11 @@ export function createJevSelectionEvidenceStore(ports: {
           priceResult.availability !== 'available' ||
           benchmarkResult.availability !== 'available'
         ) {
-          await appendAudit(tx, nowMs, context, operation, mutation.modelId, 'unavailable');
+          await appendAudit(tx, currentTime(), context, operation, mutation.modelId, 'unavailable');
           return { status: 'unavailable' as const };
         }
+        // Sample freshness after the admission lock and all blocking reads, immediately before validation.
+        const nowMs = currentTime();
         const existingPrice = priceResult.value ?? null;
         const existingBenchmarks = benchmarkResult.value ?? [];
         const currentEtag = computeEvidenceEtag({
@@ -1471,6 +1500,10 @@ export function createJevSelectionEvidenceStore(ports: {
           status: 'ok' as const,
           body: {
             modelId: mutation.modelId,
+            accountId: binding.accountId,
+            canonicalOrigin: binding.canonicalOrigin,
+            basePath: binding.basePath,
+            upstreamModelId: binding.upstreamModelId,
             modelRevision,
             price: nextPrice ? projectPrice(nextPrice, nowMs) : null,
             benchmarks: nextBenchmarks.map((row) => projectBenchmark(row, nowMs)),
@@ -1514,29 +1547,12 @@ export function createJevSelectionEvidenceStore(ports: {
 
   return {
     recordQuota,
-    recordQuotaObservation: recordQuota,
     flushQuota,
-    flush: flushQuota,
     dispose,
-    close: dispose,
     quotaCounters: () => ({ ...counters }),
-    counters: () => ({ ...counters }),
     readModelEvidence,
     readQuotaObservations,
     writeModelEvidence,
     auditEvidenceOutcome,
   };
-}
-
-export type JevSelectionEvidenceStore = ReturnType<typeof createJevSelectionEvidenceStore>;
-export const createJevEvidenceStore = createJevSelectionEvidenceStore;
-
-export function quotaObservationTrace(observations: readonly QuotaObservation[]): readonly {
-  readonly unit: QuotaUnit;
-  readonly remaining: number;
-}[] {
-  return observations.map((observation) => ({
-    unit: observation.unit,
-    remaining: observation.remaining,
-  }));
 }

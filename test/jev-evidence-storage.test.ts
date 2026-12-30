@@ -344,6 +344,10 @@ test('evidence reads/writes use fixed-scale decimal comparisons, etags, idempote
     const reread = await e.read();
     assert.deepEqual(reread, {
       modelId: written.body.modelId,
+      accountId: written.body.accountId,
+      canonicalOrigin: written.body.canonicalOrigin,
+      basePath: written.body.basePath,
+      upstreamModelId: written.body.upstreamModelId,
       modelRevision: written.body.modelRevision,
       price: written.body.price,
       benchmarks: written.body.benchmarks,
@@ -654,6 +658,96 @@ test('evidence optional scopes recover independently from query-failing views an
     );
     const malformed = await e.read();
     assert.equal(malformed.availability.benchmarks, 'unavailable');
+  } finally {
+    await e.f.close();
+  }
+});
+
+test('constrained numeric rate columns degrade reads and block preview/import writes', async () => {
+  const e = await evidenceFixture();
+  try {
+    const initial = await e.read();
+    for (const column of ['input_rate', 'output_rate']) {
+      await e.f.exec(
+        `ALTER TABLE self_service_jev_prices ALTER COLUMN ${column} TYPE numeric(9,2) USING round(${column}::numeric, 2)`,
+      );
+      const degraded = await e.read();
+      assert.equal(degraded.availability.prices, 'unavailable');
+      assert.equal(degraded.price, null);
+      for (const dryRun of [true, false]) {
+        const result = await e.store.writeModelEvidence(evidenceContext, {
+          action: 'import',
+          modelId: 'evidence-model',
+          expectedEtag: initial.etag,
+          dryRun,
+          price: e.priceInput,
+        });
+        assert.equal(result.status, 'unavailable', `${column} dryRun=${dryRun}`);
+      }
+      await e.f.exec(
+        `ALTER TABLE self_service_jev_prices ALTER COLUMN ${column} TYPE numeric USING ${column}::numeric`,
+      );
+      assert.equal((await e.read()).availability.prices, 'available');
+    }
+  } finally {
+    await e.f.close();
+  }
+});
+
+test('price and benchmark imports sample freshness after admission lock and blocking reads', async () => {
+  const e = await evidenceFixture();
+  try {
+    const initial = await e.read();
+    let now = 10_000;
+    const delayedConnection = {
+      transaction: <T>(
+        callback: (
+          tx: import('../src/storage/postgres-migrations.ts').MigrationTransaction,
+        ) => Promise<T>,
+      ) =>
+        e.f.connection.transaction((tx) =>
+          callback({
+            exec: (sql) => tx.exec(sql),
+            query: async (sql, params) => {
+              if (sql.includes('pg_advisory_xact_lock(1284')) now = 11_000;
+              return tx.query(sql, params);
+            },
+          }),
+        ),
+    };
+    for (const dryRun of [true, false]) {
+      for (const kind of ['price', 'benchmark'] as const) {
+        now = 10_000;
+        const store = createJevSelectionEvidenceStore({
+          connection: delayedConnection,
+          now: () => now,
+        });
+        const result = await store.writeModelEvidence(
+          evidenceContext,
+          kind === 'price'
+            ? {
+                action: 'import',
+                modelId: 'evidence-model',
+                expectedEtag: initial.etag,
+                dryRun,
+                price: { ...e.priceInput, observedAtMs: 9000, expiresAtMs: 10_500 },
+              }
+            : {
+                action: 'import',
+                modelId: 'evidence-model',
+                expectedEtag: initial.etag,
+                dryRun,
+                benchmarks: [{ ...e.benchmarkInput, reviewedAtMs: 9000, expiresAtMs: 10_500 }],
+              },
+        );
+        assert.equal(result.status, 'invalid', `${kind} dryRun=${dryRun}`);
+        await store.dispose();
+      }
+    }
+    const unchanged = await e.read();
+    assert.equal(unchanged.price, null);
+    assert.deepEqual(unchanged.benchmarks, []);
+    assert.equal(unchanged.etag, initial.etag);
   } finally {
     await e.f.close();
   }

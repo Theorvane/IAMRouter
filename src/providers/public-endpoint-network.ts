@@ -336,7 +336,14 @@ export async function sendPinnedJson(
           }
           if ((status >= 200 && status < 300) || status === 429) {
             try {
-              onQuotaObservation?.(response.headersDistinct, status);
+              const observed: unknown = onQuotaObservation?.(response.headersDistinct, status);
+              if (
+                observed !== null &&
+                (typeof observed === 'object' || typeof observed === 'function') &&
+                typeof (observed as { then?: unknown }).then === 'function'
+              ) {
+                Promise.resolve(observed).catch(() => {});
+              }
             } catch {
               // Optional quota evidence must never alter the provider response or failover outcome.
             }

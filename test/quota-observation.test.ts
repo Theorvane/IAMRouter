@@ -4,6 +4,7 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import type { RequestOptions } from 'node:https';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { createPostgresBuiltinProviderAccountsPort } from '../src/gateway/postgres-builtin-provider-accounts.ts';
 import {
   type HttpsRequestPort,
   resolvePublicEndpoint,
@@ -233,6 +234,60 @@ test('network callback receives distinct headers on 2xx and 429 only and isolate
   );
   assert.equal(result.status, 429);
   assert.equal(calls, 1);
+});
+
+test('network callback isolates async rejections without unhandledRejection including truncated 429', async () => {
+  const pin = await resolvePublicEndpoint(
+    { origin: 'https://api.mistral.ai', path: '/v1/chat/completions' },
+    new AbortController().signal,
+    async () => [{ address: '1.1.1.1', family: 4 }],
+  );
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled++;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const response = new EventEmitter();
+    Object.assign(response, {
+      statusCode: 429,
+      headers: {},
+      headersDistinct: { 'x-ratelimit-remaining-requests': ['0'] },
+      destroy: () => response,
+    });
+    const port: HttpsRequestPort = (_options, receive) => {
+      const request = new EventEmitter();
+      Object.assign(request, {
+        end: () => {
+          receive(response as unknown as IncomingMessage);
+          response.emit('data', Buffer.from('partial-error-body'));
+          response.emit('close');
+        },
+        destroy: () => request,
+      });
+      return request as unknown as ClientRequest;
+    };
+    const result = await sendPinnedJson(
+      pin,
+      new Uint8Array(),
+      'synthetic-key',
+      new AbortController().signal,
+      {
+        maxResponseBytes: 1024,
+        maxErrorBodyBytes: 1024,
+        onResponseStarted: () => {},
+        onQuotaObservation: () => Promise.reject(new Error('async observer failure')) as never,
+        request: port,
+      },
+    );
+    assert.equal(result.status, 429);
+    assert.equal(result.errorBodyComplete, false);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });
 
 test('coalescing store writes latest quota rows, enforces tie policy, capacity, expiry, lock mismatch and disposal', async () => {
@@ -533,6 +588,76 @@ test('quota store isolates missing tables and database failures without throwing
     await brokenStore.flushQuota();
     assert.ok(brokenStore.quotaCounters().unavailable >= 1);
     await brokenStore.dispose();
+  } finally {
+    await f.close();
+  }
+});
+
+test('same-millisecond credential rotation bumps account version so queued observations cannot reinsert deleted quota', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const accounts = createPostgresBuiltinProviderAccountsPort({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 10_000,
+    });
+    const created = await accounts.write(actor, {
+      action: 'create',
+      accountId: 'same-ms-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      label: 'Same millisecond account',
+      enabled: true,
+      credential: 'synthetic-initial-secret',
+    });
+    assert.equal(created.status, 'ok');
+    await f.service.writeModel(actor, {
+      action: 'create',
+      allowUnclassified: true,
+      model: {
+        id: 'same-ms-model',
+        accountId: 'same-ms-account',
+        upstreamModelId: 'gpt-4o-mini',
+        basePath: '',
+        enabled: true,
+      },
+    });
+    const store = createJevSelectionEvidenceStore({
+      connection: f.connection,
+      now: () => 10_000,
+    });
+    store.recordQuota({
+      accountId: 'same-ms-account',
+      providerKind: 'cerebras',
+      origin: 'https://api.cerebras.ai',
+      basePath: '',
+      upstreamModelId: 'gpt-4o-mini',
+      updatedAtMs: 10_000,
+      unit: 'tokens',
+      remaining: 5,
+      limitUnits: 10,
+      resetAtMs: 60_000,
+      observedAtMs: 10_000,
+      expiresAtMs: 60_000,
+    });
+    const rotated = await accounts.write(actor, {
+      action: 'rotate-credential',
+      accountId: 'same-ms-account',
+      credential: 'synthetic-rotated-secret',
+    });
+    assert.equal(rotated.status, 'ok');
+    assert.equal(rotated.status === 'ok' && rotated.account.updatedAtMs, 10_001);
+    await store.flushQuota();
+    assert.equal(store.quotaCounters().written, 0);
+    assert.equal(store.quotaCounters().bindingMismatch, 1);
+    const rows = (
+      await f.connection.query(
+        "SELECT count(*)::int AS count FROM self_service_jev_quota WHERE account_id='same-ms-account'",
+        [],
+      )
+    ).rows[0] as { count: number };
+    assert.equal(rows.count, 0);
+    await store.dispose();
   } finally {
     await f.close();
   }
