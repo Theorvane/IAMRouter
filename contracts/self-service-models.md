@@ -146,7 +146,7 @@ A provider limit in credits or neurons cannot be bounded by a request, so calls 
 
 ## Catalogue discovery (#1217)
 
-- At most six upstream list requests run at once per process. Identical requests are coalesced, and a caller that leaves does not cancel the request for others. The deadline starts when a slot is acquired.
+- At most six upstream list requests run at once per process. Identical requests are coalesced, and a caller that leaves does not cancel the request for others. The deadline starts when a slot is acquired. Expiry during the post-DNS credential recheck returns `discovery_timeout`.
 - Successful catalogues are reused for ten minutes and failures for one minute. `refresh:true` bypasses both. The cache key contains a keyed digest of the credential and the current account definition, so rotation or editing invalidates it.
 - `{data}`, `{models}`, `{result}` and bare arrays with `id` or `name` are accepted. Entries with unusable IDs are skipped and counted in `skipped`; a catalogue that echoes a credential is rejected as a whole. `chat:false` marks entries declared or named as non-chat models; they can still be registered.
 - Failures return 503 with one of `discovery_timeout`, `discovery_dns_failed`, `discovery_address_blocked`, `discovery_tls_failed`, `discovery_connection_failed`, `discovery_unauthorized` (401/403), `discovery_not_found` (404), `discovery_rate_limited` (429), `discovery_server_error` (5xx), `discovery_rejected` (any other status, including redirects), `discovery_response_too_large`, `discovery_response_invalid` or `discovery_credential_unavailable`.

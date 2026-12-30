@@ -204,6 +204,48 @@ test('each failure class has its own reason code and a secret-free log entry', a
   }
 });
 
+test('discovery deadline during the post-DNS credential recheck reports timeout', async (t) => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      ms === 20 ? deadline.signal : timeout(ms),
+    );
+    const entries: unknown[] = [];
+    const runtime = runtimeFor(f, {
+      discoveryTimeoutMs: 20,
+      resolveHost: async () => {
+        const account = f.service.account;
+        t.mock.method(
+          f.service,
+          'account',
+          (...args: Parameters<typeof account>) => {
+            deadline.abort();
+            return account(...args);
+          },
+          { times: 1 },
+        );
+        return [{ address: '8.8.8.8', family: 4 }];
+      },
+      log: (entry) => entries.push(entry),
+      httpsRequest: syntheticUpstream(() => ({ status: 200, body: '{}' })),
+    });
+    assert.equal(await reasonOf(runtime.discover('one')), 'discovery_timeout');
+    assert.deepEqual(entries, [
+      {
+        event: 'model_discovery_failed',
+        accountId: 'one',
+        providerKind: 'cerebras',
+        reason: 'discovery_timeout',
+      },
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
 test('catalogues seen in production parse without discarding valid models', () => {
   const ids = (dialect: Parameters<typeof parseModelCatalog>[0], body: unknown) =>
     parseModelCatalog(dialect, body)?.models.map((model) => model.id);

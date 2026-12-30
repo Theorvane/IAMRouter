@@ -3127,6 +3127,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       }),
       signal,
     ).catch(() => {
+      if (signal.aborted) throw new SelfServiceError(503, 'discovery_timeout');
       throw new SelfServiceError(503, 'discovery_credential_unavailable');
     });
     if (!secret) throw new SelfServiceError(503, 'discovery_credential_unavailable');
