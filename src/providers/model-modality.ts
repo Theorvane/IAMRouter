@@ -43,6 +43,7 @@ export type ClassificationSource = 'provider' | 'heuristic' | 'unknown';
 export type InvocationEndpoint = '/v1/chat/completions';
 
 export interface ModelClassification {
+  readonly googleInputOmitted?: true;
   readonly modality: ModelModality;
   readonly subModality?: ModelSubModality;
   readonly inputModalities?: readonly CanonicalIoModality[];
@@ -857,10 +858,18 @@ function classifyDeclared(
             outputModalities: Object.freeze(['image'] as const),
           });
         }
-        return buildClassification('chat', 'provider', {
+        const chat = buildClassification('chat', 'provider', {
           inputModalities: inputModalities ?? Object.freeze(['text'] as const),
           outputModalities: Object.freeze(['text'] as const),
         });
+        // An empty or malformed declaration is still a declaration.
+        const omitted =
+          arch?.input_modalities === undefined &&
+          entry.input_modalities === undefined &&
+          entry.modalities === undefined &&
+          arch?.modality === undefined &&
+          entry.modality === undefined;
+        return omitted ? Object.freeze({ ...chat, googleInputOmitted: true as const }) : chat;
       }
       if (
         methods.has('embedContent') ||
@@ -882,20 +891,6 @@ function classifyDeclared(
   }
 
   if (output) return output;
-
-  // Provider input-only declarations (for example Ollama Cloud's rich `models` envelope) are
-  // interpreted as chat only after all contrary output, capability, label, and endpoint checks.
-  if (
-    label === undefined &&
-    endpoint === undefined &&
-    capability === undefined &&
-    inputModalities !== undefined &&
-    outputModalities === undefined
-  ) {
-    return classifyFromModalities(inputModalities, Object.freeze(['text'] as const), 'provider', {
-      modelId: id,
-    });
-  }
 
   // Cloudflare Workers AI: task.name
   if (dialect === 'cloudflare') {

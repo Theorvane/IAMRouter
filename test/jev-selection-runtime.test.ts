@@ -450,15 +450,33 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
       origin: 'https://integrate.api.nvidia.com',
       credential: 'synthetic-nvidia-secret',
     });
-    const googleModel = 'gemini-2.5-flash';
+    const googleModel = 'gemini-3.8-flash';
     const nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
-    const deniedModel = 'meta/llama-3.2-90b-vision-instruct';
-    await setMetadata('google-one', googleModel, {
-      modality: 'chat',
-      source: 'provider',
-      input: ['text'],
-      output: ['text'],
-    });
+    const deniedModel = 'minimaxai/minimax-m3.1-flash';
+    const discoverGoogle = async (inputs?: string[]) => {
+      const runtime = createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(() => ({
+          status: 200,
+          body: JSON.stringify({
+            models: [
+              {
+                name: `models/${googleModel}`,
+                supportedGenerationMethods: ['generateContent'],
+                input_modalities: inputs,
+              },
+            ],
+          }),
+        })),
+      });
+      const result = await runtime.discover('google-one');
+      assert.equal(result.data[0]?.id, googleModel);
+    };
+    await discoverGoogle();
     await setMetadata('nvidia-one', nvidiaModel, {
       modality: 'chat',
       source: 'heuristic',
@@ -515,8 +533,8 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
           maxAttempts: 2,
           totalTimeoutMs: 5000,
           candidates: [
-            { modelId: 'google-g', priority: 0, weight: 1 },
-            { modelId: 'nvidia-n', priority: 1, weight: 1 },
+            { modelId: 'nvidia-n', priority: 0, weight: 1 },
+            { modelId: 'google-g', priority: 1, weight: 1 },
           ],
         },
       ],
@@ -535,20 +553,21 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
       ],
     });
     let contacted: string[] = [];
-    let onGoogleCall: (() => Promise<void> | void) | undefined;
-    const runtimeFor = (nowMs: number) =>
+    const runtimeFor = (nowMs: number, duringDns?: () => Promise<void>) =>
       createSelfServiceRuntime({
         connection: f.connection,
         models: f.service,
         wrappingKeyFile: f.keyFile,
         now: () => nowMs,
-        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        resolveHost: async () => {
+          await duringDns?.();
+          return [{ address: '8.8.8.8', family: 4 }];
+        },
         httpsRequest: syntheticUpstream(async ({ options, body }) => {
           const path = String(options.path);
           if (path.includes(':generateContent')) {
             const model = /\/models\/([^:]+):generateContent/u.exec(path)?.[1] ?? 'unknown';
             contacted.push(model);
-            if (onGoogleCall) await onGoogleCall();
             return {
               status: 200,
               body: JSON.stringify({
@@ -616,54 +635,64 @@ test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA m
     assert.equal(expiredResult.status, 400, JSON.stringify(expiredResult.body));
     assert.deepEqual(contacted, []);
 
-    // Between attempts, provider metadata can turn explicit text-only and remove a reviewed fallback.
-    await setMetadata('google-one', googleModel, {
-      modality: 'chat',
-      source: 'provider',
-      input: ['text'],
-      output: ['text'],
-    });
     await setMetadata('nvidia-one', nvidiaModel, {
       modality: 'chat',
-      source: 'heuristic',
-      input: ['text'],
+      source: 'provider',
+      input: ['text', 'image'],
       output: ['text'],
     });
-    contacted = [];
-    onGoogleCall = async () => {
-      await setMetadata('nvidia-one', nvidiaModel, {
-        modality: 'chat',
-        source: 'provider',
-        input: ['text'],
-        output: ['text'],
-      });
-    };
-    const fallbackRuntime = createSelfServiceRuntime({
-      connection: f.connection,
-      models: f.service,
-      wrappingKeyFile: f.keyFile,
-      now: () => 1000,
-      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
-      httpsRequest: syntheticUpstream(async ({ options, body }) => {
-        const path = String(options.path);
-        if (path.includes(':generateContent')) {
-          contacted.push(googleModel);
-          if (onGoogleCall) await onGoogleCall();
+    // Refresh Google after selection but before fallback. Only omission permits the send.
+    for (const denied of [false, true]) {
+      contacted = [];
+      const fallbackRuntime = createSelfServiceRuntime({
+        connection: f.connection,
+        models: f.service,
+        wrappingKeyFile: f.keyFile,
+        now: () => 1000,
+        resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+        httpsRequest: syntheticUpstream(async ({ options, body }) => {
+          if (String(options.path).includes(':generateContent')) {
+            contacted.push(googleModel);
+          } else {
+            contacted.push((JSON.parse(body) as { model: string }).model);
+            if (denied) await discoverGoogle(['text']);
+          }
           return { status: 503, body: '{"error":"busy"}' };
-        }
-        const model = (JSON.parse(body) as { model: string }).model;
-        contacted.push(model);
-        return { status: 200, body: completion(model) };
-      }),
-    });
-    const changed = await fallbackRuntime.playground(
+        }),
+      });
+      await fallbackRuntime.playground(
+        principal,
+        imageRequest('router/fallback-vision'),
+        new AbortController().signal,
+        `req-reviewed-fallback-${denied}`,
+      );
+      assert.deepEqual(contacted, denied ? [nvidiaModel] : [nvidiaModel, googleModel]);
+    }
+    contacted = [];
+    const explicit = await runtimeFor(1000).playground(
       principal,
-      imageRequest('router/fallback-vision'),
+      imageRequest('router/google-vision'),
       new AbortController().signal,
-      'req-reviewed-fallback',
+      'req-reviewed-google-denied',
     );
-    assert.notEqual(changed.status, 200, JSON.stringify(changed.body));
-    assert.deepEqual(contacted, [googleModel]);
+    assert.equal(explicit.status, 400);
+    assert.deepEqual(contacted, []);
+
+    // A new explicit denial after the attempt gate must still block the pinned send.
+    await discoverGoogle();
+    let refreshed = false;
+    const changed = await runtimeFor(1000, async () => {
+      await discoverGoogle(['text']);
+      refreshed = true;
+    }).playground(
+      principal,
+      imageRequest('router/google-vision'),
+      new AbortController().signal,
+      'req-reviewed-google-send',
+    );
+    assert.equal(refreshed, true);
+    assert.notEqual(changed.status, 200);
+    assert.deepEqual(contacted, []);
   } finally {
     await f.close();
   }

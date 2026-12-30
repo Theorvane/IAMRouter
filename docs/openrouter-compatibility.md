@@ -1,5 +1,9 @@
 # OpenRouter external-client compatibility
 
+## Vision evidence (#1309 / THE-289)
+
+[Self-service discovery](../contracts/self-service-models.md) limits rich catalog joins to Ollama and checks reviewed image support before selection and each send. The existing inline image format and unsupported-request response remain unchanged. This adds no client routes, fields, streaming or tool behavior. IAM, limits, audit, usage and retired OpenRouter execution controls remain unchanged.
+
 ## General-router catalog and closed providers (#1284 / THE-283)
 
 Free mode (`#1281`) is removed: router-models responses contain `generation`/`routers` plus the optional `embeddings` key only when opt-in embeddings is enabled, never `freePlan`; old `action:"free-plan"` saves return `400` without mutation, and legacy optional Free-plan tables are ignored untouched. Provider selection preserves stored metadata for all 42 kinds but exposes only A/A+B general providers and verified supported B-only pairs as actionable; `custom`, C, and retired D (`openrouter`) rows are blocked from registration, discovery, ranking and execution, including existing enabled rows, while remaining readable, disableable and deletable. No new client field, route, protocol adapter, stream, tool or provider import UI is added and no complete compatibility claim follows. See [plan](plans/1284-general-router-catalog.md), [self-service contract](../contracts/self-service-models.md), [discovery contract](../contracts/discovery-policy.md) and [retired destinations](../contracts/retired-provider-destinations.md).

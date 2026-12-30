@@ -30,7 +30,11 @@ export interface VisionSupportQuery {
   readonly classification?:
     | Pick<
         ModelClassification,
-        'modality' | 'classificationSource' | 'inputModalities' | 'outputModalities'
+        | 'googleInputOmitted'
+        | 'modality'
+        | 'classificationSource'
+        | 'inputModalities'
+        | 'outputModalities'
       >
     | undefined;
 }
@@ -91,34 +95,26 @@ function zhipu(modelId: string, citationUrl: string) {
 
 const REVIEWED_ENTRIES: readonly ReviewedVisionModelEntry[] = [
   // Google AI Studio chat models whose official model documentation lists image input.
-  google('gemini-2.5-flash'),
   google('gemini-2.5-flash-lite'),
-  google('gemini-2.5-pro'),
   google('gemini-3-flash-preview'),
   google('gemini-3.1-pro-preview'),
   google('gemini-3.1-flash-lite'),
-  google('gemini-3.1-flash-lite-preview'),
-  google('gemini-3.5-flash'),
   google('gemini-3.5-flash-lite'),
   google('gemini-3.6-flash'),
-  google('gemini-3.7-flash'),
   google('gemini-3.8-flash'),
-  google('gemini-flash-latest', GOOGLE_DOCS),
-  google('gemini-flash-lite-latest', GOOGLE_DOCS),
+  // Hosted IDs and image example: https://gemma.ai/deployment/gemini-api/
   google('gemma-4-26b-a4b-it', GEMMA_DOCS),
   google('gemma-4-31b-it', GEMMA_DOCS),
 
   // NVIDIA NIM hosted models whose official documentation lists image input.
   nvidia(
     'nvidia/nemotron-3.5-super-vl-120b-a12b',
-    `${NVIDIA_DOCS}/nvidia-nemotron-3_5-super-vl-120b-a12b`,
+    `${NVIDIA_BUILD}/nvidia/nemotron-3.5-super-vl-120b-a12b`,
   ),
   nvidia(
     'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     `${NVIDIA_DOCS}/nvidia-nemotron-3-nano-omni-30b-a3b-reasoning`,
   ),
-  nvidia('meta/llama-3.2-90b-vision-instruct', `${NVIDIA_DOCS}/meta-llama-3_2-90b-vision-instruct`),
-  nvidia('google/diffusiongemma-26b-a4b-it', `${NVIDIA_BUILD}/google/diffusiongemma-26b-a4b-it`),
   nvidia('minimaxai/minimax-m3.1-flash', `${NVIDIA_BUILD}/minimaxai/minimax-m3.1-flash`),
   nvidia('nvidia/ising-calibration-1.5-31b', `${NVIDIA_BUILD}/nvidia/ising-calibration-1.5-31b`),
   nvidia('stepfun-ai/step-5-preview', `${NVIDIA_BUILD}/stepfun-ai/step-5-preview`),
@@ -129,7 +125,6 @@ const REVIEWED_ENTRIES: readonly ReviewedVisionModelEntry[] = [
   zhipu('glm-5.3-flashx', `${ZHIPU_DOCS}/guides/vlm/glm-5.3-flash`),
   zhipu('glm-5v-turbo', `${ZHIPU_DOCS}/guides/vlm/glm-5v-turbo`),
   zhipu('glm-4.6v', `${ZHIPU_DOCS}/guides/vlm/glm-4.6v`),
-  zhipu('glm-4.6v-flash', `${ZHIPU_DOCS}/guides/vlm/glm-4.6v`),
 ];
 
 export const REVIEWED_VISION_CATALOG: readonly ReviewedVisionModelEntry[] =
@@ -242,15 +237,14 @@ function googleSynthesizedTextOnly(
 ): boolean {
   if (queryOrigin(query) !== GOOGLE_CANONICAL_ORIGIN) return false;
   if (normalizeBasePath(query.basePath) !== GOOGLE_STORED_BASE_PATH) return false;
-  if (query.providerKind !== undefined && query.providerKind !== 'google') return false;
-  if (query.dialect !== undefined && query.dialect !== 'google') return false;
+  if (query.providerKind !== 'google' || query.dialect !== 'google') return false;
+  if (!classification.googleInputOmitted) return false;
   if (classification.classificationSource !== 'provider' || classification.modality !== 'chat')
     return false;
   const inputs = classification.inputModalities;
   if (inputs?.length !== 1 || inputs[0] !== 'text') return false;
   const outputs = classification.outputModalities;
-  if (outputs && !(outputs.length === 1 && outputs[0] === 'text')) return false;
-  return true;
+  return outputs?.length === 1 && outputs[0] === 'text';
 }
 
 function nonTextMediaOutsideImage(inputs: readonly CanonicalIoModality[] | undefined): boolean {
@@ -265,8 +259,10 @@ function blocksReviewedVision(
   if (classification.modality !== 'chat') return true;
   if (classification.outputModalities?.some((modality) => modality !== 'text') === true)
     return true;
-  if (classification.classificationSource === 'provider') {
-    if (classification.inputModalities?.includes('image') === true) return false;
+  if (
+    classification.classificationSource === 'provider' ||
+    queryOrigin(query) === GOOGLE_CANONICAL_ORIGIN
+  ) {
     return !googleSynthesizedTextOnly(query, classification);
   }
   return nonTextMediaOutsideImage(classification.inputModalities);

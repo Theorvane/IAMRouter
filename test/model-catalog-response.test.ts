@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseModelCatalog } from '../src/providers/model-catalog-response.ts';
 
+const ollama = (body: unknown) => parseModelCatalog('openai', body, 'ollama');
+
 const gemma4Rich = {
   slug: 'gemma4:31b',
   display_name: 'gemma4:31b',
@@ -61,7 +63,7 @@ const liveOllamaEnvelope = {
 };
 
 test('Ollama dual-envelope parser matches data ids to rich slug/id metadata without cross-contamination', () => {
-  const parsed = parseModelCatalog('openai', liveOllamaEnvelope);
+  const parsed = ollama(liveOllamaEnvelope);
   assert.ok(parsed);
   const byId = new Map(parsed.models.map((model) => [model.id, model]));
 
@@ -93,7 +95,7 @@ test('Ollama dual-envelope parser matches data ids to rich slug/id metadata with
 });
 
 test('Ollama dual-envelope parser matches rich entries by id as well as slug and never by prefix', () => {
-  const parsed = parseModelCatalog('openai', {
+  const parsed = ollama({
     object: 'list',
     data: [
       { id: 'gemma4:31b', object: 'model', owned_by: 'ollama' },
@@ -114,7 +116,7 @@ test('Ollama dual-envelope parser matches rich entries by id as well as slug and
 });
 
 test('duplicate rich slugs and conflicting declarations fail closed without mixing models', () => {
-  const parsed = parseModelCatalog('openai', {
+  const parsed = ollama({
     object: 'list',
     data: [
       { id: 'llama-conflict', object: 'model' },
@@ -130,9 +132,7 @@ test('duplicate rich slugs and conflicting declarations fail closed without mixi
   });
   assert.ok(parsed);
   const byId = new Map(parsed.models.map((model) => [model.id, model]));
-  // Ambiguous duplicate slug gets no rich metadata; it falls back to bare classification.
-  assert.notEqual(byId.get('llama-conflict')?.classificationSource, 'provider');
-  assert.equal(byId.get('llama-conflict')?.inputModalities?.includes('image'), false);
+  assert.equal(byId.has('llama-conflict'), false);
   // Data and rich declarations disagree: fail closed to the intersection (text only).
   assert.equal(byId.get('llama-split')?.classificationSource, 'provider');
   assert.deepEqual(byId.get('llama-split')?.inputModalities, ['text']);
@@ -141,13 +141,13 @@ test('duplicate rich slugs and conflicting declarations fail closed without mixi
 });
 
 test('malformed rich rows and non-array models do not break ordinary catalog parsing', () => {
-  const ordinary = parseModelCatalog('openai', {
+  const ordinary = ollama({
     data: [{ id: 'gpt-4o', object: 'model' }],
   });
   assert.equal(ordinary?.models[0]?.modality, 'chat');
   assert.equal(ordinary?.models[0]?.classificationSource, 'heuristic');
 
-  const malformed = parseModelCatalog('openai', {
+  const malformed = ollama({
     object: 'list',
     data: [
       { id: 'gemma4:31b', object: 'model' },
@@ -168,7 +168,7 @@ test('malformed rich rows and non-array models do not break ordinary catalog par
   assert.deepEqual(byId.get('llama-ok')?.inputModalities, ['text', 'image']);
   assert.equal(byId.get('llama-ok')?.classificationSource, 'provider');
 
-  const stringModels = parseModelCatalog('openai', {
+  const stringModels = ollama({
     data: [{ id: 'gpt-4o-mini', object: 'model' }],
     models: 'not-an-array',
   });
@@ -183,7 +183,7 @@ test('malformed rich rows and non-array models do not break ordinary catalog par
 });
 
 test('rich non-chat declarations and supported_in_api false stay excluded from chat vision', () => {
-  const parsed = parseModelCatalog('openai', {
+  const parsed = ollama({
     object: 'list',
     data: [
       { id: 'embed-model', object: 'model' },
@@ -213,4 +213,57 @@ test('rich non-chat declarations and supported_in_api false stay excluded from c
   assert.equal(byId.get('disabled-vision'), undefined);
   assert.equal(byId.get('audio-model')?.chat, false);
   assert.equal(byId.get('audio-model')?.modality, 'audio');
+});
+
+for (const reverse of [false, true]) {
+  test(`Ollama rejects cross-key matches and duplicate exclusions (reverse=${reverse})`, () => {
+    const vision = { input_modalities: ['text', 'image'], output_modalities: ['text'] };
+    const data = [
+      { id: 'a' },
+      { id: 'b' },
+      { id: 'ok' },
+      { id: 'duplicate', ...vision },
+      { id: 'duplicate', input_modalities: ['text'] },
+      { id: 'hidden', ...vision },
+      { id: 'conflict', ...vision },
+    ];
+    const models = [
+      { slug: 'a', id: 'b', ...vision },
+      { slug: 'duplicate', ...vision },
+      { slug: 'hidden', ...vision },
+      { id: 'hidden', supported_in_api: false },
+      { slug: 'conflict', ...vision },
+      { slug: 'conflict', input_modalities: ['text'] },
+    ];
+    if (reverse) {
+      data.reverse();
+      models.reverse();
+    }
+    assert.deepEqual(
+      ollama({ data, models })?.models.map((row) => row.id),
+      ['ok'],
+    );
+  });
+}
+
+test('only Ollama enriches inputs and rich rows never supply free evidence', () => {
+  const body = {
+    data: [{ id: 'llama-chat', price: 'paid' }],
+    models: [{ slug: 'llama-chat', price: 'free', cost: 0, input_modalities: ['text', 'image'] }],
+  };
+  assert.equal(ollama(body)?.models[0]?.freeEvidence, undefined);
+  assert.deepEqual(
+    parseModelCatalog('openai', body),
+    parseModelCatalog('openai', { data: body.data }),
+  );
+});
+
+test('rich text cannot erase base audio output', () => {
+  const result = ollama({
+    data: [{ id: 'llama-chat', output_modalities: ['audio'] }],
+    models: [
+      { slug: 'llama-chat', input_modalities: ['text', 'image'], output_modalities: ['text'] },
+    ],
+  });
+  assert.equal(result?.models[0]?.modality, 'audio');
 });

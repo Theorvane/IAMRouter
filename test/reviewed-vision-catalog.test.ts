@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { UPSTREAM_MODEL_ID } from '../src/providers/model-catalog-response.ts';
+import { parseModelCatalog, UPSTREAM_MODEL_ID } from '../src/providers/model-catalog-response.ts';
 import {
   findReviewedVisionModel,
   normalizeBasePath,
@@ -61,12 +61,13 @@ test('reviewed vision catalog includes the verified Google, NVIDIA, and Zhipu ch
         item.upstreamModelId === id,
     );
   for (const id of [
-    'gemini-2.5-flash',
-    'gemini-2.5-pro',
+    'gemini-3.8-flash',
+    'gemini-2.5-flash-lite',
     'gemini-3-flash-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite',
-    'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
     'gemma-4-31b-it',
     'gemma-4-26b-a4b-it',
   ])
@@ -75,10 +76,27 @@ test('reviewed vision catalog includes the verified Google, NVIDIA, and Zhipu ch
     has('https://integrate.api.nvidia.com', '/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b'),
     true,
   );
-  assert.equal(has('https://api.z.ai', '/api/paas/v4', 'glm-4.6v-flash'), true);
+  assert.equal(has('https://api.z.ai', '/api/paas/v4', 'glm-4.6v'), true);
 
+  assert.equal(REVIEWED_VISION_CATALOG.length, 19);
+  assert.equal(
+    REVIEWED_VISION_CATALOG.find(
+      (row) => row.upstreamModelId === 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    )?.citationUrl,
+    'https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b',
+  );
   const ids = new Set(REVIEWED_VISION_CATALOG.map((item) => item.upstreamModelId));
   for (const skipped of [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash',
+    'gemini-3.7-flash',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+    'meta/llama-3.2-90b-vision-instruct',
+    'google/diffusiongemma-26b-a4b-it',
+    'glm-4.6v-flash',
     'lyria-4',
     'gemini-3.8-flash-tts',
     'gemini-3.8-live',
@@ -164,10 +182,11 @@ test('Google synthesized text-only default can resolve as reviewed, never as pro
     (item) =>
       item.canonicalOrigin === GOOGLE_ORIGIN &&
       item.basePath === GOOGLE_BASE &&
-      item.upstreamModelId === 'gemini-2.5-flash',
+      item.upstreamModelId === 'gemini-3.8-flash',
   );
   assert.ok(googleModel);
   const googleTextOnly = {
+    googleInputOmitted: true as const,
     modality: 'chat' as const,
     classificationSource: 'provider' as const,
     inputModalities: Object.freeze(['text'] as const),
@@ -176,12 +195,14 @@ test('Google synthesized text-only default can resolve as reviewed, never as pro
   const query = {
     canonicalOrigin: GOOGLE_ORIGIN,
     basePath: GOOGLE_BASE,
-    upstreamModelId: 'gemini-2.5-flash',
+    upstreamModelId: 'gemini-3.8-flash',
     nowMs: reviewTime,
     providerKind: 'google',
     dialect: 'google',
     classification: googleTextOnly,
   };
+  const { googleInputOmitted: _omitted, ...legacy } = googleTextOnly;
+  assert.equal(resolveVisionSupport({ ...query, classification: legacy }), undefined);
   const resolved = resolveVisionSupport(query);
   assert.equal(resolved?.source, 'reviewed');
   assert.equal(resolved?.entry?.citationUrl, googleModel.citationUrl);
@@ -205,7 +226,7 @@ test('Google synthesized text-only default can resolve as reviewed, never as pro
   assert.equal(
     resolveVisionSupport({
       ...query,
-      upstreamModelId: 'gemini-2.5-flash-image',
+      upstreamModelId: 'gemini-3.8-flash-image',
       classification: {
         modality: 'image',
         classificationSource: 'provider',
@@ -226,7 +247,7 @@ test('provider positive image evidence stays provider and reviewed entries never
   const positive = resolveVisionSupport({
     canonicalOrigin: GOOGLE_ORIGIN,
     basePath: GOOGLE_BASE,
-    upstreamModelId: 'gemini-2.5-flash',
+    upstreamModelId: 'gemini-3.8-flash',
     nowMs: reviewTime,
     providerKind: 'google',
     dialect: 'google',
@@ -328,4 +349,36 @@ test('provider positive image evidence stays provider and reviewed entries never
     ),
     undefined,
   );
+});
+
+test('reviewed entries do not promote bare Ising or override explicit GLM text input', () => {
+  for (const [providerKind, origin, basePath, id, inputs] of [
+    [
+      'nvidia',
+      'https://integrate.api.nvidia.com',
+      '/v1',
+      'nvidia/ising-calibration-1.5-31b',
+      undefined,
+    ],
+    ['zhipu', 'https://api.z.ai', '/api/paas/v4', 'glm-5.4', ['text']],
+  ] as const) {
+    const classification = parseModelCatalog(
+      'openai',
+      { data: [{ id, input_modalities: inputs }] },
+      providerKind,
+    )?.models[0];
+    assert.ok(classification);
+    assert.equal(classification.modality, inputs ? 'chat' : 'unknown');
+    assert.equal(
+      resolveVisionSupport({
+        providerKind,
+        origin,
+        basePath,
+        upstreamModelId: id,
+        classification,
+        nowMs: reviewTime,
+      }),
+      undefined,
+    );
+  }
 });

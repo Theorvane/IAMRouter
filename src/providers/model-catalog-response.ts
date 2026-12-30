@@ -1,11 +1,8 @@
 import { hasExplicitFreePrice } from './discovery-policy.ts';
 import {
-  type CanonicalIoModality,
-  type ClassificationSource,
   classifyCatalogEntry,
-  type InvocationEndpoint,
-  type ModelModality,
-  type ModelSubModality,
+  classifyModelId,
+  type ModelClassification,
   sanitizeIoModalityList,
 } from './model-modality.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
@@ -14,18 +11,12 @@ import type { SelfServiceDialect } from './self-service-dialect.ts';
 export const UPSTREAM_MODEL_ID = /^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,255}$/u;
 export const MAX_CATALOG_MODELS = 8192;
 
-export interface CatalogEntry {
+export interface CatalogEntry extends ModelClassification {
   readonly id: string;
   /** Explicit upstream zero-price declaration; absent means unknown, never free. */
   readonly freeEvidence?: true;
   /** Present only when the entry is not a routable chat model (`modality !== 'chat'`). */
   readonly chat?: false;
-  readonly modality: ModelModality;
-  readonly subModality?: ModelSubModality;
-  readonly inputModalities?: readonly CanonicalIoModality[];
-  readonly outputModalities?: readonly CanonicalIoModality[];
-  readonly supportedEndpoints: readonly InvocationEndpoint[];
-  readonly classificationSource: ClassificationSource;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -33,34 +24,23 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-type RichCatalogMatch =
-  | { readonly kind: 'entry'; readonly value: Record<string, unknown> }
-  | { readonly kind: 'conflict' };
-
-function buildRichCatalogIndex(
-  rows: readonly unknown[] | undefined,
-): ReadonlyMap<string, RichCatalogMatch> | undefined {
-  if (!rows || rows.length > MAX_CATALOG_MODELS) return undefined;
-  const index = new Map<string, RichCatalogMatch>();
-  const add = (key: string, value: Record<string, unknown>) => {
-    if (!key) return;
-    const existing = index.get(key);
-    if (!existing) {
-      index.set(key, { kind: 'entry', value });
-      return;
-    }
-    // Duplicate identifiers are ambiguous even if their values look alike: never select one
-    // model's modality declaration for another row.
-    if (existing.kind === 'entry') index.set(key, { kind: 'conflict' });
-  };
+function buildRichCatalogIndex(rows: readonly unknown[]) {
+  // null poisons every key of a cross-keyed or duplicate row, in either order.
+  const index = new Map<string, Record<string, unknown> | null>();
   for (const row of rows) {
     const entry = record(row);
     if (!entry) continue;
-    const keys = new Set<string>();
-    for (const candidate of [entry.slug, entry.id]) {
-      if (typeof candidate === 'string' && candidate.length > 0) keys.add(candidate);
+    const keys = new Set(
+      [entry.slug, entry.id].filter(
+        (key): key is string => typeof key === 'string' && key.length > 0,
+      ),
+    );
+    for (const key of keys) {
+      index.set(
+        key,
+        keys.size > 1 || index.has(key) || entry.supported_in_api === false ? null : entry,
+      );
     }
-    for (const key of keys) add(key, entry);
   }
   return index;
 }
@@ -74,13 +54,20 @@ function declaredInputLists(entry: Record<string, unknown>): readonly unknown[][
 }
 
 function mergeCatalogEntries(
+  id: string,
   dataEntry: Record<string, unknown>,
   richEntry: Record<string, unknown>,
 ): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...dataEntry, ...richEntry };
-  if (typeof dataEntry.id === 'string') merged.id = dataEntry.id;
-  const declarations = [...declaredInputLists(dataEntry), ...declaredInputLists(richEntry)];
-  if (declarations.length === 0) return merged;
+  const merged = { ...dataEntry };
+  const richOutputs = richEntry.output_modalities;
+  if (Array.isArray(richOutputs)) {
+    merged.output_modalities = [
+      ...(Array.isArray(dataEntry.output_modalities) ? dataEntry.output_modalities : []),
+      ...richOutputs,
+    ];
+  }
+  if (!Array.isArray(richEntry.input_modalities)) return merged;
+  const declarations = [...declaredInputLists(dataEntry), richEntry.input_modalities];
 
   // Every declaration must agree on image input. Conflicting or malformed declarations fail
   // closed to their canonical intersection, never to the richest list.
@@ -90,12 +77,20 @@ function mergeCatalogEntries(
     return Object.freeze(common.filter((token) => allowed.has(token)));
   });
   merged.input_modalities = resolved;
-  const architecture = record(dataEntry.architecture) ?? record(richEntry.architecture);
+  // Infer chat only for matched rich inputs, after excluding known non-chat IDs.
+  const fallback = classifyModelId(id);
+  if (
+    resolved.includes('text') &&
+    (fallback.modality === 'chat' || fallback.classificationSource === 'unknown')
+  ) {
+    merged.output_modalities ??= ['text'];
+  }
+  const architecture = record(dataEntry.architecture);
   if (architecture) {
     const { input_modalities: _input, ...architectureWithoutInput } = architecture;
     merged.architecture = architectureWithoutInput;
   }
-  const modalities = record(dataEntry.modalities) ?? record(richEntry.modalities);
+  const modalities = record(dataEntry.modalities);
   if (modalities) {
     const { input: _input, ...modalitiesWithoutInput } = modalities;
     merged.modalities = modalitiesWithoutInput;
@@ -112,6 +107,7 @@ function mergeCatalogEntries(
 export function parseModelCatalog(
   dialect: SelfServiceDialect,
   body: unknown,
+  providerKind?: string,
 ): { readonly models: readonly CatalogEntry[]; readonly skipped: number } | undefined {
   const envelope = record(body);
   let rows: readonly unknown[] | undefined;
@@ -120,14 +116,17 @@ export function parseModelCatalog(
     rows = body;
   } else if (Array.isArray(envelope?.data)) {
     rows = envelope.data;
-    if (Array.isArray(envelope.models)) richRows = envelope.models;
+    if (providerKind === 'ollama' && dialect === 'openai' && Array.isArray(envelope.models))
+      richRows = envelope.models;
   } else if (Array.isArray(envelope?.models)) {
     rows = envelope.models;
   } else if (Array.isArray(envelope?.result)) {
     rows = envelope.result;
   }
   if (!rows || rows.length > MAX_CATALOG_MODELS) return undefined;
-  const richIndex = buildRichCatalogIndex(richRows);
+  if (richRows && richRows.length > MAX_CATALOG_MODELS) return undefined;
+  const richIndex = richRows && buildRichCatalogIndex(richRows);
+  const seen = new Set<string>();
   const models = new Map<string, CatalogEntry>();
   let skipped = 0;
   for (const row of rows) {
@@ -136,31 +135,39 @@ export function parseModelCatalog(
     const raw =
       dialect === 'cloudflare' || dialect === 'google' ? base?.name : (base?.id ?? base?.name);
     const id = typeof raw === 'string' ? raw.replace(/^models\//u, '') : '';
-    const matchKey =
-      typeof base?.id === 'string' && base.id.length > 0
-        ? base.id
-        : typeof base?.name === 'string' && base.name.length > 0
-          ? base.name
-          : undefined;
-    const match = matchKey === undefined ? undefined : richIndex?.get(matchKey);
-    if (match?.kind === 'entry' && match.value.supported_in_api === false) {
-      skipped++;
-      continue;
-    }
     if (!base || !UPSTREAM_MODEL_ID.test(id)) {
       skipped++;
       continue;
     }
-    const entry = match?.kind === 'entry' ? mergeCatalogEntries(base, match.value) : base;
+    const match = typeof base.id === 'string' ? richIndex?.get(base.id) : undefined;
+    if (richIndex) {
+      const duplicate = seen.has(id);
+      seen.add(id);
+      if (duplicate || match === null || base.supported_in_api === false) {
+        if (models.delete(id)) skipped++;
+        skipped++;
+        continue;
+      }
+    }
+    const entry = match ? mergeCatalogEntries(id, base, match) : base;
     const classification = classifyCatalogEntry(dialect, id, entry);
+    // A known chat ID with a provider denial must not fall back to reviewed vision.
+    const denied =
+      (providerKind === 'nvidia' || providerKind === 'zhipu') &&
+      classification.modality === 'chat' &&
+      classification.classificationSource === 'heuristic' &&
+      declaredInputLists(base)
+        .map(sanitizeIoModalityList)
+        .find((list) => list && !list.includes('image'));
     if (!models.has(id)) {
       models.set(id, {
         id,
-        ...(hasExplicitFreePrice(entry) ? { freeEvidence: true as const } : {}),
+        ...(hasExplicitFreePrice(base) ? { freeEvidence: true as const } : {}),
         ...(classification.modality === 'chat' ? {} : { chat: false as const }),
         ...classification,
+        ...(denied ? { classificationSource: 'provider' as const, inputModalities: denied } : {}),
       });
-    } else if (!hasExplicitFreePrice(entry)) {
+    } else if (!hasExplicitFreePrice(base)) {
       const previous = models.get(id);
       if (previous?.freeEvidence) {
         const { freeEvidence: _free, ...withoutEvidence } = previous;

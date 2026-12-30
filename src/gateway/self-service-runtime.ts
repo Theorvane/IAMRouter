@@ -3208,7 +3208,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     } catch {
       throw new SelfServiceError(503, 'discovery_response_invalid');
     }
-    const catalog = parseModelCatalog(account.dialect, parsed);
+    const catalog = parseModelCatalog(account.dialect, parsed, account.providerKind);
     if (
       !catalog?.models ||
       catalog.models.some(

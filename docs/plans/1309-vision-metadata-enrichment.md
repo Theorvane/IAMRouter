@@ -24,8 +24,8 @@
 ## Design
 
 - Proposed flow and affected components:
-  - `src/providers/model-catalog-response.ts`: detect dual `data` + `models` envelopes, build exact `slug`/`id` rich index with duplicate conflict poisoning, merge scalar fields and sanitized input declarations with intersection on conflicts, and skip `supported_in_api: false` entries. Existing single-envelope providers keep prior behavior.
-  - `src/providers/model-modality.ts`: when a provider entry declares only input modalities and no contrary output/capability/label evidence, classify it as provider chat with that input list and text output. Google's synthesized default remains the existing code path.
+  - `src/providers/model-catalog-response.ts`: join only Ollama dual envelopes by exact ID. Exclude duplicate, cross-keyed and disabled matches. Intersect input declarations, retain contrary outputs and read prices only from base rows. Single-envelope inputs cannot promote non-chat IDs.
+  - `src/providers/model-modality.ts`: when a matched Ollama rich row declares only input modalities and no contrary output/capability/label evidence, classify it as provider chat with that input list and text output. Only confirmed Google generateContent omissions may use the synthesized default. Encode omission as `[]` in the existing input JSON array (previous writers emitted only nonempty lists or SQL NULL). Reject legacy text, NULL, malformed and explicit declarations for the exception.
   - `src/providers/reviewed-vision-catalog.ts`: frozen reviewed table plus exact normalized lookup and `resolveVisionSupport` helper returning `{ source: "provider" }` or `{ source: "reviewed", entry }`; enforces expiry, exact binding, Google synthesized-default distinction, and provider denial precedence.
   - `src/gateway/self-service-runtime.ts`: replace the provider-only boolean gate with the resolver using fresh classification, fresh account origin/dialect, registered model base path/ID, and `now()` at pre-selection, `beforeAttempt`, and send recheck.
 - Alternatives considered and reason for the choice:
@@ -33,8 +33,14 @@
   - Persisting reviewed entries in the optional metadata table was rejected by the zero-migration constraint; an immutable server table with expiry keeps review provenance and rollback simple.
   - Broad prefix/model-name matching was rejected because it could send private images to text-only or non-chat models.
 - Open decisions and dependencies:
-  - Roster is intentionally conservative: includes only live-listed/officially documented image-input chat models whose official docs were verified on 2026-12-31; skipped models are listed in the PR for owner review. Google entries use the self-service stored base path `/v1` (the Google adapter maps to `/v1beta`); changing that stored base path does not match the immutable entry. Reviewed entries expire 2027-06-28 and require re-review.
+  - Roster is intentionally conservative: includes only live-listed/officially documented image-input chat models whose official docs were reviewed on 2026-12-30; skipped models are listed in the PR for owner review. Google entries use the self-service stored base path `/v1` (the Google adapter maps to `/v1beta`); changing that stored base path does not match the immutable entry. Reviewed entries expire 2027-06-28 and require re-review.
   - Links: `contracts/self-service-models.md`, `docs/PRD.md`, `docs/acceptance.md`.
+
+## Round 1 review
+
+- Keep 19 exact entries (9 Google, 5 NVIDIA, 5 Zhipu) as listed in the [catalog](../../src/providers/reviewed-vision-catalog.ts). Pair the Gemma card with the [deployment guide](https://gemma.ai/deployment/gemini-api/). Use the [hosted NVIDIA example](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b) for Super VL. Bare Ising remains unknown.
+- Withhold pending exact hosted evidence `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-3.1-flash-lite-preview`, `gemini-3.5-flash`, `gemini-3.7-flash`, `gemini-flash-latest`, `gemini-flash-lite-latest`, `meta/llama-3.2-90b-vision-instruct`, `google/diffusiongemma-26b-a4b-it`, `glm-4.6v-flash`.
+- Reproduce Google omission versus denial via discovery, storage and fallback, both orders of ambiguous joins, rich pricing/output conflicts, single-envelope non-chat regressions and the exact roster before implementing corrections.
 
 ## TDD plan
 

@@ -743,7 +743,12 @@ export function createSelfServiceModels(
     if (!isModelModality(modality)) return undefined;
     const rawSub = row.sub_modality;
     const subModality = isModelSubModality(rawSub) ? rawSub : undefined;
-    const inputModalities = sanitizeIoModalityList(row.input_modalities);
+    // Earlier writers stored only nonempty sanitized lists or NULL. Reserve [] for
+    // confirmed Google omissions and restore the synthesized text default on read.
+    const omitted = Array.isArray(row.input_modalities) && row.input_modalities.length === 0;
+    const inputModalities = omitted
+      ? Object.freeze(['text'] as const)
+      : sanitizeIoModalityList(row.input_modalities);
     const outputModalities = sanitizeIoModalityList(row.output_modalities);
     const rawSource = row.classification_source;
     const classificationSource: ClassificationSource =
@@ -754,6 +759,7 @@ export function createSelfServiceModels(
       modality === 'chat' ? Object.freeze(['/v1/chat/completions'] as const) : Object.freeze([]);
     return Object.freeze({
       modality,
+      ...(omitted ? { googleInputOmitted: true as const } : {}),
       ...(subModality !== undefined ? { subModality } : {}),
       ...(inputModalities !== undefined ? { inputModalities } : {}),
       ...(outputModalities !== undefined ? { outputModalities } : {}),
@@ -804,7 +810,12 @@ export function createSelfServiceModels(
         modality: normalized.modality,
         ...(normalized.subModality !== undefined ? { subModality: normalized.subModality } : {}),
         ...(normalized.inputModalities !== undefined
-          ? { inputModalities: normalized.inputModalities }
+          ? {
+              inputModalities:
+                providerKind === 'google' && entry.googleInputOmitted
+                  ? []
+                  : normalized.inputModalities,
+            }
           : {}),
         ...(normalized.outputModalities !== undefined
           ? { outputModalities: normalized.outputModalities }
