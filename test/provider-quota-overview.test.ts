@@ -9,8 +9,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';
 import { hashManagementPassword } from '../src/identity/builtin-management-password.ts';
 import { createBuiltinManagementStore } from '../src/identity/postgres-builtin-management.ts';
+import { readOverviewSummary } from '../src/management/overview-summary.ts';
 import { createEncryptedProviderStore } from '../src/storage/encrypted-provider-storage.ts';
 import type { PostgresConnection } from '../src/storage/postgres-connection.ts';
+import { buildUsageRecord } from '../src/usage/record-usage.ts';
 import { applyPgliteTestMigrations } from './helpers/apply-test-migrations.ts';
 
 const origin = 'https://management.synthetic.test';
@@ -914,4 +916,167 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
     await db.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+const GOOGLE_OVERVIEW_NOW = Date.UTC(2026, 11, 18, 12, 0, 0);
+
+function overviewGoogleClient(records: readonly unknown[], accounts: readonly unknown[]) {
+  const sortedAccounts = [...accounts].sort((a, b) =>
+    String((a as { account_id: string }).account_id).localeCompare(
+      String((b as { account_id: string }).account_id),
+    ),
+  );
+  return {
+    async query(sql: string) {
+      if (sql.includes('FROM usage_records'))
+        return { rows: records.map((record) => ({ record })) };
+      if (sql.includes('FROM reservation_principals')) return { rows: [] };
+      if (sql.includes('to_regclass')) return { rows: [{ exists: true }] };
+      if (sql.includes('information_schema.columns')) {
+        return { rows: [{ column_name: 'quota_limit' }] };
+      }
+      if (sql.includes('FROM management_provider_accounts')) return { rows: sortedAccounts };
+      return { rows: [] };
+    },
+  };
+}
+
+function overviewGoogleAccount(
+  accountId: string,
+  billingTier: 'free' | 'payg' | 'capped',
+  quota: { unit?: string; limit?: string | null; resetPolicy?: string } = {},
+) {
+  return {
+    account_id: accountId,
+    provider_kind: 'google',
+    label: accountId,
+    enabled: true,
+    billing_tier: billingTier,
+    quota_unit: quota.unit ?? null,
+    quota_limit: quota.limit ?? null,
+    quota_reset_policy: quota.resetPolicy ?? null,
+    cooldown_until_ms: null,
+  };
+}
+
+function overviewGoogleUsage(input: {
+  requestId: string;
+  accountId: string;
+  actualInferenceProviderId?: string;
+  selectedCandidateId?: string;
+}) {
+  return buildUsageRecord({
+    principalId: 'human:overview-admin',
+    credentialId: 'cred-google-overview',
+    policyVersions: [{ id: 'overview-admin', version: 'v1' }],
+    requestId: input.requestId,
+    attemptId: `${input.requestId}-att`,
+    modelAlias: 'google/default',
+    routeKind: 'managed',
+    upstreamModelId: 'gemini-3-flash',
+    selectedCandidateId: input.selectedCandidateId ?? input.accountId,
+    actualInferenceProviderId: input.actualInferenceProviderId ?? input.accountId,
+    occurredAt: GOOGLE_OVERVIEW_NOW - 60_000,
+    latencyMs: 100,
+    outcome: 'succeeded',
+    possiblyBilled: false,
+    possibleDuplicate: false,
+    providerUsage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+  });
+}
+
+test('Google Overview usage tier follows contributing accounts across ID order and mixed traffic', async () => {
+  const admin = {
+    id: 'human:overview-admin',
+    statements: [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }],
+    policyVersions: [],
+  };
+  const readGoogleOverview = async (
+    accounts: readonly ReturnType<typeof overviewGoogleAccount>[],
+    records: readonly ReturnType<typeof overviewGoogleUsage>[],
+  ) => {
+    const result = await readOverviewSummary(
+      overviewGoogleClient(records, accounts),
+      admin,
+      GOOGLE_OVERVIEW_NOW,
+    );
+    assert.equal(result.status, 'ok');
+    if (result.status !== 'ok') throw new Error('expected Overview success');
+    const usage = result.body.providerUsage.providers.find((row) => row.providerId === 'google');
+    assert.ok(usage);
+    const legacyQuotas = result.body.providerQuotas.filter((row) => row.providerKind === 'google');
+    const googlePool = result.body.providerUsage.freePool.providers.find(
+      (row) => row.providerId === 'google',
+    );
+    return { body: result.body, usage, legacyQuotas, googlePool };
+  };
+  const payg = overviewGoogleAccount('google-b', 'payg');
+  const legacyZ = overviewGoogleAccount('google-z', 'free', {
+    unit: 'RPD',
+    limit: '1500',
+    resetPolicy: 'midnight_pt',
+  });
+
+  const trailingLegacy = await readGoogleOverview(
+    [payg, legacyZ],
+    [overviewGoogleUsage({ requestId: 'google-payg-z', accountId: 'google-b' })],
+  );
+  assert.equal(trailingLegacy.usage.billingTier, 'payg');
+  assert.equal(trailingLegacy.usage.isFreeTier, false);
+  assert.equal(trailingLegacy.legacyQuotas.length, 1);
+  assert.equal(trailingLegacy.legacyQuotas[0]?.accountId, 'google-z');
+  assert.equal(trailingLegacy.legacyQuotas[0]?.kind, 'free');
+  assert.equal(trailingLegacy.legacyQuotas[0]?.limit, 1500);
+  assert.equal(trailingLegacy.legacyQuotas[0]?.used, 0);
+  assert.equal(trailingLegacy.body.providerUsage.freePool.totalCapacity, 1500);
+  assert.equal(trailingLegacy.googlePool?.limit, 1500);
+
+  const leadingLegacy = await readGoogleOverview(
+    [
+      payg,
+      overviewGoogleAccount('google-0', 'free', {
+        unit: 'RPD',
+        limit: '1500',
+        resetPolicy: 'midnight_pt',
+      }),
+    ],
+    [
+      overviewGoogleUsage({
+        requestId: 'google-payg-0',
+        accountId: 'google-b',
+        actualInferenceProviderId: 'google',
+        selectedCandidateId: 'google-b',
+      }),
+    ],
+  );
+  assert.equal(leadingLegacy.usage.billingTier, 'payg');
+  assert.equal(leadingLegacy.usage.isFreeTier, false);
+  assert.equal(leadingLegacy.legacyQuotas.length, 1);
+  assert.equal(leadingLegacy.legacyQuotas[0]?.accountId, 'google-0');
+  assert.equal(leadingLegacy.legacyQuotas[0]?.limit, 1500);
+  assert.equal(leadingLegacy.body.providerUsage.freePool.totalCapacity, 1500);
+
+  const mixed = await readGoogleOverview(
+    [payg, legacyZ],
+    [
+      overviewGoogleUsage({ requestId: 'google-mixed-b', accountId: 'google-b' }),
+      overviewGoogleUsage({ requestId: 'google-mixed-z', accountId: 'google-z' }),
+    ],
+  );
+  assert.equal(mixed.usage.tokens, 20);
+  assert.equal(mixed.usage.requests, 2);
+  assert.equal(mixed.usage.billingTier, 'payg');
+  assert.equal(mixed.usage.isFreeTier, false);
+  assert.equal(mixed.legacyQuotas[0]?.limit, 1500);
+  assert.equal(mixed.legacyQuotas[0]?.used, 1);
+  assert.equal(mixed.body.providerUsage.freePool.totalCapacity, 1500);
+  assert.equal(mixed.body.providerUsage.freePool.totalUsed, 1);
+
+  const freeOnly = await readGoogleOverview(
+    [payg, legacyZ],
+    [overviewGoogleUsage({ requestId: 'google-free-z', accountId: 'google-z' })],
+  );
+  assert.equal(freeOnly.usage.billingTier, 'free');
+  assert.equal(freeOnly.usage.isFreeTier, true);
+  assert.equal(freeOnly.legacyQuotas[0]?.used, 1);
 });

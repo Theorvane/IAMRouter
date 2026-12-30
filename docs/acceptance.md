@@ -42,7 +42,7 @@
 ## Google account default tier (#1287 / THE-291)
 
 - Creating a Google AI Studio account without an explicit cap persists `standard` / `payg` with null quota unit, limit, and reset policy; creating with `billingTier: "payg"` stays uncapped, while an explicit `quotaLimit: 1500` persists as `capped` and still blocks admission after 1,500 prior requests without upstream contact.
-- Default and explicit PAYG Google accounts after 1,500 prior liabilities still admit attempt 1,501, do not appear in Overview remaining-quota or free-capacity pools, and are reported with `isFreeTier: false`. Paid/unpriced Gemini models still sync, enable, and route through the native Google adapter.
+- Default and explicit PAYG Google accounts after 1,500 prior liabilities still admit attempt 1,501, do not appear in Overview remaining-quota or free-capacity pools, and are reported with `isFreeTier: false`. Paid/unpriced Gemini models still sync, enable, and route through the native Google adapter. Overview classifies usage by contributing account before provider grouping, labels a combined bucket Free only when all contributing usage is free regardless of account ID order, and retains legacy free accounts' 1,500 RPD capacity.
 - Existing stored Google accounts are not auto-migrated and keep their saved tier/cap until an administrator updates them individually. Focused red/green coverage spans `test/free-tier-provider-catalog.test.ts`, `test/provider-quota-overview.test.ts`, `test/self-service-models.test.ts`, `test/builtin-management-dashboard-ui.test.ts`, and `test/management-shadcn-ui.test.ts`; see [plan](plans/1287-google-default-general-tier.md).
 
 ## Accessible model selection (#1222)
