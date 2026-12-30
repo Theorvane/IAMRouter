@@ -60,6 +60,7 @@ export function probabilityFixture(
     transportFails?: boolean;
     mutate?: () => void;
     gate?: 'auth' | 'implicit' | 'model' | 'provider' | 'limit' | 'selection' | 'audit' | 'usage';
+    upstreamModelId?: string;
   } = {},
 ) {
   const records: UsageRecord[] = [],
@@ -69,11 +70,12 @@ export function probabilityFixture(
     routes = 0;
   const mode = options.mode ?? 'text';
   const wireKind = nativeFixtureKind(kind);
+  const upstreamModelId = options.upstreamModelId ?? 'upstream-model';
   const candidate = {
     id: 'candidate',
     kind: kind === 'openrouter' ? ('delegated' as const) : ('managed' as const),
     providerId: 'provider',
-    upstreamModelId: 'upstream-model',
+    upstreamModelId,
   };
   const transport = {
     resolveSecret: async () => {
@@ -92,7 +94,7 @@ export function probabilityFixture(
               ? 'https://api.openai.com/v1/chat/completions'
               : wireKind === 'anthropic'
                 ? 'https://api.anthropic.com/v1/messages'
-                : `https://generativelanguage.googleapis.com/v1beta/models/upstream-model:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
+                : `https://generativelanguage.googleapis.com/v1beta/models/${upstreamModelId}:${options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
       );
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       if (options.transportFails) return new Response('private upstream error', { status: 500 });
@@ -113,7 +115,7 @@ export function probabilityFixture(
       const payload = {
         id: 'completion',
         created: 42,
-        model: 'upstream-model',
+        model: upstreamModelId,
         system_fingerprint: null,
         choices: [
           {
@@ -173,7 +175,7 @@ export function probabilityFixture(
         : createRegisteredDirectFunctionStreamInvoker(directPorts),
     delegatedText = createOpenRouterTextStreamInvoker(delegatedPorts),
     delegatedFunction = createOpenRouterFunctionStreamInvoker(delegatedPorts);
-  const attempt = { upstreamModelId: 'upstream-model', authorizedProviderSlugs: ['provider'] };
+  const attempt = { upstreamModelId, authorizedProviderSlugs: ['provider'] };
   const ports: ChatHandlerPorts<unknown> = {
     newRequestId: () => 'req-probabilities',
     authenticate: async () =>

@@ -198,6 +198,15 @@ function verifiedGoogleTransport(registration: DirectProviderRegistration): bool
   );
 }
 
+/** Local documented cache-capable model subset for verified official OpenAI transports. */
+function openAiCacheCapableModel(model: string): boolean {
+  return /^(?:gpt-(?:4o|4\.[1-9]|5)(?:$|[-.])|o[134](?:$|[-.]))/u.test(model);
+}
+/** Local documented cache-capable model subset for verified official Anthropic transports. */
+function anthropicCacheCapableModel(model: string): boolean {
+  return /^claude-(?:3(?:$|[-.])|(?:opus|sonnet|haiku)-(?:3|4|5)(?:$|[-.]))/u.test(model);
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1205,12 +1214,15 @@ export interface DirectRequestSnapshot {
 /** Pure pre-secret request snapshot shared by dispatch and candidate compatibility checks. */
 export function snapshotDirectChatRequest(
   registration: DirectProviderRegistration,
+  upstreamModelId: string,
   request: ChatRequest,
   streaming: DirectChatStreamingMode = false,
 ): DirectRequestSnapshot {
   const verifiedOpenAi = verifiedOpenAiTransport(registration);
   const verifiedAnthropic = verifiedAnthropicTransport(registration);
   const verifiedGoogle = verifiedGoogleTransport(registration);
+  const verifiedOpenAiCache = verifiedOpenAi && openAiCacheCapableModel(upstreamModelId);
+  const verifiedAnthropicCache = verifiedAnthropic && anthropicCacheCapableModel(upstreamModelId);
   let logprobControls: ReturnType<typeof snapshotLogprobControls>;
   let prediction: ReturnType<typeof snapshotPrediction>;
   let modalities: ReturnType<typeof snapshotTextModalities>;
@@ -1237,11 +1249,11 @@ export function snapshotDirectChatRequest(
     modalities = snapshotTextModalities(request.modalities);
     if (modalities !== undefined && registration.kind !== 'openai') fail('other');
     cacheOptions = snapshotPromptCacheOptions(request.prompt_cache_options);
-    if (cacheOptions !== undefined && (!verifiedOpenAi || cacheOptions.ttl === '12h'))
+    if (cacheOptions !== undefined && (!verifiedOpenAiCache || cacheOptions.ttl === '12h'))
       fail('other');
     cacheControl = snapshotCacheControl(request.cache_control);
     validateCacheOptionsControls(cacheOptions, cacheControl);
-    if (cacheControl !== undefined && !verifiedAnthropic) fail('other');
+    if (cacheControl !== undefined && !verifiedAnthropicCache) fail('other');
     googleCache = snapshotGoogleCacheOptions(request.google_cache);
     if (googleCache !== undefined && !verifiedGoogle) fail('other');
     if (googleCache?.mode === 'create' && streaming !== false) fail('other');
@@ -1249,7 +1261,7 @@ export function snapshotDirectChatRequest(
     if (metadata !== undefined && registration.kind !== 'openai') fail('other');
     user = snapshotClientUser(request.user);
     promptCacheKey = snapshotPromptCacheKey(request.prompt_cache_key);
-    if (promptCacheKey !== undefined && !verifiedOpenAi) fail('other');
+    if (promptCacheKey !== undefined && !verifiedOpenAiCache) fail('other');
     if (user !== undefined && registration.kind !== 'openai') fail('other');
     logprobControls = snapshotLogprobControls(request.logprobs, request.top_logprobs);
     if (
@@ -1372,10 +1384,10 @@ export function snapshotDirectChatRequest(
   try {
     messages = snapshotChatMessages(request.messages);
     validatePromptCacheHistory(cacheControl, messages, cacheOptions, tools);
-    if (tools?.some((tool) => tool.cache_control !== undefined) && !verifiedAnthropic)
+    if (tools?.some((tool) => tool.cache_control !== undefined) && !verifiedAnthropicCache)
       fail('other');
-    if (hasPromptCacheBreakpoints(messages) && !verifiedOpenAi) fail('other');
-    if (hasBlockCacheControls(messages) && !verifiedAnthropic) fail('other');
+    if (hasPromptCacheBreakpoints(messages) && !verifiedOpenAiCache) fail('other');
+    if (hasBlockCacheControls(messages) && !verifiedAnthropicCache) fail('other');
     validatePredictionControls(prediction, {
       tools,
       toolChoice,
@@ -1471,14 +1483,38 @@ export function snapshotDirectChatRequest(
   };
 }
 
-/** Pre-dispatch compatibility check using the same pure snapshot as the transport. */
+/** Pre-dispatch compatibility check including candidate-specific wire preparation. */
 export function isDirectRequestCompatible(
   registration: DirectProviderRegistration,
+  candidate: RouteCandidate,
   request: ChatRequest,
   streaming: DirectChatStreamingMode = false,
 ): boolean {
   try {
-    snapshotDirectChatRequest(registration, request, streaming);
+    const snapshot = snapshotDirectChatRequest(
+      registration,
+      candidate.upstreamModelId,
+      request,
+      streaming,
+    );
+    if (snapshot.googleCache?.mode === 'create') {
+      if (streaming !== false) return false;
+      const { suffixMessages } = buildGoogleCacheFromSnapshot(candidate, snapshot);
+      const continuation = googleCacheContinuationRequest(
+        request,
+        'cachedContents/precheck',
+        suffixMessages,
+      );
+      const continuationSnapshot = snapshotDirectChatRequest(
+        registration,
+        candidate.upstreamModelId,
+        continuation,
+        false,
+      );
+      prepare(registration, candidate, continuationSnapshot, false);
+      return true;
+    }
+    prepare(registration, candidate, snapshot, streaming !== false);
     return true;
   } catch {
     return false;
@@ -1677,16 +1713,13 @@ function prepare(
   };
 }
 
-/** Build the explicit Google CachedContent resource body and its uncached final turn. */
-export function buildGoogleCacheCreateBody(
-  registration: DirectProviderRegistration,
+/** Build the explicit Google CachedContent resource body and disjoint uncached final turn. */
+function buildGoogleCacheFromSnapshot(
   candidate: RouteCandidate,
-  request: ChatRequest,
+  snapshot: DirectRequestSnapshot,
 ): { readonly body: object; readonly suffixMessages: readonly ChatMessage[] } {
-  if (!verifiedGoogleTransport(registration)) fail('other');
-  const snapshot = snapshotDirectChatRequest(registration, request, false);
   const options = snapshot.googleCache;
-  if (options?.mode !== 'create') fail('other');
+  if (options?.mode !== 'create' || options.ttlSeconds === undefined) fail('other');
   if (!/^[A-Za-z0-9._-]+$/u.test(candidate.upstreamModelId)) fail('other');
   const system = snapshot.messages.filter(
     (message) => message.role === 'system' || message.role === 'developer',
@@ -1701,7 +1734,7 @@ export function buildGoogleCacheCreateBody(
       .some((message) => message.role === 'system' || message.role === 'developer')
   )
     fail('other');
-  let suffixStart = conversation.length - 1;
+  let suffixStart = 0;
   for (let index = conversation.length - 1; index >= 0; index--) {
     const message = conversation[index];
     if (message?.role === 'user') {
@@ -1709,12 +1742,10 @@ export function buildGoogleCacheCreateBody(
       break;
     }
   }
-  if (options.ttlSeconds === undefined) fail('other');
-  const prefix =
-    suffixStart > 0 || system.length > 0 || (snapshot.tools?.length ?? 0) > 0
-      ? conversation.slice(0, suffixStart)
-      : conversation;
+  const prefix = conversation.slice(0, suffixStart);
   const suffixMessages = Object.freeze(conversation.slice(suffixStart));
+  if (system.length === 0 && prefix.length === 0 && (snapshot.tools?.length ?? 0) === 0)
+    fail('other');
   const body = prepareGoogleCacheResource(
     candidate.upstreamModelId,
     system,
@@ -1726,6 +1757,21 @@ export function buildGoogleCacheCreateBody(
     options.displayName,
   );
   return { body, suffixMessages };
+}
+
+export function buildGoogleCacheCreateBody(
+  registration: DirectProviderRegistration,
+  candidate: RouteCandidate,
+  request: ChatRequest,
+): { readonly body: object; readonly suffixMessages: readonly ChatMessage[] } {
+  if (!verifiedGoogleTransport(registration)) fail('other');
+  const snapshot = snapshotDirectChatRequest(
+    registration,
+    candidate.upstreamModelId,
+    request,
+    false,
+  );
+  return buildGoogleCacheFromSnapshot(candidate, snapshot);
 }
 
 /** Reuse an owned explicit Google cache handle without repeating its cached prefix. */
@@ -1901,7 +1947,12 @@ export function createDirectChatTransport(
     }
     const registration = registrations.find((item) => item.providerId === candidate.providerId);
     if (!registration || candidate.kind !== 'managed') fail('other');
-    const snapshot = snapshotDirectChatRequest(registration, request, streaming);
+    const snapshot = snapshotDirectChatRequest(
+      registration,
+      candidate.upstreamModelId,
+      request,
+      streaming,
+    );
     if (snapshot.googleCache?.mode === 'create') fail('other');
     const configuredTimeout = ports.timeoutMs;
     const timeoutMs = configuredTimeout === undefined ? 30_000 : configuredTimeout;

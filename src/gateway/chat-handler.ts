@@ -796,27 +796,30 @@ export function createChatHandler<T>(
       return response;
     };
     const managedResponse = (result: JevManagedRouteResult<T>): Response => {
+      let response: Response;
       if (result.status === 'invoked')
-        return Response.json(projectClientCompletion(result.response), {
+        response = Response.json(projectClientCompletion(result.response), {
           status: 200,
           headers: { 'x-request-id': requestId },
         });
-      if (result.status === 'denied') {
-        if (result.reason === 'limit') return errorResponse(429, 'limit_exceeded', requestId);
-        if (result.reason === 'secret-unavailable')
-          return errorResponse(503, 'credential_unavailable', requestId);
-        return errorResponse(403, 'forbidden', requestId);
-      }
-      if (result.reason === 'provider-failed')
-        return errorResponse(
+      else if (result.status === 'denied') {
+        if (result.reason === 'limit') response = errorResponse(429, 'limit_exceeded', requestId);
+        else if (result.reason === 'secret-unavailable')
+          response = errorResponse(503, 'credential_unavailable', requestId);
+        else response = errorResponse(403, 'forbidden', requestId);
+      } else if (result.reason === 'provider-failed')
+        response = errorResponse(
           format === 'openrouter' ? (result.upstreamStatus ?? 502) : 502,
           'upstream_failed',
           requestId,
           result.retryAfterSeconds,
         );
-      if (result.reason === 'usage-unavailable')
-        return errorResponse(503, 'usage_unavailable', requestId);
-      return errorResponse(503, 'audit_unavailable', requestId);
+      else if (result.reason === 'usage-unavailable')
+        response = errorResponse(503, 'usage_unavailable', requestId);
+      else response = errorResponse(503, 'audit_unavailable', requestId);
+      if ('google_cache_handle' in result && typeof result.google_cache_handle === 'string')
+        response.headers.set('x-google-cache-handle', result.google_cache_handle);
+      return response;
     };
     const chatRequest =
       request.method === 'POST' &&

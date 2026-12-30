@@ -64,7 +64,7 @@ for (const kind of ['openai-replay', 'openai'] as const)
               Object.hasOwn(f.sent[0] ?? {}, 'prompt_cache_options'),
               prompt_cache_options != null,
             );
-            assert.equal(f.sent[0]?.model, 'upstream-model');
+            assert.equal(f.sent[0]?.model, 'gpt-4o');
             assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.records[0]?.outcome, 'succeeded');
             assert.equal(f.records[0]?.usage.totalTokens, 3);

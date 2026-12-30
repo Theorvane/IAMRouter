@@ -1080,7 +1080,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           account.origin !== GOOGLE_CACHED_CONTENT_ORIGIN)
       )
         continue;
-      if (isDirectRequestCompatible(directRegistrationForAccount(account), bounded, false))
+      if (
+        isDirectRequestCompatible(
+          directRegistrationForAccount(account),
+          {
+            id: model.id,
+            kind: 'managed',
+            providerId: model.providerSlug ?? model.accountId,
+            upstreamModelId: model.upstreamModelId,
+          },
+          bounded,
+          false,
+        )
+      )
         compatible.push(model);
     }
     if (!compatible.length) throw new OwnedRequestUnsupported('invalid_request');
@@ -2555,13 +2567,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         },
       });
       if (result.status === 'failed' && result.reason === 'reservation-reconciliation')
-        return { status: 'failed', reason: 'usage-unavailable', possiblyBilled: true };
+        return {
+          status: 'failed',
+          reason: 'usage-unavailable',
+          possiblyBilled: true,
+          ...(createdGoogleCache ? { google_cache_handle: createdGoogleCache.name } : {}),
+        };
       if (result.status === 'denied')
         return {
           status: 'denied',
           reason: result.reason === 'no-candidates' ? 'no-candidates' : 'limit',
         };
-      return result;
+      return createdGoogleCache
+        ? { ...result, google_cache_handle: createdGoogleCache.name }
+        : result;
     } finally {
       if (playground) routeTimeout.removeEventListener('abort', deadlineExpired);
       try {

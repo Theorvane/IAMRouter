@@ -33,13 +33,18 @@ type WireCall = {
 };
 type Reply = (call: WireCall) => UpstreamReply;
 
-async function gateway(f: Awaited<ReturnType<typeof selfServiceFixture>>, reply: Reply) {
+async function gateway(
+  f: Awaited<ReturnType<typeof selfServiceFixture>>,
+  reply: Reply,
+  options: { readonly now?: () => number } = {},
+) {
+  const now = options.now ?? (() => 1000);
   const wire: WireCall[] = [];
   const runtime: SelfServiceRuntime = createSelfServiceRuntime({
     connection: f.connection,
     models: f.service,
     wrappingKeyFile: f.keyFile,
-    now: () => 1000,
+    now,
     random: () => 0,
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
     httpsRequest: syntheticUpstream(({ options, body }) => {
@@ -56,7 +61,7 @@ async function gateway(f: Awaited<ReturnType<typeof selfServiceFixture>>, reply:
   let requests = 0;
   const handler = createPostgresOwnedChatHandler({
     connection: f.connection,
-    now: () => 1000,
+    now,
     newRequestId: () => `req-${++requests}`,
     bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
     resolveSecret: async () => {
@@ -80,7 +85,7 @@ async function gateway(f: Awaited<ReturnType<typeof selfServiceFixture>>, reply:
       principals.set(principalId, principal);
       const issued = await createProxyTokenService({
         store: createPostgresProxyCredentialStore(f.connection),
-        now: () => 1000,
+        now,
       }).issue({
         principalId,
         actorId: principalId,
@@ -95,20 +100,25 @@ async function gateway(f: Awaited<ReturnType<typeof selfServiceFixture>>, reply:
   return {
     runtime,
     principals,
+    tokenFor,
     async chat(
       modelId: string,
       fields: Record<string, unknown> = {},
-      options: { readonly principal?: string; readonly messages?: unknown } = {},
+      chatOptions: {
+        readonly principal?: string;
+        readonly messages?: unknown;
+        readonly token?: string;
+      } = {},
     ) {
       wire.length = 0;
-      const token = await tokenFor(options.principal ?? 'user:reader');
+      const token = chatOptions.token ?? (await tokenFor(chatOptions.principal ?? 'user:reader'));
       const response = await handler(
         new Request('https://gateway.example.com/v1/chat/completions', {
           method: 'POST',
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
           body: JSON.stringify({
             model: modelId,
-            messages: options.messages ?? [{ role: 'user', content: 'Hello' }],
+            messages: chatOptions.messages ?? [{ role: 'user', content: 'Hello' }],
             ...fields,
           }),
         }),
@@ -120,7 +130,13 @@ async function gateway(f: Awaited<ReturnType<typeof selfServiceFixture>>, reply:
       } catch {
         json = undefined;
       }
-      return { status: response.status, text, json, wire: [...wire] };
+      return {
+        status: response.status,
+        text,
+        json,
+        headers: Object.fromEntries(response.headers),
+        wire: [...wire],
+      };
     },
   };
 }
@@ -308,7 +324,11 @@ test('self-service provider-only cache directives never reach unverified compati
     await f.service.writeModel(actor, {
       action: 'activate',
       allowUnclassified: true,
-      models: [model('groq-model', 'groq'), model('openai-model', 'openai')],
+      models: [
+        model('groq-model', 'groq'),
+        model('openai-model', 'openai', { upstreamModelId: 'gpt-4o' }),
+        model('openai-old', 'openai', { upstreamModelId: 'gpt-3.5-turbo' }),
+      ],
     });
     const gatewayFixture = await gateway(f, () => ({ body: chatCompletion('model') }));
     for (const fields of [
@@ -320,6 +340,11 @@ test('self-service provider-only cache directives never reach unverified compati
       assert.equal(answer.status, 400, JSON.stringify(fields));
       assert.equal(answer.wire.length, 0);
     }
+    const unsupportedModel = await gatewayFixture.chat('openai-old', {
+      prompt_cache_key: 'cache-key',
+    });
+    assert.equal(unsupportedModel.status, 400);
+    assert.equal(unsupportedModel.wire.length, 0);
     const official = await gatewayFixture.chat('openai-model', {
       prompt_cache_key: 'cache-key',
       prompt_cache_options: { mode: 'explicit', ttl: '30m' },
@@ -606,6 +631,430 @@ test('Google cache options reject non-Google routes and failover never creates o
     assert.equal(creates, 2);
     assert.equal(deletes, 0);
     assert.deepEqual(generateCalls.slice(-1), ['/v1beta/models/gem-one:generateContent']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('precheck skips Google wire-incompatible candidates and returns 400 when only Google remains', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.addAccount({
+      accountId: 'openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+      credential: 'synthetic-openai-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        model('gemini-tools', 'google', { capabilities: ['text', 'tools'] }),
+        model('gpt-tools', 'openai', {
+          upstreamModelId: 'gpt-4o',
+          capabilities: ['text', 'tools'],
+        }),
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/tools',
+          strategy: 'priority',
+          candidates: ranked('gemini-tools', 'gpt-tools'),
+        },
+        {
+          id: 'router/google-only',
+          strategy: 'priority',
+          candidates: ranked('gemini-tools'),
+        },
+      ],
+    });
+    const gatewayFixture = await gateway(f, (call) =>
+      call.path.includes('generativelanguage') || call.path.includes(':generateContent')
+        ? googleReply('Google answer')
+        : { body: chatCompletion('gpt-4o') },
+    );
+    const tools = [
+      {
+        type: 'function',
+        function: { name: 'lookup', parameters: { type: 'object' } },
+      },
+    ];
+    for (const fields of [
+      { tools, parallel_tool_calls: false },
+      { tools, reasoning_effort: 'medium' },
+    ]) {
+      const mixed = await gatewayFixture.chat('router/tools', fields);
+      assert.equal(mixed.status, 200, mixed.text);
+      assert.equal(mixed.wire.length, 1);
+      assert.equal(mixed.wire[0]?.path, '/v1/chat/completions');
+      assert.equal(JSON.parse(mixed.wire[0]!.body).model, 'gpt-4o');
+      const googleOnly = await gatewayFixture.chat('router/google-only', fields);
+      assert.equal(googleOnly.status, 400);
+      assert.equal(googleOnly.wire.length, 0);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('Google explicit cache creation rejects empty prefixes and keeps cached and generated slices disjoint', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-tools', 'google', { capabilities: ['text', 'tools'] })],
+    });
+    let creates = 0;
+    const createdBodies: Record<string, unknown>[] = [];
+    const gatewayFixture = await gateway(f, (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        creates++;
+        const parsed = JSON.parse(call.body) as Record<string, unknown>;
+        createdBodies.push(parsed);
+        return {
+          body: JSON.stringify({ name: `cachedContents/cache-${creates}`, model: parsed.model }),
+        };
+      }
+      return googleReply('answer');
+    });
+    const singleTurn = await gatewayFixture.chat('gemini-tools', {
+      google_cache: { mode: 'create', ttl_seconds: 60 },
+    });
+    assert.equal(singleTurn.status, 400);
+    assert.equal(singleTurn.wire.length, 0);
+    assert.equal(creates, 0);
+    const toolCall = {
+      id: 'call-1',
+      type: 'function',
+      function: { name: 'lookup', arguments: '{}' },
+    };
+    const toolOnlyTurn = await gatewayFixture.chat(
+      'gemini-tools',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      {
+        messages: [
+          { role: 'user', content: 'Find' },
+          { role: 'assistant', content: null, tool_calls: [toolCall] },
+          { role: 'tool', tool_call_id: 'call-1', content: 'tool result' },
+        ],
+      },
+    );
+    assert.equal(toolOnlyTurn.status, 400);
+    assert.equal(toolOnlyTurn.wire.length, 0);
+    assert.equal(creates, 0);
+    const tools = [
+      { type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } },
+    ];
+    const toolTurn = await gatewayFixture.chat(
+      'gemini-tools',
+      { google_cache: { mode: 'create', ttl_seconds: 60 }, tools },
+      {
+        messages: [
+          { role: 'system', content: 'Static instructions' },
+          { role: 'user', content: 'Find' },
+          { role: 'assistant', content: null, tool_calls: [toolCall] },
+          { role: 'tool', tool_call_id: 'call-1', content: 'tool result' },
+        ],
+      },
+    );
+    assert.equal(toolTurn.status, 200, toolTurn.text);
+    assert.equal(creates, 1);
+    assert.equal(createdBodies[0]?.contents, undefined);
+    assert.ok(createdBodies[0]?.tools);
+    const generatedTool = JSON.parse(toolTurn.wire[1]!.body) as Record<string, unknown>;
+    assert.equal(generatedTool.cachedContent, 'cachedContents/cache-1');
+    assert.equal((generatedTool.contents as unknown[]).length, 3);
+    const multiTurn = await gatewayFixture.chat(
+      'gemini-tools',
+      { google_cache: { mode: 'create', ttl_seconds: 60 }, tools },
+      {
+        messages: [
+          { role: 'system', content: 'Static instructions' },
+          { role: 'user', content: 'First' },
+          { role: 'assistant', content: null, tool_calls: [toolCall] },
+          { role: 'tool', tool_call_id: 'call-1', content: 'tool result' },
+          { role: 'user', content: 'Second' },
+        ],
+      },
+    );
+    assert.equal(multiTurn.status, 200, multiTurn.text);
+    assert.equal(creates, 2);
+    const cachedContents = createdBodies[1]?.contents;
+    assert.ok(Array.isArray(cachedContents));
+    assert.equal(cachedContents.length, 3);
+    assert.equal(JSON.stringify(createdBodies[1]).includes('Second'), false);
+    const generatedMulti = JSON.parse(multiTurn.wire[1]!.body) as Record<string, unknown>;
+    assert.equal(generatedMulti.cachedContent, 'cachedContents/cache-2');
+    assert.deepEqual(generatedMulti.contents, [{ role: 'user', parts: [{ text: 'Second' }] }]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('successful paid Google cache create exposes owner-scoped recovery header after generation failure', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-recover', 'google')],
+    });
+    const deleted: string[] = [];
+    const gatewayFixture = await gateway(f, (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        const parsed = JSON.parse(call.body) as { model?: string };
+        return {
+          body: JSON.stringify({
+            name: 'cachedContents/recover-1',
+            model: parsed.model,
+          }),
+        };
+      }
+      if (call.method === 'DELETE') {
+        deleted.push(call.path);
+        return { status: 204, body: '' };
+      }
+      return { status: 503, body: JSON.stringify({ error: 'synthetic-google-key' }) };
+    });
+    const failed = await gatewayFixture.chat(
+      'gemini-recover',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      {
+        messages: [
+          { role: 'system', content: 'Private static instructions' },
+          { role: 'user', content: 'Private question' },
+        ],
+      },
+    );
+    assert.equal(failed.status, 502);
+    const handle = failed.headers['x-google-cache-handle'];
+    assert.equal(typeof handle, 'string');
+    assert.equal(handle, 'cachedContents/recover-1');
+    assert.equal(failed.text.includes('cachedContents/recover-1'), false);
+    assert.equal(failed.text.includes('synthetic-google-key'), false);
+    assert.equal(failed.text.includes('Private'), false);
+    const other = await f.principal('user:other', ALLOW_ALL);
+    await assert.rejects(
+      gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: other,
+        name: handle as string,
+      }),
+      (error: unknown) => {
+        assert.equal((error as { status?: number }).status, 403);
+        assert.doesNotMatch((error as Error).message, /recover-1|synthetic-google-key/u);
+        return true;
+      },
+    );
+    assert.deepEqual(deleted, []);
+    const owner = gatewayFixture.principals.get('user:reader');
+    assert.ok(owner);
+    assert.deepEqual(
+      await gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: handle as string,
+      }),
+      { deleted: true },
+    );
+    assert.deepEqual(deleted, ['/v1beta/cachedContents/recover-1']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Google cache delete handles 404/410 and redacts provider failures', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-delete', 'google')],
+    });
+    let creates = 0;
+    let deletes = 0;
+    const statuses = [404, 410, 500];
+    const gatewayFixture = await gateway(f, (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        creates++;
+        const parsed = JSON.parse(call.body) as { model?: string };
+        return {
+          body: JSON.stringify({ name: `cachedContents/cache-${creates}`, model: parsed.model }),
+        };
+      }
+      if (call.method === 'DELETE') {
+        const status = statuses[deletes++] ?? 500;
+        return { status, body: JSON.stringify({ error: 'synthetic-google-key' }) };
+      }
+      return googleReply('answer');
+    });
+    const messages = [
+      { role: 'system', content: 'Static' },
+      { role: 'user', content: 'Question' },
+    ];
+    for (let index = 0; index < 3; index++) {
+      const created = await gatewayFixture.chat(
+        'gemini-delete',
+        { google_cache: { mode: 'create', ttl_seconds: 60 } },
+        { messages },
+      );
+      assert.equal(created.status, 200, created.text);
+      assert.equal(created.headers['x-google-cache-handle'], `cachedContents/cache-${index + 1}`);
+    }
+    const owner = gatewayFixture.principals.get('user:reader');
+    assert.ok(owner);
+    assert.deepEqual(
+      await gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-1',
+      }),
+      { deleted: true },
+    );
+    assert.deepEqual(
+      await gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-2',
+      }),
+      { deleted: true },
+    );
+    await assert.rejects(
+      gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-3',
+      }),
+      (error: unknown) => {
+        assert.equal((error as { status?: number }).status, 503);
+        assert.doesNotMatch((error as Error).message, /cache-3|synthetic-google-key/u);
+        return true;
+      },
+    );
+    assert.equal(deletes, 3);
+    await assert.rejects(
+      gatewayFixture.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-1',
+      }),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+    assert.equal(deletes, 3);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Google cache scopes expire and do not survive runtime restart', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-scope', 'google')],
+    });
+    let clock = 1000;
+    let creates = 0;
+    let deletes = 0;
+    const reply: Reply = (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        creates++;
+        const parsed = JSON.parse(call.body) as { model?: string };
+        return {
+          body: JSON.stringify({ name: `cachedContents/cache-${creates}`, model: parsed.model }),
+        };
+      }
+      if (call.method === 'DELETE') {
+        deletes++;
+        return { status: 204, body: '' };
+      }
+      return googleReply('answer');
+    };
+    const first = await gateway(f, reply, { now: () => clock });
+    const created = await first.chat(
+      'gemini-scope',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      {
+        messages: [
+          { role: 'system', content: 'Static' },
+          { role: 'user', content: 'Question' },
+        ],
+      },
+    );
+    assert.equal(created.status, 200, created.text);
+    const owner = first.principals.get('user:reader');
+    assert.ok(owner);
+    const token = await first.tokenFor('user:reader');
+    clock = 61000;
+    const expiredReference = await first.chat('gemini-scope', {
+      google_cache: { mode: 'reference', name: 'cachedContents/cache-1' },
+    });
+    assert.equal(expiredReference.status, 400);
+    assert.equal(expiredReference.wire.length, 0);
+    await assert.rejects(
+      first.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-1',
+      }),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+    assert.equal(deletes, 0);
+    const createdForRestart = await first.chat(
+      'gemini-scope',
+      { google_cache: { mode: 'create', ttl_seconds: 3600 } },
+      {
+        messages: [
+          { role: 'system', content: 'Static' },
+          { role: 'user', content: 'Question' },
+        ],
+      },
+    );
+    assert.equal(createdForRestart.status, 200, createdForRestart.text);
+    const restarted = await gateway(f, reply, { now: () => clock });
+    const restartedReference = await restarted.chat(
+      'gemini-scope',
+      { google_cache: { mode: 'reference', name: 'cachedContents/cache-2' } },
+      { token },
+    );
+    assert.equal(restartedReference.status, 400);
+    assert.equal(restartedReference.wire.length, 0);
+    await assert.rejects(
+      restarted.runtime.deleteGoogleCachedContent({
+        principal: owner,
+        name: 'cachedContents/cache-2',
+      }),
+      (error: unknown) => (error as { status?: number }).status === 400,
+    );
+    assert.equal(deletes, 0);
   } finally {
     await f.close();
   }

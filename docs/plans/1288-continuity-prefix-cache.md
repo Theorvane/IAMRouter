@@ -133,6 +133,14 @@
 - Risks and rollback or recovery: explicit cache handles are process-local and fail closed
   after restart; TTL is capped at one hour so abandoned caches expire; no DB migration or
   stored row changes means reverting the code removes the feature without data recovery.
+- Round 1 review hardening: candidate pre-check now runs candidate-specific wire preparation
+  (including both explicit Google cache halves); cached prefixes and generated tails are
+  disjoint with empty-prefix rejection before paid creation; successful create exposes an
+  owner-scoped `x-google-cache-handle` recovery header independent of generation outcome;
+  OpenAI/Anthropic cache gates enforce the documented cache-capable model subset; validated
+  pass-through message/tool property order is preserved; contract documents local UUID
+  correlation for ID-less Google calls; offline tests cover partial-output stream failover,
+  404/410 delete, expiry and restarted scope closure.
 - Verification evidence to include in the pull request: red/green test output, changed
   files, focused/full test counts, typecheck/lint/docs/compatibility checks, CI links, and
   remaining risks (no live paid provider calls; no durable cache ownership).
