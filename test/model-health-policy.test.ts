@@ -619,23 +619,29 @@ test('Layer 2 prefers generated audio and non-text outputs over text while audio
 for (const [media, modality] of [
   ['audio', 'audio-tts'],
   ['video', 'other'],
+  ['image', 'image'],
 ] as const) {
-  test(`Layer 2 distinguishes ${media} generation from input-only support`, () => {
-    const metadata = { input_modalities: ['text', media], output_modalities: ['text'] };
-    const input = classifyModelHealthModality('gpt-4o', {
-      ...metadata,
-      capabilities: { [media]: true },
-    });
-    assert.equal(input.modality, 'chat');
-    assert.equal(isEligibleForChatRouting(input), true);
-    for (const flag of [`${media}_generation`, `text_to_${media}`]) {
-      const generated = classifyModelHealthModality('gpt-4o', {
-        ...metadata,
-        capabilities: { [media]: true, [flag]: true },
-      });
-      assert.equal(generated.modality, modality, flag);
-      assert.equal(generated.chatEligibleByDefault, false, flag);
-      assert.equal(isEligibleForChatRouting(generated, true), false, flag);
+  const metadata = { input_modalities: ['text', media], output_modalities: ['text'] };
+  test(`Layer 2 accepts input-only ${media} capabilities`, () => {
+    for (const capabilities of [{ [media]: true }, [media]]) {
+      const input = classifyModelHealthModality('gpt-4o', { ...metadata, capabilities });
+      assert.equal(input.modality, 'chat');
+      assert.equal(isEligibleForChatRouting(input), true);
     }
   });
+  for (const flag of [`${media}_generation`, `text_to_${media}`]) {
+    test(`Layer 2 rejects ${flag} in object and array capabilities before text chat`, () => {
+      for (const capabilities of [
+        { [media]: true, [flag]: true },
+        [flag],
+        [media, flag],
+        [...Array<string>(32).fill(media), flag],
+      ]) {
+        const generated = classifyModelHealthModality('gpt-4o', { ...metadata, capabilities });
+        assert.equal(generated.modality, modality);
+        assert.equal(generated.chatEligibleByDefault, false);
+        assert.equal(isEligibleForChatRouting(generated, true), false);
+      }
+    });
+  }
 }

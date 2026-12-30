@@ -361,13 +361,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function normalizeTokens(value: unknown): readonly string[] | undefined {
+function normalizeTokens(value: unknown, distinct = false): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: string[] = [];
   for (const item of value) {
     if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
     const trimmed = item.trim().toLowerCase();
-    if (trimmed && trimmed.length <= 64) out.push(trimmed);
+    if (trimmed && trimmed.length <= 64 && (!distinct || !out.includes(trimmed))) out.push(trimmed);
     if (out.length >= 32) break;
   }
   return out.length > 0 ? out : undefined;
@@ -685,7 +685,11 @@ function classifyMetadata(
   metadata: Record<string, unknown>,
   modelId?: string,
 ): ModalityClassificationResult | undefined {
-  const caps = asRecord(metadata.capabilities);
+  // Match the provider's limit of 32 distinct capability tokens.
+  const tokens = normalizeTokens(metadata.capabilities, true);
+  const caps = tokens
+    ? Object.fromEntries(tokens.map((token) => [token, true]))
+    : asRecord(metadata.capabilities);
   const declared = classifyDeclaredMetadata(metadata, caps, modelId);
   // Explicit chat:false denies chat eligibility while preserving any declared non-chat modality.
   if (caps && (caps.chat === false || caps.chat_completions === false)) {
