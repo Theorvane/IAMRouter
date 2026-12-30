@@ -2020,3 +2020,161 @@ test('alert counters accept PostgreSQL bigint max and reject overflow before SQL
     await db.close();
   }
 });
+
+for (const mode of ['caught', 'allSettled', 'uncaught'] as const) {
+  test(`transaction rejects SQL failure (${mode}) and rolls back every hold`, async () => {
+    const { db, store: managed } = await setup();
+    const commands: string[] = [];
+    const manual = createGuardrailBudgetStore({
+      query: (sql, params) => {
+        if (['BEGIN', 'ROLLBACK', 'COMMIT'].includes(sql)) commands.push(sql);
+        return db.query(sql, params ? [...params] : []);
+      },
+    });
+    const first = reserveInput();
+    const second = reserveInput({
+      orgId: 'org-2',
+      reservationId: 'res-2',
+      requestId: 'req-2',
+      scopes: [{ scopeKind: 'org', scopeId: 'org-2', monthlyTokens: 1000 }],
+    });
+    try {
+      for (const store of [manual, managed]) {
+        await assert.rejects(
+          store.transaction(async (ledger) => {
+            if (mode === 'allSettled') {
+              const results = await Promise.allSettled([
+                ledger.reserveBudgets(first),
+                ledger.reserveBudgets(second),
+              ]);
+              assert.equal(results[0].status, 'fulfilled');
+              assert.equal(results[1].status, 'rejected');
+              return results[0].value;
+            }
+            const accepted = await ledger.reserveBudgets(first);
+            assert.equal(accepted.outcome, 'reserved');
+            if (mode === 'caught')
+              await assert.rejects(ledger.reserveBudgets(second), { code: '23514' });
+            else await ledger.reserveBudgets(second);
+            return accepted;
+          }),
+          { code: '23514' },
+        );
+        assert.equal(await store.getReservation(first.reservationId), null);
+        assert.deepEqual((await store.summarizeOutstanding()).windows, []);
+      }
+      assert.deepEqual(commands, ['BEGIN', 'ROLLBACK']);
+    } finally {
+      await db.close();
+    }
+  });
+}
+
+test('transaction rejects a ROLLBACK command tag from COMMIT', async () => {
+  const store = createGuardrailBudgetStore({
+    query: async (sql) => ({ rows: [], command: sql === 'COMMIT' ? 'ROLLBACK' : sql }),
+  });
+  await assert.rejects(
+    store.transaction(async () => 'reserved'),
+    /transaction aborted/i,
+  );
+});
+
+test('authoritative overrun stays exact in one window, summaries, alerts and denial replay', async () => {
+  const { db, store } = await setup();
+  const cap = Number.MAX_SAFE_INTEGER;
+  const input = (id: string, usdMicros: number) =>
+    reserveInput({
+      reservationId: id,
+      requestId: id,
+      scopes: [{ scopeKind: 'principal', scopeId: 'p', dailyUsdMicros: cap }],
+      requested: { usdMicros, tokens: 0, requests: 0 },
+    });
+  try {
+    for (const request of [input('first', cap - 2), input('second', 1), input('held', 1)]) {
+      assert.equal((await store.reserveBudgets(request)).outcome, 'reserved');
+    }
+    for (const [reservationId, actualUsdMicros] of [
+      ['first', cap - 2],
+      ['second', 4],
+    ] as const) {
+      assert.equal(
+        (
+          await store.settleReservation({
+            reservationId,
+            actualUsdMicros,
+            actualTokens: 0,
+            settledAtMs: DEC_30 + 1,
+          })
+        ).ok,
+        true,
+      );
+    }
+    const summary = await store.summarizeOutstanding({ includeSettled: false });
+    assert.deepEqual(summary.totals, {
+      settled: '9007199254740993',
+      held: 1,
+      unknownRetained: 0,
+      outstanding: 1,
+    });
+    assert.equal(summary.windows[0]?.settled, '9007199254740993');
+    const key = {
+      scopeKind: 'principal',
+      scopeId: 'p',
+      metric: 'usd_micros',
+      windowKind: 'day',
+      windowKey: 'utc-day:2026-12-30',
+    } as const;
+    assert.equal((await store.getWindowState(key))?.settled, '9007199254740993');
+    for (const replayed of [false, true]) {
+      const denial = await store.reserveBudgets({ ...input('blocked', 1), policyVersion: 2 });
+      assert.equal(denial.outcome, 'denied');
+      assert.equal(denial.reasonCode, 'budget_exceeded');
+      assert.equal(denial.replayed, replayed);
+      assert.equal(denial.blocking?.settled, '9007199254740993');
+      assert.equal(denial.blocking?.used, '9007199254740994');
+      assert.equal(denial.blocking?.projected, '9007199254740995');
+      assert.equal(
+        denial.alerts.find((event) => event.kind === 'hard_stop')?.projected,
+        '9007199254740995',
+      );
+    }
+    assert.deepEqual(
+      (
+        await db.query(
+          "SELECT settled::text, projected::text FROM guardrail_budget_alert WHERE policy_version=2 AND kind='hard_stop'",
+        )
+      ).rows,
+      [{ settled: '9007199254740993', projected: '9007199254740995' }],
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test('SQL bigint maximum counters remain readable and projections beyond storage still deny', async () => {
+  const { db, store } = await setup();
+  try {
+    const max = '9223372036854775807';
+    await store.reserveBudgets(reserveInput());
+    await db.exec(
+      `UPDATE guardrail_budget_window SET held=${max},unknown_retained=${max},settled=${max},revision=revision+1`,
+    );
+    const summary = await store.summarizeOutstanding({ includeSettled: false });
+    assert.deepEqual(summary.totals, {
+      held: max,
+      unknownRetained: max,
+      settled: max,
+      outstanding: '18446744073709551614',
+    });
+    const denial = await store.reserveBudgets(
+      reserveInput({ reservationId: 'overflow', requestId: 'overflow' }),
+    );
+    assert.equal(denial.outcome, 'denied');
+    assert.equal(denial.reasonCode, 'budget_exceeded');
+    assert.equal(denial.blocking?.projected, '27670116110564327521');
+    assert.deepEqual(denial.alerts, []);
+  } finally {
+    await db.close();
+  }
+});

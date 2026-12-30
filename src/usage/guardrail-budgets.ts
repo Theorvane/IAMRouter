@@ -2,7 +2,7 @@
  * Shared UTC calendar guardrail budget ledger for scoped holds and settlements.
  *
  * All monetary values are integer micro-USD and token/request counts are exact
- * safe integers (bigint in SQL). Requirements are ordered lexicographically by
+ * integers (bigint counters, safe integer inputs). Requirements are ordered lexicographically by
  * (scopeKind, scopeId, windowKind, windowKey, metric) before transaction-scoped
  * advisory locks, row locks or counter updates, guaranteeing deadlock-free atomic
  * multi-scope reservations. Unknown liabilities stay retained across rollover.
@@ -14,13 +14,14 @@ import {
   type GuardrailScope,
   type GuardrailScopeKind,
   type GuardrailWindow,
+  HARD_LIMIT_PERCENT,
   retainUnsettledHoldsAcrossRollover,
   utcCalendarDayWindow,
   utcCalendarMonthWindow,
 } from '../policy/guardrail-policy.ts';
 import {
+  encodeBudgetAlertDedupKey,
   evaluateAndBuildAlerts,
-  evaluateBudgetAlert,
   GUARDRAIL_BUDGET_METRICS,
   GUARDRAIL_BUDGET_WINDOW_KINDS,
   type GuardrailBudgetAlertEvaluationInput,
@@ -103,9 +104,9 @@ export interface GuardrailBudgetAllocation extends GuardrailBudgetKey {
 
 export interface GuardrailBudgetBlockingScope extends GuardrailBudgetKey {
   readonly cap: number;
-  readonly settled: number;
-  readonly held: number;
-  readonly unknownRetained: number;
+  readonly settled: GuardrailBudgetExactInteger;
+  readonly held: GuardrailBudgetExactInteger;
+  readonly unknownRetained: GuardrailBudgetExactInteger;
   readonly used: GuardrailBudgetExactInteger;
   readonly requested: number;
   readonly projected: GuardrailBudgetExactInteger;
@@ -201,9 +202,9 @@ export type ReservationTransitionResult =
     };
 
 export interface GuardrailBudgetWindowState extends GuardrailBudgetKey {
-  readonly settled: number;
-  readonly held: number;
-  readonly unknownRetained: number;
+  readonly settled: GuardrailBudgetExactInteger;
+  readonly held: GuardrailBudgetExactInteger;
+  readonly unknownRetained: GuardrailBudgetExactInteger;
   readonly revision: number;
   readonly updatedAtMs: number;
 }
@@ -267,7 +268,10 @@ export interface OutstandingBudgetSummary {
 }
 
 export interface GuardrailBudgetQueryable {
-  query(sql: string, params?: readonly unknown[]): Promise<{ readonly rows: readonly unknown[] }>;
+  query(
+    sql: string,
+    params?: readonly unknown[],
+  ): Promise<{ readonly rows: readonly unknown[]; readonly command?: string }>;
 }
 
 export interface GuardrailBudgetSqlClient extends GuardrailBudgetQueryable {
@@ -957,6 +961,18 @@ function rowNullableText(row: Record<string, unknown>, field: string): string | 
   return value;
 }
 
+const SQL_BIGINT_MAX = 9223372036854775807n;
+
+function parseWindowCounter(value: unknown): bigint {
+  if (isNonNegativeSafeInteger(value)) return BigInt(value);
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,18})$/.test(value)) {
+    throw new GuardrailBudgetAdapterError();
+  }
+  const parsed = BigInt(value);
+  if (parsed > SQL_BIGINT_MAX) throw new GuardrailBudgetAdapterError();
+  return parsed;
+}
+
 function bigintTextToNumber(value: string): number {
   if (!/^(?:0|[1-9][0-9]*)$/.test(value)) throw new GuardrailBudgetAdapterError();
   const parsed = BigInt(value);
@@ -1130,22 +1146,15 @@ function parseStoredBlocking(raw: unknown): GuardrailBudgetBlockingScope {
     windowKind: raw.windowKind,
     windowKey: raw.windowKey,
   });
-  for (const field of [
-    'cap',
-    'settled',
-    'held',
-    'unknownRetained',
-    'requested',
-    'remaining',
-  ] as const) {
+  for (const field of ['cap', 'requested', 'remaining'] as const) {
     if (!isNonNegativeSafeInteger(raw[field])) throw new GuardrailBudgetAdapterError();
   }
   return {
     ...key,
     cap: raw.cap as number,
-    settled: raw.settled as number,
-    held: raw.held as number,
-    unknownRetained: raw.unknownRetained as number,
+    settled: serializeExactInteger(parseWindowCounter(raw.settled)),
+    held: serializeExactInteger(parseWindowCounter(raw.held)),
+    unknownRetained: serializeExactInteger(parseWindowCounter(raw.unknownRetained)),
     used: parseExactInteger(raw.used),
     requested: raw.requested as number,
     projected: parseExactInteger(raw.projected),
@@ -1262,9 +1271,9 @@ function parseReservationRow(raw: unknown): ReservationRow {
 
 interface WindowRowState {
   readonly key: GuardrailBudgetKey;
-  readonly settled: number;
-  readonly held: number;
-  readonly unknownRetained: number;
+  readonly settled: bigint;
+  readonly held: bigint;
+  readonly unknownRetained: bigint;
   readonly revision: number;
   readonly updatedAtMs: number;
 }
@@ -1285,9 +1294,9 @@ function parseWindowRow(raw: unknown): WindowRowState {
       windowKind,
       windowKey: rowText(row, 'window_key'),
     },
-    settled: rowBigintNumber(row, 'settled'),
-    held: rowBigintNumber(row, 'held'),
-    unknownRetained: rowBigintNumber(row, 'unknown_retained'),
+    settled: parseWindowCounter(row.settled),
+    held: parseWindowCounter(row.held),
+    unknownRetained: parseWindowCounter(row.unknown_retained),
     revision: rowBigintNumber(row, 'revision'),
     updatedAtMs: parseTimestampMs(row.updated_at),
   };
@@ -1296,9 +1305,9 @@ function parseWindowRow(raw: unknown): WindowRowState {
 function windowStateToPublic(row: WindowRowState): GuardrailBudgetWindowState {
   return {
     ...row.key,
-    settled: row.settled,
-    held: row.held,
-    unknownRetained: row.unknownRetained,
+    settled: serializeExactInteger(row.settled),
+    held: serializeExactInteger(row.held),
+    unknownRetained: serializeExactInteger(row.unknownRetained),
     revision: row.revision,
     updatedAtMs: row.updatedAtMs,
   };
@@ -1427,6 +1436,42 @@ function invalidStateResult(row: ReservationRow): ReservationTransitionResult {
     reasonCode: 'invalid_state',
     currentStatus: row.status,
   };
+}
+
+function denialAlerts(
+  blocking: GuardrailBudgetBlockingScope,
+  alertThresholdPercent: number,
+  policyVersion: number,
+  occurredAt: number,
+): GuardrailBudgetAlertEvent[] {
+  // A denial exceeds both thresholds. Keep the exact denial even if its
+  // projection cannot fit in the alert table's bigint column.
+  if (BigInt(blocking.projected) > SQL_BIGINT_MAX) return [];
+  const {
+    scopeKind,
+    scopeId,
+    metric,
+    windowKind,
+    windowKey,
+    cap,
+    settled,
+    held,
+    unknownRetained,
+    projected,
+  } = blocking;
+  const key = { scopeKind, scopeId, metric, windowKind, windowKey, policyVersion };
+  return [alertThresholdPercent, HARD_LIMIT_PERCENT].map((thresholdPercent) => ({
+    ...key,
+    kind: thresholdPercent === HARD_LIMIT_PERCENT ? 'hard_stop' : 'threshold_alert',
+    dedupKey: encodeBudgetAlertDedupKey({ ...key, thresholdPercent }),
+    thresholdPercent,
+    cap,
+    settled,
+    held,
+    unknownRetained,
+    projected,
+    occurredAt,
+  }));
 }
 
 function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailBudgetLedger {
@@ -1669,11 +1714,11 @@ function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailB
       let blockingRequirement: GuardrailBudgetRequirement | undefined;
       for (const requirement of validated.requirements) {
         const state = windowStates.get(windowLockName(requirement));
-        const settled = state?.settled ?? 0;
-        const held = state?.held ?? 0;
-        const unknownRetained = state?.unknownRetained ?? 0;
+        const settled = state?.settled ?? 0n;
+        const held = state?.held ?? 0n;
+        const unknownRetained = state?.unknownRetained ?? 0n;
         const requested = requestedForMetric(requirement.metric, validated.requested);
-        const usedBig = BigInt(settled) + BigInt(held) + BigInt(unknownRetained);
+        const usedBig = settled + held + unknownRetained;
         const projectedBig = usedBig + BigInt(requested);
         if (projectedBig > BigInt(requirement.cap)) {
           blocking = {
@@ -1683,9 +1728,9 @@ function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailB
             windowKind: requirement.windowKind,
             windowKey: requirement.windowKey,
             cap: requirement.cap,
-            settled,
-            held,
-            unknownRetained,
+            settled: serializeExactInteger(settled),
+            held: serializeExactInteger(held),
+            unknownRetained: serializeExactInteger(unknownRetained),
             used: serializeExactInteger(usedBig),
             requested,
             projected: serializeExactInteger(projectedBig),
@@ -1696,21 +1741,12 @@ function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailB
         }
       }
       if (blocking !== undefined && blockingRequirement !== undefined) {
-        const events = evaluateBudgetAlert({
-          scopeKind: blockingRequirement.scopeKind,
-          scopeId: blockingRequirement.scopeId,
-          metric: blockingRequirement.metric,
-          windowKind: blockingRequirement.windowKind,
-          windowKey: blockingRequirement.windowKey,
-          cap: blocking.cap,
-          settled: blocking.settled,
-          held: blocking.held,
-          unknownRetained: blocking.unknownRetained,
-          requestedAmount: blocking.requested,
-          policyVersion: validated.policyVersion,
-          occurredAtMs: validated.nowMs,
-          alertThresholdPercent: blockingRequirement.alertThresholdPercent,
-        });
+        const events = denialAlerts(
+          blocking,
+          blockingRequirement.alertThresholdPercent,
+          validated.policyVersion,
+          validated.nowMs,
+        );
         const { insertedKeys } = await recordEvents(events);
         const denialOutcome: StoredDenialOutcome = {
           reasonCode: 'budget_exceeded',
@@ -1791,6 +1827,10 @@ function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailB
       const evaluationInputs: GuardrailBudgetAlertEvaluationInput[] = [];
       for (const requirement of validated.requirements) {
         const state = await loadWindowRow(requirement, false);
+        // An admitted sum cannot exceed its safe-integer cap.
+        if (state && state.settled + state.held + state.unknownRetained > BigInt(requirement.cap)) {
+          throw new GuardrailBudgetAdapterError();
+        }
         evaluationInputs.push({
           scopeKind: requirement.scopeKind,
           scopeId: requirement.scopeId,
@@ -1798,9 +1838,9 @@ function createLedgerOperations(queryable: GuardrailBudgetQueryable): GuardrailB
           windowKind: requirement.windowKind,
           windowKey: requirement.windowKey,
           cap: requirement.cap,
-          settled: state?.settled ?? 0,
-          held: state?.held ?? 0,
-          unknownRetained: state?.unknownRetained ?? 0,
+          settled: Number(state?.settled ?? 0n),
+          held: Number(state?.held ?? 0n),
+          unknownRetained: Number(state?.unknownRetained ?? 0n),
           policyVersion: validated.policyVersion,
           occurredAtMs: validated.nowMs,
           alertThresholdPercent: requirement.alertThresholdPercent,
@@ -2289,12 +2329,30 @@ async function withLedger<T>(
   tx: GuardrailBudgetQueryable,
   work: (ledger: GuardrailBudgetLedger) => Promise<T>,
 ): Promise<T> {
-  const scope = createLedgerScope(tx);
+  // PostgreSQL aborts the transaction on a statement error even if work
+  // catches the rejection. Preserve the first error through queue draining.
+  let failure: { error: unknown } | undefined;
+  const scope = createLedgerScope({
+    async query(sql, params) {
+      if (failure) throw failure.error;
+      try {
+        return await tx.query(sql, params);
+      } catch (error) {
+        failure = { error };
+        throw error;
+      }
+    },
+  });
+  let result: T;
   try {
-    return await work(scope.ledger);
+    result = await work(scope.ledger);
+  } catch (error) {
+    throw failure ? failure.error : error;
   } finally {
     await scope.close();
   }
+  if (failure) throw failure.error;
+  return result;
 }
 
 const clientExclusiveRunners = new WeakMap<object, ExclusiveRunner>();
@@ -2320,7 +2378,10 @@ async function withTransaction<T>(
     await client.query('BEGIN');
     try {
       const result = await withLedger(client, work);
-      await client.query('COMMIT');
+      const commit = await client.query('COMMIT');
+      if (commit.command === 'ROLLBACK') {
+        throw new Error('Guardrail budget transaction aborted at commit');
+      }
       return result;
     } catch (error) {
       try {
