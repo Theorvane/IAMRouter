@@ -1130,7 +1130,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const cacheScope = referencedCache ? googleCacheScopes.get(referencedCache) : undefined;
     if (referencedCache !== undefined) {
       if (!cacheScope || cacheScope.expiresAtMs <= now()) {
-        if (cacheScope) googleCacheScopes.delete(referencedCache);
+        if (cacheScope) {
+          cacheWarm.invalidate({
+            principalId: cacheScope.principalId,
+            handle: referencedCache,
+            handleKind: 'google-cache',
+          });
+          googleCacheScopes.delete(referencedCache);
+        }
         invalidateCacheWarm();
         throw new OwnedRequestUnsupported('invalid_request');
       }
@@ -1143,7 +1150,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const compatible: RegisteredModel[] = [];
     for (const model of capable) {
       if (cacheScope?.hasFunctions === true && !model.capabilities.includes('tools')) continue;
-      const account = await models.account(model.accountId);
+      let account: SelfServiceAccount | undefined;
+      try {
+        account = await models.account(model.accountId);
+      } catch (error) {
+        invalidateCacheWarm();
+        throw error;
+      }
       if (!account) continue;
       accountsById.set(model.accountId, account);
       if (

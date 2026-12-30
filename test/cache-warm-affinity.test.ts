@@ -571,6 +571,57 @@ test('quota-exhausted warm hit is suppressed before planning and frees the only 
   }
 });
 
+test('account read failure propagates and clears the previous warm winner', async (t) => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'a' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a'), model('model-b')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        { id: 'router/tie', strategy: 'priority', candidates: equalPriority('model-a', 'model-b') },
+      ],
+    });
+    const g = await gateway(f, okReply());
+    const fields = { session_id: 'account-read' };
+    const warm = await g.chat('model-b', fields);
+    assert.equal(warm.status, 200, warm.text);
+    assert.equal(sentModel(warm.wire), 'model-b');
+    const principal = g.principals.get('user:reader');
+    assert.ok(principal);
+    const route = await g.runtime.resolveRoute('router/tie', principal);
+    assert.ok(route);
+    const failure = new Error('account read failed');
+    t.mock.method(
+      f.service,
+      'account',
+      async () => {
+        throw failure;
+      },
+      { times: 1 },
+    );
+    await assert.rejects(
+      g.runtime.invokeOwned({
+        route,
+        principal,
+        requestId: 'failed-read',
+        request: { model: 'router/tie', messages: [{ role: 'user', content: 'Hello' }], ...fields },
+        signal: new AbortController().signal,
+      }),
+      (error) => error === failure,
+    );
+    const next = await g.chat('router/tie', fields);
+    assert.equal(next.status, 200, next.text);
+    assert.equal(sentModel(next.wire), 'model-a');
+  } finally {
+    await f.close();
+  }
+});
+
 test('pre-invocation deadline after warm lookup invalidates affinity without refreshing it', async () => {
   const f = await selfServiceFixture();
   try {
@@ -680,7 +731,7 @@ test('concurrency denial invalidates warm affinity', async () => {
   }
 });
 
-test('identical opaque string keeps Google cache and body session warm bindings separate through deletion and expiry pruning', async () => {
+test('identical opaque string keeps Google cache and body session warm bindings separate through deletion and expiry pruning', async (t) => {
   const f = await selfServiceFixture();
   try {
     let clock = 1000;
@@ -720,6 +771,7 @@ test('identical opaque string keeps Google cache and body session warm bindings 
     let creates = 0;
     const createdNames = [
       'cachedContents/shared',
+      'cachedContents/shared-two',
       'cachedContents/shared-two',
       'cachedContents/shared-two',
     ];
@@ -814,6 +866,31 @@ test('identical opaque string keeps Google cache and body session warm bindings 
       'gemini-c',
       'expiry pruning invalidates only the expired Google cache handle kind',
     );
+
+    await t.test('lazy expiry clears both bindings before same-name recreation', async () => {
+      const name = 'cachedContents/shared-two';
+      const reference = { google_cache: { mode: 'reference', name } };
+      const session = { session_id: name };
+      for (const fields of [reference, session]) {
+        const warm = await g.chat('router/only-z', fields);
+        assert.equal(warm.status, 200, warm.text);
+      }
+      clock += 61_000;
+      const expired = await g.chat('router/tie-same-target', { ...session, ...reference });
+      assert.equal(expired.status, 400, expired.text);
+      assert.equal(expired.wire.length, 0);
+      const recreated = await g.chat(
+        'router/only-c',
+        { google_cache: { mode: 'create', ttl_seconds: 60 } },
+        { messages: createMessages },
+      );
+      assert.equal(recreated.status, 200, recreated.text);
+      for (const fields of [session, reference]) {
+        const cold = await g.chat('router/tie-same-target', fields);
+        assert.equal(cold.status, 200, cold.text);
+        assert.equal(g.runtime.trace(cold.requestId)?.plannedCandidates[0]?.candidateId, 'gem-c');
+      }
+    });
   } finally {
     await f.close();
   }
