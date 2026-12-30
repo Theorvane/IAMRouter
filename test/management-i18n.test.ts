@@ -27,6 +27,7 @@ import {
   translateDynamicKey,
   translateErrorCode,
 } from '../src/management/i18n/index.ts';
+import type { createPlaygroundSession } from '../src/management/playground-panel.ts';
 import {
   createThemeController,
   normalizeTheme,
@@ -57,6 +58,9 @@ function createFakeStorage(initial: Record<string, string> = {}) {
     },
     setItem(key: string, value: string) {
       map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
     },
   };
 }
@@ -424,7 +428,7 @@ test('built-in dashboard keeps header/sidebar clean and switches locale and them
   assert.match(content(root), /토큰 사용량 및 무료 할당량/);
 });
 
-test('served /management login screen switches language without losing typed form state and ships dark theme CSS', async () => {
+test('served /management preserves login input across locale changes and scopes Playground to the signed-in account', async () => {
   const origin = 'https://management.synthetic.test';
   const htmlRes = managementBrowserResponse(
     new Request(`${origin}/management`, {
@@ -488,7 +492,7 @@ test('served /management login screen switches language without losing typed for
   const storage = createFakeStorage();
   const docEl = createFakeDocEl();
 
-  runInNewContext(js, {
+  const browser = {
     document: {
       title: '',
       documentElement: docEl,
@@ -521,8 +525,8 @@ test('served /management login screen switches language without losing typed for
         { status: 200 },
       );
     },
-  });
-
+  };
+  runInNewContext(js, browser);
   await flush();
   const accountInput = getEl('account-input');
   const passwordInput = getEl('password-input');
@@ -541,6 +545,28 @@ test('served /management login screen switches language without losing typed for
     'switching locale must preserve typed password',
   );
   assert.equal(getEl('signin-btn').textContent, '로그인');
+
+  // Expose the session after each refresh without changing the production bundle.
+  const refresh = runInNewContext(
+    js.replace(
+      /refresh\(\)\.catch\(showUnavailable\);\s*\}\)\(\);\s*$/u,
+      'return async () => { await refresh(); return playgroundSession; }; })();',
+    ),
+    browser,
+  ) as () => Promise<ReturnType<typeof createPlaygroundSession>>;
+  browser.fetch = async () => Response.json({ principalId: 'alice' });
+  const alice = await refresh();
+  assert.equal(alice.scope, 'alice');
+  storage.setItem(alice.memoryKey(), 'saved');
+  browser.fetch = async () => Response.json({ principalId: 'bob' });
+  assert.equal((await refresh()).scope, 'bob');
+  assert.equal(storage.getItem(alice.memoryKey()), null);
+  for (const principalId of [null, undefined, 123, '  ']) {
+    browser.fetch = async () => Response.json({ principalId });
+    const session = await refresh();
+    assert.equal(session.scope, '');
+    assert.equal(session.memoryKey(), '');
+  }
 });
 
 test('shadcn management bundle builds cleanly with zero external URLs and includes dark theme + Settings', async () => {

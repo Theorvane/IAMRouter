@@ -30,9 +30,11 @@
   - `contracts/playground-session-memory.md`, `docs/PRD.md`, `docs/architecture.md`, `docs/acceptance.md`, `docs/openrouter-compatibility.md`.
 - Alternatives considered and reason for choice: server-side storage needs migrations and deferred key custody; shared global key leaks across accounts; storing full traces/headers increases secret and size risk; hidden summarization adds paid calls and violates owner requirements.
 - Open decisions and dependencies: server-side encrypted session storage stays deferred. No dependency on PR #1305; bundle headroom is measured directly.
-- Links to updated PRD, architecture, acceptance scenarios, contract cases, and ADRs where relevant: [contract](../contracts/playground-session-memory.md).
+- Links to updated PRD, architecture, acceptance scenarios, contract cases, and ADRs where relevant: [contract](../../contracts/playground-session-memory.md).
 
 ## TDD plan
+
+- Round 1 regressions (#1307) cover stale writers across revocation and renewed consent, held requests during clear/dispose, failed deletion rewrites, unavailable storage, credential-like text, remounts and invalid or replaced identities. Check the current saved revision before updates, remove before rewriting survivors, verify writes, skip entire sensitive chats and hydrate live conversations once.
 
 - First behavior-focused test and expected red result: add Memory tests to `test/playground-panel.test.ts`; initial run fails because no opt-in control/persistence exists and default runs may write preferences.
 - Additional success, denial, failure, and edge cases: default-off zero writes; opt-in persist/reload; opt-out/delete/logout wipe; principal/origin isolation; secret-field exclusion; malformed/oversized payload rejection; cross-model message hygiene; oversize-context zero-task calls; EN/KO parity; `/management.js` under 1 MiB.
@@ -52,3 +54,4 @@
 - Additional management suites: `test/management-shadcn-ui.test.ts` 12/12 passed; `test/builtin-management-dashboard-ui.test.ts` + `test/builtin-management-workflows-api.test.ts` 19/19 passed.
 - Static/offline checks: `npm run typecheck` passed; changed-file `biome check` clean; `npm run lint` exits 0 with repository baseline warnings/infos only; `python3 scripts/check.py` passed planning/link/contract/secret scan; `npm run compatibility:check` passed all six pinned OpenRouter schema checks; `git diff --check` passed.
 - Bundle budget: served `/management.js` measured `1,024,293` bytes (`< 1,048,576`, `24,283` bytes headroom) after OpenAI-compatible/Shadcn edits and Biome formatting. Zero new DB migrations, zero billing/quota/reservation changes and zero retired `openrouter` changes.
+- Round 1 (#1307) red evidence included 14 new panel failures, a served-browser account replacement failure and a missing storage-loss notice. After the fixes all 111 tests across Playground, i18n, Shadcn and the built-in dashboard passed. The formatted script measured 1,045,446 bytes (3,130 bytes spare).

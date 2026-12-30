@@ -671,7 +671,6 @@ const script = `(function () {
       ? window.location.hash.replace(/^#/, '')
       : '';
 
-  let playgroundPrincipal = '';
   let playgroundSession = createPlaygroundSession();
   const dashboard = mountManagementDashboard({
     mountPlayground: function (root, options) {
@@ -753,8 +752,9 @@ const script = `(function () {
     }
     if (!result.ok) throw new Error();
     const session = await result.json();
-    if (playgroundPrincipal !== String(session.principalId)) {
-      playgroundPrincipal = String(session.principalId);
+    const playgroundPrincipal = typeof session.principalId === 'string' && session.principalId.trim() ? session.principalId : '';
+    if (playgroundSession.scope !== playgroundPrincipal) {
+      playgroundSession.clear();
       playgroundSession = createPlaygroundSession(
         playgroundPrincipal,
         { get: safeStorageGet, set: safeStorageSet, remove: safeStorageRemove },

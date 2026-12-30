@@ -2816,6 +2816,8 @@ An isolated regression process refuses OpenRouter/delegated module loading and p
 
 ## Client-held opt-in Playground session memory (#1306 / THE-290 PR 4)
 
+- Verify revoked or replaced sessions cannot restore saved chats through late replies, cleanup or settings changes. A failed deletion rewrite leaves no deleted text. Invalid identities and failed writes leave memory off. Credential-like text excludes the whole chat with a notice while live requests and remounted drafts remain intact.
+
 - Verify default-off Playground performs zero browser-storage writes through target/model selection, sampling, system prompt and sends; opt-in persists and restores validated conversations on reload, including system prompts and targets.
 - Verify turning opt-in off, Clear/Delete, explicit saved-chat deletion, sign-out, 401/session clear and malformed payload cleanup immediately remove the scoped key, while stored memory never crosses principals or origins and never contains API keys, tokens, cookies, auth headers or provider blobs.
 - Verify restored messages pass chat-completion `role`/`text` validation, malformed roles and oversized payloads are discarded without crashing Playground, stored entry count/bytes stay within `50` conversations/`524,288` bytes, cross-model switches replay only `role`/`content` messages, and oversize context returns the clear error with zero extra model calls or hidden summarization.

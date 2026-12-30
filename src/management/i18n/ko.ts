@@ -1688,6 +1688,10 @@ export const ko: LocaleDictionary = {
   'playground.hideSettings': '설정 접기',
   'playground.noConversations': '아직 대화가 없습니다.',
   'playground.memoryNote': '이 브라우저에만 저장되며 끄기·삭제·로그아웃 시 지워집니다.',
+  'playground.memorySkipped': '인증 정보가 의심되는 대화는 저장하지 않았습니다.',
+  'playground.memoryFailed': '브라우저 저장소를 사용할 수 없어 메모리가 꺼졌습니다.',
+  'playground.memoryChanged':
+    '저장된 데이터가 변경되었거나 접근할 수 없어 이 탭의 메모리가 꺼졌습니다.',
   'playground.memory': '이 브라우저에 대화 저장',
   'playground.memoryClear': '저장된 대화 삭제',
   'playground.rename': '“{{title}}” 이름 바꾸기',

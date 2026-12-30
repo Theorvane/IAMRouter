@@ -2164,3 +2164,134 @@ test('#1306 memory controls render concise matching EN/KO labels', async () => {
     assert.deepEqual(f.missing, []);
   }
 });
+
+for (const renew of [false, true]) {
+  test(`#1306 stale panel cannot save after opt-out (renewed=${renew})`, async () => {
+    const a = fixture();
+    await flush();
+    a.click('memory-toggle');
+    await a.say('First');
+    const b = fixture({ storage: a.storage });
+    await flush();
+    a.click('memory-toggle');
+    if (renew) a.click('memory-toggle');
+    const before = [...a.storage];
+    if (renew) b.click('sampling:temperature:switch');
+    else b.choose('two');
+    assert.deepEqual([...a.storage], before);
+    assert.equal(b.get('memory-toggle').attributes['aria-checked'], 'false');
+  });
+}
+
+for (const dispose of [false, true]) {
+  test(`#1306 clear blocks pending saves (dispose=${dispose})`, async () => {
+    const f = fixture();
+    await flush();
+    f.click('memory-toggle');
+    const release = f.hold();
+    await f.say('Pending');
+    f.session.clear();
+    if (dispose) f.controller.dispose();
+    release(answer('Late'));
+    await flush();
+    assert.equal(f.storage.size, 0);
+  });
+}
+
+test('#1306 deletion removes old text even if rewriting survivors fails', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Delete this');
+  f.click('new-chat');
+  await f.say('Keep this');
+  f.storage.set = () => {
+    throw new Error('quota');
+  };
+  f.click('delete:c1');
+  f.click('delete:c1');
+  assert.equal(f.storage.size, 0);
+  assert.equal(f.get('memory-toggle').attributes['aria-checked'], 'false');
+  assert.match(f.text(), /storage unavailable/i);
+  assert.match(f.text(), /Keep this/u);
+});
+
+test('#1306 a missing principal cannot opt in or write', async () => {
+  const f = fixture({ session: createPlaygroundSession('') });
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Tab only');
+  assert.equal(f.storage.size, 0);
+  assert.equal(f.get('memory-toggle').attributes['aria-checked'], 'false');
+});
+
+test('#1306 unavailable storage cannot show enabled memory', async () => {
+  const f = fixture();
+  await flush();
+  f.storage.set = () => f.storage;
+  f.click('memory-toggle');
+  assert.equal(f.storage.size, 0);
+  assert.equal(f.get('memory-toggle').attributes['aria-checked'], 'false');
+  assert.match(f.text(), /storage unavailable/i);
+});
+
+test('#1306 losing storage access turns off memory with a notice', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  f.storage.get = () => {
+    throw new Error('disabled');
+  };
+  f.choose('two');
+  assert.equal(f.get('memory-toggle').attributes['aria-checked'], 'false');
+  assert.match(f.text(), /memory is off/i);
+});
+
+for (const [field, marker] of [
+  ['title', 'sk-example-placeholder'],
+  ['message', 'Authorization: Bearer placeholder'],
+  ['message', 'Bearer placeholder'],
+  ['attachment', 'x-api-key: placeholder'],
+  ['attachment', 'AIzaExamplePlaceholder'],
+  ['system', 'Cookie: example=value'],
+  ['system', 'Set-Cookie: example=value'],
+] as const) {
+  test(`#1306 skips whole chat with ${marker} in ${field}`, async () => {
+    const f = fixture();
+    await flush();
+    f.click('memory-toggle');
+    await f.say('First question');
+    if (field === 'title') {
+      f.click('rename:c1');
+      f.type('title:c1', marker);
+      f.get('title:c1').fire('keydown', { key: 'Enter' });
+    }
+    if (field === 'attachment') {
+      drop(f, file('notes.txt', marker));
+      await flush();
+    }
+    if (field === 'system') f.type('system', marker);
+    await f.say(field === 'message' ? marker : 'Next question');
+    assert.equal(f.sent.length, 2);
+    const history = JSON.stringify(f.history());
+    assert.ok(history.includes('First question'));
+    if (field !== 'title') assert.ok(history.includes(marker));
+    const raw = JSON.stringify([...f.storage]);
+    assert.ok(!raw.includes(marker));
+    assert.ok(!raw.includes('First question'));
+    assert.match(f.text(), /credentials/i);
+  });
+}
+
+test('#1306 remount preserves the active chat and its draft', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Saved');
+  f.type('input', 'Still editing');
+  f.controller.dispose();
+  const again = fixture({ session: f.session, storage: f.storage });
+  await flush();
+  assert.equal(again.get('input').value, 'Still editing');
+  assert.match(again.text(), /Saved/u);
+});

@@ -1710,6 +1710,10 @@ export const en = {
   'playground.hideSettings': 'Hide settings',
   'playground.noConversations': 'No conversations yet.',
   'playground.memoryNote': 'Browser-local only; cleared on off, delete, or sign-out.',
+  'playground.memorySkipped': 'Chats with possible credentials were not saved.',
+  'playground.memoryFailed': 'Browser storage unavailable. Memory is off.',
+  'playground.memoryChanged':
+    'Saved data changed or became unavailable. Memory is off in this tab.',
   'playground.memory': 'Save chats in this browser',
   'playground.memoryClear': 'Delete saved chats',
   'playground.rename': 'Rename “{{title}}”',
