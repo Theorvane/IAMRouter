@@ -1,0 +1,11 @@
+# Playground client-held opt-in session memory
+
+Issue `#1306` (`THE-290` PR 4). Plan: [1306-playground-session-memory](../docs/plans/1306-playground-session-memory.md).
+
+## Contract
+
+- **Default off:** Playground writes nothing to browser storage until the user opts in. No shared global key is used; storage requires a signed-in principal and is scoped by encoded origin and principal scope (`iamrouter.playground.v2:<origin>:<principal>`). Browser storage is origin-partitioned.
+- **Immediate wipe:** turning opt-in off, Clear/Delete of conversations, explicit saved-chat deletion, sign-out/401/session clear, and malformed stored payload cleanup remove the scoped key.
+- **Stored content:** only non-secret Playground preferences and bounded conversation memory: at most `50` conversations and `524,288` bytes. Persisted turns are whitelisted chat-completion messages (`role: user|assistant`, string `text`) built from successful turns; attachments are stored only as combined message content. API keys, bearer tokens, auth cookies, secret headers, provider-specific blobs and request traces are never stored.
+- **Restore validation:** restore checks byte size before JSON parsing, requires `optIn: true`, validates conversation/turn shapes and chat roles/content, rejects duplicate IDs and discards malformed or oversized payloads safely by removing the scoped key without crashing Playground. Playground never sends provider-specific fields when replaying across model switches.
+- **No extra model calls:** oversize conversations continue to fail with the existing clear context-limit notice before any `/management/v1/playground/test` request. No hidden summarization calls, silent truncation, DB migrations (`001`–`022` untouched), billing/quota/reservation/pricing changes, or retired `openrouter` changes are introduced.

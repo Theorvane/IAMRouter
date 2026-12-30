@@ -58,7 +58,15 @@ export function PlaygroundView(props: PlaygroundViewProps) {
             // Preferences are optional; private browsing may refuse storage.
           }
         },
+        remove: (key) => {
+          try {
+            localStorage.removeItem(key);
+          } catch {
+            // Preferences are optional; private browsing may refuse storage.
+          }
+        },
       },
+      origin: window.location.origin,
       copy: (text) => navigator.clipboard.writeText(text),
       navigate: (view) => latest.current.onNavigate(view),
       canOpen: (view) => latest.current.canOpen(view),

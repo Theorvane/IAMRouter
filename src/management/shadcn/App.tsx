@@ -131,7 +131,30 @@ function ManagementShadcnShell({
   const [routingAlias, setRoutingAlias] = useState<string>();
   const [currentPrincipalId, setCurrentPrincipalId] = useState<string>('');
   const playgroundSession = useMemo(
-    () => createPlaygroundSession(currentPrincipalId),
+    () =>
+      createPlaygroundSession(
+        currentPrincipalId,
+        {
+          get: (key) => {
+            try {
+              return localStorage.getItem(key);
+            } catch {
+              return null;
+            }
+          },
+          set: (key, value) => {
+            try {
+              localStorage.setItem(key, value);
+            } catch {}
+          },
+          remove: (key) => {
+            try {
+              localStorage.removeItem(key);
+            } catch {}
+          },
+        },
+        typeof window !== 'undefined' ? window.location.origin : '',
+      ),
     [currentPrincipalId],
   );
   const [authMethod, setAuthMethod] = useState<'standard' | 'sso' | undefined>(undefined);

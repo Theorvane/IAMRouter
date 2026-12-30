@@ -58,6 +58,14 @@ const script = `(function () {
     } catch {}
   }
 
+  function safeStorageRemove(key) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && localStorage.removeItem)
+        localStorage.removeItem(key);
+    } catch {}
+  }
+  const PAGE_ORIGIN = typeof location !== 'undefined' && location ? String(location.origin) : '';
+
   function detectInitialLocale() {
     const stored = normalizeLocale(safeStorageGet(LOCALE_KEY));
     if (stored) return stored;
@@ -672,7 +680,8 @@ const script = `(function () {
         canSend: options.canSend, enabled: options.enabled, navigate: options.navigate, canOpen: options.canOpen,
         t: function (key, vars) { return i18n.t(key, key, vars); },
         now: function () { return Date.now(); },
-        storage: { get: safeStorageGet, set: safeStorageSet },
+        storage: { get: safeStorageGet, set: safeStorageSet, remove: safeStorageRemove },
+        origin: PAGE_ORIGIN,
         request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { playgroundSession.clear(); void refresh().catch(showUnavailable); } });
@@ -746,7 +755,11 @@ const script = `(function () {
     const session = await result.json();
     if (playgroundPrincipal !== String(session.principalId)) {
       playgroundPrincipal = String(session.principalId);
-      playgroundSession = createPlaygroundSession(playgroundPrincipal);
+      playgroundSession = createPlaygroundSession(
+        playgroundPrincipal,
+        { get: safeStorageGet, set: safeStorageSet, remove: safeStorageRemove },
+        PAGE_ORIGIN,
+      );
     }
     csrf = session.csrf;
 
