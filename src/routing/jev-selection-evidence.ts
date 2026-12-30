@@ -447,3 +447,846 @@ export function renderJevSelectionState(input: {
 }
 
 export const buildJevSelectionState = renderJevSelectionState;
+
+export type RoutingPromptLanguage = 'ko' | 'en' | 'mixed' | 'unknown';
+export type RoutingPromptTask = 'easy' | 'chat' | 'code' | 'reasoning' | 'vision';
+export type RoutingPromptComplexity = 'easy' | 'standard' | 'complex';
+
+export interface RoutingPromptClassificationInput {
+  readonly text: string;
+  readonly hasPriorHistory?: boolean | undefined;
+  readonly hasTools?: boolean | undefined;
+  readonly hasImages?: boolean | undefined;
+  readonly hasReasoning?: boolean | undefined;
+  readonly truncated?: boolean | undefined;
+  readonly explicitOutputLanguage?: string | null | undefined;
+}
+
+export interface RoutingPromptClassification {
+  readonly language: RoutingPromptLanguage;
+  readonly requiredLanguages: readonly string[];
+  readonly task: RoutingPromptTask;
+  readonly complexity: RoutingPromptComplexity;
+  readonly easyVetoes: readonly string[];
+}
+
+const ROUTING_PROMPT_INSPECTION_CODE_POINTS = 4096;
+const ROUTING_EASY_MAX_CODE_POINTS = 64;
+const ROUTING_COMPLEX_MAX_CODE_POINTS = 256;
+const HANGUL_PATTERN = /[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/u;
+const LATIN_PATTERN = /[A-Za-z]/;
+const ENGLISH_GREETINGS = new Set([
+  'hello',
+  'hi',
+  'hey',
+  'hiya',
+  'yo',
+  'good morning',
+  'good afternoon',
+  'good evening',
+  'good night',
+  'thanks',
+  'thank you',
+  'thanks a lot',
+  'thank you very much',
+  'bye',
+  'goodbye',
+  'see you',
+  'welcome',
+]);
+const KOREAN_GREETINGS = new Set([
+  '안녕',
+  '안녕하세요',
+  '안녕하십니까',
+  '반가워',
+  '반가워요',
+  '반갑습니다',
+  '좋은 아침',
+  '좋은 아침이에요',
+  '고마워',
+  '고마워요',
+  '고맙습니다',
+  '감사해요',
+  '감사합니다',
+  '안녕히 가세요',
+  '안녕히 계세요',
+]);
+const LANGUAGE_NAME_TO_CODE: Readonly<Record<string, string>> = {
+  english: 'en',
+  korean: 'ko',
+  spanish: 'es',
+  french: 'fr',
+  german: 'de',
+  italian: 'it',
+  portuguese: 'pt',
+  russian: 'ru',
+  japanese: 'ja',
+  chinese: 'zh',
+  arabic: 'ar',
+  hindi: 'hi',
+  dutch: 'nl',
+  swedish: 'sv',
+  turkish: 'tr',
+  polish: 'pl',
+  vietnamese: 'vi',
+  thai: 'th',
+  indonesian: 'id',
+  ukrainian: 'uk',
+  czech: 'cs',
+  greek: 'el',
+  hebrew: 'he',
+  영어: 'en',
+  한국어: 'ko',
+  스페인어: 'es',
+  프랑스어: 'fr',
+  독일어: 'de',
+  이탈리아어: 'it',
+  포르투갈어: 'pt',
+  러시아어: 'ru',
+  일본어: 'ja',
+  중국어: 'zh',
+  아랍어: 'ar',
+  힌디어: 'hi',
+  네덜란드어: 'nl',
+  베트남어: 'vi',
+  태국어: 'th',
+  인도네시아어: 'id',
+};
+function lookupLanguageCode(name: string): string | null {
+  if (!Object.hasOwn(LANGUAGE_NAME_TO_CODE, name)) return null;
+  return LANGUAGE_NAME_TO_CODE[name] ?? null;
+}
+const ENGLISH_OPEN_QUESTION_PATTERN =
+  /^(?:why|how|what|when|where|who|which|whose|can|could|would|should|is|are|do|does|did|explain|describe|compare|summarize|tell|show|teach|help)\b/u;
+const KOREAN_OPEN_QUESTION_CUES = [
+  '왜',
+  '어떻게',
+  '뭐',
+  '무엇',
+  '설명',
+  '알려',
+  '비교',
+  '차이',
+  '인가요',
+  '나요',
+  '까요',
+];
+const TRANSLATION_INTENT_PATTERN = /\btranslate\b|\btranslations?\b|\btranslating\b|번역/u;
+const TRANSLATION_QUOTED_TEXT_PATTERN = /\btranslate\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”)/u;
+const TRANSLATION_DIRECTION_PATTERN =
+  /\b(from|to|into|(?:translations?|translate(?: it| this| that)?) in)\s+/gu;
+const TRANSLATION_INFINITIVE_PATTERN =
+  /\b(?:how|easy|simple|hard|difficult) to (?=read\b|understand\b|say\b|pronounce\b|use\b|follow\b|remember\b)/gu;
+// Keep quoted names whole so an unsupported name cannot resolve by its first word.
+const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
+const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
+const TRANSLATION_TERM_PATTERN = /'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|[\w-]+|[^\s]/gu;
+// Only unquoted modifiers of "translation" can describe style instead of a language.
+const TRANSLATION_STYLES = new Set(
+  [
+    'literal formal informal casual polite natural accurate exact faithful free loose rough direct',
+    'idiomatic concise brief short full complete detailed clear simple plain fluent verbatim',
+    'word-for-word line-by-line side-by-side annotated revised corrected updated improved better',
+    'clean final draft alternate alternative second new back machine human proper correct good quick',
+    'summary equivalent corresponding matching parallel full-text own same original source target',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// Give "a German and French translation" the same list parser as "to German and French".
+// Find the whole coordinated modifier before resolving any names, including unknown ones.
+function normalizeTranslationTargets(instructions: string): string {
+  const terms = [...instructions.matchAll(TRANSLATION_TERM_PATTERN)];
+  const term = (index: number) => terms[index]?.[0] ?? '';
+  let normalized = '';
+  let cursor = 0;
+  for (const [i, noun] of terms.entries()) {
+    if (!/^translations?$/u.test(noun[0])) continue;
+    if (
+      /^(?:in|into|to)$/u.test(term(i + 1)) &&
+      TRANSLATION_INSTRUCTION_PATTERN.test(term(i - 1))
+    ) {
+      continue;
+    }
+    const names: string[] = [];
+    let first = i - 1;
+    while (first >= 0) {
+      // A language may precede or follow its style, including in coordinated lists.
+      const end = first;
+      while (TRANSLATION_STYLES.has(term(first))) first--;
+      const name = term(first);
+      if (
+        !TRANSLATION_LANGUAGE_PATTERN.test(name) ||
+        /^(?:a|an|the|this|that|your|my|its|translations?|and|in|into|to|from)$/u.test(name) ||
+        (first < end && TRANSLATION_INSTRUCTION_PATTERN.test(name))
+      ) {
+        if (first === end) break;
+        first++;
+      } else {
+        names.push(name);
+        while (TRANSLATION_STYLES.has(term(first - 1))) first--;
+      }
+      if (/^(?:a|an|the)$/u.test(term(first - 1))) first--;
+      const separator = term(first - 1);
+      if (!/^(?:and|[,&/])$/u.test(separator)) break;
+      const previous = first - (separator === 'and' && term(first - 2) === ',' ? 3 : 2);
+      if (/^translations?$/u.test(term(previous))) break;
+      first = previous;
+    }
+    if (names.length === 0) continue;
+    if (term(first - 1) === 'also') first--;
+    const start = terms[first]?.index;
+    if (start === undefined || start < cursor) continue;
+    normalized += instructions.slice(cursor, start);
+    if (!/^(?:to|into|from|in)$/u.test(term(first - 1))) normalized += 'to ';
+    normalized += `${names.reverse().join(' and ')} `;
+    cursor = noun.index;
+  }
+  return normalized + instructions.slice(cursor);
+}
+
+const TRANSLATION_CLOSING_PATTERN =
+  /^(?:please|thanks|thank you|if possible|if you (?:can|could|would)|when possible|much appreciated)\b/u;
+const TRANSLATION_INSTRUCTION_PATTERN =
+  /^(?:(?:then|also|next|finally|kindly) )?(?:keep|make|preserve|use|do|don't|format|explain|return|give|tell|show|include|exclude|avoid|add|provide|maintain|ensure|leave|write|summarize|translate|compare|list|output|spell|pronounce|note|retain|omit|put|append|plus|with)\b/u;
+const TRANSLATION_KOREAN_TARGET_PATTERN = /([가-힣]{1,8})(?:으로|로)\s*번역/u;
+const TRANSLATION_EASY_PATTERN =
+  /^translate\s+['"‘’“”]?([\p{L}]+)['"‘’“”]?\s+(?:to|into)\s+['"‘“]?[a-z][a-z-]{1,20}['"’”]?[.!?]*$/u;
+const ARITHMETIC_FACT_PATTERN = /^\d{1,4}\s*[+*/x×÷-]\s*\d{1,4}\s*=?\s*\?*\s*$/u;
+const ENGLISH_ARITHMETIC_PATTERN =
+  /^(?:what\s+is|what's|calculate|compute)\s+\d{1,4}\s*[+*/x×÷-]\s*\d{1,4}\s*[.?!]*\s*$/u;
+const CODE_FENCE_PATTERN = /```|~~~|`/u;
+const JSX_HTML_PATTERN = /<[a-z][^>]{0,200}>|<\/[a-z][^>]{0,200}>/u;
+const REACT_PATTERN = /\breact(?:js|dom)?\b|리액트/u;
+const CODE_WORD_PATTERN =
+  /\b(?:code|coding|python|sql|javascript|typescript|golang|regex|api|algorithm|kotlin|php|perl|scala|docker|graphql|struct|ruby on rails)\b|\bc\+\+|\bnode(?:\.js|js)\b|코드|코딩|파이썬|쿼리|함수|클래스|컴포넌트|알고리즘|자바스크립트|타입스크립트|자바/u;
+const PROGRAMMING_LANGUAGE_CONTEXT_PATTERN =
+  /\b(?:rust|ruby|go|swift|c|java|bash) (?:program(?:ming)?|compiler|syntax|script|function|class|query|method|component|module|interface|type|enum|trait|crate|package|library|controller|implementation)\b/u;
+const PROGRAMMING_REQUEST_PATTERN =
+  /\b(?:write|implement|declare|define|create|generate|optimize|rewrite|compile) (?:an? |the |this )?(?:function|script|class|query|method|component|module|interface|program)\b/u;
+const PROGRAMMING_SUBJECT_PATTERN =
+  /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
+const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
+const MUSICAL_KEY_PATTERN =
+  /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
+// Match only a directly requested work. A program can store or generate a song in C.
+const MUSICAL_WORK_IN_C_PATTERN =
+  /^\s*(?:can you )?(?:please )?(write|compose|create|generate|arrange) (?:me )?(?:(?:a|an|the|this|my) )?(?:(?:short|long|brief|simple|sad|happy|calm|upbeat|slow|fast|quiet|soft|bright|dark|sweet|gentle|catchy|piano|guitar|violin|vocal|jazz|blues|rock|pop|classical|folk|ambient|lo-fi|lofi|choral|acoustic|orchestral|instrumental|original|little|new|easy|hard) ){0,3}(?:melody|song|tune|ballad|sonata|symphony|chord progression|waltz|nocturne|etude|aria|duet|canon|fugue|jingle|anthem|lullaby|chorus|riff) in c[#♯♭b]?(?=\s*(?:[.,!?;:)]|$))/u;
+
+function hasProgrammingTarget(inspection: string): boolean {
+  // Search each clause once for a request, then scan only the suffix for its target.
+  for (const clause of inspection.split(/[.!?;](?:\s|$)/u)) {
+    // Remove only the musical reference, leaving independent C and C# targets intact.
+    const text = clause.replace(MUSICAL_KEY_PATTERN, ' ').replace(MUSICAL_WORK_IN_C_PATTERN, '$1 ');
+    if (/\bc#/u.test(text)) return true;
+    const subject = PROGRAMMING_SUBJECT_PATTERN.exec(text);
+    if (subject === null) continue;
+    const request = text.slice(subject.index + subject[0].length);
+    if (PROGRAMMING_TARGET_PATTERN.test(request)) return true;
+    if (/\b(?:in|using) c\b(?![♯♭])/u.test(request)) return true;
+  }
+  return false;
+}
+
+const DEBUG_PATTERN =
+  /\bdebug(?:ging|ger)?\b|\berror\b|\bexception\b|\bstack\s*trace\b|\bstacktrace\b|\btraceback\b|\btypeerror\b|\breferenceerror\b|\bsyntaxerror\b|\bbug\b|\bcrash(?:es|ed|ing)?\b|\bfix\b|\bfailing\b|디버그|디버깅|오류|에러|버그|예외|스택\s*트레이스/u;
+const ARCHITECTURE_PATTERN =
+  /\barchitect(?:ure|ural)?\b|\bsystem\s+design\b|\bdesign\s+pattern\b|\brefactor(?:ing)?\b|\bscalab(?:le|ility)\b|\bmicroservices?\b|\bdistributed\s+system\b|아키텍처|설계|리팩터|리팩토링|구조/u;
+const NUMBERED_LIST_PATTERN = /(?:^|\s)\d{1,2}[.)]\s+[a-z\uAC00-\uD7A3]/u;
+const BULLET_LIST_PATTERN = /(?:^|\s)[-*•]\s+[a-z\uAC00-\uD7A3]/u;
+const SEQUENTIAL_INSTRUCTION_PATTERN =
+  /\band\s+then\b|\bafter\s+that\b|\bfirst\b[\s\S]{0,120}\bthen\b|\bstep\s+\d|\bfollowing\s+steps\b|단계|절차|순서대로|먼저[\s\S]{0,120}(?:그다음|다음)/u;
+const MULTIPLE_CLAUSE_PATTERN =
+  /;\s*\S|,\s*(?:and|then|also|next|finally)\b|\band\s+(?:also|then)\b/u;
+
+export function classifyRoutingPrompt(
+  input: RoutingPromptClassificationInput,
+): RoutingPromptClassification {
+  const text = typeof input.text === 'string' ? input.text : '';
+  let inspection = '';
+  let codePointLength = 0;
+  for (const character of text) {
+    if (codePointLength < ROUTING_PROMPT_INSPECTION_CODE_POINTS) inspection += character;
+    codePointLength++;
+  }
+  const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
+  inspection = inspection.replace(/\s+/gu, ' ').trim().toLowerCase();
+
+  const hasHangul = HANGUL_PATTERN.test(text);
+  const hasLatin = LATIN_PATTERN.test(text);
+  const supportedScriptStripped = inspection.replace(
+    /[a-z\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/gu,
+    '',
+  );
+  const hasUnsupportedScript = /\p{L}/u.test(supportedScriptStripped);
+
+  const requiredLanguages: string[] = [];
+  const addLanguage = (code: string) => {
+    if (!requiredLanguages.includes(code)) requiredLanguages.push(code);
+  };
+  const translationIntent = TRANSLATION_INTENT_PATTERN.test(inspection);
+  let translationMissingPair = false;
+  const translationTargets: string[] = [];
+  if (translationIntent) {
+    const instructions = normalizeTranslationTargets(
+      inspection
+        .replace(TRANSLATION_QUOTED_TEXT_PATTERN, '')
+        .replace(TRANSLATION_INFINITIVE_PATTERN, ''),
+    );
+    for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
+      let rest = instructions.slice(direction.index + direction[0].length);
+      while (true) {
+        const item = TRANSLATION_LANGUAGE_PATTERN.exec(rest);
+        if (item === null) {
+          translationMissingPair = true;
+          break;
+        }
+        const code = lookupLanguageCode(item.slice(1).find((name) => name !== undefined) ?? '');
+        if (code === null) translationMissingPair = true;
+        else if (direction[1] === 'from') addLanguage(code);
+        else translationTargets.push(code);
+
+        rest = rest.slice(item[0].length);
+        const separator = TRANSLATION_LIST_SEPARATOR_PATTERN.exec(rest);
+        if (separator === null) break;
+        rest = rest.slice(separator[0].length);
+        // Only unquoted clause starters can end a list. Unknown names still deny.
+        if (
+          /^(?:from|to|into)\s+/u.test(rest) ||
+          /^(?:also )?(?:an? |the )?translations? (?:in|to|into) /u.test(rest) ||
+          TRANSLATION_CLOSING_PATTERN.test(rest) ||
+          TRANSLATION_INSTRUCTION_PATTERN.test(rest)
+        ) {
+          break;
+        }
+      }
+    }
+    if (translationTargets.length === 0) {
+      const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
+      const koreanTarget = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
+      if (koreanTarget === null) translationMissingPair = true;
+      else translationTargets.push(koreanTarget);
+    }
+  }
+  if (hasHangul) addLanguage('ko');
+  if (hasLatin) addLanguage('en');
+  for (const target of translationTargets) addLanguage(target);
+
+  let anchoredEasy: 'greeting_en' | 'greeting_ko' | 'translation' | 'arithmetic' | null = null;
+  if (codePointLength <= ROUTING_EASY_MAX_CODE_POINTS) {
+    const greetingCandidate = inspection.replace(/[\s.!?~。！？～]+$/u, '');
+    if (ENGLISH_GREETINGS.has(greetingCandidate)) {
+      anchoredEasy = 'greeting_en';
+    } else if (KOREAN_GREETINGS.has(greetingCandidate)) {
+      anchoredEasy = 'greeting_ko';
+    } else if (translationIntent) {
+      const translationMatch = TRANSLATION_EASY_PATTERN.exec(inspection);
+      if (translationMatch !== null) {
+        const translatedWord = translationMatch[1] ?? '';
+        const sourceCode = HANGUL_PATTERN.test(translatedWord)
+          ? 'ko'
+          : LATIN_PATTERN.test(translatedWord)
+            ? 'en'
+            : null;
+        if (
+          translationTargets.length === 1 &&
+          sourceCode !== null &&
+          translationTargets[0] !== sourceCode
+        ) {
+          anchoredEasy = 'translation';
+        }
+      }
+    }
+    if (
+      anchoredEasy === null &&
+      (ARITHMETIC_FACT_PATTERN.test(inspection) || ENGLISH_ARITHMETIC_PATTERN.test(inspection))
+    ) {
+      anchoredEasy = 'arithmetic';
+    }
+  }
+
+  let language: RoutingPromptLanguage;
+  if (hasUnsupportedScript) {
+    language = 'unknown';
+  } else if (hasHangul && hasLatin) {
+    language = 'mixed';
+  } else if (hasHangul) {
+    language = 'ko';
+  } else if (hasLatin) {
+    language = 'en';
+  } else if (anchoredEasy === 'arithmetic') {
+    language = 'en';
+    addLanguage('en');
+  } else {
+    language = 'unknown';
+  }
+
+  if (translationIntent && translationMissingPair) language = 'unknown';
+
+  const rawExplicit = input.explicitOutputLanguage;
+  let explicitInvalid = false;
+  if (typeof rawExplicit === 'string' && rawExplicit.trim().length > 0) {
+    const normalizedExplicit = rawExplicit.trim().toLowerCase();
+    const explicitBase = normalizedExplicit.split(/[-_]/u)[0] ?? '';
+    if (/^[a-z]{2,3}$/u.test(explicitBase)) {
+      addLanguage(explicitBase);
+    } else {
+      explicitInvalid = true;
+      language = 'unknown';
+    }
+  }
+  if (inspectionTruncated) language = 'unknown';
+
+  const hasCodeCue =
+    CODE_FENCE_PATTERN.test(inspection) ||
+    JSX_HTML_PATTERN.test(inspection) ||
+    REACT_PATTERN.test(inspection) ||
+    CODE_WORD_PATTERN.test(inspection) ||
+    PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
+    PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
+    hasProgrammingTarget(inspection) ||
+    DEBUG_PATTERN.test(inspection) ||
+    ARCHITECTURE_PATTERN.test(inspection);
+  const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
+  const multiStep =
+    NUMBERED_LIST_PATTERN.test(inspection) ||
+    BULLET_LIST_PATTERN.test(inspection) ||
+    SEQUENTIAL_INSTRUCTION_PATTERN.test(inspection) ||
+    MULTIPLE_CLAUSE_PATTERN.test(inspection) ||
+    sentenceEndCount >= 2;
+  const openQuestion =
+    inspection.includes('?') ||
+    inspection.includes('？') ||
+    ENGLISH_OPEN_QUESTION_PATTERN.test(inspection) ||
+    KOREAN_OPEN_QUESTION_CUES.some((cue) => inspection.includes(cue));
+
+  const easyVetoes: string[] = [];
+  if (input.hasPriorHistory === true) easyVetoes.push('prior_history');
+  if (input.hasTools === true) easyVetoes.push('tools');
+  if (input.hasImages === true) easyVetoes.push('images');
+  if (input.hasReasoning === true) easyVetoes.push('reasoning');
+  if (input.truncated === true || inspectionTruncated) easyVetoes.push('truncated');
+  if (hasCodeCue) easyVetoes.push('code_cue');
+  if (multiStep) easyVetoes.push('multi_step');
+  if (language === 'mixed') easyVetoes.push('mixed_script');
+  if (translationMissingPair) easyVetoes.push('translation_missing_pair');
+  if (requiredLanguages.includes('ko') && anchoredEasy !== 'greeting_ko') {
+    easyVetoes.push('korean');
+  }
+  if (language === 'unknown' || explicitInvalid) easyVetoes.push('unknown_language');
+  if (codePointLength > ROUTING_EASY_MAX_CODE_POINTS) easyVetoes.push('length');
+  if (openQuestion && anchoredEasy === null) easyVetoes.push('open_question');
+  if (anchoredEasy === null && easyVetoes.length === 0) easyVetoes.push('easy_grammar_miss');
+
+  const easy = anchoredEasy !== null && easyVetoes.length === 0;
+  let complexity: RoutingPromptComplexity;
+  if (easy) {
+    complexity = 'easy';
+  } else if (
+    hasCodeCue ||
+    multiStep ||
+    input.hasReasoning === true ||
+    input.hasImages === true ||
+    codePointLength > ROUTING_COMPLEX_MAX_CODE_POINTS
+  ) {
+    complexity = 'complex';
+  } else {
+    complexity = 'standard';
+  }
+
+  let task: RoutingPromptTask;
+  if (input.hasImages === true) {
+    task = 'vision';
+  } else if (hasCodeCue) {
+    task = 'code';
+  } else if (input.hasReasoning === true) {
+    task = 'reasoning';
+  } else if (easy) {
+    task = 'easy';
+  } else {
+    task = 'chat';
+  }
+
+  return Object.freeze({
+    language,
+    requiredLanguages: Object.freeze([...requiredLanguages]),
+    task,
+    complexity,
+    easyVetoes: Object.freeze([...easyVetoes]),
+  });
+}
+
+export type RoutingCapabilityTier = 'low' | 'mid' | 'high';
+export type RoutingEvidenceTier = RoutingCapabilityTier | 'unknown';
+
+export interface RoutingCandidateEvidence {
+  readonly tier: RoutingEvidenceTier;
+  readonly supportedLanguages: readonly string[] | null;
+  readonly verifiedAtMs: number | null;
+  readonly expiresAtMs: number | null;
+  readonly explicitWeak?: boolean | undefined;
+  readonly upstreamModelId: string;
+  readonly conflicting?: boolean | undefined;
+}
+
+export interface RoutingCandidateGateResult {
+  readonly allowed: boolean;
+  readonly effectiveTier: RoutingEvidenceTier;
+  readonly requiredTier: RoutingCapabilityTier;
+  readonly reason: string;
+}
+
+export function isSmallDenseModelId(upstreamModelId: string): boolean {
+  if (typeof upstreamModelId !== 'string') return false;
+  const id = upstreamModelId.trim().toLowerCase();
+  if (id.length === 0) return false;
+  if (/\bphi-(?:3(?:\.5)?|4)-mini\b/u.test(id)) return true;
+  for (const match of id.matchAll(/(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/gu)) {
+    const size = Number.parseFloat(match[1] ?? '');
+    if (Number.isFinite(size) && size <= 8) return true;
+  }
+  return false;
+}
+
+export function evaluateCandidateTierAndLanguage(input: {
+  readonly prompt: RoutingPromptClassification;
+  readonly evidence: RoutingCandidateEvidence;
+  readonly nowMs: number;
+}): RoutingCandidateGateResult {
+  const { evidence, prompt, nowMs } = input;
+  const tier = evidence.tier;
+  const tierValid = tier === 'low' || tier === 'mid' || tier === 'high' || tier === 'unknown';
+  const capped = evidence.explicitWeak === true || isSmallDenseModelId(evidence.upstreamModelId);
+  let effectiveTier: RoutingEvidenceTier;
+  if (!tierValid) {
+    effectiveTier = 'unknown';
+  } else if (capped && tier !== 'unknown') {
+    effectiveTier = 'low';
+  } else {
+    effectiveTier = tier;
+  }
+
+  const rawRequiredLanguages: unknown = prompt.requiredLanguages;
+  let requiredLanguagesValid =
+    Array.isArray(rawRequiredLanguages) && rawRequiredLanguages.length > 0;
+  const requiredLanguageCodes: string[] = [];
+  if (Array.isArray(rawRequiredLanguages)) {
+    for (const entry of rawRequiredLanguages) {
+      if (
+        typeof entry !== 'string' ||
+        !/^[a-z]{2,3}$/u.test(entry) ||
+        requiredLanguageCodes.includes(entry)
+      ) {
+        requiredLanguagesValid = false;
+        break;
+      }
+      requiredLanguageCodes.push(entry);
+    }
+  }
+  const promptLanguageKnown =
+    prompt.language === 'ko' || prompt.language === 'en' || prompt.language === 'mixed';
+  const consistentWithPromptLanguage =
+    prompt.language === 'ko'
+      ? requiredLanguageCodes.includes('ko')
+      : prompt.language === 'en'
+        ? requiredLanguageCodes.includes('en')
+        : prompt.language === 'mixed'
+          ? requiredLanguageCodes.includes('ko') && requiredLanguageCodes.includes('en')
+          : false;
+  const requiresKorean = prompt.language === 'ko' || requiredLanguageCodes.includes('ko');
+  const easyPrompt =
+    prompt.task === 'easy' &&
+    prompt.complexity === 'easy' &&
+    requiredLanguagesValid &&
+    promptLanguageKnown &&
+    consistentWithPromptLanguage;
+  let requiredTier: RoutingCapabilityTier;
+  if (
+    prompt.task === 'code' ||
+    prompt.task === 'reasoning' ||
+    prompt.task === 'vision' ||
+    prompt.complexity === 'complex'
+  ) {
+    requiredTier = 'high';
+  } else if (!easyPrompt && requiresKorean) {
+    requiredTier = 'high';
+  } else if (prompt.complexity === 'standard') {
+    requiredTier = 'mid';
+  } else if (easyPrompt) {
+    requiredTier = 'low';
+  } else {
+    requiredTier = 'high';
+  }
+
+  const deny = (reason: string): RoutingCandidateGateResult =>
+    Object.freeze({ allowed: false, effectiveTier, requiredTier, reason });
+
+  if (
+    typeof nowMs !== 'number' ||
+    !Number.isFinite(nowMs) ||
+    nowMs < 0 ||
+    !Number.isSafeInteger(nowMs)
+  ) {
+    return deny('now_invalid');
+  }
+  if (evidence.conflicting === true) return deny('evidence_conflicting');
+  if (!tierValid) return deny('evidence_invalid');
+  if (tier === 'unknown') return deny('tier_unknown');
+
+  const supportedRaw = evidence.supportedLanguages;
+  const supportedLanguages: string[] = [];
+  if (Array.isArray(supportedRaw)) {
+    for (const entry of supportedRaw) {
+      if (typeof entry !== 'string') continue;
+      const normalized = entry.trim().toLowerCase();
+      if (normalized.length > 0 && !supportedLanguages.includes(normalized)) {
+        supportedLanguages.push(normalized);
+      }
+    }
+  }
+  if (!Array.isArray(supportedRaw) || supportedLanguages.length === 0) {
+    return deny('supported_languages_missing');
+  }
+
+  if (!promptLanguageKnown) return deny('language_unknown');
+  if (!requiredLanguagesValid) return deny('required_languages_invalid');
+  if (!consistentWithPromptLanguage) return deny('language_coverage_invalid');
+  if (!requiredLanguageCodes.every((code) => supportedLanguages.includes(code))) {
+    return deny('language_unsupported');
+  }
+
+  const verifiedAtMs = evidence.verifiedAtMs;
+  if (verifiedAtMs === null || verifiedAtMs === undefined) {
+    return deny('verified_at_missing');
+  }
+  if (
+    typeof verifiedAtMs !== 'number' ||
+    !Number.isFinite(verifiedAtMs) ||
+    verifiedAtMs < 0 ||
+    !Number.isSafeInteger(verifiedAtMs)
+  ) {
+    return deny('verified_at_invalid');
+  }
+  if (verifiedAtMs > nowMs) return deny('verified_at_future');
+
+  const expiresAtMs = evidence.expiresAtMs;
+  if (expiresAtMs === null || expiresAtMs === undefined) {
+    return deny('expires_at_missing');
+  }
+  if (
+    typeof expiresAtMs !== 'number' ||
+    !Number.isFinite(expiresAtMs) ||
+    expiresAtMs <= 0 ||
+    !Number.isSafeInteger(expiresAtMs)
+  ) {
+    return deny('expires_at_invalid');
+  }
+  if (expiresAtMs <= nowMs) return deny('evidence_expired');
+
+  const effectiveRank =
+    effectiveTier === 'low' ? 0 : effectiveTier === 'mid' ? 1 : effectiveTier === 'high' ? 2 : -1;
+  const requiredRank = requiredTier === 'low' ? 0 : requiredTier === 'mid' ? 1 : 2;
+  if (effectiveRank < requiredRank) return deny('tier_below_required');
+
+  return Object.freeze({
+    allowed: true,
+    effectiveTier,
+    requiredTier,
+    reason: 'allowed',
+  });
+}
+
+export const ROLLING_RELIABILITY_WINDOW_MS = 300_000;
+export const ROLLING_RELIABILITY_MAX_ATTEMPTS = 20;
+export const ROLLING_RELIABILITY_MIN_OK_SAMPLES = 3;
+
+export interface RollingReliabilityKey {
+  readonly routeFingerprint: string;
+  readonly bindingRevision: string;
+  readonly modelId: string;
+}
+
+export type RollingAttemptOutcome =
+  | 'ok'
+  | 'timeout'
+  | 'rate_limited_429'
+  | 'server_5xx'
+  | 'other_failure';
+export type RollingReliabilityStatus = 'unknown' | 'known';
+export type RollingLatencyBucket = 'le_1s' | 'le_2s' | 'unknown' | 'le_4s' | 'gt_4s';
+
+export interface RollingAttemptSample {
+  readonly at: number;
+  readonly outcome: RollingAttemptOutcome;
+  readonly durationMs?: number | null | undefined;
+}
+
+export interface RollingReliabilitySummary {
+  readonly n: number;
+  readonly ok: number;
+  readonly timeout: number;
+  readonly rateLimited429: number;
+  readonly server5xx: number;
+  readonly otherFailure: number;
+  readonly score: number;
+  readonly status: RollingReliabilityStatus;
+  readonly band: number;
+  readonly quarantined: boolean;
+  readonly p50Ms: number | null;
+  readonly p95Ms: number | null;
+  readonly latencyBucket: RollingLatencyBucket;
+}
+
+const ROLLING_OUTCOMES: readonly RollingAttemptOutcome[] = [
+  'ok',
+  'timeout',
+  'rate_limited_429',
+  'server_5xx',
+  'other_failure',
+];
+const ROLLING_LATENCY_BUCKET_RANK: Readonly<Record<RollingLatencyBucket, number>> = {
+  le_1s: 0,
+  le_2s: 1,
+  unknown: 2,
+  le_4s: 3,
+  gt_4s: 4,
+};
+
+export function bucketRollingLatency(p95Ms: number | null | undefined): RollingLatencyBucket {
+  if (typeof p95Ms !== 'number' || !Number.isFinite(p95Ms) || p95Ms < 0) return 'unknown';
+  if (p95Ms <= 1000) return 'le_1s';
+  if (p95Ms <= 2000) return 'le_2s';
+  if (p95Ms <= 4000) return 'le_4s';
+  return 'gt_4s';
+}
+
+export function compareRollingLatencyBuckets(
+  left: RollingLatencyBucket,
+  right: RollingLatencyBucket,
+): number {
+  return ROLLING_LATENCY_BUCKET_RANK[left] - ROLLING_LATENCY_BUCKET_RANK[right];
+}
+
+export function summarizeRollingReliability(
+  samples: readonly RollingAttemptSample[] | null | undefined,
+  nowMs: number,
+): RollingReliabilitySummary {
+  const validNow =
+    typeof nowMs === 'number' &&
+    Number.isFinite(nowMs) &&
+    nowMs >= 0 &&
+    Number.isSafeInteger(nowMs);
+  const fresh: RollingAttemptSample[] = [];
+  if (validNow && Array.isArray(samples)) {
+    for (const sample of samples) {
+      if (typeof sample !== 'object' || sample === null) continue;
+      const at = sample.at;
+      if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) continue;
+      if (at > nowMs || at < nowMs - ROLLING_RELIABILITY_WINDOW_MS) continue;
+      if (!ROLLING_OUTCOMES.includes(sample.outcome)) continue;
+      fresh.push(sample);
+    }
+  }
+  fresh.sort((left, right) => left.at - right.at);
+  const bounded =
+    fresh.length > ROLLING_RELIABILITY_MAX_ATTEMPTS
+      ? fresh.slice(-ROLLING_RELIABILITY_MAX_ATTEMPTS)
+      : fresh;
+
+  let ok = 0;
+  let timeout = 0;
+  let rateLimited429 = 0;
+  let server5xx = 0;
+  let otherFailure = 0;
+  const okLatencies: number[] = [];
+  for (const sample of bounded) {
+    if (sample.outcome === 'ok') {
+      ok++;
+      const duration = sample.durationMs;
+      if (typeof duration === 'number' && Number.isFinite(duration) && duration >= 0) {
+        okLatencies.push(duration);
+      }
+    } else if (sample.outcome === 'timeout') {
+      timeout++;
+    } else if (sample.outcome === 'rate_limited_429') {
+      rateLimited429++;
+    } else if (sample.outcome === 'server_5xx') {
+      server5xx++;
+    } else {
+      otherFailure++;
+    }
+  }
+  const n = bounded.length;
+  const denom = n + 4;
+  const numerator = ok + 2 - (2 * timeout + rateLimited429 + server5xx + otherFailure);
+  const score = numerator / denom;
+  const band = Math.floor((10 * numerator) / denom);
+  const quarantined = n >= 5 && ok * 5 < n;
+
+  let p50Ms: number | null = null;
+  let p95Ms: number | null = null;
+  if (okLatencies.length >= ROLLING_RELIABILITY_MIN_OK_SAMPLES) {
+    okLatencies.sort((left, right) => left - right);
+    const p50Rank = Math.ceil((50 * okLatencies.length) / 100);
+    const p95Rank = Math.ceil((95 * okLatencies.length) / 100);
+    const p50Value = okLatencies[p50Rank - 1] ?? okLatencies[okLatencies.length - 1] ?? 0;
+    const p95Value = okLatencies[p95Rank - 1] ?? okLatencies[okLatencies.length - 1] ?? 0;
+    p50Ms = Math.ceil(p50Value / 100) * 100;
+    p95Ms = Math.ceil(p95Value / 100) * 100;
+  }
+
+  return Object.freeze({
+    n,
+    ok,
+    timeout,
+    rateLimited429,
+    server5xx,
+    otherFailure,
+    score,
+    status: n === 0 ? 'unknown' : 'known',
+    band,
+    quarantined,
+    p50Ms,
+    p95Ms,
+    latencyBucket: bucketRollingLatency(p95Ms),
+  });
+}
+
+export function appendRollingAttempt(
+  existing: readonly RollingAttemptSample[] | null | undefined,
+  sample: RollingAttemptSample,
+  nowMs: number,
+): readonly RollingAttemptSample[] {
+  if (
+    typeof nowMs !== 'number' ||
+    !Number.isFinite(nowMs) ||
+    nowMs < 0 ||
+    !Number.isSafeInteger(nowMs)
+  ) {
+    return Object.freeze([]);
+  }
+  const next: RollingAttemptSample[] = [];
+  if (Array.isArray(existing)) {
+    for (const entry of existing) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const at = entry.at;
+      if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) continue;
+      if (at > nowMs || at < nowMs - ROLLING_RELIABILITY_WINDOW_MS) continue;
+      if (!ROLLING_OUTCOMES.includes(entry.outcome)) continue;
+      next.push(entry);
+    }
+  }
+  if (typeof sample === 'object' && sample !== null) {
+    const at = sample.at;
+    const validAt = typeof at === 'number' && Number.isSafeInteger(at) && at >= 0;
+    const freshAt = validAt && at <= nowMs && at >= nowMs - ROLLING_RELIABILITY_WINDOW_MS;
+    if (freshAt && ROLLING_OUTCOMES.includes(sample.outcome)) next.push(sample);
+  }
+  next.sort((left, right) => left.at - right.at);
+  const bounded =
+    next.length > ROLLING_RELIABILITY_MAX_ATTEMPTS
+      ? next.slice(-ROLLING_RELIABILITY_MAX_ATTEMPTS)
+      : next;
+  return Object.freeze(bounded);
+}
