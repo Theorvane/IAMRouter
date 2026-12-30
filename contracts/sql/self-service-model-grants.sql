@@ -12,9 +12,19 @@ GRANT SELECT (account_id, provider_kind, auth_mechanism, origin, enabled, creden
   TO iamrouter_self_service_runtime, iamrouter_self_service_reader;
 GRANT SELECT ON self_service_registered_models, self_service_router_configuration
   TO iamrouter_self_service_reader;
+GRANT SELECT ON self_service_jev_prices, self_service_jev_benchmarks, self_service_jev_quota
+  TO iamrouter_self_service_runtime, iamrouter_self_service_reader, iamrouter_self_service_management;
+GRANT SELECT (updated_at_ms) ON management_provider_accounts
+  TO iamrouter_self_service_runtime;
 GRANT SELECT, INSERT ON self_service_attempt_liabilities TO iamrouter_self_service_runtime;
+GRANT INSERT ON self_service_jev_quota TO iamrouter_self_service_runtime;
+GRANT UPDATE (remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms)
+  ON self_service_jev_quota TO iamrouter_self_service_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON self_service_registered_models
   TO iamrouter_self_service_management;
+GRANT INSERT, UPDATE, DELETE ON self_service_jev_prices, self_service_jev_benchmarks
+  TO iamrouter_self_service_management;
+GRANT DELETE ON self_service_jev_quota TO iamrouter_self_service_management;
 GRANT SELECT, UPDATE ON self_service_router_configuration TO iamrouter_self_service_management;
 GRANT INSERT ON self_service_management_audit TO iamrouter_self_service_management;
 -- INSERT ... RETURNING event_id verifies that the durable audit was appended.

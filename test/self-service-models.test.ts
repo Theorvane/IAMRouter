@@ -2843,7 +2843,7 @@ async function fixture(deferSelfServiceMigration = false) {
   await applyPostgresMigrations(
     connection,
     deferSelfServiceMigration
-      ? sources.filter((source) => !source.version.startsWith('021'))
+      ? sources.filter((source) => !['021', '022'].includes(source.version))
       : sources,
     () => 1000,
   );

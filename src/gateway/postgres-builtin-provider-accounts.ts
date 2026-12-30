@@ -115,6 +115,26 @@ const selectColumns = `account_id, provider_kind, label, origin, enabled,
   auth_mechanism, billing_tier, quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms,
   credential_configured, credential_key_version, credential_updated_at_ms, updated_at_ms`;
 
+const evidenceTables = [
+  'self_service_jev_prices',
+  'self_service_jev_benchmarks',
+  'self_service_jev_quota',
+] as const;
+
+/** Fixed trusted identifiers only; absent optional tables are skipped, permission errors propagate. */
+async function deleteEvidenceForAccount(
+  tx: MigrationTransaction,
+  accountId: string,
+  tables: readonly (typeof evidenceTables)[number][],
+): Promise<void> {
+  for (const table of tables) {
+    const present = await tx.query(`SELECT to_regclass('${table}') IS NOT NULL AS present`, []);
+    if (asRow(present.rows[0] ?? {}).present === true) {
+      await tx.query(`DELETE FROM ${table} WHERE account_id = $1`, [accountId]);
+    }
+  }
+}
+
 /** Stored rows remain readable, disableable and deletable, never executable or rewritable. */
 function isClosedStoredAccount(providerKind: string, origin: unknown): boolean {
   if (
@@ -357,6 +377,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
 
         if (mutation.action === 'delete') {
           const deletedSnapshot = mapAccountRow(existingRow);
+          await deleteEvidenceForAccount(tx, mutation.accountId, evidenceTables);
           await tx.query('DELETE FROM management_provider_accounts WHERE account_id = $1', [
             mutation.accountId,
           ]);
@@ -469,6 +490,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             ],
           );
           if (updated.rows.length !== 1) throw new Error('Provider account write unavailable');
+          await deleteEvidenceForAccount(tx, mutation.accountId, ['self_service_jev_quota']);
           await appendAudit(
             tx,
             nowMs,
@@ -500,6 +522,7 @@ export function createPostgresBuiltinProviderAccountsPort(ports: {
             }
             nextOrigin = mutation.origin;
           }
+          if (changesOrigin) await deleteEvidenceForAccount(tx, mutation.accountId, evidenceTables);
 
           const hasQuotaFields =
             mutation.billingTier !== undefined ||
