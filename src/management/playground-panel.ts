@@ -88,9 +88,40 @@ export interface PlaygroundConversation extends PlaygroundDraft {
   turns: PlaygroundTurn[];
 }
 
-/** Conversations live in memory only and belong to one signed-in principal. */
-export function createPlaygroundSession(scope = '') {
+export interface PlaygroundStorage {
+  get(key: string): string | null;
+  set(key: string, value: string): void;
+  remove?(key: string): void;
+}
+
+/** Conversations live in memory by default and belong to one signed-in principal. */
+export function createPlaygroundSession(scope = '', storage?: PlaygroundStorage, origin = '') {
+  let stored = storage;
+  let storedOrigin = origin;
   let next = 0;
+  const key = () =>
+    scope.trim()
+      ? `iamrouter.playground.v2:${encodeURIComponent(storedOrigin)}:${encodeURIComponent(scope)}`
+      : '';
+  const erase = () => {
+    session.memory = null;
+    const name = key();
+    if (!name || !stored) return;
+    session.eraseFailed = true;
+    try {
+      stored.remove?.(name);
+    } catch {}
+    try {
+      if (stored.get(name) === null) {
+        session.eraseFailed = false;
+        return;
+      }
+    } catch {}
+    try {
+      stored.set(name, '');
+      session.eraseFailed = stored.get(name) !== '';
+    } catch {}
+  };
   const blank = (target = '', systemPrompt = ''): PlaygroundDraft => ({
     target,
     systemPrompt,
@@ -99,6 +130,10 @@ export function createPlaygroundSession(scope = '') {
   });
   const session = {
     scope,
+    // Undefined before hydration, null when off, otherwise the last verified record.
+    memory: undefined as string | null | undefined,
+    eraseFailed: false,
+    onClear: undefined as (() => void) | undefined,
     conversations: [] as PlaygroundConversation[],
     activeId: '',
     draft: blank(),
@@ -106,8 +141,11 @@ export function createPlaygroundSession(scope = '') {
       return session.conversations.find((item) => item.id === session.activeId);
     },
     start(title: string) {
+      let id = '';
+      do id = `c${++next}`;
+      while (session.conversations.some((item) => item.id === id));
       const conversation: PlaygroundConversation = {
-        id: `c${++next}`,
+        id,
         title: title.replace(/\s+/gu, ' ').trim().slice(0, 40).trim(),
         ...blank(session.draft.target, session.draft.systemPrompt),
         turns: [],
@@ -127,10 +165,18 @@ export function createPlaygroundSession(scope = '') {
       session.conversations = session.conversations.filter((item) => item.id !== id);
       if (session.activeId === id) session.activeId = '';
     },
+    attachStorage(next: PlaygroundStorage | undefined, nextOrigin = '') {
+      stored = next;
+      storedOrigin = nextOrigin;
+    },
+    memoryKey: key,
+    eraseMemory: erase,
     clear() {
       session.conversations = [];
       session.activeId = '';
       session.draft = blank();
+      erase();
+      session.onClear?.();
     },
   };
   return session;
@@ -416,7 +462,8 @@ export interface PlaygroundPanelEnv {
   readonly enabled: boolean;
   readonly t: (key: string, vars?: Record<string, string | number>) => string;
   readonly now: () => number;
-  readonly storage?: { get(key: string): string | null; set(key: string, value: string): void };
+  readonly storage?: PlaygroundStorage;
+  readonly origin?: string;
   readonly copy?: (text: string) => Promise<void>;
   readonly navigate: (view: PlaygroundNavigation) => void;
   /** Pages the principal may open; links to other pages are left out. */
@@ -481,7 +528,11 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   const maxFiles = 5;
   const maxFileBytes = 200000;
   const maxRequestBytes = 262144;
-  const storageKey = 'iamrouter.playground.v1';
+  const maxStoredBytes = 524288;
+  const maxStoredConversations = 50;
+  session.attachStorage(env.storage, env.origin ?? '');
+  const storageKey = session.memoryKey();
+  let memoryNotice = '';
   const encoder = new TextEncoder();
   const fields: Record<SamplingKey, { wire: string; min: number; max: number; step: number }> = {
     temperature: { wire: 'temperature', min: 0, max: 2, step: 0.1 },
@@ -633,39 +684,156 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     live.textContent = text;
   };
 
-  function restore() {
+  const wipeMemory = session.eraseMemory;
+  function storedMemory() {
     try {
-      const saved = JSON.parse(env.storage?.get(storageKey) ?? '{}') as {
-        target?: unknown;
-        sampling?: Partial<Record<SamplingKey, { on?: unknown; value?: unknown }>>;
-        conversationsClosed?: unknown;
-        settingsClosed?: unknown;
-      };
-      if (!session.draft.target && typeof saved.target === 'string')
-        session.draft.target = saved.target;
-      conversationsClosed = saved.conversationsClosed === true;
-      settingsClosed = saved.settingsClosed === true;
-      for (const key of samplingKeys) {
-        const row = saved.sampling?.[key];
-        const { min, max } = fields[key];
-        if (typeof row?.value !== 'number' || row.value < min || row.value > max) continue;
-        sampling[key] = { on: row.on === true, value: row.value };
-      }
+      return env.storage?.get(storageKey) || null;
     } catch {
-      // Keep defaults.
+      return undefined;
     }
   }
-  /** Preferences only: prompts and answers never reach browser storage. */
-  function save() {
-    env.storage?.set(
-      storageKey,
-      JSON.stringify({
-        target: settingsOwner().target,
-        sampling,
-        conversationsClosed,
-        settingsClosed,
-      }),
-    );
+  function restore() {
+    if (!storageKey) return;
+    const initial = session.memory === undefined;
+    const raw = storedMemory();
+    if (raw === undefined || (!initial && session.memory !== raw)) {
+      session.memory = null;
+      memoryNotice = 'playground.memoryChanged';
+      return;
+    }
+    session.memory = raw;
+    if (!raw) return;
+    const rec = (v: unknown) =>
+      v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+    const txt = (v: unknown, max = maxRequestBytes) =>
+      typeof v === 'string' && v.length <= max ? v : undefined;
+    let value: unknown;
+    try {
+      if (encoder.encode(raw).byteLength > maxStoredBytes) throw 0;
+      value = JSON.parse(raw);
+    } catch {
+      return wipeMemory();
+    }
+    const saved = rec(value);
+    if (saved?.optIn !== true) return wipeMemory();
+    const read = (v: unknown): PlaygroundConversation | undefined => {
+      const c = rec(v);
+      const id = txt(c?.id, 32);
+      const title = txt(c?.title, 80);
+      const target = txt(c?.target, 512);
+      const systemPrompt = txt(c?.systemPrompt);
+      const turnsValue = c?.turns;
+      if (
+        !id ||
+        !/^c\d+$/u.test(id) ||
+        !title ||
+        !target ||
+        systemPrompt === undefined ||
+        !Array.isArray(turnsValue)
+      )
+        return;
+      const turns: PlaygroundTurn[] = [];
+      for (const value of turnsValue as unknown[]) {
+        const t = rec(value);
+        const role = t?.role;
+        if (
+          !t ||
+          (role !== 'user' && role !== 'assistant') ||
+          typeof t.text !== 'string' ||
+          t.text.length > maxRequestBytes
+        )
+          return;
+        turns.push({ role, text: t.text });
+      }
+      return { id, title, target, systemPrompt, input: '', files: [], turns };
+    };
+    const list: PlaygroundConversation[] = [];
+    if (initial && saved.conversations !== undefined) {
+      if (!Array.isArray(saved.conversations)) return wipeMemory();
+      const ids = new Set<string>();
+      for (const item of saved.conversations.slice(0, maxStoredConversations)) {
+        const conversation = read(item);
+        if (!conversation || ids.has(conversation.id)) return wipeMemory();
+        ids.add(conversation.id);
+        list.push(conversation);
+      }
+    }
+    if (initial) {
+      session.conversations = list;
+      const activeId = txt(saved.activeId, 32);
+      session.activeId = activeId && list.some((c) => c.id === activeId) ? activeId : '';
+      const savedTarget = txt(saved.target, 512);
+      if (!session.draft.target && savedTarget) session.draft.target = savedTarget;
+    }
+    conversationsClosed = saved.conversationsClosed === true;
+    settingsClosed = saved.settingsClosed === true;
+    const rows = rec(saved.sampling);
+    for (const key of samplingKeys) {
+      const row = rec(rows?.[key]);
+      const value = row?.value;
+      const { min, max } = fields[key];
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
+        continue;
+      sampling[key] = { on: row?.on === true, value };
+    }
+  }
+  function save(enable = false) {
+    if (!storageKey || (!session.memory && !enable)) return;
+    const credentials =
+      /\b(?:(?:authorization|cookie|set-cookie)\s*:|(?:x-)?api[-_ ]?key\s*[:=]|bearer\s+\S|(?:sk-|AIza)[\w-]+)/iu;
+    const conversations = session.conversations
+      .slice(0, maxStoredConversations)
+      .map((c) => ({
+        id: c.id,
+        title: c.title,
+        target: c.target,
+        systemPrompt: c.systemPrompt,
+        turns: c.turns.filter((t) => !t.kind).map((t) => ({ role: t.role, text: content(t) })),
+      }))
+      .filter(
+        (c) =>
+          !credentials.test(c.title) &&
+          !credentials.test(c.systemPrompt) &&
+          !c.turns.some((turn) => credentials.test(turn.text)),
+      );
+    const notice =
+      conversations.length < session.conversations.length ? 'playground.memorySkipped' : '';
+    const base = {
+      optIn: true,
+      revision: Math.random(),
+      target: settingsOwner().target,
+      sampling,
+      conversationsClosed,
+      settingsClosed,
+      activeId: session.activeId,
+    };
+    let raw = JSON.stringify({ ...base, conversations });
+    let keep = conversations.length;
+    while (keep > 0 && encoder.encode(raw).byteLength > maxStoredBytes) {
+      keep--;
+      raw = JSON.stringify({ ...base, conversations: conversations.slice(0, keep) });
+    }
+    if (storedMemory() !== session.memory) {
+      session.memory = null;
+      memoryNotice = 'playground.memoryChanged';
+      return renderSide();
+    }
+    try {
+      if (encoder.encode(raw).byteLength <= maxStoredBytes) {
+        env.storage?.set(storageKey, raw);
+        if (storedMemory() === raw) {
+          session.memory = raw;
+          if (memoryNotice !== notice) {
+            memoryNotice = notice;
+            renderSide();
+          }
+          return;
+        }
+      }
+    } catch {}
+    wipeMemory();
+    memoryNotice = 'playground.memoryFailed';
+    renderSide();
   }
 
   async function load(quiet = false) {
@@ -937,6 +1105,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     }
     const conversation = active() ?? session.start(text || (files[0]?.name ?? ''));
     conversation.turns.push(turn);
+    save();
     input.value = '';
     conversation.input = '';
     conversation.files = [];
@@ -955,6 +1124,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       return renderComposer();
     }
     conversation.turns = kept;
+    save();
     void run(conversation);
   }
   async function run(conversation: PlaygroundConversation) {
@@ -993,6 +1163,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     }
     settle();
     conversation.turns.push(turn);
+    save();
     announce(
       turn.kind === 'error' ? t(explain(turn).key, explain(turn).vars) : t('playground.answered'),
     );
@@ -1018,6 +1189,7 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       target: mine.conversation.target,
       ms: env.now() - mine.startedAt,
     });
+    save();
     announce(t('playground.stopped'));
   }
   function showElapsed() {
@@ -1234,9 +1406,10 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     owner.files = owner.files.filter((item) => !item.problem);
   }
 
-  function selectConversation(id: string) {
+  function selectConversation(id: string, resumeMemory = false) {
     stop();
     session.activeId = id;
+    if (session.conversations.length) save(resumeMemory);
     input.value = settingsOwner().input;
     confirming = '';
     renaming = '';
@@ -1257,15 +1430,27 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
   function removeConversation(id: string, keepSettings: boolean) {
     const conversation = session.conversations.find((item) => item.id === id);
     if (!conversation) return;
+    if (storageKey && (storedMemory() ?? null) !== session.memory) {
+      session.memory = null;
+      memoryNotice = 'playground.memoryConflict';
+      return renderSide();
+    }
+    const resumeMemory = !!session.memory;
+    if (resumeMemory) {
+      wipeMemory();
+      memoryNotice = '';
+      if (session.eraseFailed) return renderSide();
+    }
     if (running?.conversation === conversation) stop();
     const wasActive = session.activeId === id;
     session.remove(id);
     if (!wasActive) {
       confirming = '';
+      if (session.conversations.length) save(resumeMemory);
       return renderSide();
     }
     session.leave(conversation.target, keepSettings ? conversation.systemPrompt : '');
-    selectConversation('');
+    selectConversation('', resumeMemory);
   }
   function confirm(key: string, action: () => void, render: () => void) {
     if (confirming === key) {
@@ -1311,8 +1496,10 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         });
         field.value = renameValue;
         const keep = () => {
-          if (renaming === item.id && renameValue.trim())
+          if (renaming === item.id && renameValue.trim()) {
             item.title = renameValue.trim().slice(0, 80);
+            save();
+          }
         };
         const finish = (byKey: boolean) => {
           if (!alive || renaming !== item.id) return;
@@ -1413,7 +1600,53 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
         rows.length
           ? el('ul', { class: 'pg-conversations' }, ...rows)
           : say('p', 'pg-muted', t('playground.noConversations')),
-        say('p', 'pg-muted pg-pane-note', t('playground.memoryNote')),
+        say(
+          'p',
+          'pg-muted pg-pane-note',
+          t(
+            session.eraseFailed
+              ? 'playground.memoryErase'
+              : memoryNotice || 'playground.memoryNote',
+          ),
+        ),
+        memoryNotice === 'playground.memoryConflict' || memoryNotice === 'playground.memoryChanged'
+          ? button('memory-reload', t('playground.memoryReload'), () => {
+              stop();
+              session.memory = undefined;
+              memoryNotice = '';
+              restore();
+              input.value = settingsOwner().input;
+              settleTarget();
+              renderAll();
+            })
+          : undefined,
+        el(
+          'div',
+          { class: 'pg-setting-row' },
+          say('span', 'pg-label', t('playground.memory')),
+          button(
+            'memory-toggle',
+            t('playground.memory'),
+            () => {
+              if (!storageKey) return;
+              memoryNotice = '';
+              if (session.memory || session.eraseFailed) wipeMemory();
+              else save(true);
+              renderSide();
+            },
+            {
+              iconOnly: true,
+              kind: 'switch',
+              attributes: { role: 'switch', 'aria-checked': String(!!session.memory) },
+            },
+          ),
+        ),
+        session.memory
+          ? button('memory-clear', t('playground.memoryClear'), session.clear, {
+              icon: 'trash',
+              kind: 'outline',
+            })
+          : undefined,
       ),
     );
   }
@@ -2420,11 +2653,17 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
     if (!alive) return;
     stop();
     alive = false;
+    session.onClear = undefined;
   }
 
   env.root.setAttribute('class', 'pg');
   env.root.removeAttribute('data-composer');
   env.root.replaceChildren(frame);
+  session.onClear = () => {
+    memoryNotice = '';
+    input.value = '';
+    renderAll();
+  };
   restore();
   input.value = settingsOwner().input;
   reportFiles();

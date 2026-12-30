@@ -799,8 +799,15 @@ test('monetary admission indexes 8192 models while preserving every liability an
       [],
     );
     let reads = 0;
+    let accountReads = 0;
+    const accountReadsById = new Map<string, number>();
     const models = {
       ...f.service,
+      account: async (...args: Parameters<typeof f.service.account>) => {
+        accountReads++;
+        accountReadsById.set(args[0], (accountReadsById.get(args[0]) ?? 0) + 1);
+        return f.service.account(...args);
+      },
       listModels: async () =>
         (await f.service.listModels()).map((m) => ({
           ...m,
@@ -810,9 +817,23 @@ test('monetary admission indexes 8192 models while preserving every liability an
           },
         })),
     };
+    const startedAt = performance.now();
     const result = await f.invoke(f.runtime({ models, random: () => 0.999 }), 'router/complete');
+    const elapsedMs = performance.now() - startedAt;
+    console.log(
+      JSON.stringify({
+        case: 'monetary-linear',
+        modelIdReads: reads,
+        accountReads,
+        uniqueAccountsRead: accountReadsById.size,
+        elapsedMs,
+      }),
+    );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(reads < 8192 * 100, `model-ID reads must be linear: ${reads}`);
+    assert.deepEqual([...accountReadsById.keys()], ['synthetic']);
+    // 1 deduplicated compatibility pass read plus 12 fixed route/execution reads (13 total).
+    assert.ok(accountReads <= 13, `account reads must be bounded per pass: ${accountReads}`);
     const stored = await f.db.query('SELECT binding FROM routing_reservations');
     assert.equal(
       (stored.rows[0] as { binding: { candidates: unknown[] } }).binding.candidates.length,
@@ -830,7 +851,38 @@ test('monetary admission indexes 8192 models while preserving every liability an
       (await f.db.query('SELECT candidate_id FROM routing_reservation_attempts')).rows.length,
       8192,
     );
-    console.log(JSON.stringify({ case: 'monetary-linear', modelIdReads: reads }));
+  } finally {
+    await f.close();
+  }
+});
+
+test('a missing compatibility account is read once per pass and refreshed on the next request', async () => {
+  const f = await executionFixture();
+  try {
+    let accountReads = 0;
+    let readsThisRequest = 0;
+    const models = {
+      ...f.service,
+      account: async (...args: Parameters<typeof f.service.account>) => {
+        accountReads++;
+        // Route resolution caches the first read; later reads simulate the account
+        // disappearing before the compatibility pass.
+        if (readsThisRequest++ > 0) return undefined;
+        return f.service.account(...args);
+      },
+    };
+    const runtime = f.runtime({ models });
+    const first = await f.invoke(runtime, 'router/priority');
+    assert.equal(first.status, 400, JSON.stringify(first.body));
+    assert.equal((first.body as { error?: { code?: string } }).error?.code, 'invalid_request');
+    // 1 resolve read + 1 deduplicated compatibility-pass read.
+    assert.equal(accountReads, 2);
+    readsThisRequest = 0;
+    const second = await f.invoke(runtime, 'router/priority');
+    assert.equal(second.status, 400, JSON.stringify(second.body));
+    assert.equal((second.body as { error?: { code?: string } }).error?.code, 'invalid_request');
+    // The second request performs fresh reads rather than reusing a cross-pass cache.
+    assert.equal(accountReads, 4);
   } finally {
     await f.close();
   }
