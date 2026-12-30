@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import type { ManagementJevChoicePort } from '../src/gateway/builtin-management-jev-custody.ts';
+import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
+import { type CatalogEntry, parseModelCatalog } from '../src/providers/model-catalog-response.ts';
 import {
   actor,
   selfServiceFixture,
@@ -21,14 +23,27 @@ const ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] 
 async function seedMetadata(
   f: Fixture,
   upstreamModelId: string,
-  modality: 'chat' | 'embeddings' | 'moderation' | 'unknown',
+  modality: 'chat' | 'embeddings' | 'moderation' | 'unknown' | 'audio' | 'image',
   source: 'provider' | 'heuristic' | 'unknown',
+  options: {
+    readonly accountId?: string;
+    readonly subModality?: string;
+    readonly outputModalities?: readonly string[] | undefined;
+  } = {},
 ) {
   await f.connection.query(
     `INSERT INTO self_service_model_metadata(
-      account_id, upstream_model_id, primary_modality, classification_source, observed_at_ms
-    ) VALUES('one', $1, $2, $3, 1000)`,
-    [upstreamModelId, modality, source],
+      account_id, upstream_model_id, primary_modality, sub_modality,
+      output_modalities, classification_source, observed_at_ms
+    ) VALUES($1, $2, $3, $4, $5::jsonb, $6, 1000)`,
+    [
+      options.accountId ?? 'one',
+      upstreamModelId,
+      modality,
+      options.subModality ?? null,
+      options.outputModalities === undefined ? null : JSON.stringify(options.outputModalities),
+      source,
+    ],
   );
 }
 
@@ -337,6 +352,335 @@ test('authoritative provider metadata evidence survives non-provider re-evaluati
     assert.ok(published.includes('provider-chat'));
     assert.ok(published.includes('fresh-chat'));
     assert.ok(!published.includes('provider-embed'));
+  } finally {
+    await f.close();
+  }
+});
+
+const liveNonChatModels = [
+  { accountId: 'google', upstreamModelId: 'gemini-live-1' },
+  { accountId: 'google', upstreamModelId: 'gemini-live-duplex-1' },
+  { accountId: 'google', upstreamModelId: 'gemini-nano-banana-2.1' },
+  { accountId: 'google', upstreamModelId: 'gemini-nano-banana-3' },
+  { accountId: 'google', upstreamModelId: 'gemini-transcribe-1' },
+  { accountId: 'google', upstreamModelId: 'lyria-3.5' },
+  { accountId: 'google', upstreamModelId: 'lyria-3-clip-preview' },
+  { accountId: 'google', upstreamModelId: 'lyria-3-pro-preview' },
+  { accountId: 'google', upstreamModelId: 'lyria-4' },
+  { accountId: 'mistral', upstreamModelId: 'voxtral-small-2507' },
+  { accountId: 'mistral', upstreamModelId: 'voxtral-small-latest' },
+] as const;
+const liveChatControls = [
+  { accountId: 'google', upstreamModelId: 'gemini-2.5-flash' },
+  { accountId: 'google', upstreamModelId: 'gemini-3.5-flash' },
+  { accountId: 'google', upstreamModelId: 'gemini-4-argon' },
+  { accountId: 'mistral', upstreamModelId: 'mistral-large-latest' },
+  { accountId: 'openai', upstreamModelId: 'gpt-4o' },
+] as const;
+const liveMetadataScenarios = [
+  { name: 'bare fresh IDs', metadata: undefined },
+  {
+    name: 'stale heuristic chat metadata',
+    metadata: {
+      modality: 'chat' as const,
+      source: 'heuristic' as const,
+      outputModalities: undefined as readonly ['text'] | undefined,
+    },
+  },
+  {
+    name: 'stale provider chat metadata with absent output',
+    metadata: {
+      modality: 'chat' as const,
+      source: 'provider' as const,
+      outputModalities: undefined as readonly ['text'] | undefined,
+    },
+  },
+  {
+    name: 'stale provider chat metadata with text-only output',
+    metadata: {
+      modality: 'chat' as const,
+      source: 'provider' as const,
+      outputModalities: ['text'] as readonly ['text'],
+    },
+  },
+] as const;
+
+for (const scenario of liveMetadataScenarios) {
+  test(`live non-chat models stay out of discovery, published chat, router/custom-1, and Jev for ${scenario.name}`, async () => {
+    const f = await selfServiceFixture();
+    try {
+      await f.exec(metadataSql);
+      await f.addAccount({
+        accountId: 'google',
+        providerKind: 'google',
+        origin: 'https://generativelanguage.googleapis.com',
+      });
+      await f.addAccount({
+        accountId: 'mistral',
+        providerKind: 'mistral',
+        origin: 'https://api.mistral.ai',
+      });
+      await f.addAccount({
+        accountId: 'openai',
+        providerKind: 'openai',
+        origin: 'https://api.openai.com',
+      });
+      const accounts = [
+        { accountId: 'google', dialect: 'google' as const },
+        { accountId: 'mistral', dialect: 'openai' as const },
+        { accountId: 'openai', dialect: 'openai' as const },
+      ];
+      const models = [
+        ...liveNonChatModels.map((entry, index) => ({
+          ...entry,
+          role: 'live' as const,
+          alias: `live-${index}`,
+        })),
+        ...liveChatControls.map((entry, index) => ({
+          ...entry,
+          role: 'control' as const,
+          alias: `control-${index}`,
+        })),
+      ];
+      for (const entry of models) {
+        await insertModel(f, entry.alias, entry.upstreamModelId, { accountId: entry.accountId });
+        if (scenario.metadata) {
+          await seedMetadata(
+            f,
+            entry.upstreamModelId,
+            scenario.metadata.modality,
+            scenario.metadata.source,
+            {
+              accountId: entry.accountId,
+              outputModalities: scenario.metadata.outputModalities,
+            },
+          );
+        }
+      }
+      await insertRouter(
+        f,
+        'router/custom-1',
+        models.map((entry) => entry.alias),
+      );
+      const principal = await f.principal('user:live-nonchat', ALLOW_ALL);
+
+      const projected = new Map(
+        (await f.service.listProjectedModels()).map((entry) => [entry.id, entry]),
+      );
+      for (const entry of models) {
+        const row = projected.get(entry.alias);
+        assert.ok(row, `${scenario.name}:${entry.alias}`);
+        if (entry.role === 'live') {
+          assert.notEqual(row.modality, 'chat', `${scenario.name}:${entry.upstreamModelId}`);
+          assert.notEqual(row.healthModality, 'chat', `${scenario.name}:${entry.upstreamModelId}`);
+          assert.equal(
+            row.execution.routingEligibility,
+            'unsupported_modality',
+            `${scenario.name}:${entry.upstreamModelId}`,
+          );
+        } else {
+          assert.equal(row.modality, 'chat', `${scenario.name}:${entry.upstreamModelId}`);
+          assert.equal(row.healthModality, 'chat', `${scenario.name}:${entry.upstreamModelId}`);
+          assert.equal(
+            row.execution.routingEligibility,
+            'eligible',
+            `${scenario.name}:${entry.upstreamModelId}`,
+          );
+        }
+      }
+
+      for (const account of accounts) {
+        const live = liveNonChatModels.filter((entry) => entry.accountId === account.accountId);
+        const controls = liveChatControls.filter((entry) => entry.accountId === account.accountId);
+        if (!live.length && !controls.length) continue;
+        const catalogIds = (entries: readonly { readonly upstreamModelId: string }[]): unknown =>
+          account.dialect === 'google'
+            ? { models: entries.map((entry) => ({ name: `models/${entry.upstreamModelId}` })) }
+            : { data: entries.map((entry) => ({ id: entry.upstreamModelId })) };
+        let entries: readonly CatalogEntry[];
+        if (!scenario.metadata) {
+          const catalog = parseModelCatalog(account.dialect, catalogIds([...live, ...controls]));
+          assert.ok(catalog);
+          entries = catalog.models;
+        } else {
+          const controlCatalog = parseModelCatalog(account.dialect, catalogIds(controls));
+          assert.ok(controlCatalog);
+          entries = [
+            ...live.map(
+              (entry): CatalogEntry => ({
+                id: entry.upstreamModelId,
+                modality: 'chat',
+                classificationSource: scenario.metadata.source,
+                inputModalities: ['text'],
+                ...(scenario.metadata.outputModalities === undefined
+                  ? {}
+                  : { outputModalities: scenario.metadata.outputModalities }),
+                supportedEndpoints: ['/v1/chat/completions'],
+              }),
+            ),
+            ...controlCatalog.models,
+          ];
+        }
+        const discovery = await f.service.discoveryCandidates(account.accountId, entries);
+        const discovered = discovery.data.map((entry) => entry.id);
+        for (const entry of live) {
+          assert.ok(
+            !discovered.includes(entry.upstreamModelId),
+            `${scenario.name}:${account.accountId}:${entry.upstreamModelId} must stay out of discovery`,
+          );
+        }
+        for (const entry of controls) {
+          assert.ok(
+            discovered.includes(entry.upstreamModelId),
+            `${scenario.name}:${account.accountId}:${entry.upstreamModelId} must stay discovered`,
+          );
+        }
+      }
+
+      const jevSeen: string[][] = [];
+      const runtime = runtimeFor(f, jevSeen);
+      const published = (await runtime.listPublishedModels(principal)).map((entry) => entry.alias);
+      const liveAliases = models
+        .filter((entry) => entry.role === 'live')
+        .map((entry) => entry.alias);
+      const controlAliases = models
+        .filter((entry) => entry.role === 'control')
+        .map((entry) => entry.alias);
+      for (const alias of liveAliases) {
+        assert.ok(!published.includes(alias), `${scenario.name}:${alias} must stay unpublished`);
+      }
+      for (const alias of controlAliases) {
+        assert.ok(published.includes(alias), `${scenario.name}:${alias} must remain published`);
+      }
+      assert.ok(published.includes('router/custom-1'), scenario.name);
+
+      const answer = await chat(runtime, principal, 'router/custom-1');
+      assert.equal(answer.status, 200, `${scenario.name}:${JSON.stringify(answer.body)}`);
+      assert.ok(jevSeen.length >= 1, scenario.name);
+      for (const options of jevSeen) {
+        assert.ok(options.length >= 2 && options.length <= 8, `${scenario.name}:${options.length}`);
+        for (const alias of liveAliases) {
+          assert.ok(
+            !options.includes(alias),
+            `${scenario.name}:${alias} must stay out of Jev shortlist`,
+          );
+        }
+        for (const alias of controlAliases) {
+          assert.ok(
+            options.includes(alias),
+            `${scenario.name}:${alias} must remain in Jev shortlist`,
+          );
+        }
+      }
+
+      // Authorized cleanup remains available for legacy excluded rows.
+      const [cleanupAlias] = liveAliases;
+      assert.ok(cleanupAlias);
+      await f.service.writeModel(actor, {
+        action: 'set-enabled',
+        id: cleanupAlias,
+        enabled: false,
+      });
+      assert.equal(
+        (await f.service.readRegisteredModel(cleanupAlias))?.model.enabled,
+        false,
+        `${scenario.name}: excluded row must remain disableable`,
+      );
+      const currentRouters = await f.service.listRouters();
+      await f.service.saveRouters(actor, {
+        expectedGeneration: currentRouters.generation,
+        routers: [],
+      });
+      await f.service.writeModel(actor, { action: 'remove', ids: [cleanupAlias] });
+      assert.equal(
+        await f.service.readRegisteredModel(cleanupAlias),
+        undefined,
+        `${scenario.name}: excluded row must remain removable after unrank`,
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('excluded models preserve authoritative provider non-chat observations alongside stale chat rows', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(metadataSql);
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+    });
+    await f.addAccount({
+      accountId: 'google-record',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+    });
+    await seedMetadata(f, 'gemini-live-1', 'audio', 'provider', {
+      accountId: 'google',
+      subModality: 'speech',
+      outputModalities: ['audio'],
+    });
+    await seedMetadata(f, 'gemini-live-duplex-1', 'chat', 'provider', { accountId: 'google' });
+    await seedMetadata(f, 'lyria-4', 'chat', 'provider', {
+      accountId: 'google',
+      outputModalities: ['text'],
+    });
+    await seedMetadata(f, 'voxtral-small-latest', 'chat', 'heuristic', { accountId: 'google' });
+    await insertModel(f, 'provider-audio', 'gemini-live-1', { accountId: 'google' });
+    await insertModel(f, 'stale-provider-absent', 'gemini-live-duplex-1', { accountId: 'google' });
+    await insertModel(f, 'stale-provider-text', 'lyria-4', { accountId: 'google' });
+    await insertModel(f, 'stale-heuristic', 'voxtral-small-latest', { accountId: 'google' });
+    await insertModel(f, 'recorded-audio', 'gemini-live-1', { accountId: 'google-record' });
+    await insertModel(f, 'recorded-image', 'gemini-nano-banana-3', { accountId: 'google-record' });
+
+    const recordedCatalog = parseModelCatalog('google', {
+      models: [
+        {
+          name: 'models/gemini-live-1',
+          architecture: { output_modalities: ['audio'] },
+        },
+        {
+          name: 'models/gemini-nano-banana-3',
+          architecture: { output_modalities: ['image'] },
+        },
+      ],
+    });
+    assert.ok(recordedCatalog);
+    assert.equal(recordedCatalog.models[0]?.modality, 'audio');
+    assert.equal(recordedCatalog.models[1]?.modality, 'image');
+    await f.service.recordClassifications('google-record', recordedCatalog.models);
+
+    const reloaded = createSelfServiceModels({
+      connection: f.connection,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+    });
+    const projected = new Map(
+      (await reloaded.listProjectedModels()).map((entry) => [entry.id, entry]),
+    );
+    for (const [alias, modality, subModality, output] of [
+      ['provider-audio', 'audio', 'speech', ['audio']],
+      ['recorded-audio', 'audio', 'speech', ['audio']],
+      ['recorded-image', 'image', undefined, ['image']],
+    ] as const) {
+      const row = projected.get(alias);
+      assert.ok(row, alias);
+      assert.equal(row.modality, modality, alias);
+      assert.equal(row.classificationSource, 'provider', alias);
+      assert.equal(row.subModality, subModality, alias);
+      assert.deepEqual(row.outputModalities, output, alias);
+      assert.notEqual(row.healthModality, 'chat', alias);
+      assert.equal(row.execution.routingEligibility, 'unsupported_modality', alias);
+    }
+    for (const alias of ['stale-provider-absent', 'stale-provider-text', 'stale-heuristic']) {
+      const row = projected.get(alias);
+      assert.ok(row, alias);
+      assert.notEqual(row.modality, 'chat', alias);
+      assert.notEqual(row.healthModality, 'chat', alias);
+      assert.equal(row.execution.routingEligibility, 'unsupported_modality', alias);
+    }
   } finally {
     await f.close();
   }

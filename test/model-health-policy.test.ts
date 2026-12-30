@@ -576,6 +576,89 @@ test('Layer 2 keeps specialist non-chat IDs excluded by default and opt-in, with
   assert.equal(isEligibleForChatRouting(reasoning, true), false);
 });
 
+test('Layer 2 excludes live non-chat Google/Mistral IDs before provider metadata and family matches', () => {
+  const liveNonChat = [
+    'gemini-live-1',
+    'gemini-live-duplex-1',
+    'gemini-nano-banana-2.1',
+    'gemini-nano-banana-3',
+    'gemini-transcribe-1',
+    'lyria-3.5',
+    'lyria-3-clip-preview',
+    'lyria-3-pro-preview',
+    'lyria-4',
+    'voxtral-small-2507',
+    'voxtral-small-latest',
+  ] as const;
+  for (const id of liveNonChat) {
+    const bare = classifyModelHealthModality(id);
+    assert.notEqual(bare.modality, 'chat', id);
+    assert.equal(bare.chatEligibleByDefault, false, id);
+    assert.equal(isEligibleForChatRouting(bare), false, id);
+    assert.equal(isEligibleForChatRouting(bare, true), false, id);
+    for (const metadata of [
+      { capabilities: { chat: true } },
+      { output_modalities: ['text'], capabilities: { chat: true } },
+      { output_modalities: ['text'] },
+    ]) {
+      const result = classifyModelHealthModality(id, metadata);
+      assert.notEqual(result.modality, 'chat', id);
+      assert.equal(result.chatEligibleByDefault, false, id);
+      assert.equal(isEligibleForChatRouting(result, true), false, id);
+    }
+  }
+  for (const id of [
+    'gemini-live-preview',
+    'gemini-nano-banana-pro',
+    'lyria-next',
+    'google/gemini-live-1',
+    'models/gemini-nano-banana-3',
+    'mistralai/voxtral-small-2507',
+  ]) {
+    const result = classifyModelHealthModality(id);
+    assert.notEqual(result.modality, 'chat', id);
+    assert.equal(result.chatEligibleByDefault, false, id);
+  }
+  for (const id of ['voxtral-small-latest', 'acme/voxtral-small-latest']) {
+    for (const metadata of [
+      undefined,
+      { capabilities: { chat: true } },
+      { output_modalities: ['text'] },
+    ]) {
+      const result = classifyModelHealthModality(id, metadata);
+      assert.notEqual(result.modality, 'chat', id);
+      assert.equal(result.chatEligibleByDefault, false, id);
+    }
+  }
+  for (const id of ['acme/lyrian-chat', 'gemini-lively-chat']) {
+    const result = classifyModelHealthModality(id);
+    assert.equal(result.modality, 'chat', id);
+    assert.equal(result.chatEligibleByDefault, true, id);
+  }
+  for (const [id, output, expected] of [
+    ['gemini-live-1', ['audio'], 'audio-tts'],
+    ['gemini-nano-banana-3', ['image'], 'image'],
+    ['gemini-transcribe-1', ['embeddings'], 'embeddings'],
+  ] as const) {
+    const result = classifyModelHealthModality(id, { output_modalities: [...output] });
+    assert.equal(result.modality, expected, id);
+    assert.equal(result.source, 'metadata', id);
+    assert.equal(result.chatEligibleByDefault, false, id);
+  }
+  for (const id of [
+    'gemini-2.5-flash',
+    'gemini-3.5-flash',
+    'gemini-4-argon',
+    'mistral-large-latest',
+    'gpt-4o',
+  ]) {
+    const result = classifyModelHealthModality(id);
+    assert.equal(result.modality, 'chat', id);
+    assert.equal(result.chatEligibleByDefault, true, id);
+    assert.equal(isEligibleForChatRouting(result), true, id);
+  }
+});
+
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
   assert.equal(isModelHealthReasonCode('http_200'), true);
   assert.equal(isModelHealthReasonCode('unexpected_http_status'), true);

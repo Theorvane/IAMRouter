@@ -5,6 +5,7 @@ import {
   chatFallbackTier,
   classifyCatalogEntry,
   classifyModelId,
+  isExcludedNonChatLiveModelId,
   isModelChatEligible,
 } from '../src/providers/model-modality.ts';
 
@@ -615,6 +616,164 @@ test('owner e26038: exact NVIDIA provider+ID chat evidence only for four approve
     const classification = classifyModelId(id, 'nvidia');
     assert.notEqual(classification.modality, 'chat', id);
     assert.equal(isModelChatEligible(classification, id), false, id);
+  }
+});
+
+test('live non-chat Google/Mistral IDs are excluded before provider trust and family matches', () => {
+  const liveNonChat = [
+    ['google', 'gemini-live-1'],
+    ['google', 'gemini-live-duplex-1'],
+    ['google', 'gemini-nano-banana-2.1'],
+    ['google', 'gemini-nano-banana-3'],
+    ['google', 'gemini-transcribe-1'],
+    ['google', 'lyria-3.5'],
+    ['google', 'lyria-3-clip-preview'],
+    ['google', 'lyria-3-pro-preview'],
+    ['google', 'lyria-4'],
+    ['mistral', 'voxtral-small-2507'],
+    ['mistral', 'voxtral-small-latest'],
+  ] as const;
+  for (const [provider, id] of liveNonChat) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+    for (const variant of [`google/${id}`, `models/${id}`, `mistralai/${id}`]) {
+      assert.equal(isExcludedNonChatLiveModelId(variant), true, variant);
+      const classification = classifyModelId(variant, provider);
+      assert.notEqual(classification.modality, 'chat', variant);
+      assert.equal(
+        isModelChatEligible(
+          { modality: 'chat', classificationSource: 'provider', outputModalities: ['text'] },
+          variant,
+        ),
+        false,
+        variant,
+      );
+    }
+
+    const bare = classifyModelId(id, provider);
+    assert.notEqual(bare.modality, 'chat', id);
+    assert.equal(isModelChatEligible(bare, id), false, id);
+    assert.equal(isModelChatEligible(bare, id, true), false, id);
+
+    const catalogEntry =
+      provider === 'google'
+        ? {
+            name: `models/${id}`,
+            supportedGenerationMethods: ['generateContent'],
+          }
+        : { id, capabilities: { chat: true } };
+    const catalog = classifyCatalogEntry(
+      provider === 'google' ? 'google' : 'openai',
+      id,
+      catalogEntry,
+      provider,
+    );
+    assert.notEqual(catalog.modality, 'chat', `${provider}:${id} catalog`);
+    assert.equal(isModelChatEligible(catalog, id), false, `${provider}:${id} catalog`);
+
+    for (const classificationSource of ['heuristic', 'provider'] as const) {
+      for (const outputModalities of [undefined, ['text'] as const]) {
+        const stale = {
+          modality: 'chat' as const,
+          classificationSource,
+          ...(outputModalities === undefined ? {} : { outputModalities }),
+        };
+        assert.equal(
+          isModelChatEligible(stale, id),
+          false,
+          `${classificationSource}:${id}:${outputModalities}`,
+        );
+      }
+    }
+  }
+
+  for (const id of ['gemini-live-preview', 'gemini-nano-banana-pro', 'lyria-next']) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+    assert.notEqual(classifyModelId(id).modality, 'chat', id);
+    assert.equal(
+      isModelChatEligible({ modality: 'chat', classificationSource: 'provider' }, id),
+      false,
+      id,
+    );
+  }
+
+  for (const id of ['acme/lyrian-chat', 'gemini-lively-chat']) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+    for (const classification of [
+      classifyModelId(id, 'openai'),
+      classifyCatalogEntry('openai', id, {
+        id,
+        architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+      }),
+    ]) {
+      assert.equal(classification.modality, 'chat', id);
+      assert.equal(isModelChatEligible(classification, id), true, id);
+    }
+  }
+
+  for (const id of ['voxtral-small-latest', 'acme/voxtral-small-latest']) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+    for (const provider of ['google', 'mistral', 'openai'] as const) {
+      const classification = classifyModelId(id, provider);
+      assert.notEqual(classification.modality, 'chat', `${provider}:${id}`);
+      assert.equal(
+        isModelChatEligible(
+          { modality: 'chat', classificationSource: 'provider', outputModalities: ['text'] },
+          id,
+        ),
+        false,
+        `${provider}:${id}`,
+      );
+      const catalog = classifyCatalogEntry(
+        'openai',
+        id,
+        { id, capabilities: { chat: true } },
+        provider,
+      );
+      assert.notEqual(catalog.modality, 'chat', `${provider}:${id} catalog`);
+      assert.equal(isModelChatEligible(catalog, id), false, `${provider}:${id} catalog`);
+    }
+  }
+
+  for (const [id, output, expected] of [
+    ['gemini-live-1', ['audio'], 'audio'],
+    ['gemini-nano-banana-3', ['image'], 'image'],
+    ['gemini-transcribe-1', ['embeddings'], 'embeddings'],
+  ] as const) {
+    const providerObservation = classifyCatalogEntry(
+      'google',
+      id,
+      { name: `models/${id}`, architecture: { output_modalities: [...output] } },
+      'google',
+    );
+    assert.equal(providerObservation.modality, expected, id);
+    assert.equal(providerObservation.classificationSource, 'provider', id);
+    assert.deepEqual(providerObservation.outputModalities, [...output], id);
+    assert.equal(isModelChatEligible(providerObservation, id), false, id);
+  }
+
+  for (const [provider, id] of [
+    ['google', 'gemini-2.5-flash'],
+    ['google', 'gemini-3.5-flash'],
+    ['google', 'gemini-4-argon'],
+    ['mistral', 'mistral-large-latest'],
+    ['openai', 'gpt-4o'],
+    ['mistral', 'mistralai/voxtral-small-24b-2507'],
+  ] as const) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+    const classification = classifyModelId(id, provider);
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
+  }
+  for (const id of [
+    'poolside/laguna-xs-2.1',
+    'thinkingmachines/inkling-2-mini',
+    'thinkingmachines/inkling-2-small',
+    'nvidia/cosmos-reason2-8b',
+  ]) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+    const classification = classifyModelId(id, 'nvidia');
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
   }
 });
 

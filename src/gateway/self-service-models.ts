@@ -15,6 +15,7 @@ import {
   type ClassificationSource,
   classifyModelId,
   type InvocationEndpoint,
+  isExcludedNonChatLiveModelId,
   isModelChatEligible,
   isModelModality,
   isModelSubModality,
@@ -820,7 +821,15 @@ export function createSelfServiceModels(
         supportedEndpoints: Object.freeze([]),
         classificationSource: entry.classificationSource,
       });
-      const normalizedBase = applyProviderChatEvidence(rawClassification, providerKind, entry.id);
+      const excluded = isExcludedNonChatLiveModelId(entry.id);
+      const preserveProviderObservation =
+        rawClassification.classificationSource === 'provider' &&
+        rawClassification.modality !== 'chat';
+      const normalizedBase = excluded
+        ? preserveProviderObservation
+          ? rawClassification
+          : classifyModelId(entry.id, providerKind)
+        : applyProviderChatEvidence(rawClassification, providerKind, entry.id);
       const normalized: ModelClassification = Object.freeze({
         ...normalizedBase,
         supportedEndpoints:
@@ -1003,12 +1012,13 @@ export function createSelfServiceModels(
       const parsed = parseMetadataRow(row);
       if (parsed) {
         // Stored heuristic/unknown rows may predate newer ID heuristics; keep provider
-        // declarations authoritative and recompute only non-provider classifications.
+        // declarations authoritative except that excluded IDs cannot claim chat.
         const providerKind = providerKinds.get(accountId);
+        const excluded = isExcludedNonChatLiveModelId(upstreamModelId);
         cacheClassification(
           accountId,
           upstreamModelId,
-          parsed.classificationSource === 'provider'
+          parsed.classificationSource === 'provider' && (!excluded || parsed.modality !== 'chat')
             ? parsed
             : classifyModelId(upstreamModelId, providerKind),
         );
@@ -1075,7 +1085,13 @@ export function createSelfServiceModels(
           if (!(Number(row.observed_at_ms) > failedAt)) continue;
           failedVisionDenials.delete(key);
         }
-        fresh.set(classificationKey(row.account_id, row.upstream_model_id), parsed);
+        const excluded = isExcludedNonChatLiveModelId(row.upstream_model_id);
+        const keepParsed =
+          !excluded || (parsed.classificationSource === 'provider' && parsed.modality !== 'chat');
+        fresh.set(
+          classificationKey(row.account_id, row.upstream_model_id),
+          keepParsed ? parsed : classifyModelId(row.upstream_model_id),
+        );
       }
     } catch {
       // Optional metadata failure degrades callers that require positive provider evidence.
@@ -1087,7 +1103,16 @@ export function createSelfServiceModels(
     const key = classificationKey(accountId, upstreamModelId);
     const cached = observedClassifications.get(key);
     const scope = accountScopes.get(accountId) ?? '';
-    if (cached && cached.scope === scope) return cached.classification;
+    if (cached && cached.scope === scope) {
+      const excluded = isExcludedNonChatLiveModelId(upstreamModelId);
+      if (
+        !excluded ||
+        (cached.classification.classificationSource === 'provider' &&
+          cached.classification.modality !== 'chat')
+      ) {
+        return cached.classification;
+      }
+    }
     if (cached) observedClassifications.delete(key);
     return classifyModelId(upstreamModelId, accountProviderKinds.get(accountId));
   }

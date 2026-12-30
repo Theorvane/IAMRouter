@@ -725,17 +725,49 @@ function classifyMetadata(
   return declared;
 }
 
+const EXCLUDED_NON_CHAT_LIVE_MODEL_IDS = new Set<string>([
+  'gemini-live-1',
+  'gemini-live-duplex-1',
+  'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
+  'gemini-transcribe-1',
+  'lyria-3.5',
+  'lyria-3-clip-preview',
+  'lyria-3-pro-preview',
+  'lyria-4',
+  'voxtral-small-2507',
+  'voxtral-small-latest',
+]);
+const EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY =
+  /^(?:gemini-live|gemini-nano-banana|lyria)(?:$|[-_./:])/u;
+
+/**
+ * One shared exclusion list for live non-chat IDs that must not inherit chat from
+ * stale provider declarations, stored heuristic rows, or broad family heuristics.
+ */
+export function isExcludedNonChatLiveModelId(upstreamModelId: string): boolean {
+  const raw = upstreamModelId.trim().toLowerCase();
+  if (!raw) return false;
+  const slash = raw.lastIndexOf('/');
+  const normalized = slash >= 0 ? raw.slice(slash + 1) : raw;
+  if (!normalized) return false;
+  return (
+    EXCLUDED_NON_CHAT_LIVE_MODEL_IDS.has(normalized) ||
+    EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY.test(normalized)
+  );
+}
+
 const OTHER_SPECIALIZED_ID =
   /(?:^|[^a-z])(?:gliner[0-9]*|pii|ner|moderation|omni-moderation|llama-?guard|nemoguard|safety[-_]?guard|shieldgemma|prompt-?guard|granite-?guardian|aegis(?:[-_a-z0-9]*)?guard|decision|decider|riva[-_]?translate|ising[-_]?calibration|sora|veo|kling|runway|midjourney|text-to-video|video-gen)(?:[^a-z]|$)/iu;
 const RERANK_ID = /(?:^|[^a-z])rerank(?:er|qa)?(?:[^a-z]|$)/iu;
 const EMBEDDING_ID =
   /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|text-embedding|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge-(?:large|base|small|m3|multilingual)|e5-(?:large|base|small|mistral)|gte-(?:large|base|small)|mxbai-embed|nv-embed|nvclip)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
-  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|text-to-image|image-gen)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|nano-banana|text-to-image|image-gen)(?:[^a-z]|$)/iu;
 const STT_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const TTS_ID =
-  /(?:^|[^a-z])(?:tts|text-to-speech|kokoro|eleven(?=_)|elevenlabs|cartesia|rime|suno|udio|musicgen|playht|speechify|cosyvoice|chatterbox|fish-speech)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:tts|text-to-speech|kokoro|eleven(?=_)|elevenlabs|cartesia|rime|suno|udio|musicgen|lyria|playht|speechify|cosyvoice|chatterbox|fish-speech)(?:[^a-z]|$)/iu;
 const COMPLETION_ONLY_ID =
   /(?:^|[^a-z])(?:starcoder[0-9]*|santacoder|incoder|codegen|text-davinci|davinci-002|babbage-002|gpt-3\.5-turbo-instruct)(?:[^a-z]|$)/iu;
 const CHAT_ID =
@@ -751,9 +783,10 @@ export function classifyModelHealthModality(
   metadata?: Record<string, unknown> | undefined,
 ): ModalityClassificationResult {
   const value = modelId.trim();
+  const excluded = isExcludedNonChatLiveModelId(value);
   if (metadata) {
     const fromMeta = classifyMetadata(metadata, value);
-    if (fromMeta) return fromMeta;
+    if (fromMeta && (!excluded || fromMeta.modality !== 'chat')) return fromMeta;
   }
   if (!value) return modalityResult('unknown', 'unknown', 'empty_model_id');
   if (OTHER_SPECIALIZED_ID.test(value)) {
@@ -776,6 +809,9 @@ export function classifyModelHealthModality(
   }
   if (COMPLETION_ONLY_ID.test(value)) {
     return modalityResult('completion', 'heuristic', 'heuristic_completion');
+  }
+  if (excluded) {
+    return modalityResult('other', 'heuristic', 'heuristic_other');
   }
   if (CHAT_ID.test(value)) {
     return modalityResult('chat', 'heuristic', 'heuristic_chat');
