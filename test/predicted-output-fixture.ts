@@ -1,7 +1,14 @@
-export {
-  clientUserFixture as predictionFixture,
-  clientUserPrivacy as predictionPrivacy,
-} from './client-user-fixture.ts';
+import { clientUserFixture, clientUserPrivacy } from './client-user-fixture.ts';
+export function predictionFixture(
+  kind: Parameters<typeof clientUserFixture>[0],
+  options: Parameters<typeof clientUserFixture>[1] = {},
+) {
+  return clientUserFixture(kind, {
+    ...options,
+    ...(kind === 'openai' || kind === 'openai-replay' ? { upstreamModelId: 'gpt-4o' } : {}),
+  });
+}
+export const predictionPrivacy = clientUserPrivacy;
 export const suppliedPrediction = {
   type: 'content' as const,
   content: [

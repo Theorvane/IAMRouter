@@ -23,7 +23,14 @@ export function cacheControlFixture(
     nativeUsage?: unknown;
   } = {},
 ) {
-  if (nativeFixtureKind(kind) !== 'anthropic') return clientUserFixture(kind, options);
+  const upstreamModelId =
+    nativeFixtureKind(kind) === 'anthropic'
+      ? 'claude-sonnet-4-5'
+      : kind === 'openai' || kind === 'openai-replay'
+        ? 'gpt-4o'
+        : 'upstream-model';
+  if (nativeFixtureKind(kind) !== 'anthropic')
+    return clientUserFixture(kind, { ...options, upstreamModelId });
   const mode = options.mode ?? 'text';
   const reason = mode === 'refusal' ? 'refusal' : mode === 'function' ? 'tool_use' : 'end_turn';
   const usage = options.missingUsage
@@ -31,11 +38,12 @@ export function cacheControlFixture(
     : (options.nativeUsage ?? { input_tokens: 2, output_tokens: 1 });
   return probabilityFixture(kind, undefined, {
     ...options,
+    upstreamModelId,
     reply: () => {
       if (!options.stream)
         return Response.json({
           id: 'completion',
-          model: 'upstream-model',
+          model: upstreamModelId,
           stop_reason: reason,
           content:
             mode === 'refusal'
@@ -45,7 +53,7 @@ export function cacheControlFixture(
                 : [{ type: 'text', text: 'reply' }],
           ...(usage === undefined ? {} : { usage }),
         });
-      const initial = start('upstream-model', usage);
+      const initial = start(upstreamModelId, usage);
       initial.message.usage = usage;
       const final = terminal(reason, undefined);
       final.usage =

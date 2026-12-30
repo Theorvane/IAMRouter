@@ -11,12 +11,16 @@ export const finalProbabilities = {
   refusal: null,
 };
 export const streamScope = { upstreamModelId: 'upstream-model', clientModelAlias: 'chat' };
-export function probabilityChunk(choices: unknown[], extra: Record<string, unknown> = {}) {
+export function probabilityChunk(
+  choices: unknown[],
+  extra: Record<string, unknown> = {},
+  model = 'upstream-model',
+) {
   return JSON.stringify({
     id: 'completion',
     object: 'chat.completion.chunk',
     created: 42,
-    model: 'upstream-model',
+    model,
     system_fingerprint: 'fp_fixture',
     choices,
     ...extra,
@@ -31,12 +35,14 @@ export type ProbabilityStreamOptions = {
   finalGroups?: unknown;
   invalid?: 'first' | 'later' | 'final' | 'location' | 'native-usage';
   gate?: NonNullable<Parameters<typeof probabilityFixture>[2]>['gate'];
+  model?: string;
 };
 export function probabilityStreamPayloads(
   kind: 'openai' | 'openai-replay' | 'compatible-replay' | 'openrouter',
   options: ProbabilityStreamOptions = {},
 ) {
   const mode = options.mode ?? 'text';
+  const model = options.model ?? 'upstream-model';
   const finish =
     mode === 'function' ? 'tool_calls' : mode === 'refusal' ? 'content_filter' : 'stop';
   const groups = Object.hasOwn(options, 'groups') ? options.groups : probabilityGroups;
@@ -70,15 +76,20 @@ export function probabilityStreamPayloads(
       },
     ],
     kind === 'openai' || kind === 'openai-replay' ? { usage: null } : {},
+    model,
   );
-  const terminal = probabilityChunk([
-    {
-      index: 0,
-      delta: {},
-      finish_reason: finish,
-      logprobs: options.invalid === 'later' ? invalid : null,
-    },
-  ]);
+  const terminal = probabilityChunk(
+    [
+      {
+        index: 0,
+        delta: {},
+        finish_reason: finish,
+        logprobs: options.invalid === 'later' ? invalid : null,
+      },
+    ],
+    {},
+    model,
+  );
   const usage = probabilityChunk(
     kind === 'openai' || kind === 'openai-replay' || options.emptyUsage
       ? []
@@ -100,12 +111,15 @@ export function probabilityStreamPayloads(
         ? {}
         : { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
     },
+    model,
   );
   return [
     options.invalid === 'native-usage'
-      ? probabilityChunk([{ index: 0, delta: { content: 'private' }, finish_reason: null }], {
-          usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
-        })
+      ? probabilityChunk(
+          [{ index: 0, delta: { content: 'private' }, finish_reason: null }],
+          { usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } },
+          model,
+        )
       : first,
     terminal,
     usage,
