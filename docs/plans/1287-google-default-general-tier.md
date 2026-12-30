@@ -48,6 +48,7 @@
   - Update `test/provider-quota-overview.test.ts` to assert new Google account creation persists `payg`/`null`, explicit `billingTier: 'payg'` remains uncapped, explicit `quotaLimit: 1500` creates a `capped` account, Overview excludes uncapped Google accounts from quotas/free pool and marks provider usage `isFreeTier: false`; fails before catalog/fallback updates.
   - Add a runtime regression in `test/self-service-models.test.ts` that seeds 1,500 prior liabilities, then verifies default and `payg` Google accounts still admit the 1,501st attempt, paid/unpriced Gemini models sync/enable/route, and an explicit 1,500 RPD Google cap still skips the candidate with quota reason and zero upstream contact; fails before the catalog default change.
 - Additional success, denial, failure, and edge cases:
+  - Round 3: reproduce a missing explicit contributor whose model ID matches an idle free account in both ID orders. Only use an account-matching candidate when the explicit ID is absent. Exercise the SQL limit with 255 and 256 disabled accounts before an enabled account. Read enabled capacity separately from referenced historical tiers under the existing routing permission check.
   - Explicit cap success/denial (1,500 prior attempts allowed for uncapped; explicit 1,500 cap rejected on the next attempt with zero upstream contact).
   - Stored historical accounts are not rewritten.
   - Free-only catalog listing no longer contains Google.
