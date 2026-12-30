@@ -1268,9 +1268,47 @@ test('courtesies and follow-up instructions end a translation list without addin
   }
 });
 
+test('translation styles preserve the verified language pair', () => {
+  for (const text of [
+    'Translate hello to Spanish and include a literal translation.',
+    'Translate hello to Spanish and provide a formal translation.',
+    'Translate hello to Spanish and include a concise and accurate translation.',
+    ...[
+      'casual',
+      'natural',
+      'idiomatic',
+      'word-for-word',
+      'verbatim',
+      'concise',
+      'brief',
+      'accurate',
+      'side-by-side',
+      'full-text',
+      'machine',
+      'original',
+      'revised',
+      'final',
+    ].map((style) => `Translate hello to Spanish and include a ${style} translation.`),
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'es'], text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'es'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
 test('explicit translations in follow-up instructions require all additional targets', () => {
   for (const [ending, extra] of [
     ['and include a French translation.', ['fr']],
+    ['and include a literal French translation.', ['fr']],
+    ['and include a French literal translation.', ['fr']],
+    ['and provide a formal translation in French.', ['fr']],
+    ['and include a German and a formal French translation.', ['de', 'fr']],
     [', also add a Japanese translation.', ['ja']],
     ['and append German and French translations.', ['de', 'fr']],
     ['and give me a translation in French.', ['fr']],
@@ -1314,6 +1352,12 @@ test('explicit translations in follow-up instructions require all additional tar
 test('unresolved translation targets in follow-ups deny even fully covered initial requests', () => {
   for (const ending of [
     'include a Finnish translation.',
+    'include a finnish translation.',
+    'include a Klingon translation.',
+    'include a literal Finnish translation.',
+    'include a Finnish literal translation.',
+    'include a Finnish and a formal French translation.',
+    'provide a formal translation in Finnish.',
     'include a German and Finnish translation.',
     'include Finnish and German translations.',
     'also add a "constructor" translation.',
@@ -1407,6 +1451,14 @@ test('ambiguous words in ordinary questions keep mid English candidates eligible
 test('musical keys and bare C in musical requests stay eligible for mid English', () => {
   for (const text of [
     'Can you write a melody in C major?',
+    'Write a short melody in C.',
+    'Can you write a melody in C#?',
+    'Write a sad piano song in C.',
+    'Write a melody in C♯.',
+    'Write a gentle tune in C♭.',
+    'Write a short ballad in C# minor.',
+    'Write a very short sad piano melody in C#.',
+    ...['major', 'minor', 'maj', 'min'].map((key) => `Write eight bars in C# ${key}.`),
     'Write eight bars in C minor.',
     'Write a refrain in C sharp.',
     'Write a refrain in C flat.',
@@ -1487,6 +1539,10 @@ test('explicit programming and query requests require high tier', () => {
     classifyRoutingPrompt({ text: 'Write a parser in C#' }),
     classifyRoutingPrompt({ text: 'Write a hash map to store game scores in C' }),
     classifyRoutingPrompt({ text: 'Write a music streaming server in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short parser in C' }),
+    classifyRoutingPrompt({ text: 'Write a fast audio engine in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short CLI tool in C#' }),
+    classifyRoutingPrompt({ text: 'Write a short melody in C# and build a player in C' }),
     classifyRoutingPrompt({ text: 'Write a MIDI player in C' }),
     classifyRoutingPrompt({ text: 'Write a music player in C#' }),
     classifyRoutingPrompt({ text: 'Write a song database in C' }),

@@ -581,6 +581,18 @@ const TRANSLATION_INFINITIVE_PATTERN =
 const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
 const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
 const TRANSLATION_TERM_PATTERN = /'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|[\w-]+|[^\s]/gu;
+// Only unquoted modifiers of "translation" can describe style instead of a language.
+const TRANSLATION_STYLES = new Set(
+  [
+    'literal formal informal casual polite natural accurate exact faithful free loose rough direct',
+    'idiomatic concise brief short full complete detailed clear simple plain fluent verbatim',
+    'word-for-word line-by-line side-by-side annotated revised corrected updated improved better',
+    'clean final draft alternate alternative second new back machine human proper correct good quick',
+    'summary equivalent corresponding matching parallel full-text own same original source target',
+  ]
+    .join(' ')
+    .split(' '),
+);
 
 // Give "a German and French translation" the same list parser as "to German and French".
 // Find the whole coordinated modifier before resolving any names, including unknown ones.
@@ -600,14 +612,21 @@ function normalizeTranslationTargets(instructions: string): string {
     const names: string[] = [];
     let first = i - 1;
     while (first >= 0) {
+      // A language may precede or follow its style, including in coordinated lists.
+      const end = first;
+      while (TRANSLATION_STYLES.has(term(first))) first--;
       const name = term(first);
       if (
         !TRANSLATION_LANGUAGE_PATTERN.test(name) ||
-        /^(?:a|an|the|this|that|your|my|its|translations?)$/u.test(name)
+        /^(?:a|an|the|this|that|your|my|its|translations?|and|in|into|to|from)$/u.test(name) ||
+        (first < end && TRANSLATION_INSTRUCTION_PATTERN.test(name))
       ) {
-        break;
+        if (first === end) break;
+        first++;
+      } else {
+        names.push(name);
+        while (TRANSLATION_STYLES.has(term(first - 1))) first--;
       }
-      names.push(name);
       if (/^(?:a|an|the)$/u.test(term(first - 1))) first--;
       const separator = term(first - 1);
       if (!/^(?:and|[,&/])$/u.test(separator)) break;
@@ -650,9 +669,10 @@ const PROGRAMMING_SUBJECT_PATTERN =
   /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
 const MUSICAL_KEY_PATTERN =
-  /\bkey of c\b#?|\bc#?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
+  /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
+// Do not consume a new phrase such as "a parser for a song" as one musical work.
 const MUSICAL_WORK_IN_C_PATTERN =
-  /\b(write|create|compose|arrange|play|give me) (?:(?:a|an|the|this|my) )?(?:melody|song|chord(?: progression)?|score|symphony|sonata|(?:musical )?piece|ballad|tune|verse) in c\b(?!#)/gu;
+  /\b(write|create|compose|arrange|play|give me) (?:(?:a|an|the|this|my) )?(?:(?!(?:for|to|of|and|with|in) )[a-z]+ ){0,4}(?:melody|song|chord(?: progression)?|score|symphony|sonata|(?:musical )?piece|ballad|tune|verse) in c\b[#♯♭]?/gu;
 
 function hasProgrammingTarget(inspection: string): boolean {
   // Search each clause once for a request, then scan only the suffix for its target.
