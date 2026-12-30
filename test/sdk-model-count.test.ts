@@ -29,7 +29,7 @@ for (const kind of ['managed', 'generic'] as const)
         });
         assert.deepEqual(await router.models.count(), { data: { count: 4 } });
         assert.deepEqual(await router.models.count({ outputModalities: 'all' }), {
-          data: { count: 6 },
+          data: { count: 5 },
         });
         assert.deepEqual(await router.models.count({ outputModalities: 'text' }), {
           data: { count: 4 },

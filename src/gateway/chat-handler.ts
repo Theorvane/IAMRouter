@@ -10,6 +10,7 @@ import {
   type GoogleCacheOptions,
   snapshotGoogleCacheOptions,
 } from '../providers/google-cached-content.ts';
+import { EMBEDDING_ALIAS } from '../providers/openai-embeddings.ts';
 import type { OpenRouterChatAttempt } from '../providers/openrouter-chat.ts';
 import {
   authorizeCandidates,
@@ -100,6 +101,7 @@ import {
 import { normalizeClientTextMessages } from './client-text-messages.ts';
 import { compareModelBenchmarks } from './model-benchmark-order.ts';
 import {
+  isStrictChatPublishedModel,
   type OpenRouterModelMetadata,
   snapshotOpenRouterMetadata,
 } from './model-discovery-metadata.ts';
@@ -278,6 +280,13 @@ export type GatewayAuditEvent =
       readonly modelAlias?: string;
     });
 
+export interface EmbeddingCatalogModel {
+  readonly id: string;
+  readonly object: 'model';
+  readonly created: number;
+  readonly owned_by: 'iamrouter';
+}
+
 export interface ChatHandlerPorts<T> {
   /** Explicit opt-in only; uses this boundary's authenticated immutable principal. */
   readonly invokeEmbeddings?: (input: {
@@ -286,6 +295,12 @@ export interface ChatHandlerPorts<T> {
     readonly body: unknown;
     readonly signal: AbortSignal;
   }) => Promise<Response>;
+  /** Explicit opt-in only; lists safe embedding alias metadata without provider calls. */
+  readonly listEmbeddingModels?: (input: {
+    readonly principal: AuthenticatedPrincipal;
+    readonly requestId: string;
+    readonly signal: AbortSignal;
+  }) => Promise<readonly EmbeddingCatalogModel[]>;
   readonly invokeOwnedFunctionStream?: ChatHandlerPorts<T>['invokeOwnedTextStream'];
   readonly invokeOwnedTextStream?: (input: {
     readonly route: OwnedChatRoute;
@@ -337,6 +352,21 @@ export interface ChatHandlerPorts<T> {
     request: ChatRequest,
   ) => Promise<T>;
   readonly fetchJev?: JevFetcher;
+}
+
+function validEmbeddingCatalog(value: unknown): value is readonly EmbeddingCatalogModel[] {
+  if (!Array.isArray(value) || value.length > 1) return false;
+  return value.every(
+    (item) =>
+      isRecord(item) &&
+      Object.keys(item).length === 4 &&
+      item.id === EMBEDDING_ALIAS &&
+      item.object === 'model' &&
+      typeof item.created === 'number' &&
+      Number.isSafeInteger(item.created) &&
+      item.created >= 0 &&
+      item.owned_by === 'iamrouter',
+  );
 }
 
 function snapshotPrincipal(value: unknown): AuthenticatedPrincipal | undefined {
@@ -452,6 +482,7 @@ function validCatalog(
       !isRecord(item) ||
       typeof item.alias !== 'string' ||
       item.alias.length === 0 ||
+      item.alias === EMBEDDING_ALIAS ||
       aliases.has(item.alias) ||
       typeof item.created !== 'number' ||
       !Number.isSafeInteger(item.created) ||
@@ -828,6 +859,10 @@ export function createChatHandler<T>(
       request.method === 'POST' &&
       url.pathname === '/v1/embeddings' &&
       typeof ports.invokeEmbeddings === 'function';
+    const embeddingCatalogRequest =
+      request.method === 'GET' &&
+      url.pathname === '/v1/embeddings/models' &&
+      typeof ports.listEmbeddingModels === 'function';
     const modelListRequest =
       request.method === 'GET' &&
       (url.pathname === '/v1/models' || url.pathname === '/api/v1/models');
@@ -839,6 +874,7 @@ export function createChatHandler<T>(
     if (
       !chatRequest &&
       !embeddingRequest &&
+      !embeddingCatalogRequest &&
       !modelListRequest &&
       !modelCountRequest &&
       !userModelListRequest &&
@@ -894,6 +930,46 @@ export function createChatHandler<T>(
         version,
       })),
     };
+
+    if (embeddingCatalogRequest && ports.listEmbeddingModels) {
+      const unavailable = async () => {
+        try {
+          await ports.writeAudit({
+            ...attribution,
+            kind: 'model-list-unavailable',
+            requestId,
+          });
+        } catch {
+          return errorResponse(503, 'audit_unavailable', requestId);
+        }
+        return errorResponse(503, 'catalog_unavailable', requestId);
+      };
+      let data: readonly EmbeddingCatalogModel[];
+      try {
+        data = await ports.listEmbeddingModels({
+          principal,
+          requestId,
+          signal: request.signal,
+        });
+      } catch {
+        return unavailable();
+      }
+      if (!validEmbeddingCatalog(data)) return unavailable();
+      try {
+        await ports.writeAudit({
+          ...attribution,
+          kind: 'models-listed',
+          requestId,
+          count: data.length,
+        });
+      } catch {
+        return errorResponse(503, 'audit_unavailable', requestId);
+      }
+      return Response.json(
+        { object: 'list', data },
+        { status: 200, headers: { 'x-request-id': requestId, 'cache-control': 'no-store' } },
+      );
+    }
 
     if (embeddingRequest && ports.invokeEmbeddings) {
       try {
@@ -1195,6 +1271,7 @@ export function createChatHandler<T>(
       const authorized = catalog.filter(
         (model) =>
           model.enabled &&
+          isStrictChatPublishedModel(model) &&
           model.routes.some(
             (route) =>
               route.kind === 'managed' &&
@@ -1372,6 +1449,20 @@ export function createChatHandler<T>(
         return errorResponse(503, 'audit_unavailable', requestId);
       }
       return errorResponse(400, 'invalid_request', requestId);
+    }
+    if (chat.model === EMBEDDING_ALIAS) {
+      try {
+        await ports.writeAudit({
+          ...attribution,
+          kind: 'request-denied',
+          requestId,
+          reason: 'unknown-model',
+          modelAlias: chat.model,
+        });
+      } catch {
+        return errorResponse(503, 'audit_unavailable', requestId);
+      }
+      return errorResponse(404, 'unknown_model', requestId);
     }
     if (typeof ports.writeUsage !== 'function') {
       try {

@@ -4693,7 +4693,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     }
     embeddingSection.append(
       el('h3', 'mr-title', tr('Embeddings · OpenAI', '임베딩 · OpenAI')),
-      el('p', 'mr-sub', 'text-embedding-3-small · 1536 · /v1/embeddings'),
+      el('p', 'mr-sub', 'embedding/default · text-embedding-3-small · 1536'),
+      el(
+        'p',
+        'mr-sub',
+        tr(
+          'Catalog: GET /v1/embeddings/models · Execution: POST /v1/embeddings',
+          '카탈로그: GET /v1/embeddings/models · 실행: POST /v1/embeddings',
+        ),
+      ),
     );
     const mutate = async (path: string, body: unknown) => {
       if (embeddingBusy || locked()) return;
@@ -4805,6 +4813,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         maxAttempts = String(config.maxAttempts),
         timeout = String(config.totalTimeoutMs),
         ceiling = config.liabilityCeilingUsd;
+      const eligibleBindings = bindings.filter((row) => {
+        const execution = obj(row?.execution);
+        return (
+          row !== undefined &&
+          isId(row.accountId) &&
+          execution?.liveEndpoint === '/v1/embeddings' &&
+          execution.canActivate === true
+        );
+      });
       embeddingSection.append(
         el(
           'p',
@@ -4814,12 +4831,47 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             '계정 ID 순서, 최대 3개. 바인딩 활성화는 모델 화면에서만 가능합니다. 업스트림 접촉 가능성이 있으면 폴백을 중지합니다.',
           ),
         ),
+        choose(
+          'embedding-eligible-binding',
+          tr('Eligible embedding binding', '사용 가능한 임베딩 바인딩'),
+          '',
+          [
+            {
+              value: '',
+              label: tr('Select a loaded binding', '불러온 바인딩 선택'),
+            },
+            ...eligibleBindings.map((row) => {
+              const id = str(row?.accountId);
+              return {
+                value: id,
+                label: `${id} · ${row?.enabled === true ? tr('On', '켜짐') : tr('Off', '꺼짐')}`,
+              };
+            }),
+          ],
+          (value) => {
+            if (!value) return;
+            const ordered = candidates
+              .split(',')
+              .map((entry) => entry.trim())
+              .filter(Boolean);
+            if (!ordered.includes(value) && ordered.length < 3)
+              candidates = [...ordered, value].join(', ');
+          },
+          true,
+          eligibleBindings.length === 0,
+        ),
         field(
           'embedding-candidates',
           tr('Embedding route candidates', '임베딩 라우트 후보'),
           candidates,
           (value) => {
             candidates = value;
+          },
+          {
+            hint: tr(
+              'Selecting a loaded binding appends it; manual entry remains available.',
+              '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
+            ),
           },
         ),
         field(

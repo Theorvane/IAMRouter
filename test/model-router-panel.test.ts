@@ -308,6 +308,65 @@ test('opt-in embeddings keeps activation in Models and configuration in Routing'
   await r.press('Save embedding routing');
   assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
 });
+
+test('embedding section shows alias and endpoints and selects loaded eligible bindings', async () => {
+  const embeddings = {
+    available: true,
+    models: [
+      {
+        accountId: 'openai',
+        enabled: true,
+        upstreamModelId: 'text-embedding-3-small',
+        family: 'text-embedding-3-small',
+        dimensions: 1536,
+        execution: {
+          liveEndpoint: '/v1/embeddings',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'eligible',
+        },
+      },
+      {
+        accountId: 'backup',
+        enabled: false,
+        upstreamModelId: 'text-embedding-3-small',
+        family: 'text-embedding-3-small',
+        dimensions: 1536,
+        execution: {
+          liveEndpoint: '/v1/embeddings',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'model_disabled',
+        },
+      },
+    ],
+    routing: {
+      generation: 0,
+      candidates: [],
+      maxAttempts: 1,
+      totalTimeoutMs: 5000,
+      liabilityCeilingUsd: '0.1',
+    },
+  };
+  const p = panel('models', { embeddings });
+  await settle();
+  const modelText = p.text();
+  assert.match(modelText, /embedding\/default/u);
+  assert.match(modelText, /GET \/v1\/embeddings\/models/u);
+  assert.match(modelText, /POST \/v1\/embeddings/u);
+  assert.equal(p.has('Eligible embedding binding'), false);
+  const r = panel('routing', { embeddings });
+  await settle();
+  assert.match(r.text(), /embedding\/default/u);
+  assert.match(r.text(), /GET \/v1\/embeddings\/models/u);
+  assert.match(r.text(), /POST \/v1\/embeddings/u);
+  assert.equal(r.has('Embedding route candidates'), true);
+  await r.type('Eligible embedding binding', 'openai');
+  await r.press('Save embedding routing');
+  const saved = r.writes('router-models/save').at(-1);
+  assert.equal(saved?.action, 'embedding-routing');
+  assert.deepEqual(saved?.candidates, ['openai']);
+});
 interface Reply {
   readonly status: number;
   readonly body: unknown;
