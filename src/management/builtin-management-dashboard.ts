@@ -4919,18 +4919,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       {
         kind: 'google',
         name: 'Google AI Studio',
-        category: 'free_tier',
-        billingTier: 'free',
+        category: 'standard',
+        billingTier: 'payg',
         defaultOrigin: '',
         signupUrl: '',
         authMechanism: 'api_key',
         keylessAllowed: false,
-        defaultQuota: {
-          unit: 'RPD',
-          limit: 1500,
-          rpm: 15,
-          resetPolicy: 'midnight_pt',
-        },
+        defaultQuota: null,
       },
       {
         kind: 'groq',

@@ -27,7 +27,7 @@ const KNOWN_PROVIDER_PALETTE: Readonly<Record<string, ProviderPaletteEntry>> = {
     label: 'Google AI Studio',
     fillClass: 'fill-violet-500',
     swatchClass: 'bg-violet-500',
-    isFreeDefault: true,
+    isFreeDefault: false,
   },
   openrouter: {
     label: 'OpenRouter',

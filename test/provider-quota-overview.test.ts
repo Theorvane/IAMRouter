@@ -226,6 +226,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       };
       assert.equal(catalogJson.object, 'list');
       assert.ok(catalogJson.data.some((p) => p.kind === 'groq'));
+      assert.equal(catalogJson.data.find((p) => p.kind === 'google')?.defaultQuota, null);
       assert.ok(
         catalogJson.data.some(
           (p) => p.kind === 'cloudflare' && p.authMechanism === 'account_id_token',
@@ -282,6 +283,52 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         credential: 'synthetic-gemini-secret-value',
       });
       assert.equal(geminiRes.status, 201, geminiRes.text);
+      const geminiBody = JSON.parse(geminiRes.text) as {
+        account: {
+          billingTier: string;
+          quotaUnit: string | null;
+          quotaLimit: number | null;
+          quotaResetPolicy: string | null;
+        };
+      };
+      assert.equal(geminiBody.account.billingTier, 'payg');
+      assert.equal(geminiBody.account.quotaUnit, null);
+      assert.equal(geminiBody.account.quotaLimit, null);
+      assert.equal(geminiBody.account.quotaResetPolicy, null);
+
+      const geminiPaygRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-gemini-payg',
+        providerKind: 'google',
+        label: 'Gemini PAYG',
+        origin: 'https://generativelanguage.googleapis.com',
+        enabled: true,
+        credential: 'synthetic-gemini-payg-secret',
+        billingTier: 'payg',
+      });
+      assert.equal(geminiPaygRes.status, 201, geminiPaygRes.text);
+      const geminiPaygBody = JSON.parse(geminiPaygRes.text) as typeof geminiBody;
+      assert.equal(geminiPaygBody.account.billingTier, 'payg');
+      assert.equal(geminiPaygBody.account.quotaLimit, null);
+
+      const geminiCappedRes = await createAccount({
+        action: 'create',
+        accountId: 'acct-gemini-capped',
+        providerKind: 'google',
+        label: 'Gemini Explicit Cap',
+        origin: 'https://generativelanguage.googleapis.com',
+        enabled: true,
+        credential: 'synthetic-gemini-capped-secret',
+        quotaUnit: 'RPD',
+        quotaLimit: 1500,
+        quotaResetPolicy: 'midnight_pt',
+      });
+      assert.equal(geminiCappedRes.status, 201, geminiCappedRes.text);
+      const geminiCappedBody = JSON.parse(geminiCappedRes.text) as typeof geminiBody;
+      assert.equal(geminiCappedBody.account.billingTier, 'capped');
+      assert.equal(geminiCappedBody.account.quotaUnit, 'RPD');
+      assert.equal(geminiCappedBody.account.quotaLimit, 1500);
+      assert.equal(geminiCappedBody.account.quotaResetPolicy, 'midnight_pt');
 
       const orRes = await createAccount({
         action: 'create',
@@ -493,6 +540,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
           totalRequests: number;
           providers: {
             providerId: string;
+            billingTier: string;
             isFreeTier: boolean;
             tokens: number;
             requests: number;
@@ -526,10 +574,35 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
       );
       assert.equal(adminOverview.providerUsage.totalRequests, 7);
 
-      // Free RPD capacity pool sums RPD free providers: google (1500) + groq (1000) + openrouter (50) = 2550 RPD
+      // Default and explicit PAYG Google accounts are uncapped and not free-tier.
+      const googleUsage = adminOverview.providerUsage.providers.find(
+        (provider) => provider.providerId === 'google',
+      );
+      assert.ok(googleUsage);
+      assert.equal(googleUsage.billingTier, 'payg');
+      assert.equal(googleUsage.isFreeTier, false);
+      assert.equal(
+        adminOverview.providerQuotas.some((q) => q.accountId === 'acct-gemini-01'),
+        false,
+        'default uncapped Google account must be excluded from Remaining Quota list',
+      );
+      assert.equal(
+        adminOverview.providerQuotas.some((q) => q.accountId === 'acct-gemini-payg'),
+        false,
+        'explicit PAYG Google account must be excluded from Remaining Quota list',
+      );
+      const geminiCappedQuota = adminOverview.providerQuotas.find(
+        (q) => q.accountId === 'acct-gemini-capped',
+      );
+      assert.ok(geminiCappedQuota);
+      assert.equal(geminiCappedQuota.kind, 'capped');
+      assert.equal(geminiCappedQuota.limit, 1500);
+      assert.equal(geminiCappedQuota.unit, 'RPD');
+
+      // Free RPD capacity pool sums RPD free providers: groq (1000) + openrouter (50) = 1050 RPD
       assert.equal(adminOverview.providerUsage.freePool.unit, 'RPD');
-      assert.equal(adminOverview.providerUsage.freePool.totalCapacity, 2550);
-      assert.equal(adminOverview.providerUsage.freePool.totalUsed, 5); // 1 google + 3 groq + 1 openrouter
+      assert.equal(adminOverview.providerUsage.freePool.totalCapacity, 1050);
+      assert.equal(adminOverview.providerUsage.freePool.totalUsed, 4); // 3 groq + 1 openrouter
 
       // Unlimited Anthropic PAYG MUST NOT appear in providerQuotas
       assert.equal(
