@@ -44,13 +44,7 @@ export function PlaygroundView(props: PlaygroundViewProps) {
       t: (key, vars) => latest.current.t(key as TranslationKey, vars),
       now: () => Date.now(),
       storage: {
-        get: (key) => {
-          try {
-            return localStorage.getItem(key);
-          } catch {
-            return null;
-          }
-        },
+        get: (key) => localStorage.getItem(key),
         set: (key, value) => {
           try {
             localStorage.setItem(key, value);
@@ -58,7 +52,15 @@ export function PlaygroundView(props: PlaygroundViewProps) {
             // Preferences are optional; private browsing may refuse storage.
           }
         },
+        remove: (key) => {
+          try {
+            localStorage.removeItem(key);
+          } catch {
+            // Preferences are optional; private browsing may refuse storage.
+          }
+        },
       },
+      origin: window.location.origin,
       copy: (text) => navigator.clipboard.writeText(text),
       navigate: (view) => latest.current.onNavigate(view),
       canOpen: (view) => latest.current.canOpen(view),

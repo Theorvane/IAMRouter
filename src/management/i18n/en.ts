@@ -1709,8 +1709,16 @@ export const en = {
   'playground.showSettingsChanged': 'Show settings (changed from default)',
   'playground.hideSettings': 'Hide settings',
   'playground.noConversations': 'No conversations yet.',
-  'playground.memoryNote':
-    'Conversations stay in this tab and are gone after a reload or sign-out.',
+  'playground.memoryNote': 'Browser-local only; cleared on off, delete, or sign-out.',
+  'playground.memorySkipped': 'Chats with possible credentials were not saved.',
+  'playground.memoryFailed': 'Browser storage unavailable. Memory is off.',
+  'playground.memoryErase': 'Could not confirm deletion. Clear browser data.',
+  'playground.memoryConflict': 'Delete failed. Reload saved chats and retry.',
+  'playground.memoryReload': 'Reload saved chats (replaces drafts)',
+  'playground.memoryChanged':
+    'Saved data changed or became unavailable. Memory is off in this tab.',
+  'playground.memory': 'Save chats in this browser',
+  'playground.memoryClear': 'Delete saved chats',
   'playground.rename': 'Rename “{{title}}”',
   'playground.delete': 'Delete “{{title}}”',
   'playground.deleteConfirm': 'Confirm delete',
