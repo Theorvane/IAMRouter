@@ -55,6 +55,8 @@ export interface OwnedCandidate {
   readonly weight?: number;
   /** Optional chat-verification tie-break tier (lower is more verified); never overrides priority. */
   readonly fallbackTier?: number;
+  /** Deterministic self-service selection rank within an equal (priority, tier) group. */
+  readonly selectionRank?: number;
   /** Optional cooldown/circuit state key (defaults to candidate id). */
   readonly stateKey?: string;
 }
@@ -265,6 +267,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ...(candidate.providerSlug === undefined ? {} : { providerSlug: candidate.providerSlug }),
       ...(candidate.weight === undefined ? {} : { weight: candidate.weight }),
       ...(candidate.fallbackTier === undefined ? {} : { fallbackTier: candidate.fallbackTier }),
+      ...(candidate.selectionRank === undefined ? {} : { selectionRank: candidate.selectionRank }),
       ...(candidate.description === undefined ? {} : { description: candidate.description }),
       capabilityEligible: candidate.capabilityEligible === true,
       healthy: candidate.healthy === true,
@@ -376,13 +379,26 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
 
     // Project only strategy metadata: no credential references, routing slug, or request bodies.
     const firstStage = prePlan.stages[0]?.candidates.map((item) => item.owned) ?? eligible;
-    const strategyCandidates =
-      normalizedStrategy === 'jev' && input.accountDiversity !== true && firstStage.length >= 2
-        ? firstStage
-        : eligible;
+    let strategyCandidates: readonly OwnedCandidate[];
+    if (normalizedStrategy === 'jev' && input.accountDiversity === true) {
+      const minPriority = Math.min(...eligible.map((candidate) => candidate.priority));
+      const lowestPriority = eligible.filter((candidate) => candidate.priority === minPriority);
+      const minTier = Math.min(...lowestPriority.map((candidate) => candidate.fallbackTier ?? 2));
+      strategyCandidates = lowestPriority.filter(
+        (candidate) => (candidate.fallbackTier ?? 2) === minTier,
+      );
+    } else if (
+      normalizedStrategy === 'jev' &&
+      input.accountDiversity !== true &&
+      firstStage.length >= 2
+    ) {
+      strategyCandidates = firstStage;
+    } else {
+      strategyCandidates = eligible;
+    }
     const metadata = Object.freeze(
       strategyCandidates.map(
-        ({ id, priority, providerId, upstreamModelId, description, fallbackTier }) =>
+        ({ id, priority, providerId, upstreamModelId, description, fallbackTier, selectionRank }) =>
           Object.freeze({
             id,
             priority,
@@ -390,6 +406,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             upstreamModelId,
             ...(description === undefined ? {} : { description }),
             ...(fallbackTier === undefined ? {} : { fallbackTier }),
+            ...(selectionRank === undefined ? {} : { selectionRank }),
           }),
       ),
     );
@@ -552,7 +569,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             ? {
                 candidateGroup: (candidateId: string) => {
                   const owned = ownedById.get(candidateId);
-                  return owned === undefined ? undefined : String(owned.fallbackTier ?? 2);
+                  return owned === undefined
+                    ? undefined
+                    : `${owned.priority}:${owned.fallbackTier ?? 2}`;
                 },
               }
             : {}),

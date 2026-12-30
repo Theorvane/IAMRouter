@@ -4022,3 +4022,142 @@ for (const locale of ['en', 'ko'] as const)
     );
     p.controller.dispose();
   });
+
+test('Models reviewed evidence shows capability, source and expiry with explicit preview then confirmed import or clear', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const writes: Json[] = [];
+    const p = panel('models', {
+      locale,
+      models: [registered('alpha')],
+      intercept: (path, body) => {
+        if (path === 'registered-models/evidence')
+          return {
+            status: 200,
+            body: {
+              etag: 'evidence-etag-1',
+              availability: { prices: 'available', benchmarks: 'available' },
+              price: {
+                sourceId: 'reviewed-source',
+                expiresAtMs: Date.UTC(2026, 11, 12, 1),
+              },
+              benchmarks: [{ task: 'chat', tier: 'high', status: 'current' }],
+            },
+          };
+        if (path === 'registered-models/evidence/write') {
+          writes.push(body ?? {});
+          return { status: 200, body: { dryRun: body?.dryRun === true } };
+        }
+        return undefined;
+      },
+    });
+    await settle();
+    await p.press(locale === 'en' ? 'Settings for alpha' : 'alpha 설정');
+    await settle();
+    assert.ok(
+      p
+        .text()
+        .includes(locale === 'en' ? 'Reviewed rates and benchmarks' : '검토된 요금 및 벤치마크'),
+    );
+    assert.match(p.text(), /reviewed-source/u);
+    assert.match(p.text(), /2026/u);
+    await p.press(locale === 'en' ? 'Preview import' : '가져오기 미리보기');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]?.dryRun, true);
+    assert.equal(writes[0]?.action, 'import');
+    assert.equal(writes[0]?.reviewed, true);
+    const benchmarks = writes[0]?.benchmarks;
+    assert.ok(Array.isArray(benchmarks));
+    assert.equal(benchmarks[0]?.task, 'chat');
+    await p.press(locale === 'en' ? 'Confirm import' : '가져오기');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1]?.dryRun, false);
+    assert.equal(writes[1]?.action, 'import');
+    await settle();
+    await p.press(locale === 'en' ? 'Preview clear' : '삭제 미리보기');
+    assert.equal(writes.length, 3);
+    assert.equal(writes[2]?.dryRun, true);
+    assert.equal(writes[2]?.action, 'clear');
+    assert.deepEqual(writes[2]?.tasks, ['chat', 'code', 'vision', 'reasoning']);
+    await p.press(locale === 'en' ? 'Confirm clear' : '삭제');
+    assert.equal(writes.length, 4);
+    assert.equal(writes[3]?.dryRun, false);
+    assert.equal(writes[3]?.action, 'clear');
+    p.controller.dispose();
+  }
+});
+
+test('Routing exposes collapsible Jev signals, explicit same-priority tie control and singleton explanation without auto-renumbering', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const p = panel('routing', {
+      locale,
+      models: [registered('alpha'), registered('beta')],
+      routers: [
+        router('router/jev', ['alpha', 'beta'], {
+          strategy: 'jev',
+          candidates: [
+            { modelId: 'alpha', priority: 0, weight: 1 },
+            { modelId: 'beta', priority: 0, weight: 1 },
+          ],
+        }),
+      ],
+      intercept: (path) =>
+        path === 'routing/traces'
+          ? {
+              status: 200,
+              body: {
+                object: 'list',
+                scope: 'self',
+                coverage: 'process-local',
+                data: [
+                  {
+                    requestId: 'r1',
+                    jev: {
+                      outcome: 'selected',
+                      selection: { version: 2, coverage: 'process-local', rows: [] },
+                    },
+                  },
+                ],
+              },
+            }
+          : undefined,
+    });
+    await settle();
+    const text = p.text();
+    assert.ok(text.includes(locale === 'en' ? 'Signals sent to Jev' : 'Jev에 전달한 신호'));
+    assert.match(
+      text,
+      locale === 'en'
+        ? /Saved priorities are never renumbered automatically/u
+        : /저장된 우선순위는 자동으로 다시 번호가 매겨지지 않으며/u,
+    );
+    const sameLabel =
+      locale === 'en' ? 'Same priority as previous for beta' : 'beta: 이전 대상과 같은 우선순위';
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), true);
+    await p.check(sameLabel, false);
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), false);
+    await p.press(locale === 'en' ? 'Save' : '저장');
+    const changed = item(p.writes('router-models/save').at(-1), 'routers');
+    assert.deepEqual(
+      (changed.candidates as Json[]).map((entry) => [entry.modelId, entry.priority]),
+      [
+        ['alpha', 0],
+        ['beta', 1],
+      ],
+    );
+    await p.check(sameLabel, true);
+    assert.equal(Reflect.get(p.labelled(sameLabel), 'checked'), true);
+    await p.press(locale === 'en' ? 'Save' : '저장');
+    const tied = item(p.writes('router-models/save').at(-1), 'routers');
+    assert.deepEqual(
+      (tied.candidates as Json[]).map((entry) => [entry.modelId, entry.priority]),
+      [
+        ['alpha', 0],
+        ['beta', 0],
+      ],
+    );
+    await p.press(locale === 'en' ? 'Signals sent to Jev' : 'Jev에 전달한 신호');
+    assert.match(p.text(), /process-local/u);
+    assert.match(p.text(), /r1/u);
+    p.controller.dispose();
+  }
+});

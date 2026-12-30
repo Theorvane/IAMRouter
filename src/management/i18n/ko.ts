@@ -2222,4 +2222,21 @@ export const ko: LocaleDictionary = {
   'overview.v2.events.agoM': '{{n}}분 전',
   'overview.v2.events.agoH': '{{n}}시간 전',
   'overview.v2.events.agoD': '{{n}}일 전',
+  'providers.observedQuota.title': '관측된 할당량',
+  'providers.observedQuota.refresh': '새로고침',
+  'providers.observedQuota.note':
+    '관측된 할당량은 설정된 한도와 별개입니다. 신선하게 파싱된 필드만 표시합니다.',
+  'providers.observedQuota.unavailable': '관측된 할당량을 사용할 수 없음',
+  'providers.observedQuota.unavailableDetail':
+    '할당량 관측 저장소가 없거나 권한이 없거나 읽을 수 없습니다.',
+  'providers.observedQuota.empty': '신선한 관측 없음',
+  'providers.observedQuota.emptyDetail': '신선한 속도 제한 관측이 아직 없습니다.',
+  'providers.observedQuota.remaining': '남음',
+  'providers.observedQuota.reset': '초기화',
+  'providers.observedQuota.observed': '관측',
+  'providers.observedQuota.expires': '만료',
+  'subject.quotaObservation': '할당량 관측',
+  'models.evidence.title': '검토된 요금 및 벤치마크',
+  'routing.signals.title': 'Jev에 전달한 신호',
+  'routing.settings.samePriority': '이전과 같은 우선순위',
 };

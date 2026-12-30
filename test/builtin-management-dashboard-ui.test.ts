@@ -356,3 +356,63 @@ test('a late issuance result seen from another view leaves the credential ID for
   assert.doesNotMatch(content(h.root), /ogp_late_secret/);
   assert.match(content(h.root), /cred-late/);
 });
+
+test('Providers shows Observed quota separate from configured limits using the authenticated read API', async () => {
+  const h = harness(
+    {
+      ...baseRoutes,
+      '/management/v1/providers/catalog': { status: 200, body: { data: [] } },
+      '/management/v1/provider-accounts': {
+        status: 200,
+        body: {
+          data: [
+            {
+              accountId: 'acct-one',
+              providerKind: 'cerebras',
+              label: 'Main',
+              enabled: true,
+              origin: 'https://api.cerebras.ai',
+            },
+          ],
+        },
+      },
+      '/management/v1/provider-accounts/quota-observations': {
+        status: 200,
+        body: {
+          available: true,
+          observations: [
+            {
+              unit: 'requests',
+              scope: 'model',
+              upstreamModelId: 'gpt-4o-mini',
+              remaining: 9,
+              limitUnits: 10,
+              resetAtMs: Date.UTC(2026, 11, 12, 0, 1),
+              observedAtMs: Date.UTC(2026, 11, 12),
+              expiresAtMs: Date.UTC(2026, 11, 12, 0, 0, 30),
+            },
+          ],
+        },
+      },
+    },
+    { providerAccounts: true },
+  );
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'providers').fire('click');
+  await flush();
+  const section = all(h.root).find((node) => node.attributes['data-section'] === 'observed-quota');
+  assert.ok(section, 'missing observed quota panel');
+  const visible = content(section);
+  assert.match(visible, /Observed quota/);
+  assert.match(visible, /separate from configured limits/);
+  assert.match(visible, /requests · model · gpt-4o-mini/u);
+  assert.match(visible, /Remaining 9\/10/u);
+  assert.ok(
+    h.calls.some((call) =>
+      call.path.startsWith(
+        '/management/v1/provider-accounts/quota-observations?accountId=acct-one',
+      ),
+    ),
+  );
+});

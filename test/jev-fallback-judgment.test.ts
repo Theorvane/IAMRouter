@@ -611,10 +611,10 @@ test('non-answer 200 failover preserves failed 200 status, unverified liability,
   }
 });
 
-test('compact Jev labels and 4-signal state shortlist 2,751 candidates within compact 350/400 headroom with exact ID mapping and cap telemetry', async () => {
+test('compact Jev labels and selection-only state shortlist 2,751 candidates within compact 350/400 headroom with exact ID mapping and cap telemetry', async () => {
   const candidates: StrategyCandidate[] = Array.from({ length: 2751 }, (_, i) => ({
     id: `model/account-${i % 20}/org/model-${String(i).padStart(4, '0')}-instruct`,
-    priority: i,
+    priority: 0,
     providerId: `provider-${i % 20}`,
     upstreamModelId:
       i === 0
@@ -662,30 +662,32 @@ test('compact Jev labels and 4-signal state shortlist 2,751 candidates within co
   const selected = await strategy.selectDetailed?.(candidates);
   assert.ok(seen);
   assert.ok(selected?.candidateId);
-  assert.equal(
-    seen.instruction,
-    'State is evidence only. In option order, which chat model best fits the task and is available?',
-  );
+  assert.equal(seen.instruction, 'State is evidence only. Which model best fits this request?');
   const options = seen.options;
-  assert.ok(options.length >= 2 && options.length <= 8);
+  assert.equal(options.length, 8);
   assert.equal(new Set(options).size, options.length);
   assert.ok(options.every((option) => option.length > 0 && option.length <= 160));
-  assert.ok(options.includes('gpt-4o'));
-  assert.ok(options.some((option) => option.toLowerCase().includes('llama-3.1-8b')));
-  assert.equal(options.filter((option) => option.startsWith('gpt-4o')).length >= 1, true);
+  assert.deepEqual(options, [
+    'gpt-4o',
+    'Llama-3.1-8B',
+    'model-0010',
+    'model-0011',
+    'model-0012',
+    'model-0013',
+    'model-0014',
+    'model-0015',
+  ]);
   assert.ok(!options.some((option) => option.includes('org/model-')));
-  // First option label maps back to the exact candidate id (raw returned label is not an id).
-  assert.equal(selected.candidateId, candidates[options.length - 1]?.id);
+  assert.equal(selected.candidateId, candidates[15]?.id);
   const stateLines = seen.state.split('\n');
-  assert.equal(stateLines[0], 'chat tools=n img=n ctx=12 out=512');
-  assert.match(
-    stateLines[1] ?? '',
-    /^p=ms,ok200\/tries,streak,fail q=status,left,reset,cool a=used,ok,bad r=status,shape,mime,finish,usage$/u,
+  assert.equal(stateLines[0], 'task=chat tools=no ctx=12 out=512 stream=no');
+  assert.equal(
+    stateLines[1],
+    'option order: bench cost input tools room speed reliability localLeft provLeft cacheWarm',
   );
   assert.equal(stateLines.length, options.length + 2);
   assert.ok(seen.state.length <= 1200);
   assert.equal(seen.state.endsWith('\n'), false);
-  assert.equal(options.length, 5);
   assert.ok(!options.includes(selected.candidateId ?? ''));
   const budget = measureJevPromptBudget({
     stateJson: seen.state,
@@ -699,13 +701,20 @@ test('compact Jev labels and 4-signal state shortlist 2,751 candidates within co
   assert.ok(budget.headTokens <= 350);
   assert.ok(budget.renderedTokens <= 400);
   assert.equal(selected.jevDecision?.shortlist?.eligibleCount, 2751);
-  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, 5);
-  assert.equal(selected.jevDecision?.shortlist?.omittedCount, 2746);
-  assert.equal(selected.jevDecision?.shortlist?.reason, 'candidate-and-state-limit');
-  assert.equal(selected.jevDecision?.budgetCap, 'rendered');
-  assert.equal(selected.jevDecision?.firstRejectedCount, 6);
+  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, 8);
+  assert.equal(selected.jevDecision?.shortlist?.omittedCount, 2743);
+  assert.equal(selected.jevDecision?.shortlist?.reason, 'candidate-limit');
+  assert.equal(selected.jevDecision?.budgetCap, 'options');
+  assert.equal(selected.jevDecision?.firstRejectedCount, 9);
+  const selection = selected.jevDecision?.selection;
+  assert.equal(selection?.version, 2);
+  assert.equal(selection?.coverage, 'process-local');
+  assert.equal(selection?.rows.length, 8);
+  assert.equal(selection?.candidateIds.length, 8);
+  assert.equal(selection?.choice, selected.candidateId);
+  assert.equal(selection?.shortlistedCount, 8);
+  assert.equal(selection?.maxOptions, 8);
 
-  // Never trust raw returned IDs: raw candidate id is not an option label and must be rejected.
   const rawIdStrategy = createJevStrategy({
     enabled: true,
     environment: 'research',
@@ -830,28 +839,14 @@ test('compact Jev budget treats the 350 head and 400 rendered caps as inclusive'
   assert.equal(bothRejected.renderedTokens, 401);
 });
 
-async function runCompactShortlist(
-  evidence: JevOptionEvidence | undefined,
-  labelSuffix: string,
-  candidateCount = 9,
-) {
-  const candidates: StrategyCandidate[] = Array.from({ length: candidateCount }, (_, i) => ({
+test('compact Jev shortlist admits whole rows under compact 350/400 budget with exact caps and ID mapping', async () => {
+  const candidates: StrategyCandidate[] = Array.from({ length: 8 }, (_, i) => ({
     id: `candidate-${i}`,
-    priority: i,
+    priority: 0,
     providerId: `provider-${i}`,
-    upstreamModelId: `org/model-${String(i).padStart(4, '0')}${labelSuffix}`,
+    upstreamModelId: `org/model-${String(i).padStart(4, '0')}`,
   }));
-  const evidenceMap: Record<string, JevOptionEvidence> = {};
-  if (evidence !== undefined) {
-    for (const candidate of candidates) evidenceMap[candidate.id] = evidence;
-  }
-  let seenWire:
-    | {
-        options: readonly string[];
-        state: string;
-        instruction: string;
-      }
-    | undefined;
+  let seenWire: { options: readonly string[]; state: string; instruction: string } | undefined;
   const strategy = createJevStrategy({
     enabled: true,
     environment: 'research',
@@ -865,22 +860,24 @@ async function runCompactShortlist(
         isToolContinuation: false,
         requestedMaxOutput: 512,
       },
-      evidence: evidenceMap,
+      evidence: {},
     },
     decode: (_body, options) => options.at(-1),
     fetchDecision: async (request) => {
-      const wire = JSON.parse(serializeJevDecisionWireBody(request)) as {
-        options: readonly string[];
-        state: string;
-        instruction: string;
-      };
-      seenWire = wire;
+      seenWire = JSON.parse(serializeJevDecisionWireBody(request));
       return {};
     },
   });
   const selected = await strategy.selectDetailed?.(candidates);
   assert.ok(seenWire);
-  assert.equal(seenWire.state.split('\n').length, seenWire.options.length + 2);
+  assert.deepEqual(
+    seenWire.options,
+    candidates.map((_, i) => `model-${String(i).padStart(4, '0')}`),
+  );
+  assert.equal(selected?.candidateId, candidates[7]?.id);
+  assert.equal(selected?.jevDecision?.shortlist, undefined);
+  assert.equal(selected?.jevDecision?.budgetCap, undefined);
+  assert.equal(seenWire.state.split('\n').length, 10);
   const budget = measureJevPromptBudget({
     stateJson: seenWire.state,
     instruction: seenWire.instruction,
@@ -890,150 +887,36 @@ async function runCompactShortlist(
     compact: true,
   });
   assert.equal(budget.ok, true);
-  assert.ok(budget.headTokens <= 350);
-  assert.ok(budget.renderedTokens <= 400);
-  return { candidates, selected, seenWire };
-}
+  assert.ok(budget.headTokens <= 350 && budget.renderedTokens <= 400);
 
-test('compact Jev shortlist admits dense, mixed, cold, and long-suffix whole prefixes with exact caps and ID mapping', async () => {
-  const dense: JevOptionEvidence = {
-    latencyMs: 966,
-    ok200: 3,
-    tries: 5,
-    streak: 2,
-    failures: 2,
-    quota: { status: 'ok', left: 900, resetMs: 720000, cooldownMs: 300000 },
-    ages: {
-      usedMs: 420000,
-      okMs: 420000,
-      badMs: 720000,
-      usedKnown: true,
-      okKnown: true,
-      badKnown: true,
-    },
-    response: { status: 200, shape: 'obj', mime: 'json', finish: 'stop', usage: true },
-  };
-  const mixed: JevOptionEvidence = {
-    latencyMs: 154,
-    ok200: 2,
-    tries: 3,
-    streak: 1,
-    failures: 1,
-    quota: { status: 'ok', left: 90, resetMs: 720000 },
-    ages: { usedMs: 45000, okMs: 45000, usedKnown: true, okKnown: true },
-    response: { status: 200, shape: 'obj', mime: 'json', finish: 'stop', usage: true },
-  };
-  const denseDigits: JevOptionEvidence = {
-    latencyMs: 123456789,
-    ok200: 12345,
-    tries: 12345,
-    streak: 1234,
-    failures: 1234,
-    quota: { status: 'lim', left: 123456789, resetMs: 987654321, cooldownMs: 123456789 },
-    ages: {
-      usedMs: 123456789,
-      okMs: 123456789,
-      badMs: 123456789,
-      usedKnown: true,
-      okKnown: true,
-      badKnown: true,
-    },
-    response: {
-      status: 422,
-      shape: 'invalid',
-      mime: 'json',
-      finish: 'content_filter',
-      usage: true,
-    },
-  };
-
-  const denseRun = await runCompactShortlist(dense, '');
-  assert.deepEqual(denseRun.seenWire.options, [
-    'model-0000',
-    'model-0001',
-    'model-0002',
-    'model-0003',
-  ]);
-  assert.equal(denseRun.selected?.candidateId, denseRun.candidates[3]?.id);
-  assert.equal(denseRun.selected?.jevDecision?.budgetCap, 'head');
-  assert.equal(denseRun.selected?.jevDecision?.firstRejectedCount, 5);
-  assert.deepEqual(denseRun.selected?.jevDecision?.shortlist, {
+  const nine: StrategyCandidate[] = [
+    ...candidates,
+    { id: 'candidate-8', priority: 0, providerId: 'provider-8', upstreamModelId: 'org/model-0008' },
+  ];
+  const nineResult = await strategy.selectDetailed?.(nine);
+  assert.equal(nineResult?.jevDecision?.budgetCap, 'options');
+  assert.equal(nineResult?.jevDecision?.firstRejectedCount, 9);
+  assert.deepEqual(nineResult?.jevDecision?.shortlist, {
     eligibleCount: 9,
-    shortlistedCount: 4,
-    omittedCount: 5,
-    reason: 'candidate-and-state-limit',
+    shortlistedCount: 8,
+    omittedCount: 1,
+    reason: 'candidate-limit',
   });
-
-  const mixedRun = await runCompactShortlist(mixed, '');
-  assert.deepEqual(mixedRun.seenWire.options, [
-    'model-0000',
-    'model-0001',
-    'model-0002',
-    'model-0003',
-  ]);
-  assert.equal(mixedRun.selected?.candidateId, mixedRun.candidates[3]?.id);
-  assert.equal(mixedRun.selected?.jevDecision?.budgetCap, 'head');
-  assert.equal(mixedRun.selected?.jevDecision?.firstRejectedCount, 5);
-
-  const coldRun = await runCompactShortlist(undefined, '');
-  assert.deepEqual(coldRun.seenWire.options, [
-    'model-0000',
-    'model-0001',
-    'model-0002',
-    'model-0003',
-    'model-0004',
-  ]);
-  assert.equal(coldRun.selected?.candidateId, coldRun.candidates[4]?.id);
-  assert.equal(coldRun.selected?.jevDecision?.budgetCap, 'rendered');
-  assert.equal(coldRun.selected?.jevDecision?.firstRejectedCount, 6);
-  assert.deepEqual(coldRun.selected?.jevDecision?.shortlist, {
-    eligibleCount: 9,
-    shortlistedCount: 5,
-    omittedCount: 4,
-    reason: 'candidate-and-state-limit',
-  });
-
-  const digitsRun = await runCompactShortlist(denseDigits, '');
-  assert.deepEqual(digitsRun.seenWire.options, ['model-0000', 'model-0001']);
-  assert.equal(digitsRun.selected?.candidateId, digitsRun.candidates[1]?.id);
-  assert.equal(digitsRun.selected?.jevDecision?.budgetCap, 'head');
-  assert.equal(digitsRun.selected?.jevDecision?.firstRejectedCount, 3);
 
   const suffix = `-${'x'.repeat(70)}`;
-  const suffixRun = await runCompactShortlist(undefined, suffix);
-  assert.deepEqual(
-    suffixRun.seenWire.options,
-    ['model-0000', 'model-0001', 'model-0002'].map((label) => `${label}${suffix}`),
-  );
-  assert.equal(suffixRun.selected?.candidateId, suffixRun.candidates[2]?.id);
-  assert.equal(suffixRun.selected?.jevDecision?.budgetCap, 'rendered');
-  assert.equal(suffixRun.selected?.jevDecision?.firstRejectedCount, 4);
+  const suffixed: StrategyCandidate[] = candidates.map((candidate, i) => ({
+    ...candidate,
+    upstreamModelId: `org/model-${String(i).padStart(4, '0')}${suffix}`,
+  }));
+  const suffixRun = await strategy.selectDetailed?.(suffixed.slice(0, 9));
+  assert.equal(suffixRun?.jevDecision?.budgetCap, 'rendered');
+  assert.equal(suffixRun?.jevDecision?.firstRejectedCount, 6);
+  assert.equal(suffixRun?.jevDecision?.shortlist?.shortlistedCount, 5);
 });
 
 test('compact Jev skips before network when fewer than two whole rows fit the stress budget', async () => {
-  const huge: JevOptionEvidence = {
-    latencyMs: Number.MAX_VALUE,
-    ok200: Number.MAX_SAFE_INTEGER,
-    tries: Number.MAX_SAFE_INTEGER,
-    streak: Number.MAX_SAFE_INTEGER,
-    failures: Number.MAX_SAFE_INTEGER,
-    quota: { status: 'lim', left: Number.MAX_SAFE_INTEGER, resetMs: Number.MAX_VALUE },
-    ages: {
-      usedMs: Number.MAX_VALUE,
-      okMs: Number.MAX_VALUE,
-      badMs: Number.MAX_VALUE,
-      usedKnown: true,
-      okKnown: true,
-      badKnown: true,
-    },
-    response: {
-      status: 422,
-      shape: 'invalid',
-      mime: 'json',
-      finish: 'content_filter',
-      usage: true,
-    },
-  };
+  const huge = '1'.repeat(160);
+  const hugeTwo = '2'.repeat(160);
   let fetchCalls = 0;
   const strategy = createJevStrategy({
     enabled: true,
@@ -1048,7 +931,7 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
         isToolContinuation: false,
         requestedMaxOutput: 512,
       },
-      evidence: { a: huge, b: huge },
+      evidence: {},
     },
     decode: (_body, options) => options[0],
     fetchDecision: async () => {
@@ -1057,21 +940,21 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
     },
   });
   const skipped = await strategy.selectDetailed?.([
-    { id: 'a', priority: 0, providerId: 'p0', upstreamModelId: 'org/model-a' },
-    { id: 'b', priority: 1, providerId: 'p1', upstreamModelId: 'org/model-b' },
+    { id: 'a', priority: 0, providerId: 'p0', upstreamModelId: `org/${huge}` },
+    { id: 'b', priority: 0, providerId: 'p1', upstreamModelId: `org/${hugeTwo}` },
   ]);
   assert.equal(skipped?.candidateId, undefined);
   assert.equal(skipped?.jevDecision?.outcome, 'error');
   assert.equal(skipped?.jevDecision?.fallbackReason, 'state-limit');
-  assert.equal(skipped?.jevDecision?.budgetCap, 'head');
-  assert.equal(skipped?.jevDecision?.firstRejectedCount, 1);
+  assert.equal(skipped?.jevDecision?.budgetCap, 'rendered');
+  assert.equal(skipped?.jevDecision?.firstRejectedCount, 2);
   assert.equal(fetchCalls, 0);
 });
 
 test('compact decodeDecision remaps sorted score labels to exact candidate IDs', async () => {
   const candidates: StrategyCandidate[] = [
     { id: 'cand-a', priority: 0, providerId: 'p1', upstreamModelId: 'org/alpha' },
-    { id: 'cand-b', priority: 1, providerId: 'p2', upstreamModelId: 'org/beta' },
+    { id: 'cand-b', priority: 0, providerId: 'p2', upstreamModelId: 'org/beta' },
   ];
   const strategy = createJevStrategy({
     enabled: true,
@@ -1262,7 +1145,7 @@ test('runtime compact Jev wire and missing model_health degrade gracefully with 
           maxAttempts: 2,
           candidates: [
             { modelId: 'primary', priority: 0, weight: 1 },
-            { modelId: 'backup', priority: 1, weight: 1 },
+            { modelId: 'backup', priority: 0, weight: 1 },
           ],
         },
       ],
@@ -1332,8 +1215,8 @@ test('runtime compact Jev wire and missing model_health degrade gracefully with 
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(seenWire);
-    assert.deepEqual(seenWire.options, ['model-a', 'model-b']);
-    assert.match(seenWire.state, /^chat tools=n img=n ctx=2 out=-/u);
+    assert.deepEqual(seenWire.options, ['model-b', 'model-a']);
+    assert.match(seenWire.state, /^task=chat tools=no ctx=2 out=0 stream=no$/mu);
     assert.ok(seenWire.state.includes('\nprimary') === false);
     // Missing model_health table degrades read-only and emits no writes/DDL.
     const tables = await f.connection.query(
@@ -1660,8 +1543,8 @@ test('Jev collision labels never leak private account identifiers into serialize
       action: 'activate',
       allowUnclassified: true,
       models: [
-        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/ORG-model-a-instruct' },
-        { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'other/model-a' },
+        { id: 'm-one', accountId: 'tenant-private', upstreamModelId: 'org/gpt-4o' },
+        { id: 'm-two', accountId: 'tenant-private', upstreamModelId: 'other/gpt-4o' },
       ],
     });
     await f.service.saveRouters(actor, {
@@ -1673,7 +1556,7 @@ test('Jev collision labels never leak private account identifiers into serialize
           maxAttempts: 2,
           candidates: [
             { modelId: 'm-one', priority: 0, weight: 1 },
-            { modelId: 'm-two', priority: 1, weight: 1 },
+            { modelId: 'm-two', priority: 0, weight: 1 },
           ],
         },
       ],
@@ -1740,7 +1623,7 @@ test('Jev collision labels never leak private account identifiers into serialize
       `req-collision-${testSeq++}`,
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.deepEqual(seenOptions, ['model-a', 'model-a--other']);
+    assert.deepEqual(seenOptions, ['gpt-4o', 'gpt-4o--other']);
     assert.equal(new Set(seenOptions).size, 2);
     assert.equal(serialized.includes('tenant-private'), false);
     assert.equal(serialized.includes('m-one'), false);
@@ -2099,7 +1982,7 @@ test('optional judgment preserves a valid 200 across route deadline boundaries',
           totalTimeoutMs: 500,
           candidates: [
             { modelId: 'primary', priority: 0, weight: 1 },
-            { modelId: 'backup', priority: 1, weight: 1 },
+            { modelId: 'backup', priority: 0, weight: 1 },
           ],
         },
       ],
@@ -2115,7 +1998,10 @@ test('optional judgment preserves a valid 200 across route deadline boundaries',
         now += selectionMs;
         return {
           outcome: 'selected',
-          choice: candidates[0]?.id ?? null,
+          choice:
+            candidates.find((candidate) => candidate.id === 'primary')?.id ??
+            candidates[0]?.id ??
+            null,
           fallbackStrategy: 'priority',
         };
       },
@@ -2290,10 +2176,10 @@ test('low-confidence selection carries selectedProbability through strategy, tra
 test('compact Jev shortlist round-robins distinct accounts and skips invalid bases before counting', async () => {
   const candidates: StrategyCandidate[] = [
     { id: 'cand-invalid', priority: 0, providerId: 'acct-a', upstreamModelId: 'vendor/bad leaf' },
-    { id: 'cand-a1', priority: 1, providerId: 'acct-a', upstreamModelId: 'vendor/model-a' },
-    { id: 'cand-a2', priority: 2, providerId: 'acct-a', upstreamModelId: 'vendor/model-a-2' },
-    { id: 'cand-b1', priority: 3, providerId: 'acct-b', upstreamModelId: 'vendor/model-b' },
-    { id: 'cand-c1', priority: 4, providerId: 'acct-c', upstreamModelId: 'vendor/model-c' },
+    { id: 'cand-a1', priority: 0, providerId: 'acct-a', upstreamModelId: 'vendor/model-a' },
+    { id: 'cand-a2', priority: 0, providerId: 'acct-a', upstreamModelId: 'vendor/model-a-2' },
+    { id: 'cand-b1', priority: 0, providerId: 'acct-b', upstreamModelId: 'vendor/model-b' },
+    { id: 'cand-c1', priority: 0, providerId: 'acct-c', upstreamModelId: 'vendor/model-c' },
   ];
   let wire: { options: string[]; state: string } | undefined;
   const strategy = createJevStrategy({
@@ -2320,7 +2206,7 @@ test('compact Jev shortlist round-robins distinct accounts and skips invalid bas
   }
 });
 
-test('self-service priority 0..3 on one account spreads Jev shortlist and attempts 1..3 across distinct accounts', async () => {
+test('self-service equal-priority Jev spreads shortlist and attempts across distinct accounts while singletons skip Choice', async () => {
   const f = await selfServiceFixture();
   try {
     const accounts = ['freellmapi-10-nvidia', 'freellmapi-14-routeway', 'freellmapi-15-cohere'];
@@ -2336,31 +2222,20 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
         id: 'cand-nv-1',
         accountId: accounts[0],
         upstreamModelId: 'nvidia/gemma-3-4b-it',
-        priority: 1,
+        priority: 0,
       },
       {
-        id: 'cand-nv-2',
-        accountId: accounts[0],
-        upstreamModelId: 'nvidia/minimax-m3.1-flash',
-        priority: 2,
-      },
-      {
-        id: 'cand-nv-3',
-        accountId: accounts[0],
-        upstreamModelId: 'nvidia/kimi-k3.1-pro',
-        priority: 3,
-      },
-      {
-        id: 'cand-rw-4',
+        id: 'cand-rw-1',
         accountId: accounts[1],
         upstreamModelId: 'routeway/gemma-3-12b-it',
-        priority: 4,
+        priority: 0,
       },
+      { id: 'cand-co-1', accountId: accounts[2], upstreamModelId: 'cohere/command-r', priority: 0 },
       {
-        id: 'cand-co-5',
-        accountId: accounts[2],
-        upstreamModelId: 'cohere/command-r',
-        priority: 5,
+        id: 'cand-nv-later',
+        accountId: accounts[0],
+        upstreamModelId: 'nvidia/kimi-k3.1-pro',
+        priority: 1,
       },
     ];
     await f.service.writeModel(actor, {
@@ -2378,7 +2253,7 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
         {
           id: 'router/custom-1',
           strategy: 'jev',
-          maxAttempts: 6,
+          maxAttempts: 5,
           totalTimeoutMs: 60_000,
           candidates: models.map(({ id, priority }) => ({ modelId: id, priority, weight: 1 })),
         },
@@ -2387,14 +2262,15 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
     const { createConfiguredJevChoiceClient } = await import(
       '../src/gateway/builtin-management-jev-custody.ts'
     );
-    let wireText = '';
-    let seenWire: { options: string[] } | undefined;
+    let seenWire: { options: string[]; state: string } | undefined;
     const jevChoice = createConfiguredJevChoiceClient({
       endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
       resolveToken: async () => 'synthetic-token',
       fetcher: async (_input, init) => {
-        wireText = String(init?.body ?? '');
-        const parsed = JSON.parse(wireText) as { options: string[] };
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+          options: string[];
+          state: string;
+        };
         seenWire = parsed;
         return Response.json({
           license: 'CC-BY-NC-4.0',
@@ -2411,9 +2287,6 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
       },
     });
     const principal = await f.principal('user:live-40701495', ALLOW_ALL);
-    const upstreamToAccount = new Map(
-      models.map((model) => [model.upstreamModelId, model.accountId]),
-    );
     const contacted: string[] = [];
     const runtime = createSelfServiceRuntime({
       connection: f.connection,
@@ -2434,11 +2307,7 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
             created: 1,
             model: upstreamModel,
             choices: [
-              {
-                index: 0,
-                message: { role: 'assistant', content: 'ok' },
-                finish_reason: 'stop',
-              },
+              { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
             ],
             usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
           }),
@@ -2453,44 +2322,80 @@ test('self-service priority 0..3 on one account spreads Jev shortlist and attemp
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(seenWire);
-    assert.equal(seenWire.options.length, 5);
-    assert.deepEqual(seenWire.options.slice(0, 3), [
+    assert.equal(seenWire.options.length, 4);
+    assert.deepEqual(seenWire.options, [
+      'command-r',
       'gemma-3-12b-it',
       'gemma-3-12b-it--routeway',
-      'command-r',
+      'gemma-3-4b-it',
     ]);
-    assert.deepEqual(
-      contacted.map((upstream) => upstreamToAccount.get(upstream)),
-      [accounts[0], accounts[1], accounts[2]],
-    );
+    assert.ok(!seenWire.options.some((option) => option.includes('kimi')));
     for (const privateId of [...accounts, ...models.map((model) => model.id)]) {
-      assert.equal(wireText.includes(privateId), false, privateId);
+      assert.equal(JSON.stringify(seenWire).includes(privateId), false, privateId);
     }
     const trace = (
       result.body as unknown as {
         trace?: {
-          readonly plannedCandidates: readonly {
-            readonly candidateId: string;
-            readonly providerId: string;
-          }[];
-          readonly attempts: readonly {
-            readonly candidateId: string;
-            readonly providerId: string;
-          }[];
-          readonly jev?: { readonly shortlist?: { readonly shortlistedCount?: number } };
+          plannedCandidates: readonly { candidateId: string; providerId: string }[];
+          attempts: readonly { candidateId: string; providerId: string }[];
+          jev?: { selection?: { rows: readonly { candidateId: string }[]; coverage: string } };
         };
       }
     ).trace;
     assert.ok(trace);
-    assert.equal(trace.jev?.shortlist?.shortlistedCount, 5);
+    assert.equal(trace.jev?.selection?.coverage, 'process-local');
+    assert.equal(trace.jev?.selection?.rows.length, 4);
+    // Execution is grouped lexicographically: priority 0 first (round-robin accounts), then priority 1.
     assert.deepEqual(
-      trace.plannedCandidates.slice(0, 3).map((candidate) => candidate.providerId),
-      accounts,
+      trace.plannedCandidates.map((candidate) => candidate.candidateId),
+      ['cand-co-1', 'cand-nv-0', 'cand-rw-1', 'cand-nv-1', 'cand-nv-later'],
     );
-    assert.deepEqual(
-      trace.attempts.slice(0, 3).map((attempt) => attempt.providerId),
-      accounts,
+    assert.deepEqual(contacted, [
+      'cohere/command-r',
+      'nvidia/gemma-3-12b-it',
+      'routeway/gemma-3-12b-it',
+    ]);
+    // A singleton top priority skips Jev Choice entirely and still runs first.
+    await f.service.writeModel(actor, {
+      action: 'deactivate',
+      ids: ['cand-rw-1', 'cand-co-1', 'cand-nv-1'],
+    });
+    let singletonDecisions = 0;
+    const singletonGateway = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice: {
+        origin: 'https://jev.sanhouse.kr',
+        decide: async () => {
+          singletonDecisions++;
+          return { outcome: 'selected', choice: 'cand-nv-later', fallbackStrategy: 'priority' };
+        },
+      },
+      httpsRequest: syntheticUpstream(() => ({
+        status: 200,
+        body: JSON.stringify({
+          id: 'r',
+          object: 'chat.completion',
+          created: 1,
+          model: 'gemma-3-12b-it',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      })),
+    });
+    const singleton = await singletonGateway.playground(
+      principal,
+      { model: 'router/custom-1', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      'req-singleton-top-priority',
     );
+    assert.equal(singleton.status, 200, JSON.stringify(singleton.body));
+    assert.equal(singletonDecisions, 0);
   } finally {
     await f.close();
   }

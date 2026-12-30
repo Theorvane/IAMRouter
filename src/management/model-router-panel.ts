@@ -192,6 +192,30 @@ type PanelEvent = {
   readonly button?: number;
 };
 
+type PanelEvidenceLoad =
+  | { readonly state: 'loading' | 'error' }
+  | { readonly state: 'ready'; readonly data: Record<string, unknown> };
+type PanelEvidenceForm = {
+  sourceId: string;
+  revision: string;
+  inputRate: string;
+  outputRate: string;
+  task: string;
+  tier: string;
+};
+type PanelEvidencePreview = {
+  readonly action: 'import' | 'clear';
+  readonly etag: string;
+  readonly data: Record<string, unknown>;
+};
+type PanelSignalsLoad =
+  | { readonly state: 'loading' | 'error' }
+  | {
+      readonly state: 'ready';
+      readonly data: readonly Record<string, unknown>[];
+      readonly coverage: string;
+    };
+
 export interface ModelRouterPanelEnv {
   readonly root: DashboardNode;
   readonly document: {
@@ -271,6 +295,11 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       }
     | undefined;
   let probeRunning = false;
+  const evidenceLoads = new Map<string, PanelEvidenceLoad>();
+  const evidenceForms = new Map<string, PanelEvidenceForm>();
+  const evidencePreviews = new Map<string, PanelEvidencePreview>();
+  const evidenceWriting = new Set<string>();
+  const signalsLoads = new Map<string, PanelSignalsLoad>();
   const MODALITIES: readonly ModelModality[] = [
     'chat',
     'image',
@@ -2119,6 +2148,249 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     expanded.delete(`settings:${found.accountId}\n${id}`);
     report(tr('Model settings saved.', '모델 설정을 저장했습니다.'), 'ok');
   }
+  const evidenceNumber = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  function evidenceFormFor(id: string) {
+    let form = evidenceForms.get(id);
+    if (!form) {
+      form = {
+        sourceId: 'reviewed',
+        revision: 'v1',
+        inputRate: '0',
+        outputRate: '0',
+        task: 'chat',
+        tier: 'mid',
+      };
+      evidenceForms.set(id, form);
+    }
+    return form;
+  }
+  function startEvidenceLoad(id: string, repaint: () => void) {
+    if (evidenceLoads.has(id)) return;
+    evidenceLoads.set(id, { state: 'loading' });
+    void request(`registered-models/evidence?modelId=${encodeURIComponent(id)}`)
+      .then((v) => {
+        if (alive) evidenceLoads.set(id, { state: 'ready', data: obj(v) ?? {} });
+      })
+      .catch(() => {
+        if (alive) evidenceLoads.set(id, { state: 'error' });
+      })
+      .finally(() => {
+        if (alive) repaint();
+      });
+  }
+  async function writeEvidence(
+    id: string,
+    action: 'import' | 'clear',
+    dryRun: boolean,
+    repaint: () => void,
+  ) {
+    if (evidenceWriting.has(id)) return;
+    const loaded = evidenceLoads.get(id);
+    const etag = str(loaded?.state === 'ready' ? loaded.data.etag : undefined);
+    if (!etag) return;
+    const f = evidenceFormFor(id);
+    const now = Date.now();
+    const sourceId = f.sourceId.trim() || 'reviewed';
+    const revision = f.revision.trim() || 'v1';
+    const body: Record<string, unknown> =
+      action === 'import'
+        ? {
+            modelId: id,
+            expectedEtag: etag,
+            dryRun,
+            action,
+            reviewed: true,
+            price: {
+              sourceId,
+              revision,
+              inputRate: f.inputRate.trim() || '0',
+              outputRate: f.outputRate.trim() || '0',
+              observedAtMs: now,
+              expiresAtMs: now + 3_600_000,
+            },
+            benchmarks: [
+              {
+                sourceId,
+                revision,
+                task: f.task,
+                tier: f.tier,
+                reviewedAtMs: now,
+                expiresAtMs: now + 86_400_000,
+              },
+            ],
+          }
+        : {
+            modelId: id,
+            expectedEtag: etag,
+            dryRun,
+            action,
+            price: true,
+            tasks: ['chat', 'code', 'vision', 'reasoning'],
+          };
+    evidenceWriting.add(id);
+    try {
+      const result = obj(await request('registered-models/evidence/write', body)) ?? {};
+      if (dryRun) evidencePreviews.set(id, { action, etag, data: result });
+      else {
+        evidencePreviews.delete(id);
+        await readModels();
+      }
+    } catch {
+      evidencePreviews.delete(id);
+    } finally {
+      evidenceWriting.delete(id);
+      evidenceLoads.delete(id);
+      startEvidenceLoad(id, repaint);
+    }
+    if (alive) repaint();
+  }
+  function evidenceSection(model: RegisteredModel, repaint: () => void): PanelNode {
+    const box = el('div', 'mr-evidence');
+    box.setAttribute('data-field', `model-evidence:${model.id}`);
+    box.append(
+      el('h4', 'mr-group-title', tr('Reviewed rates and benchmarks', '검토된 요금 및 벤치마크')),
+    );
+    const load = evidenceLoads.get(model.id);
+    if (!load || load.state !== 'ready') {
+      if (!load) startEvidenceLoad(model.id, repaint);
+      box.append(
+        el(
+          'p',
+          load?.state === 'error' ? 'mr-callout' : 'mr-hint',
+          load?.state === 'error'
+            ? tr('Evidence unavailable.', '근거 없음')
+            : tr('Loading…', '로딩'),
+        ),
+      );
+      return box;
+    }
+    const data = load.data;
+    const price = obj(data.price);
+    const availability = obj(data.availability);
+    const benchmarks = Array.isArray(data.benchmarks) ? data.benchmarks : [];
+    const summary = price
+      ? `source ${str(price.sourceId) || '-'} expiry ${formatTimestamp(evidenceNumber(price.expiresAtMs))}`
+      : `price ${str(availability?.prices) || 'unk'}`;
+    box.append(
+      el(
+        'p',
+        'mr-meta',
+        tr(
+          `Capability ${model.capabilities.join(',')} · ${summary}`,
+          `기능 ${model.capabilities.join(',')} · ${summary}`,
+        ),
+      ),
+      el('pre', 'mr-meta mono', JSON.stringify({ availability, price, benchmarks })),
+    );
+    const form = evidenceFormFor(model.id);
+    const disabled = !env.canWrite || evidenceWriting.has(model.id);
+    const grid = el('div', 'mr-grid');
+    for (const [key, label, id] of [
+      ['sourceId', 'Source', 'evidence-source'],
+      ['revision', 'Revision', 'evidence-revision'],
+      ['inputRate', 'Input USD/M', 'evidence-input'],
+      ['outputRate', 'Output USD/M', 'evidence-output'],
+      ['task', tr('Task', '작업'), 'evidence-task'],
+      ['tier', tr('Tier', '등급'), 'evidence-tier'],
+    ] as const)
+      grid.append(
+        field(
+          `${id}:${model.id}`,
+          label,
+          form[key],
+          (v) => {
+            form[key] = v;
+            evidencePreviews.delete(model.id);
+          },
+          { disabled, write: false },
+        ),
+      );
+    const controls = el('div', 'mr-actions');
+    controls.append(
+      button(
+        `evidence-preview-import:${model.id}`,
+        tr('Preview import', '가져오기 미리보기'),
+        () => {
+          void writeEvidence(model.id, 'import', true, repaint);
+        },
+        { className: 'mr-btn mr-btn-small', write: true, disabled },
+      ),
+      button(
+        `evidence-preview-clear:${model.id}`,
+        tr('Preview clear', '삭제 미리보기'),
+        () => {
+          void writeEvidence(model.id, 'clear', true, repaint);
+        },
+        { className: 'mr-btn mr-btn-small', write: true, disabled },
+      ),
+    );
+    const preview = evidencePreviews.get(model.id);
+    if (preview)
+      controls.append(
+        button(
+          `evidence-${preview.action}:${model.id}`,
+          preview.action === 'import'
+            ? tr('Confirm import', '가져오기')
+            : tr('Confirm clear', '삭제'),
+          () => {
+            void writeEvidence(model.id, preview.action, false, repaint);
+          },
+          { className: 'mr-btn mr-btn-primary mr-btn-small', write: true, disabled },
+        ),
+      );
+    box.append(grid, controls);
+    return box;
+  }
+  function loadSignals(routerId: string, repaint: () => void) {
+    if (signalsLoads.has(routerId)) return;
+    signalsLoads.set(routerId, { state: 'loading' });
+    void request(`routing/traces?alias=${encodeURIComponent(routerId)}&limit=10`)
+      .then((value) => {
+        if (!alive) return;
+        const body = obj(value);
+        const data = Array.isArray(body?.data)
+          ? body.data.map(obj).filter((row): row is Record<string, unknown> => row !== undefined)
+          : [];
+        signalsLoads.set(routerId, {
+          state: 'ready',
+          data,
+          coverage: str(body?.coverage) || 'process-local',
+        });
+      })
+      .catch(() => {
+        if (alive) signalsLoads.set(routerId, { state: 'error' });
+      })
+      .finally(() => {
+        if (alive) repaint();
+      });
+  }
+  function signalsSection(routerId: string, repaint: () => void): PanelNode[] {
+    const load = signalsLoads.get(routerId);
+    if (!load || load.state !== 'ready') {
+      if (!load) loadSignals(routerId, repaint);
+      return [
+        el(
+          'p',
+          load?.state === 'error' ? 'mr-callout' : 'mr-hint',
+          load?.state === 'error'
+            ? tr('Traces unavailable.', '추적 없음.')
+            : tr('Loading…', '로딩'),
+        ),
+      ];
+    }
+    return [
+      el(
+        'p',
+        'mr-hint',
+        tr(
+          `process-local ${load.coverage}; rows stripped without config read`,
+          `프로세스 로컬 ${load.coverage}; 설정 읽기 없으면 행 제거`,
+        ),
+      ),
+      el('pre', 'mr-meta mono', JSON.stringify(load.data)),
+    ];
+  }
   function settings(row: ModelRow, model: RegisteredModel, repaint: () => void) {
     const entry = draftOf(model);
     const { draft, base, conflicts, externalChanges, revisionConflict, saving: disabled } = entry;
@@ -2382,7 +2654,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       );
       box.append(warning);
     }
-    box.append(actions);
+    box.append(actions, evidenceSection(model, repaint));
     return box;
   }
   function modelRow(row: ModelRow, showAccount: boolean, repaint: () => void) {
@@ -4023,8 +4295,8 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       value: 'jev',
       label: 'Jev',
       text: tr(
-        'Jev Choice accepts 2–8 eligible targets with IDs up to 160 characters, within 1,200 characters of decision state, a 384-token head limit, and 512 rendered tokens. Larger pools use a deterministic priority-ordered shortlist for Jev while keeping the complete eligible set available. Your ranking is the backup order when Jev is unavailable.',
-        'Jev Choice는 사용 가능한 대상 2–8개(ID당 최대 160자)를 판단 상태 1,200자, 헤드 토큰 384개, 렌더링 토큰 512개 한도 안에서 선택합니다. 더 큰 목록은 우선순위 순으로 결정론적 후보군을 Jev에 보내며, 사용 가능한 전체 모델은 그대로 유지됩니다. Jev를 사용할 수 없으면 기존 순위가 대체 순서로 사용됩니다.',
+        'Jev Choice accepts 2–8 eligible targets with IDs up to 160 characters, within 1,200 characters of decision state, a 384-token head limit (350 compact), and 512 rendered tokens (400 compact). It only considers the lowest numeric priority and best verification tier; a singleton skips Jev and runs first. Your ranking is the backup order; the complete eligible set stays available.',
+        'Jev Choice는 사용 가능한 대상 2–8개(ID당 최대 160자)를 판단 상태 1,200자, 헤드 토큰 350개, 렌더링 토큰 400개 한도 안에서 선택합니다. 가장 낮은 우선순위와 가장 검증된 등급만 고려하며 대상이 하나뿐이면 Jev를 건너뜁니다. Jev를 사용할 수 없으면 기존 순위가 대체 순서로 사용됩니다.',
       ),
     },
     {
@@ -4289,6 +4561,36 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
             },
           ),
         );
+    if (ordered && ranked) {
+      const previous = router.candidates[index - 1];
+      const samePriority = previous !== undefined && entry.priority === previous.priority;
+      const sameControl = checkbox(
+        `same-priority:${entry.modelId}`,
+        tr(`Same priority as previous for ${name}`, `${name}: 이전 대상과 같은 우선순위`),
+        samePriority,
+        (on) => {
+          if (!previous || locked()) return;
+          if (on) {
+            entry.priority = previous.priority;
+          } else {
+            let next = Math.min(8191, previous.priority + 1);
+            while (
+              next < 8191 &&
+              router.candidates.some((row) => row !== entry && row.priority === next)
+            )
+              next++;
+            entry.priority = next;
+          }
+          changed();
+          paintCard();
+        },
+        previous === undefined || writing > 0,
+      );
+      sameControl.append(
+        el('span', 'mr-meta', tr('Same priority as previous', '이전과 같은 우선순위')),
+      );
+      actions.append(sameControl);
+    }
     actions.append(
       button(
         `drop:${entry.modelId}`,
@@ -4670,6 +4972,17 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           )
         : (strategies().find((option) => option.value === router.strategy)?.text ?? ''),
     );
+    const singletonHint =
+      router.strategy === 'jev'
+        ? el(
+            'p',
+            'mr-hint',
+            tr(
+              'Jev Choice only considers targets in the lowest numeric priority and best verification tier. If that group has one target, Jev is skipped and that target is tried first. Saved priorities are never renumbered automatically; use the same-priority control to create a tie.',
+              'Jev Choice는 숫자가 가장 낮은 우선순위와 그 안에서 가장 검증된 등급의 대상만 고려합니다. 그 그룹에 대상이 하나뿐이면 Jev를 건너뛰고 그 대상부터 시도합니다. 저장된 우선순위는 자동으로 다시 번호가 매겨지지 않으며, 동일 우선순위 컨트롤로 같은 순위를 만들 수 있습니다.',
+            ),
+          )
+        : null;
     const incompatible = router.candidates.flatMap((entry) => {
       const model = modelsById.get(entry.modelId);
       return model && !modelFitsPurpose(router.purpose, model) ? [{ entry, model }] : [];
@@ -4820,7 +5133,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           tr('Add at least one model below.', '아래에서 모델을 하나 이상 추가하세요.'),
         ),
       );
-    const nodes: PanelNode[] = [modes, explain, ...incompatibleNodes, list];
+    const nodes: PanelNode[] = [modes, explain, singletonHint, ...incompatibleNodes, list].filter(
+      (node): node is PanelNode => node !== null,
+    );
     if (router.purpose !== 'chat')
       nodes.push(
         el(
@@ -4950,6 +5265,15 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           );
           return nodes;
         },
+        paintCard,
+      ),
+    );
+    if (!signalsLoads.has(router.id)) loadSignals(router.id, paintCard);
+    nodes.push(
+      disclosure(
+        `jev-signals:${router.id}`,
+        tr('Signals sent to Jev', 'Jev에 전달한 신호'),
+        () => signalsSection(router.id, paintCard),
         paintCard,
       ),
     );
@@ -5304,7 +5628,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
     if (env.mode === 'models') activeIssueCode = undefined;
     if (!writing) outcome = undefined;
     const waiting = env.mode === 'models' ? regions.empty : regions.card;
-    if (!loaded) waiting.replaceChildren(el('p', 'mr-empty', tr('Loading…', '불러오는 중…')));
+    if (!loaded) waiting.replaceChildren(el('p', 'mr-empty', tr('Loading…', '로딩')));
     try {
       await (env.mode === 'models' ? loadModels(refresh) : loadRouting());
     } catch (error) {

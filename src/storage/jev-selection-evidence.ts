@@ -106,6 +106,23 @@ interface PersistedBenchmarkRow {
   readonly expiresAtMs: number;
 }
 
+export interface JevRuntimeEvidenceBinding extends JevEvidenceBinding {
+  readonly modelId: string;
+}
+
+export interface JevRuntimeSelectionEvidence {
+  /** Current reviewed prices keyed by jevRuntimeEvidenceKey(binding). */
+  readonly prices: ReadonlyMap<string, JevPriceEvidenceRow>;
+  /** Current reviewed benchmark rows keyed by jevRuntimeEvidenceKey(binding). */
+  readonly benchmarks: ReadonlyMap<string, readonly JevBenchmarkEvidenceRow[]>;
+  /** Fresh provider quota observations for the requested account/origin pairs. */
+  readonly quota: readonly JevQuotaObservation[];
+}
+
+export function jevRuntimeEvidenceKey(binding: JevEvidenceBinding): string {
+  return `${binding.accountId}\0${binding.canonicalOrigin}\0${binding.basePath}\0${binding.upstreamModelId}`;
+}
+
 export interface NormalizedPriceInput {
   readonly sourceId: string;
   readonly revision: string;
@@ -1029,6 +1046,193 @@ export function createJevSelectionEvidenceStore(ports: {
     }
   }
 
+  async function readRuntimeEvidence(
+    bindings: readonly JevRuntimeEvidenceBinding[],
+    nowMs?: number,
+  ): Promise<JevRuntimeSelectionEvidence> {
+    const empty: JevRuntimeSelectionEvidence = {
+      prices: new Map(),
+      benchmarks: new Map(),
+      quota: [],
+    };
+    if (!Array.isArray(bindings) || bindings.length === 0) return empty;
+    let currentNow: number;
+    try {
+      currentNow = nowMs === undefined ? currentTime() : nowMs;
+    } catch {
+      return empty;
+    }
+    if (
+      !Number.isSafeInteger(currentNow) ||
+      currentNow < 0 ||
+      currentNow > MAX_SAFE_EVIDENCE_INTEGER
+    )
+      return empty;
+    const unique = new Map<string, JevEvidenceBinding>();
+    const accountOrigins = new Map<
+      string,
+      { readonly accountId: string; readonly canonicalOrigin: string }
+    >();
+    for (const binding of bindings) {
+      if (
+        typeof binding !== 'object' ||
+        binding === null ||
+        typeof binding.accountId !== 'string' ||
+        !ACCOUNT_ID_PATTERN.test(binding.accountId) ||
+        typeof binding.canonicalOrigin !== 'string' ||
+        binding.canonicalOrigin.length < 9 ||
+        typeof binding.basePath !== 'string' ||
+        !BASE_PATH_PATTERN.test(binding.basePath) ||
+        binding.basePath.length > 256 ||
+        typeof binding.upstreamModelId !== 'string' ||
+        !UPSTREAM_MODEL_ID_PATTERN.test(binding.upstreamModelId)
+      )
+        continue;
+      const key = jevRuntimeEvidenceKey(binding);
+      if (!unique.has(key))
+        unique.set(key, {
+          accountId: binding.accountId,
+          canonicalOrigin: binding.canonicalOrigin,
+          basePath: binding.basePath,
+          upstreamModelId: binding.upstreamModelId,
+        });
+      const pairKey = `${binding.accountId}\0${binding.canonicalOrigin}`;
+      if (!accountOrigins.has(pairKey))
+        accountOrigins.set(pairKey, {
+          accountId: binding.accountId,
+          canonicalOrigin: binding.canonicalOrigin,
+        });
+    }
+    const keys = [...unique.entries()];
+    if (keys.length === 0) return empty;
+    const accountIds = keys.map(([, b]) => b.accountId);
+    const origins = keys.map(([, b]) => b.canonicalOrigin);
+    const basePaths = keys.map(([, b]) => b.basePath);
+    const upstreamIds = keys.map(([, b]) => b.upstreamModelId);
+    const accountPairIds = [...accountOrigins.values()].map((row) => row.accountId);
+    const accountPairOrigins = [...accountOrigins.values()].map((row) => row.canonicalOrigin);
+    const prices = new Map<string, JevPriceEvidenceRow>();
+    const benchmarks = new Map<string, JevBenchmarkEvidenceRow[]>();
+    const quota: JevQuotaObservation[] = [];
+    try {
+      await connection.transaction(async (tx) => {
+        await readOptionalTable(
+          connection,
+          tx,
+          'self_service_jev_prices',
+          'read',
+          async (optionalTx) => {
+            const result = await optionalTx.query(
+              `SELECT p.account_id, p.canonical_origin, p.base_path, p.upstream_model_id,
+                    p.source_id, p.revision, p.currency, p.unit,
+                    p.input_rate::text AS input_rate, p.output_rate::text AS output_rate,
+                    p.observed_at_ms::text AS observed_at_ms, p.expires_at_ms::text AS expires_at_ms
+             FROM self_service_jev_prices p
+             JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[])
+               AS k(account_id, canonical_origin, base_path, upstream_model_id)
+               ON p.account_id=k.account_id AND p.canonical_origin=k.canonical_origin
+              AND p.base_path=k.base_path AND p.upstream_model_id=k.upstream_model_id
+             WHERE p.observed_at_ms <= $5 AND p.expires_at_ms > $5`,
+              [accountIds, origins, basePaths, upstreamIds, currentNow],
+            );
+            for (const raw of result.rows) {
+              try {
+                const row = projectPrice(decodePriceRow(raw), currentNow);
+                const record = asRecord(raw);
+                const key = jevRuntimeEvidenceKey({
+                  accountId: String(record.account_id),
+                  canonicalOrigin: String(record.canonical_origin),
+                  basePath: String(record.base_path),
+                  upstreamModelId: String(record.upstream_model_id),
+                });
+                if (row.status === 'current' && unique.has(key) && !prices.has(key))
+                  prices.set(key, row);
+              } catch {
+                // One malformed optional row degrades that candidate only.
+              }
+            }
+            return null;
+          },
+        );
+        await readOptionalTable(
+          connection,
+          tx,
+          'self_service_jev_benchmarks',
+          'read',
+          async (optionalTx) => {
+            const result = await optionalTx.query(
+              `SELECT b.account_id, b.canonical_origin, b.base_path, b.upstream_model_id,
+                    b.source_id, b.revision, b.task, b.tier,
+                    b.reviewed_at_ms::text AS reviewed_at_ms, b.expires_at_ms::text AS expires_at_ms
+             FROM self_service_jev_benchmarks b
+             JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[])
+               AS k(account_id, canonical_origin, base_path, upstream_model_id)
+               ON b.account_id=k.account_id AND b.canonical_origin=k.canonical_origin
+              AND b.base_path=k.base_path AND b.upstream_model_id=k.upstream_model_id
+             WHERE b.reviewed_at_ms <= $5 AND b.expires_at_ms > $5`,
+              [accountIds, origins, basePaths, upstreamIds, currentNow],
+            );
+            for (const raw of result.rows) {
+              try {
+                const row = projectBenchmark(decodeBenchmarkRow(raw), currentNow);
+                const record = asRecord(raw);
+                const key = jevRuntimeEvidenceKey({
+                  accountId: String(record.account_id),
+                  canonicalOrigin: String(record.canonical_origin),
+                  basePath: String(record.base_path),
+                  upstreamModelId: String(record.upstream_model_id),
+                });
+                if (row.status !== 'current' || !unique.has(key)) continue;
+                const list = benchmarks.get(key) ?? [];
+                if (!list.some((entry) => entry.task === row.task)) list.push(row);
+                benchmarks.set(key, list);
+              } catch {
+                // One malformed optional row degrades that candidate only.
+              }
+            }
+            return null;
+          },
+        );
+        await readOptionalTable(
+          connection,
+          tx,
+          'self_service_jev_quota',
+          'read',
+          async (optionalTx) => {
+            const result = await optionalTx.query(
+              `SELECT q.account_id, q.canonical_origin, q.base_path, q.upstream_model_id, q.scope,
+                    q.source_header_kind, q.unit, q.remaining::text AS remaining,
+                    q.limit_units::text AS limit_units, q.reset_at_ms::text AS reset_at_ms,
+                    q.observed_at_ms::text AS observed_at_ms, q.expires_at_ms::text AS expires_at_ms
+             FROM self_service_jev_quota q
+             WHERE q.observed_at_ms <= $3 AND q.expires_at_ms > $3
+               AND EXISTS (
+                 SELECT 1 FROM unnest($1::text[], $2::text[]) AS k(account_id, canonical_origin)
+                 WHERE k.account_id=q.account_id AND k.canonical_origin=q.canonical_origin
+               )`,
+              [accountPairIds, accountPairOrigins, currentNow],
+            );
+            for (const raw of result.rows) {
+              try {
+                quota.push(decodeQuotaRow(raw));
+              } catch {
+                // One malformed optional row degrades independently from the other tables.
+              }
+            }
+            return null;
+          },
+        );
+      });
+    } catch {
+      return {
+        prices: new Map(),
+        benchmarks: new Map(),
+        quota: [],
+      };
+    }
+    return { prices, benchmarks, quota };
+  }
+
   async function readModelEvidence(modelId: string): Promise<ModelEvidenceReadResult> {
     try {
       if (typeof modelId !== 'string' || !MODEL_ID_PATTERN.test(modelId))
@@ -1552,6 +1756,7 @@ export function createJevSelectionEvidenceStore(ports: {
     quotaCounters: () => ({ ...counters }),
     readModelEvidence,
     readQuotaObservations,
+    readRuntimeEvidence,
     writeModelEvidence,
     auditEvidenceOutcome,
   };

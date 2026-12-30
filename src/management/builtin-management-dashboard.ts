@@ -440,6 +440,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let providerDraftQuotaUnit = 'RPD';
   let providerDraftQuotaReset = 'midnight_utc';
   let providerAccounts: Load<Json[]> = { state: 'idle' };
+  let providerQuota: Load<Json> = { state: 'idle' };
+  let providerQuotaAccountId: string | undefined;
   let providerFilter: { search: string; tab: 'all' | 'enabled' | 'disabled' } = {
     search: '',
     tab: 'all',
@@ -1211,6 +1213,29 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!current(started) || result.state === 'idle') return;
     providerAccounts =
       result.state === 'ready' ? { state: 'ready', data: list(obj(result.data)?.data) } : result;
+    if (
+      providerAccounts.state === 'ready' &&
+      providerAccounts.data.length > 0 &&
+      (providerQuotaAccountId === undefined ||
+        !providerAccounts.data.some((account) => str(account.accountId) === providerQuotaAccountId))
+    ) {
+      providerQuotaAccountId = str(providerAccounts.data[0]?.accountId);
+    }
+    render();
+    if (providerQuotaAccountId !== undefined && providerQuota.state === 'idle')
+      void loadProviderQuota(providerQuotaAccountId);
+  }
+  async function loadProviderQuota(accountId: string) {
+    const started = epoch;
+    providerQuotaAccountId = accountId;
+    providerQuota = { state: 'loading' };
+    render();
+    const result = await read(
+      `/management/v1/provider-accounts/quota-observations?accountId=${encodeURIComponent(accountId)}`,
+    );
+    if (!current(started) || result.state === 'idle') return;
+    providerQuota =
+      result.state === 'ready' ? { state: 'ready', data: obj(result.data) ?? {} } : result;
     render();
   }
   async function loadRegistry() {
@@ -1899,6 +1924,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       if (session?.capabilities.providerAccounts && providerAccounts.state === 'idle')
         void loadProviderAccounts();
       if (session?.capabilities.approvedRegistry && registry.state === 'idle') void loadRegistry();
+      if (providerAccounts.state === 'ready' && providerQuota.state === 'idle') {
+        const first = providerAccounts.data[0];
+        const accountId = providerQuotaAccountId ?? str(first?.accountId);
+        if (accountId !== undefined) void loadProviderQuota(accountId);
+      }
     }
     if (next === 'history' && historyPage.state === 'idle') void loadHistory();
     if (next === 'tokens' && session?.capabilities.overview && tokenList.state === 'idle')
@@ -6701,6 +6731,69 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         dialog.setAttribute('data-modal', 'pa-catalog-connect');
         cards.push(el('div', 'prov-modal-backdrop', dialog));
       }
+    }
+
+    if (caps?.providerAccounts && providerAccounts.state === 'ready') {
+      const ids = providerAccounts.data
+        .map((a) => str(a.accountId))
+        .filter((id): id is string => id !== undefined);
+      const selected = providerQuotaAccountId ?? ids[0] ?? '';
+      const picker = el('select', 'input');
+      picker.setAttribute('data-field', 'observed-quota-account');
+      for (const id of ids) {
+        const o = text('option', undefined, id);
+        o.setAttribute('value', id);
+        if (id === selected) o.setAttribute('selected', 'selected');
+        picker.append(o);
+      }
+      picker.value = selected;
+      picker.addEventListener('change', () => {
+        if (picker.value) void loadProviderQuota(picker.value);
+      });
+      const body: Child[] = [
+        text(
+          'p',
+          'dash-muted',
+          tr('providers.observedQuota.note', 'Observed quota is separate from configured limits.'),
+        ),
+        picker,
+      ];
+      const state = providerQuota;
+      if (state.state === 'error')
+        body.push(errorState(state.status, tr('subject.quotaObservation', 'quota observations')));
+      else if (state.state !== 'ready') body.push(loadingState());
+      else if (state.data.available !== true)
+        body.push(
+          emptyState(
+            tr('providers.observedQuota.unavailable', 'Observed quota unavailable'),
+            tr('providers.observedQuota.unavailableDetail', 'Unavailable'),
+          ),
+        );
+      else {
+        const rows = list(state.data.observations);
+        if (!rows.length)
+          body.push(
+            emptyState(
+              tr('providers.observedQuota.empty', 'No fresh observations'),
+              tr('providers.observedQuota.emptyDetail', 'None'),
+            ),
+          );
+        for (const r of rows)
+          body.push(
+            text(
+              'p',
+              'dash-muted mono',
+              `${str(r.unit) ?? '-'} · ${str(r.scope) ?? '-'} · ${str(r.upstreamModelId) || '-'} · ${tr('providers.observedQuota.remaining', 'Remaining')} ${num(r.remaining) !== undefined ? integer(num(r.remaining) ?? 0) : '-'}/${num(r.limitUnits) !== undefined ? integer(num(r.limitUnits) ?? 0) : '-'} · ${tr('providers.observedQuota.reset', 'Reset')} ${utc(r.resetAtMs)} · ${tr('providers.observedQuota.observed', 'Observed')} ${utc(r.observedAtMs)} · ${tr('providers.observedQuota.expires', 'Expires')} ${utc(r.expiresAtMs)}`,
+            ),
+          );
+      }
+      const c = card(
+        tr('providers.observedQuota.title', 'Observed quota'),
+        tr('common.tagLiveRead', 'LIVE READ'),
+        el('div', 'dash-quota-observations', ...body),
+      );
+      c.setAttribute('data-section', 'observed-quota');
+      cards.push(c);
     }
 
     const regProviders =
@@ -11847,6 +11940,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     jevNotice = undefined;
     jevTestResult = undefined;
     providerAccounts = { state: 'idle' };
+    providerQuota = { state: 'idle' };
+    providerQuotaAccountId = undefined;
     providerFilter = { search: '', tab: 'all' };
     clearAccountIssues();
     providerNotice = undefined;
