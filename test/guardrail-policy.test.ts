@@ -1760,6 +1760,77 @@ test('SQL contract rejects multiple org rows, enforces lossless revisions, stric
   }
 });
 
+test('Round 3 P3: 253-character hostnames pass and 254-character or non-letter final labels fail identically in TS and SQL', async () => {
+  const requireZdr = { nowMs: NOW_MS, requireZdr: true };
+  const host253 = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(60)}z`;
+  const host254 = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}z`;
+  assert.equal(host253.length, 253);
+  assert.equal(host254.length, 254);
+  const origin253 = `https://${host253}`;
+  const evidence253 = `https://${host253}/legal/zdr`;
+  const origin254 = `https://${host254}`;
+  const evidence254 = `https://${host254}/legal/zdr`;
+  const originNumericLabel = 'https://vendor.1-2';
+  const evidenceNumericLabel = 'https://vendor.1-2/legal';
+
+  const valid = evaluateRetentionEligibility(
+    target({ origin: origin253 }),
+    [attestation({ origin: origin253, evidenceUrl: evidence253 })],
+    requireZdr,
+  );
+  assert.equal(valid.allowed, true);
+
+  for (const [origin, evidenceUrl, expectedReason] of [
+    [origin254, evidence253, 'invalid_target'],
+    [origin253, evidence254, 'zdr_evidence_invalid'],
+    [originNumericLabel, evidence253, 'invalid_target'],
+    [origin253, evidenceNumericLabel, 'zdr_evidence_invalid'],
+  ] as const) {
+    const result = evaluateRetentionEligibility(
+      target({ origin }),
+      [attestation({ origin, evidenceUrl })],
+      requireZdr,
+    );
+    assert.equal(result.allowed, false, `${origin} ${evidenceUrl}`);
+    assert.equal(result.reasonCode, expectedReason, `${origin} ${evidenceUrl}`);
+  }
+
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-policy.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    let counter = 0;
+    const insert = (origin: string, evidenceUrl: string) => {
+      counter++;
+      return db.exec(`INSERT INTO provider_retention_attestation (
+        attestation_id, provider_kind, origin, path, operation, account_id,
+        credential_revision_kind, credential_revision, upstream_model_id, model_version, region,
+        tier_or_plan, posture, training_policy, collection_policy, cache_policy, evidence_url,
+        contract_revision, reviewer, verified_at, expires_at, revoked_at, generation
+      ) VALUES ('p3-${counter}', 'groq', '${origin}', '/openai/v1/chat/completions',
+        'chat_completions', 'account-groq', 'string', 'rev-1', 'llama-3.1-8b-instant', NULL,
+        'us-east-1', 'standard', 'verified_zdr', 'no_training', 'no_collection',
+        'no_persistent_cache', '${evidenceUrl}', 'contract-2026-12', 'reviewer',
+        '2026-12-01T00:00:00Z', '2027-06-01T00:00:00Z', NULL, 1)`);
+    };
+    await insert(origin253, evidence253);
+    const invalidPairs: [string, string][] = [
+      [origin254, evidence253],
+      [origin253, evidence254],
+      [originNumericLabel, evidence253],
+      [origin253, evidenceNumericLabel],
+    ];
+    for (const [origin, evidenceUrl] of invalidPairs) {
+      await assert.rejects(insert(origin, evidenceUrl), `${origin} ${evidenceUrl}`);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
 test('guardrail module is pure, deterministic and excludes prompt or credential data from outputs', () => {
   const input = policyInput({ scopes: [scope({ deniedProviders: ['alpha'] })] });
   const first = evaluateGuardrailPolicy(input);
