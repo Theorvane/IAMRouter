@@ -149,6 +149,8 @@ export interface DirectChatPorts {
   readonly allowNonOpenAi404Fallback?: boolean;
   /** Self-service opt-in: route complete empty/whitespace or proven service-error 2xx responses to unverified failover. */
   readonly allowNonAnswerFailover?: boolean;
+  /** Owned explicit Google cache metadata: the referenced cached prefix declares/contains functions. */
+  readonly googleCacheHasFunctions?: boolean;
 }
 
 export interface ChatCompletion {
@@ -1489,6 +1491,7 @@ export function isDirectRequestCompatible(
   candidate: RouteCandidate,
   request: ChatRequest,
   streaming: DirectChatStreamingMode = false,
+  googleCacheHasFunctions = false,
 ): boolean {
   try {
     const snapshot = snapshotDirectChatRequest(
@@ -1499,7 +1502,7 @@ export function isDirectRequestCompatible(
     );
     if (snapshot.googleCache?.mode === 'create') {
       if (streaming !== false) return false;
-      const { suffixMessages } = buildGoogleCacheFromSnapshot(candidate, snapshot);
+      const { suffixMessages, hasFunctions } = buildGoogleCacheFromSnapshot(candidate, snapshot);
       const continuation = googleCacheContinuationRequest(
         request,
         'cachedContents/precheck',
@@ -1511,10 +1514,10 @@ export function isDirectRequestCompatible(
         continuation,
         false,
       );
-      prepare(registration, candidate, continuationSnapshot, false);
+      prepare(registration, candidate, continuationSnapshot, false, hasFunctions);
       return true;
     }
-    prepare(registration, candidate, snapshot, streaming !== false);
+    prepare(registration, candidate, snapshot, streaming !== false, googleCacheHasFunctions);
     return true;
   } catch {
     return false;
@@ -1526,6 +1529,7 @@ function prepare(
   candidate: RouteCandidate,
   snapshot: DirectRequestSnapshot,
   streaming = false,
+  googleCacheHasFunctions = false,
 ): { url: string; headers: Record<string, string>; body: object } {
   const {
     messages: inputMessages,
@@ -1644,7 +1648,8 @@ function prepare(
   const functions = prepareGoogleFunctions(tools, toolChoice, parallelToolCalls);
   const hasFunctions =
     Boolean(tools?.length) ||
-    messages.some((message) => message.role === 'tool' || Boolean(message.tool_calls?.length));
+    messages.some((message) => message.role === 'tool' || Boolean(message.tool_calls?.length)) ||
+    googleCacheHasFunctions;
   if (hasFunctions && reasoningEffort !== undefined) fail('other');
   headers['x-goog-api-key'] = '';
   return {
@@ -1717,7 +1722,11 @@ function prepare(
 function buildGoogleCacheFromSnapshot(
   candidate: RouteCandidate,
   snapshot: DirectRequestSnapshot,
-): { readonly body: object; readonly suffixMessages: readonly ChatMessage[] } {
+): {
+  readonly body: object;
+  readonly suffixMessages: readonly ChatMessage[];
+  readonly hasFunctions: boolean;
+} {
   const options = snapshot.googleCache;
   if (options?.mode !== 'create' || options.ttlSeconds === undefined) fail('other');
   if (!/^[A-Za-z0-9._-]+$/u.test(candidate.upstreamModelId)) fail('other');
@@ -1746,6 +1755,10 @@ function buildGoogleCacheFromSnapshot(
   const suffixMessages = Object.freeze(conversation.slice(suffixStart));
   if (system.length === 0 && prefix.length === 0 && (snapshot.tools?.length ?? 0) === 0)
     fail('other');
+  const hasFunctions =
+    (snapshot.tools?.length ?? 0) > 0 ||
+    prefix.some((message) => message.role === 'tool' || Boolean(message.tool_calls?.length));
+  if (hasFunctions && snapshot.reasoningEffort !== undefined) fail('other');
   const body = prepareGoogleCacheResource(
     candidate.upstreamModelId,
     system,
@@ -1756,14 +1769,18 @@ function buildGoogleCacheFromSnapshot(
     options.ttlSeconds,
     options.displayName,
   );
-  return { body, suffixMessages };
+  return { body, suffixMessages, hasFunctions };
 }
 
 export function buildGoogleCacheCreateBody(
   registration: DirectProviderRegistration,
   candidate: RouteCandidate,
   request: ChatRequest,
-): { readonly body: object; readonly suffixMessages: readonly ChatMessage[] } {
+): {
+  readonly body: object;
+  readonly suffixMessages: readonly ChatMessage[];
+  readonly hasFunctions: boolean;
+} {
   if (!verifiedGoogleTransport(registration)) fail('other');
   const snapshot = snapshotDirectChatRequest(
     registration,
@@ -1958,7 +1975,13 @@ export function createDirectChatTransport(
     const timeoutMs = configuredTimeout === undefined ? 30_000 : configuredTimeout;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)
       fail('other');
-    const prepared = prepare(registration, candidate, snapshot, streaming !== false);
+    const prepared = prepare(
+      registration,
+      candidate,
+      snapshot,
+      streaming !== false,
+      snapshot.googleCache?.mode === 'reference' && ports.googleCacheHasFunctions === true,
+    );
     const body = JSON.stringify(prepared.body);
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;

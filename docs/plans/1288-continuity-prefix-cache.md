@@ -133,6 +133,11 @@
 - Risks and rollback or recovery: explicit cache handles are process-local and fail closed
   after restart; TTL is capped at one hour so abandoned caches expire; no DB migration or
   stored row changes means reverting the code removes the feature without data recovery.
+- Round 2 review hardening: cached Google function declarations/history metadata is retained in
+  owned cache scopes and carried into create/reference preparation so reasoning effort rejects
+  before paid creation and on reuse while preserving thinkingBudget 0 for text-only tails;
+  nested prompt-cache part/breakpoint property order is preserved; browser CORS exposure and
+  reverse-proxy error-header forwarding are documented.
 - Round 1 review hardening: candidate pre-check now runs candidate-specific wire preparation
   (including both explicit Google cache halves); cached prefixes and generated tails are
   disjoint with empty-prefix rejection before paid creation; successful create exposes an

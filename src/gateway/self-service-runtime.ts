@@ -575,6 +575,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       readonly accountId: string;
       readonly modelId: string;
       readonly expiresAtMs: number;
+      readonly hasFunctions: boolean;
     }
   >();
   function pruneGoogleCacheScopes(atMs: number): void {
@@ -588,6 +589,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       readonly accountId: string;
       readonly modelId: string;
       readonly expiresAtMs: number;
+      readonly hasFunctions: boolean;
     },
     atMs: number,
   ): void {
@@ -1091,6 +1093,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           },
           bounded,
           false,
+          cacheScope?.hasFunctions === true,
         )
       )
         compatible.push(model);
@@ -2404,6 +2407,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             invokeModel(candidate.id, async (model, account, transport) => {
               const registration = directRegistrationForAccount(account);
               let attemptRequest: ChatRequest = bounded;
+              let googleCacheHasFunctions =
+                bounded.google_cache?.mode === 'reference' && cacheScope?.hasFunctions === true;
               if (bounded.google_cache?.mode === 'create') {
                 if (
                   googleCacheCreateAttempted ||
@@ -2513,10 +2518,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     accountId: model.accountId,
                     modelId: model.upstreamModelId,
                     expiresAtMs,
+                    hasFunctions: built.hasFunctions,
                   },
                   now(),
                 );
                 createdGoogleCache = { name: createdName, expiresAtMs };
+                googleCacheHasFunctions = built.hasFunctions;
                 attemptRequest = googleCacheContinuationRequest(
                   bounded,
                   createdName,
@@ -2534,6 +2541,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 allowNonAnswerFailover: true,
                 resolveSecret: transport.resolveSecret,
                 fetcher: transport.fetch,
+                ...(googleCacheHasFunctions ? { googleCacheHasFunctions: true } : {}),
               })(candidate, attemptRequest);
             }),
           writeUsage: async (record) => {

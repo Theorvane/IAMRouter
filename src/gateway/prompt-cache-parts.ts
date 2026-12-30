@@ -23,6 +23,18 @@ export interface PromptCacheTextPart {
   readonly cache_control?: CacheControl;
 }
 export type ChatContentPart = PromptCacheTextPart | InlineImagePart;
+
+/** Keep validated caller property order on pass-through objects while dropping omitted keys. */
+function orderedObject(
+  source: Record<string, unknown>,
+  values: Record<string, unknown>,
+): Readonly<Record<string, unknown>> {
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) if (Object.hasOwn(values, key)) result[key] = values[key];
+  for (const key of Object.keys(values)) if (!Object.hasOwn(result, key)) result[key] = values[key];
+  return Object.freeze(result);
+}
+
 /** Nullable source markers normalize locally to omission, without native null claims. */
 export function snapshotPromptCacheBreakpoint(value: unknown): PromptCacheBreakpoint | undefined {
   if (value === undefined || value === null) return undefined;
@@ -40,7 +52,10 @@ export function snapshotPromptCacheBreakpoint(value: unknown): PromptCacheBreakp
   const ttl: unknown = Object.hasOwn(value, 'ttl') ? Reflect.get(value, 'ttl') : undefined;
   if (ttl !== undefined && ttl !== null && ttl !== '30m' && ttl !== '12h')
     throw new TypeError('Invalid cache breakpoint');
-  return Object.freeze({ mode, ...(ttl === undefined || ttl === null ? {} : { ttl }) });
+  return orderedObject(value as Record<string, unknown>, {
+    mode,
+    ...(ttl === undefined || ttl === null ? {} : { ttl }),
+  }) as unknown as PromptCacheBreakpoint;
 }
 /** Snapshot a marked text history; plain internal arrays retain their prior rejection. */
 export function snapshotPromptCacheTextParts(value: unknown): readonly PromptCacheTextPart[];
@@ -103,12 +118,12 @@ export function snapshotPromptCacheTextParts(
     if (directive !== undefined && text.length === 0) throw new TypeError('Invalid chat messages');
     if (marker !== undefined || directive !== undefined) marked = true;
     parts.push(
-      Object.freeze({
+      orderedObject(raw as Record<string, unknown>, {
         type,
         text,
         ...(marker === undefined ? {} : { prompt_cache_breakpoint: marker }),
         ...(directive === undefined ? {} : { cache_control: directive }),
-      }),
+      }) as unknown as ChatContentPart,
     );
   }
   if ((!marked && !images) || (images && marked)) throw new TypeError('Invalid chat messages');

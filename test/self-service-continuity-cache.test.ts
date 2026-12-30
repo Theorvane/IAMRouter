@@ -1059,3 +1059,150 @@ test('Google cache scopes expire and do not survive runtime restart', async () =
     await f.close();
   }
 });
+
+test('Google cached function metadata blocks reasoning before create and on reuse while keeping thinkingBudget 0', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'synthetic-google-key',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('gemini-functions', 'google', { capabilities: ['text', 'tools'] })],
+    });
+    let creates = 0;
+    const gatewayFixture = await gateway(f, (call) => {
+      if (call.method === 'POST' && call.path === '/v1beta/cachedContents') {
+        creates++;
+        const parsed = JSON.parse(call.body) as { model?: string };
+        return {
+          body: JSON.stringify({ name: `cachedContents/fn-${creates}`, model: parsed.model }),
+        };
+      }
+      return googleReply('answer');
+    });
+    const tools = [
+      { type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } },
+    ];
+    const messages = [
+      { role: 'system', content: 'Static instructions' },
+      { role: 'user', content: 'Use lookup' },
+    ];
+    const rejectedCreate = await gatewayFixture.chat(
+      'gemini-functions',
+      {
+        tools,
+        reasoning_effort: 'medium',
+        google_cache: { mode: 'create', ttl_seconds: 60 },
+      },
+      { messages },
+    );
+    assert.equal(rejectedCreate.status, 400);
+    assert.equal(rejectedCreate.wire.length, 0);
+    assert.equal(creates, 0);
+
+    const createdWithTools = await gatewayFixture.chat(
+      'gemini-functions',
+      { tools, google_cache: { mode: 'create', ttl_seconds: 60 } },
+      { messages },
+    );
+    assert.equal(createdWithTools.status, 200, createdWithTools.text);
+    assert.equal(creates, 1);
+    const generatedWithTools = JSON.parse(createdWithTools.wire[1]!.body) as {
+      cachedContent?: string;
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    };
+    assert.equal(generatedWithTools.cachedContent, 'cachedContents/fn-1');
+    assert.equal(generatedWithTools.generationConfig?.thinkingConfig?.thinkingBudget, 0);
+
+    const rejectedReference = await gatewayFixture.chat(
+      'gemini-functions',
+      {
+        reasoning_effort: 'medium',
+        google_cache: { mode: 'reference', name: 'cachedContents/fn-1' },
+      },
+      { messages: [{ role: 'user', content: 'Text-only tail' }] },
+    );
+    assert.equal(rejectedReference.status, 400);
+    assert.equal(rejectedReference.wire.length, 0);
+    const reusedWithTools = await gatewayFixture.chat(
+      'gemini-functions',
+      { google_cache: { mode: 'reference', name: 'cachedContents/fn-1' } },
+      { messages: [{ role: 'user', content: 'Text-only tail' }] },
+    );
+    assert.equal(reusedWithTools.status, 200, reusedWithTools.text);
+    assert.equal(creates, 1);
+    const reusedBody = JSON.parse(reusedWithTools.wire[0]!.body) as {
+      cachedContent?: string;
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    };
+    assert.equal(reusedBody.cachedContent, 'cachedContents/fn-1');
+    assert.equal(reusedBody.generationConfig?.thinkingConfig?.thinkingBudget, 0);
+
+    const signedMessages = [
+      { role: 'user', content: 'Run signed tool' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call-signed',
+            type: 'function',
+            function: { name: 'lookup', arguments: '{"z":1,"a":2}' },
+            extra_content: { google: { thought_signature: 'signed-prefix' } },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call-signed', content: 'tool result' },
+      { role: 'user', content: 'Text-only tail' },
+    ];
+    const createdWithSignedPrefix = await gatewayFixture.chat(
+      'gemini-functions',
+      { google_cache: { mode: 'create', ttl_seconds: 60 } },
+      { messages: signedMessages },
+    );
+    assert.equal(createdWithSignedPrefix.status, 200, createdWithSignedPrefix.text);
+    assert.equal(creates, 2);
+    const createBody = JSON.parse(createdWithSignedPrefix.wire[0]!.body) as {
+      contents?: unknown[];
+    };
+    assert.ok(JSON.stringify(createBody.contents).includes('"thoughtSignature":"signed-prefix"'));
+    const signedContinuation = JSON.parse(createdWithSignedPrefix.wire[1]!.body) as {
+      cachedContent?: string;
+      contents?: unknown[];
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    };
+    assert.equal(signedContinuation.cachedContent, 'cachedContents/fn-2');
+    assert.deepEqual(signedContinuation.contents, [
+      { role: 'user', parts: [{ text: 'Text-only tail' }] },
+    ]);
+    assert.equal(signedContinuation.generationConfig?.thinkingConfig?.thinkingBudget, 0);
+    const rejectedSignedReference = await gatewayFixture.chat(
+      'gemini-functions',
+      {
+        reasoning_effort: 'medium',
+        google_cache: { mode: 'reference', name: 'cachedContents/fn-2' },
+      },
+      { messages: [{ role: 'user', content: 'Text-only tail' }] },
+    );
+    assert.equal(rejectedSignedReference.status, 400);
+    assert.equal(rejectedSignedReference.wire.length, 0);
+    const reusedSignedPrefix = await gatewayFixture.chat(
+      'gemini-functions',
+      { google_cache: { mode: 'reference', name: 'cachedContents/fn-2' } },
+      { messages: [{ role: 'user', content: 'Text-only tail' }] },
+    );
+    assert.equal(reusedSignedPrefix.status, 200, reusedSignedPrefix.text);
+    assert.equal(creates, 2);
+    const reusedSignedBody = JSON.parse(reusedSignedPrefix.wire[0]!.body) as {
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } };
+    };
+    assert.equal(reusedSignedBody.generationConfig?.thinkingConfig?.thinkingBudget, 0);
+  } finally {
+    await f.close();
+  }
+});

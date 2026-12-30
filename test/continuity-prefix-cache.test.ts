@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatRequest } from '../src/gateway/chat-handler.ts';
+import { snapshotChatMessages } from '../src/gateway/chat-messages.ts';
+import { normalizeClientTextMessages } from '../src/gateway/client-text-messages.ts';
 import {
   createDirectChatInvoker,
   isDirectRequestCompatible,
@@ -617,4 +619,37 @@ test('partial-output stream failover stops once Model A delivered content and ne
   assert.equal(usage[0]?.possiblyBilled, true);
   assert.equal(usage[0]?.actualInferenceProviderId, 'openai');
   assert.equal(audits.filter((event) => (event as { kind?: string }).kind === 'attempt').length, 1);
+});
+
+test('nested prompt-cache part and breakpoint preserve noncanonical caller key order', async () => {
+  const rawMessages = [
+    {
+      role: 'user',
+      content: [
+        {
+          text: 'Cached prefix',
+          prompt_cache_breakpoint: { ttl: '30m', mode: 'explicit' },
+          type: 'text',
+        },
+      ],
+    },
+  ];
+  const normalized = snapshotChatMessages(normalizeClientTextMessages(rawMessages));
+  assert.equal(
+    JSON.stringify(normalized),
+    '[{"role":"user","content":[{"text":"Cached prefix","prompt_cache_breakpoint":{"ttl":"30m","mode":"explicit"},"type":"text"}]}]',
+  );
+  const verified = fixture('openai', {
+    origin: 'https://api.openai.com',
+    providerKind: 'openai',
+  });
+  await verified.invoker(candidateFor('openai'), {
+    model: 'chat',
+    messages: normalized,
+  } as ChatRequest);
+  assert.ok(
+    (verified.calls[0]?.body ?? '').includes(
+      '"content":[{"text":"Cached prefix","prompt_cache_breakpoint":{"ttl":"30m","mode":"explicit"},"type":"text"}]',
+    ),
+  );
 });
