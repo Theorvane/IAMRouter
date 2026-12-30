@@ -296,6 +296,70 @@ test('trusted factory rejects an overprivileged effective inference role before 
   }
 });
 
+test('restricted role validator permits exactly quota insert and five update columns only when self-service is enabled', async () => {
+  {
+    const f = await lxc125Fixture();
+    try {
+      await f.db.exec('GRANT INSERT ON self_service_jev_quota TO iamrouter_lxc125_inference');
+      await assert.rejects(f.factory().openConnection(), /LXC 125 gateway unavailable/);
+    } finally {
+      await f.close();
+    }
+  }
+  {
+    const f = await lxc125Fixture();
+    try {
+      await f.db.exec(
+        'GRANT UPDATE (remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms) ON self_service_jev_quota TO iamrouter_lxc125_inference',
+      );
+      await assert.rejects(f.factory().openConnection(), /LXC 125 gateway unavailable/);
+    } finally {
+      await f.close();
+    }
+  }
+  {
+    const f = await lxc125Fixture();
+    try {
+      await f.db.exec(
+        `GRANT INSERT ON self_service_jev_quota TO iamrouter_lxc125_inference;
+         GRANT UPDATE (remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms)
+           ON self_service_jev_quota TO iamrouter_lxc125_inference;`,
+      );
+      const ports = f.factory({
+        databaseBindings: { ...f.config.databaseBindings, selfServiceModels: true },
+      });
+      const connection = await ports.openConnection();
+      await connection.close();
+      assert.equal(f.closes(), 1);
+    } finally {
+      await f.close();
+    }
+  }
+  for (const grant of [
+    'GRANT UPDATE (scope) ON self_service_jev_quota TO iamrouter_lxc125_inference',
+    'GRANT UPDATE ON self_service_jev_quota TO iamrouter_lxc125_inference',
+    'GRANT DELETE ON self_service_jev_quota TO iamrouter_lxc125_inference',
+    'GRANT INSERT ON self_service_jev_prices TO iamrouter_lxc125_inference',
+    'GRANT UPDATE (input_rate) ON self_service_jev_prices TO iamrouter_lxc125_inference',
+  ]) {
+    const f = await lxc125Fixture();
+    try {
+      await f.db.exec(
+        `GRANT INSERT ON self_service_jev_quota TO iamrouter_lxc125_inference;
+         GRANT UPDATE (remaining, limit_units, reset_at_ms, observed_at_ms, expires_at_ms)
+           ON self_service_jev_quota TO iamrouter_lxc125_inference;
+         ${grant};`,
+      );
+      const ports = f.factory({
+        databaseBindings: { ...f.config.databaseBindings, selfServiceModels: true },
+      });
+      await assert.rejects(ports.openConnection(), /LXC 125 gateway unavailable/, grant);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test('factory rejects a search path that differs from the schema whose privileges it validates', async () => {
   const f = await lxc125Fixture();
   let close: (() => Promise<void>) | undefined;

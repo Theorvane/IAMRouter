@@ -433,14 +433,14 @@ test('offline operator preserves exact apply, replay, rollback, IAM and literal 
   }
 });
 
-test('operator requires exact 001..021 history and accepts only both trusted 015 checksums', async () => {
+test('operator requires exact 001..022 history and accepts only both trusted 015 checksums', async () => {
   const fixture = await operatorFixture();
   const { db, dir, ports } = fixture;
   try {
     const sources = await loadPostgresMigrationSources();
     assert.deepEqual(
       sources.map((source) => source.version),
-      Array.from({ length: 21 }, (_, index) => String(index + 1).padStart(3, '0')),
+      Array.from({ length: 22 }, (_, index) => String(index + 1).padStart(3, '0')),
     );
     const dryRun = async () =>
       (
@@ -453,10 +453,10 @@ test('operator requires exact 001..021 history and accepts only both trusted 015
     assert.equal(await dryRun(), 'planned');
     const latest = sources.at(-1);
     assert.ok(latest);
-    await db.exec("DELETE FROM schema_migrations WHERE version='021'");
+    await db.exec("DELETE FROM schema_migrations WHERE version='022'");
     assert.equal(await dryRun(), 'unavailable');
     await db.exec(
-      `INSERT INTO schema_migrations VALUES ('021','${sha256(latest.sql)}',1);
+      `INSERT INTO schema_migrations VALUES ('022','${sha256(latest.sql)}',1);
        INSERT INTO schema_migrations VALUES ('999','${'1'.repeat(64)}',1)`,
     );
     assert.equal(await dryRun(), 'unavailable');

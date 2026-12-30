@@ -63,6 +63,7 @@ import {
   parseProviderAccountWriteAction,
   projectRedactedProviderAccount,
 } from './builtin-management-provider-accounts.ts';
+import type { JevEvidenceManagementPort } from './jev-evidence-management.ts';
 import { createPostgresAuditHistoryAccess } from './postgres-sso-audit-history.ts';
 import { createPostgresUsageHistoryAccess } from './postgres-sso-usage-history.ts';
 import { createPostgresTokenManagementService } from './postgres-token-management-service.ts';
@@ -85,6 +86,7 @@ export interface BuiltinManagementWritePorts {
   readonly selfService?: {
     readonly models: SelfServiceModels;
     readonly runtime: SelfServiceRuntime;
+    readonly evidence?: JevEvidenceManagementPort;
   };
   /** Separate operator-provisioned writer role; never the read-only runtime role. */
   readonly tokenWrites?: { readonly connection: MigrationConnection };

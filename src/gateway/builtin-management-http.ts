@@ -44,6 +44,7 @@ import {
   type ValidatedBuiltinManagementSso,
   validateBuiltinManagementSsoConfiguration,
 } from './builtin-management-sso-config.ts';
+import { parseEvidenceQueryId } from './jev-evidence-management.ts';
 import { createManagementReadback, type ManagementHealthPort } from './management-readback.ts';
 import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
@@ -89,6 +90,9 @@ const unconfiguredBootstrapMethods = Object.freeze({
 type DomainRoute =
   | 'registered-models-list'
   | 'registered-models-write'
+  | 'registered-models-evidence'
+  | 'registered-models-evidence-write'
+  | 'registered-models-quota-observations'
   | 'registered-models-registry'
   | 'registered-models-reset-health'
   | 'registered-models-probe'
@@ -137,6 +141,9 @@ type DomainRoute =
 const domainRoutes: Readonly<Record<string, DomainRoute>> = {
   '/management/v1/registered-models': 'registered-models-list',
   '/management/v1/registered-models/write': 'registered-models-write',
+  '/management/v1/registered-models/evidence': 'registered-models-evidence',
+  '/management/v1/registered-models/evidence/write': 'registered-models-evidence-write',
+  '/management/v1/provider-accounts/quota-observations': 'registered-models-quota-observations',
   '/management/v1/registered-models/registry': 'registered-models-registry',
   '/management/v1/registered-models/reset-health': 'registered-models-reset-health',
   '/management/v1/registered-models/probe': 'registered-models-probe',
@@ -1270,6 +1277,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain === 'provider-models-discover' ||
           domain === 'playground-test') &&
           !ports.selfService) ||
+        ((domain === 'registered-models-evidence' ||
+          domain === 'registered-models-evidence-write' ||
+          domain === 'registered-models-quota-observations') &&
+          !ports.selfService?.evidence) ||
         (domain === 'usage' && !operations.wired('usage')) ||
         (domain === 'audit' && !operations.wired('audit')) ||
         (domain === 'overview' && !operations.wired('overview')) ||
@@ -1310,6 +1321,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
       operation = route;
       const queryRoute =
         domain === 'registered-models-list' ||
+        domain === 'registered-models-evidence' ||
+        domain === 'registered-models-quota-observations' ||
         domain === 'usage' ||
         domain === 'audit' ||
         domain === 'health' ||
@@ -1328,6 +1341,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'model-detail' &&
           domain !== 'provider-accounts-list' &&
           domain !== 'registered-models-list' &&
+          domain !== 'registered-models-evidence' &&
+          domain !== 'registered-models-quota-observations' &&
           domain !== 'registered-models-registry' &&
           domain !== 'router-models-list' &&
           domain !== 'providers-catalog' &&
@@ -1733,6 +1748,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           const read =
             domain === 'registered-models-list' ||
             domain === 'registered-models-registry' ||
+            domain === 'registered-models-evidence' ||
+            domain === 'registered-models-quota-observations' ||
             domain === 'router-models-list';
           try {
             if (!operations.authorizeProviderAccounts(actor, read ? 'list' : 'write')) {
@@ -1776,7 +1793,23 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   ? { embeddings: await service.runtime.embeddings.configuration.read() }
                   : {}),
               };
-            else {
+            else if (domain === 'registered-models-evidence') {
+              const evidence = service.evidence;
+              if (!evidence) return commit(error(404));
+              const modelId = parseEvidenceQueryId('modelId', url.search);
+              if (!modelId) throw new SelfServiceError(400);
+              const result = await evidence.readModelEvidence(modelId);
+              if (result.status === 'ok') data = result.body;
+              else if (result.status === 'invalid') throw new SelfServiceError(400);
+              else if (result.status === 'not_found') throw new SelfServiceError(404);
+              else throw new SelfServiceError(503);
+            } else if (domain === 'registered-models-quota-observations') {
+              const evidence = service.evidence;
+              if (!evidence) return commit(error(404));
+              const accountId = parseEvidenceQueryId('accountId', url.search);
+              if (!accountId) throw new SelfServiceError(400);
+              data = await evidence.readQuotaObservations(accountId);
+            } else {
               let body: Record<string, unknown>;
               try {
                 body = await json(
@@ -1806,6 +1839,25 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   );
                 } else data = await service.models.writeModel(context, body);
                 status = body.action === 'create' ? 201 : 200;
+              } else if (domain === 'registered-models-evidence-write') {
+                const evidence = service.evidence;
+                if (!evidence) return commit(error(404));
+                await audit('allowed', principalId, policy.policyVersions);
+                const result = await evidence.writeModelEvidence(context, body);
+                if (result.status === 'ok') {
+                  data = result.body;
+                  status = 200;
+                } else {
+                  const failureStatus =
+                    result.status === 'invalid'
+                      ? 400
+                      : result.status === 'not_found'
+                        ? 404
+                        : result.status === 'conflict'
+                          ? 409
+                          : 503;
+                  return commit(operationResponse({ kind: 'error', status: failureStatus }));
+                }
               } else if (domain === 'router-models-save') {
                 if (
                   evaluate({
@@ -1947,6 +1999,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             }
             if (
               domain !== 'registered-models-write' &&
+              domain !== 'registered-models-evidence-write' &&
               domain !== 'router-models-save' &&
               domain !== 'registered-models-reset-health' &&
               domain !== 'registered-models-probe'

@@ -1873,6 +1873,155 @@ test('review P1 quota skips release unstarted reservation liability and network 
   }
 });
 
+test('Google accounts default to uncapped PAYG, honor explicit caps, and route paid Gemini models', async () => {
+  const f = await executionFixture();
+  try {
+    const createGoogle = (accountId: string, extra: Record<string, unknown> = {}) =>
+      f.accounts.write(actor, {
+        action: 'create',
+        accountId,
+        providerKind: 'google',
+        origin: 'https://generativelanguage.googleapis.com',
+        label: accountId,
+        enabled: true,
+        credential: `synthetic-${accountId}-secret`,
+        ...extra,
+      });
+    const stored = async (accountId: string) =>
+      (
+        await f.db.query(
+          `SELECT billing_tier, quota_unit, quota_limit::text AS quota_limit, quota_reset_policy
+           FROM management_provider_accounts WHERE account_id=$1`,
+          [accountId],
+        )
+      ).rows[0];
+    assert.equal((await createGoogle('google-main')).status, 'ok');
+    assert.equal((await createGoogle('google-payg', { billingTier: 'payg' })).status, 'ok');
+    assert.equal(
+      (
+        await createGoogle('google-capped', {
+          quotaUnit: 'RPD',
+          quotaLimit: 1500,
+          quotaResetPolicy: 'midnight_pt',
+        })
+      ).status,
+      'ok',
+    );
+    assert.deepEqual(await stored('google-main'), {
+      billing_tier: 'payg',
+      quota_unit: null,
+      quota_limit: null,
+      quota_reset_policy: null,
+    });
+    assert.deepEqual(await stored('google-payg'), {
+      billing_tier: 'payg',
+      quota_unit: null,
+      quota_limit: null,
+      quota_reset_policy: null,
+    });
+    assert.deepEqual(await stored('google-capped'), {
+      billing_tier: 'capped',
+      quota_unit: 'RPD',
+      quota_limit: '1500',
+      quota_reset_policy: 'midnight_pt',
+    });
+
+    // Paid/unpriced Gemini models still sync, enable, and route with the uncapped default account.
+    assert.deepEqual(
+      await f.service.synchronizeModels(actor, 'google-main', [
+        {
+          id: 'gemini-3-flash',
+          modality: 'chat',
+          inputModalities: ['text'],
+          outputModalities: ['text'],
+          supportedEndpoints: ['/v1/chat/completions'],
+          classificationSource: 'provider',
+        },
+      ]),
+      { added: 1 },
+    );
+    const syncedModel = (await f.service.listModels()).find(
+      (model) => model.accountId === 'google-main' && model.upstreamModelId === 'gemini-3-flash',
+    );
+    assert.ok(syncedModel);
+    assert.equal(syncedModel.enabled, false);
+    await f.service.writeModel(actor, {
+      action: 'set-enabled',
+      id: syncedModel.id,
+      enabled: true,
+    });
+    for (const [id, accountId] of [
+      ['gemini-payg', 'google-payg'],
+      ['gemini-capped', 'google-capped'],
+    ] as const) {
+      await f.service.writeModel(actor, {
+        action: 'create',
+        allowUnclassified: true,
+        model: {
+          id,
+          accountId,
+          upstreamModelId: 'gemini-3-flash',
+          enabled: true,
+          timeoutMs: 30000,
+        },
+      });
+    }
+
+    for (const [providerId, modelId] of [
+      ['google-main', syncedModel.id],
+      ['google-payg', 'gemini-payg'],
+      ['google-capped', 'gemini-capped'],
+    ] as const) {
+      await f.db.query(
+        `INSERT INTO self_service_attempt_liabilities
+           (attempt_id, request_id, principal_id, model_id, provider_id, ceiling_usd, occurred_at_ms, quota_units)
+         SELECT $1 || '-' || g, $1 || '-' || g, 'user:admin', $2, $1, 1, 900, 1
+         FROM generate_series(1, 1500) AS g`,
+        [providerId, modelId],
+      );
+    }
+
+    const upstreamCalls: string[] = [];
+    const geminiResponse = JSON.stringify({
+      candidates: [
+        { content: { role: 'model', parts: [{ text: 'Answer gemini' }] }, finishReason: 'STOP' },
+      ],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+    });
+    const runtime = f.runtime({
+      httpsRequest: syntheticHttps((_body, path) => {
+        upstreamCalls.push(path);
+        return { status: 200, body: geminiResponse };
+      }),
+    });
+    const defaultUncapped = await f.invoke(runtime, syncedModel.id);
+    assert.equal(defaultUncapped.status, 200, JSON.stringify(defaultUncapped.body));
+    const paygUncapped = await f.invoke(runtime, 'gemini-payg');
+    assert.equal(paygUncapped.status, 200, JSON.stringify(paygUncapped.body));
+    assert.equal(upstreamCalls.length, 2);
+    assert.ok(
+      upstreamCalls.every((path) => path.includes('/v1beta/models/gemini-3-flash:generateContent')),
+    );
+    assert.ok(JSON.stringify(defaultUncapped.body).includes('Answer gemini'));
+    assert.ok(JSON.stringify(paygUncapped.body).includes('Answer gemini'));
+
+    const capped = await f.invoke(runtime, 'gemini-capped');
+    assert.equal(capped.status, 502, JSON.stringify(capped.body));
+    const cappedBody = capped.body as unknown as {
+      error?: { code?: string };
+      trace?: { attempts?: readonly { status?: string; fallbackReason?: string }[] };
+    };
+    assert.equal(cappedBody.error?.code, 'upstream_failed');
+    assert.deepEqual(
+      cappedBody.trace?.attempts?.map((attempt) => [attempt.status, attempt.fallbackReason]),
+      [['skipped', 'quota']],
+    );
+    assert.equal(upstreamCalls.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
 test('review P2 external IAM and concurrency denials append gateway audit and cleanup releases local slots', async () => {
   const f = await executionFixture();
   try {
@@ -2857,7 +3006,7 @@ async function fixture(deferSelfServiceMigration = false) {
   await applyPostgresMigrations(
     connection,
     deferSelfServiceMigration
-      ? sources.filter((source) => !source.version.startsWith('021'))
+      ? sources.filter((source) => !['021', '022'].includes(source.version))
       : sources,
     () => 1000,
   );

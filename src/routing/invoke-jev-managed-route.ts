@@ -237,6 +237,8 @@ export type JevManagedRouteResult<T> =
       readonly status: 'failed';
       readonly reason: 'audit-unavailable' | 'usage-unavailable';
       readonly possiblyBilled?: boolean;
+      /** Owner-scoped cleanup handle for an explicitly created billable resource. */
+      readonly google_cache_handle?: string;
     }
   | {
       readonly status: 'failed';
@@ -244,11 +246,15 @@ export type JevManagedRouteResult<T> =
       readonly possiblyBilled?: boolean;
       readonly retryAfterSeconds?: number;
       readonly upstreamStatus?: UpstreamStatus;
+      /** Owner-scoped cleanup handle for an explicitly created billable resource. */
+      readonly google_cache_handle?: string;
     }
   | {
       readonly status: 'failed';
       readonly reason: 'outcome-audit-unavailable';
       readonly possiblyBilled: true;
+      /** Owner-scoped cleanup handle for an explicitly created billable resource. */
+      readonly google_cache_handle?: string;
     }
   | {
       readonly status: 'invoked';
@@ -256,6 +262,8 @@ export type JevManagedRouteResult<T> =
       readonly decision: ManagedDecision;
       readonly response: T;
       readonly possiblyBilled?: boolean;
+      /** Owner-scoped cleanup handle for an explicitly created billable resource. */
+      readonly google_cache_handle?: string;
     };
 
 /** Coordinate an already authenticated managed request with narrow infrastructure ports. */

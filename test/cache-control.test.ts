@@ -56,7 +56,7 @@ for (const kind of ['anthropic-replay', 'anthropic'] as const)
               Object.hasOwn(f.sent[0] ?? {}, 'cache_control'),
               cache_control !== undefined,
             );
-            assert.equal(f.sent[0]?.model, 'upstream-model');
+            assert.equal(f.sent[0]?.model, 'claude-sonnet-4-5');
             assert.equal(f.sent[0]?.provider, undefined);
             assert.equal(f.sent[0]?.max_tokens, 128);
             assert.equal(f.records[0]?.outcome, 'succeeded');

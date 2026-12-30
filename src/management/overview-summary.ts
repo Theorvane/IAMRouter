@@ -226,6 +226,17 @@ function fallbackColorSlot(providerId: string): number {
   return (hash % 8) + 1;
 }
 
+function combineUsageTiers(tiers: readonly ProviderBillingTier[]): ProviderBillingTier {
+  const first = tiers[0];
+  if (first === undefined) return 'payg';
+  const unique = new Set(tiers);
+  if (unique.size === 1) return first;
+  if ([...unique].every((tier) => tier === 'free' || tier === 'account')) {
+    return unique.has('free') ? 'free' : 'account';
+  }
+  return 'payg';
+}
+
 export interface OverviewPermissions {
   readonly scope: 'admin' | 'self' | 'none';
   readonly canReadUsage: boolean;
@@ -372,7 +383,7 @@ export async function readOverviewSummary(
     const parsedUsageRows: {
       readonly occurredAt: number;
       readonly providerKey: string;
-      readonly candidateId: string | null;
+      readonly contributorId: string | null;
       readonly totalTokens: number;
     }[] = [];
     const recentActivity: OverviewRecentActivity[] = [];
@@ -455,7 +466,8 @@ export async function readOverviewSummary(
       parsedUsageRows.push({
         occurredAt: rec.occurredAt,
         providerKey,
-        candidateId: rec.selectedCandidateId,
+        // Native routes can put a model ID in selectedCandidateId, even if it matches an account.
+        contributorId: (rec.actualInferenceProviderId ?? rec.selectedCandidateId)?.trim() ?? null,
         totalTokens: rowTokens,
       });
 
@@ -633,7 +645,7 @@ export async function readOverviewSummary(
 
     // 3. Read opt-in quota-limited provider accounts (strictly redacted metadata, IAM-gated).
     const providerQuotas: OverviewProviderQuotaRow[] = [];
-    const configuredTierByKind = new Map<string, ProviderBillingTier>();
+    const usageTierByProvider = new Map<string, ProviderBillingTier>();
 
     if (perms.canReadProviderQuotas) {
       const tableCheck = await client.query(
@@ -664,9 +676,7 @@ export async function readOverviewSummary(
           [],
         );
 
-        const accounts = (acctRes.rows as ProviderAccountQuotaRowDb[]).filter(
-          (row) => row.enabled === true && isProviderAccountKind(row.provider_kind),
-        );
+        const accounts = acctRes.rows as ProviderAccountQuotaRowDb[];
 
         const runtimeCooldownByProvider = new Map<string, number>();
         for (const snap of targetStates) {
@@ -683,16 +693,28 @@ export async function readOverviewSummary(
           }
         }
 
-        const countPerKind = new Map<string, number>();
-        for (const row of accounts) {
-          const kind = row.provider_kind as ProviderAccountKind;
-          countPerKind.set(kind, (countPerKind.get(kind) ?? 0) + 1);
+        // Resolve history outside the active capacity limit, bounded by the usage read.
+        const missingIds = new Set<string>();
+        for (const { contributorId } of parsedUsageRows) {
+          if (contributorId) missingIds.add(contributorId);
         }
+        for (const row of accounts) missingIds.delete(String(row.account_id));
+        const historicalAccounts = missingIds.size
+          ? await client.query(
+              `SELECT account_id, provider_kind${hasQuotaCols ? ', billing_tier' : ''}
+               FROM management_provider_accounts WHERE account_id = ANY($1::text[])`,
+              [[...missingIds]],
+            )
+          : { rows: [] };
 
-        for (const row of accounts) {
+        const accountTierById = new Map<string, ProviderBillingTier>();
+        for (const row of [
+          ...accounts,
+          ...(historicalAccounts.rows as ProviderAccountQuotaRowDb[]),
+        ]) {
+          if (!isProviderAccountKind(row.provider_kind)) continue;
           const accountId = String(row.account_id ?? '');
-          const providerKind = row.provider_kind as ProviderAccountKind;
-          const label = String(row.label ?? accountId);
+          const providerKind = row.provider_kind;
           const catalog = getStoredProviderCatalogEntry(providerKind);
           const tier =
             row.billing_tier === 'free' ||
@@ -701,7 +723,28 @@ export async function readOverviewSummary(
             row.billing_tier === 'capped'
               ? row.billing_tier
               : (catalog?.billingTier ?? 'payg');
-          configuredTierByKind.set(providerKind, tier);
+          accountTierById.set(accountId, tier);
+        }
+        const tiersByProvider = new Map<string, ProviderBillingTier[]>();
+        for (const row of parsedUsageRows) {
+          const tiers = tiersByProvider.get(row.providerKey) ?? [];
+          tiers.push(
+            row.contributorId ? (accountTierById.get(row.contributorId) ?? 'payg') : 'payg',
+          );
+          tiersByProvider.set(row.providerKey, tiers);
+        }
+        for (const [providerKey, tiers] of tiersByProvider) {
+          usageTierByProvider.set(providerKey, combineUsageTiers(tiers));
+        }
+
+        for (const row of accounts) {
+          if (row.enabled !== true || !isProviderAccountKind(row.provider_kind)) continue;
+          const accountId = String(row.account_id ?? '');
+          const providerKind = row.provider_kind;
+          const label = String(row.label ?? accountId);
+          const catalog = getStoredProviderCatalogEntry(providerKind);
+          const tier = accountTierById.get(accountId);
+          if (tier === undefined) continue;
 
           const quotaLimit =
             hasQuotaCols && row.quota_limit !== undefined
@@ -723,7 +766,6 @@ export async function readOverviewSummary(
 
           const windowStartMs = computeQuotaWindowStartMs(resetPolicy, now);
           const resetAtMs = computeNextResetMs(resetPolicy, now);
-          const sameKindCount = countPerKind.get(providerKind) ?? 1;
           const isTokenUnit = isTokenQuotaUnit(quotaUnit);
           const isRequestUnit =
             quotaUnit === 'RPD' ||
@@ -734,10 +776,7 @@ export async function readOverviewSummary(
           let used = 0;
           if (isTokenUnit || isRequestUnit) {
             for (const u of parsedUsageRows) {
-              if (u.occurredAt < windowStartMs) continue;
-              const exactAccountMatch = u.candidateId === accountId;
-              const kindMatch = sameKindCount === 1 && u.providerKey === providerKind;
-              if (!exactAccountMatch && !kindMatch) continue;
+              if (u.occurredAt < windowStartMs || u.contributorId !== accountId) continue;
               used += isTokenUnit ? u.totalTokens : 1;
             }
           }
@@ -784,7 +823,7 @@ export async function readOverviewSummary(
       .map((bucket) => {
         const catalog = getStoredProviderCatalogEntry(bucket.providerId);
         const tier: ProviderBillingTier =
-          configuredTierByKind.get(bucket.providerId) ?? catalog?.billingTier ?? 'payg';
+          usageTierByProvider.get(bucket.providerId) ?? catalog?.billingTier ?? 'payg';
         return {
           providerId: bucket.providerId,
           displayName:

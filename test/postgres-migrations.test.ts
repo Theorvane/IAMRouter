@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import {
   applyPostgresMigrations,
   type MigrationTransaction,
@@ -88,6 +89,31 @@ function connection(db: PGlite) {
       ),
   };
 }
+
+test('full migration manifest applies additive 022 evidence tables after 021 and remains idempotent', async () => {
+  const db = new PGlite();
+  try {
+    const sources = await loadPostgresMigrationSources();
+    const applied = await applyPostgresMigrations(connection(db), sources, () => 1000);
+    assert.equal(applied.at(-1), '022');
+    for (const table of [
+      'self_service_jev_prices',
+      'self_service_jev_benchmarks',
+      'self_service_jev_quota',
+    ])
+      assert.equal(
+        (
+          await db.query<{ present: boolean }>(
+            `SELECT to_regclass('${table}') IS NOT NULL AS present`,
+          )
+        ).rows[0]?.present,
+        true,
+      );
+    assert.deepEqual(await applyPostgresMigrations(connection(db), sources, () => 2000), []);
+  } finally {
+    await db.close();
+  }
+});
 
 test('apply all migration files once and retain matching checksums', async () => {
   const db = new PGlite();
