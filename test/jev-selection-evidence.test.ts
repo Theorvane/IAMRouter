@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { measureJevPromptBudget } from '../src/routing/jev-limits.ts';
 import {
+  appendRollingAttempt,
   bucketBench,
   bucketCacheWarm,
   bucketCost,
@@ -9,20 +10,30 @@ import {
   bucketLeftValue,
   bucketQuotaBounds,
   bucketReliability,
+  bucketRollingLatency,
   bucketRoom,
   bucketSpeed,
   buildJevSelectionRow,
+  classifyRoutingPrompt,
   combineLeftBuckets,
   compareJevSelectionRows,
+  compareRollingLatencyBuckets,
   emptyJevSelectionRow,
+  evaluateCandidateTierAndLanguage,
+  isSmallDenseModelId,
   JEV_SELECTION_INSTRUCTION,
   JEV_SELECTION_OPTION_ORDER,
   type JevSelectionRow,
+  ROLLING_RELIABILITY_MAX_ATTEMPTS,
+  ROLLING_RELIABILITY_WINDOW_MS,
+  type RollingAttemptSample,
+  type RoutingCandidateEvidence,
   renderJevSelectionRow,
   renderJevSelectionState,
   requestUsesReasoning,
   selectionRowFromEvidence,
   selectJevTask,
+  summarizeRollingReliability,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
@@ -375,4 +386,724 @@ test('compact Jev restricts Choice to lowest priority and best fallback tier nev
   assert.ok(!JSON.stringify(seen).includes('later-'));
   assert.ok(!JSON.stringify(seen).includes('tier1-'));
   assert.equal(selected?.candidateId, 'tier0-a');
+});
+
+test('prompt classifier flags the live Korean React/JSX incident as Korean code complex without retaining raw text', () => {
+  const result = classifyRoutingPrompt({ text: '리액트코드로 화면짜려는데 설명해줘' });
+  assert.equal(result.language, 'ko');
+  assert.deepEqual([...result.requiredLanguages], ['ko']);
+  assert.equal(result.task, 'code');
+  assert.equal(result.complexity, 'complex');
+  assert.ok(result.easyVetoes.includes('korean'));
+  assert.ok(result.easyVetoes.includes('code_cue'));
+  assert.ok(result.easyVetoes.includes('open_question'));
+  assert.ok(!JSON.stringify(result).includes('화면'));
+  assert.ok(!JSON.stringify(result).includes('리액트'));
+});
+
+test('prompt classifier allows only anchored reviewed greetings and arithmetic as easy', () => {
+  for (const text of ['hello', 'Hi!', 'hey', 'good morning.', 'thanks', 'thank you']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.deepEqual([...result.requiredLanguages], ['en'], text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  for (const text of [
+    '안녕',
+    '안녕하세요',
+    '안녕하세요!',
+    '반가워요',
+    '좋은 아침',
+    '고마워요',
+    '감사합니다',
+  ]) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'ko', text);
+    assert.deepEqual([...result.requiredLanguages], ['ko'], text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  for (const text of ['2 + 2', 'what is 7 * 8?', 'calculate 8 / 2']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.equal(result.task, 'easy', text);
+    assert.equal(result.complexity, 'easy', text);
+    assert.deepEqual([...result.easyVetoes], [], text);
+  }
+
+  const twoOperations = classifyRoutingPrompt({ text: 'what is 7 * 8 + 2?' });
+  assert.notEqual(twoOperations.complexity, 'easy');
+  assert.ok(twoOperations.easyVetoes.includes('open_question'));
+});
+
+test('prompt classifier keeps non-greeting Korean prompts strict and requires high tier', () => {
+  const explain = classifyRoutingPrompt({ text: '한국어 설명해줘' });
+  assert.equal(explain.language, 'ko');
+  assert.deepEqual([...explain.requiredLanguages], ['ko']);
+  assert.equal(explain.complexity, 'standard');
+  assert.equal(explain.task, 'chat');
+  assert.ok(explain.easyVetoes.includes('korean'));
+  assert.ok(explain.easyVetoes.includes('open_question'));
+
+  const greetingWithHistory = classifyRoutingPrompt({ text: '안녕하세요', hasPriorHistory: true });
+  assert.equal(greetingWithHistory.language, 'ko');
+  assert.equal(greetingWithHistory.complexity, 'standard');
+  assert.ok(greetingWithHistory.easyVetoes.includes('prior_history'));
+
+  const extraKoreanGreeting = classifyRoutingPrompt({ text: '안녕하세요 반갑습니다' });
+  assert.notEqual(extraKoreanGreeting.complexity, 'easy');
+  assert.ok(extraKoreanGreeting.easyVetoes.includes('korean'));
+
+  const now = 1_000_000;
+  const evidence = {
+    tier: 'high' as const,
+    supportedLanguages: ['ko'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'qwen/qwen4-35b-a3b',
+  };
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: explain, evidence, nowMs: now }).requiredTier,
+    'high',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: explain, evidence, nowMs: now }).allowed,
+    true,
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: greetingWithHistory,
+      evidence,
+      nowMs: now,
+    }).requiredTier,
+    'high',
+  );
+});
+
+test('prompt classifier requires both source and target languages for translation', () => {
+  const spanish = classifyRoutingPrompt({ text: "translate 'hello' to spanish" });
+  assert.equal(spanish.language, 'en');
+  assert.ok(spanish.requiredLanguages.includes('en'));
+  assert.ok(spanish.requiredLanguages.includes('es'));
+  assert.equal(spanish.task, 'easy');
+  assert.equal(spanish.complexity, 'easy');
+  assert.deepEqual([...spanish.easyVetoes], []);
+
+  const korean = classifyRoutingPrompt({ text: "translate 'hello' to korean" });
+  assert.ok(korean.requiredLanguages.includes('en'));
+  assert.ok(korean.requiredLanguages.includes('ko'));
+  assert.notEqual(korean.complexity, 'easy');
+  assert.ok(korean.easyVetoes.includes('korean'));
+
+  for (const text of [
+    "translate 'hello'",
+    "translate 'hello' to",
+    "translate 'hello' to klingon",
+  ]) {
+    const missing = classifyRoutingPrompt({ text });
+    assert.equal(missing.language, 'unknown', text);
+    assert.notEqual(missing.complexity, 'easy', text);
+    assert.ok(missing.easyVetoes.includes('translation_missing_pair'), text);
+    assert.ok(missing.easyVetoes.includes('unknown_language'), text);
+  }
+
+  const longer = classifyRoutingPrompt({ text: "translate 'good morning friend' to spanish" });
+  assert.notEqual(longer.complexity, 'easy');
+  assert.ok(longer.requiredLanguages.includes('en'));
+  assert.ok(longer.requiredLanguages.includes('es'));
+
+  const sameLanguage = classifyRoutingPrompt({ text: "translate 'hello' to english" });
+  assert.notEqual(sameLanguage.complexity, 'easy');
+});
+
+test('prompt classifier keeps short open questions standard and applies code, multi-step, and context vetoes', () => {
+  for (const text of ['why is the sky blue?', 'explain closures']) {
+    const result = classifyRoutingPrompt({ text });
+    assert.equal(result.language, 'en', text);
+    assert.equal(result.task, 'chat', text);
+    assert.equal(result.complexity, 'standard', text);
+    assert.ok(result.easyVetoes.includes('open_question'), text);
+  }
+
+  const fenced = classifyRoutingPrompt({ text: '```ts\nconst x = 1\n```' });
+  assert.equal(fenced.task, 'code');
+  assert.equal(fenced.complexity, 'complex');
+  assert.ok(fenced.easyVetoes.includes('code_cue'));
+
+  const jsx = classifyRoutingPrompt({ text: '<div>hello</div>' });
+  assert.equal(jsx.task, 'code');
+  assert.equal(jsx.complexity, 'complex');
+  assert.ok(jsx.easyVetoes.includes('code_cue'));
+
+  const reactWord = classifyRoutingPrompt({ text: 'please explain react hooks' });
+  assert.equal(reactWord.task, 'code');
+  assert.equal(reactWord.complexity, 'complex');
+  assert.ok(reactWord.easyVetoes.includes('code_cue'));
+
+  const numbered = classifyRoutingPrompt({ text: '1. install dependencies 2. run tests' });
+  assert.equal(numbered.complexity, 'complex');
+  assert.ok(numbered.easyVetoes.includes('multi_step'));
+
+  const clauses = classifyRoutingPrompt({ text: 'explain closures; show examples' });
+  assert.equal(clauses.complexity, 'complex');
+  assert.ok(clauses.easyVetoes.includes('multi_step'));
+
+  const mixed = classifyRoutingPrompt({ text: '안녕 React 컴포넌트' });
+  assert.equal(mixed.language, 'mixed');
+  assert.ok(mixed.requiredLanguages.includes('ko'));
+  assert.ok(mixed.requiredLanguages.includes('en'));
+  assert.equal(mixed.task, 'code');
+  assert.equal(mixed.complexity, 'complex');
+  assert.ok(mixed.easyVetoes.includes('mixed_script'));
+  assert.ok(mixed.easyVetoes.includes('korean'));
+  assert.ok(mixed.easyVetoes.includes('code_cue'));
+
+  const unknown = classifyRoutingPrompt({ text: 'привет' });
+  assert.equal(unknown.language, 'unknown');
+  assert.equal(unknown.complexity, 'standard');
+  assert.ok(unknown.easyVetoes.includes('unknown_language'));
+
+  const explicitKorean = classifyRoutingPrompt({ text: 'hello', explicitOutputLanguage: 'ko-KR' });
+  assert.ok(explicitKorean.requiredLanguages.includes('en'));
+  assert.ok(explicitKorean.requiredLanguages.includes('ko'));
+  assert.notEqual(explicitKorean.complexity, 'easy');
+  assert.ok(explicitKorean.easyVetoes.includes('korean'));
+
+  const invalidExplicit = classifyRoutingPrompt({
+    text: 'hello',
+    explicitOutputLanguage: 'not a code!',
+  });
+  assert.equal(invalidExplicit.language, 'unknown');
+  assert.ok(invalidExplicit.easyVetoes.includes('unknown_language'));
+
+  const long = classifyRoutingPrompt({
+    text: 'hello '.repeat(12),
+  });
+  assert.ok(long.easyVetoes.includes('length'));
+  assert.notEqual(long.complexity, 'easy');
+
+  const prior = classifyRoutingPrompt({ text: 'hello', hasPriorHistory: true });
+  assert.equal(prior.complexity, 'standard');
+  assert.ok(prior.easyVetoes.includes('prior_history'));
+
+  const tools = classifyRoutingPrompt({ text: 'hello', hasTools: true });
+  assert.ok(tools.easyVetoes.includes('tools'));
+  assert.notEqual(tools.complexity, 'easy');
+
+  const images = classifyRoutingPrompt({ text: 'hello', hasImages: true });
+  assert.equal(images.task, 'vision');
+  assert.equal(images.complexity, 'complex');
+  assert.ok(images.easyVetoes.includes('images'));
+
+  const reasoning = classifyRoutingPrompt({ text: 'hello', hasReasoning: true });
+  assert.equal(reasoning.task, 'reasoning');
+  assert.equal(reasoning.complexity, 'complex');
+  assert.ok(reasoning.easyVetoes.includes('reasoning'));
+
+  const truncated = classifyRoutingPrompt({ text: 'hello', truncated: true });
+  assert.ok(truncated.easyVetoes.includes('truncated'));
+  assert.notEqual(truncated.complexity, 'easy');
+});
+
+test('small dense model detection ignores MoE active fragments and known large models', () => {
+  assert.equal(isSmallDenseModelId('allam-2-7b'), true);
+  assert.equal(isSmallDenseModelId('meta-llama/llama-3.1-8b-instruct'), true);
+  assert.equal(isSmallDenseModelId('google/gemma-2-2b'), true);
+  assert.equal(isSmallDenseModelId('microsoft/phi-3-mini'), true);
+  assert.equal(isSmallDenseModelId('qwen/qwen4-35b-a3b'), false);
+  assert.equal(isSmallDenseModelId('mistralai/mixtral-8x7b'), false);
+  assert.equal(isSmallDenseModelId('deepseek-ai/DeepSeek-V3'), false);
+  assert.equal(isSmallDenseModelId('meta-llama/llama-3.1-70b'), false);
+  assert.equal(isSmallDenseModelId('microsoft/phi-3-medium'), false);
+});
+
+test('tier and language gate allows low only for verified easy coverage and caps weak candidates', () => {
+  const now = 1_000_000;
+  const baseEvidence = {
+    tier: 'high' as const,
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+  const easyEnglish = classifyRoutingPrompt({ text: 'hello' });
+  const easyKorean = classifyRoutingPrompt({ text: '안녕하세요' });
+  const standardEnglish = classifyRoutingPrompt({ text: 'why is the sky blue?' });
+  const nonGreetingKorean = classifyRoutingPrompt({ text: '한국어 설명해줘' });
+  const incident = classifyRoutingPrompt({ text: '리액트코드로 화면짜려는데 설명해줘' });
+  const code = classifyRoutingPrompt({ text: '```ts\nconst x = 1\n```' });
+  const reasoning = classifyRoutingPrompt({ text: 'hello', hasReasoning: true });
+  const vision = classifyRoutingPrompt({ text: 'hello', hasImages: true });
+
+  const smallDense = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: { ...baseEvidence, upstreamModelId: 'allam-2-7b' },
+    nowMs: now,
+  });
+  assert.deepEqual(smallDense, {
+    allowed: true,
+    effectiveTier: 'low',
+    requiredTier: 'low',
+    reason: 'allowed',
+  });
+
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyEnglish,
+      evidence: { ...baseEvidence, upstreamModelId: 'qwen/qwen4-35b-a3b' },
+      nowMs: now,
+    }).effectiveTier,
+    'high',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyEnglish,
+      evidence: { ...baseEvidence, upstreamModelId: 'mistralai/mixtral-8x7b' },
+      nowMs: now,
+    }).effectiveTier,
+    'high',
+  );
+
+  const koreanGreetingWithVerifiedKo = evaluateCandidateTierAndLanguage({
+    prompt: easyKorean,
+    evidence: {
+      ...baseEvidence,
+      supportedLanguages: ['ko'],
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.deepEqual(koreanGreetingWithVerifiedKo, {
+    allowed: true,
+    effectiveTier: 'low',
+    requiredTier: 'low',
+    reason: 'allowed',
+  });
+
+  for (const supportedLanguages of [['en'], null, []]) {
+    const denied = evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: {
+        ...baseEvidence,
+        supportedLanguages,
+        upstreamModelId: 'allam-2-7b',
+      },
+      nowMs: now,
+    });
+    assert.equal(denied.allowed, false);
+    assert.equal(denied.effectiveTier, 'low');
+  }
+
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: { ...baseEvidence, supportedLanguages: ['en'], upstreamModelId: 'allam-2-7b' },
+      nowMs: now,
+    }).reason,
+    'language_unsupported',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: easyKorean,
+      evidence: { ...baseEvidence, supportedLanguages: null, upstreamModelId: 'allam-2-7b' },
+      nowMs: now,
+    }).reason,
+    'supported_languages_missing',
+  );
+
+  const koreanHigh = evaluateCandidateTierAndLanguage({
+    prompt: nonGreetingKorean,
+    evidence: {
+      ...baseEvidence,
+      supportedLanguages: ['ko'],
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.equal(koreanHigh.requiredTier, 'high');
+  assert.equal(koreanHigh.effectiveTier, 'low');
+  assert.equal(koreanHigh.allowed, false);
+  assert.equal(koreanHigh.reason, 'tier_below_required');
+
+  const incidentHigh = evaluateCandidateTierAndLanguage({
+    prompt: incident,
+    evidence: { ...baseEvidence, supportedLanguages: ['ko'], upstreamModelId: 'allam-2-7b' },
+    nowMs: now,
+  });
+  assert.equal(incidentHigh.allowed, false);
+  assert.equal(incidentHigh.requiredTier, 'high');
+
+  for (const prompt of [code, reasoning, vision]) {
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...baseEvidence, supportedLanguages: ['en'], tier: 'mid' },
+      nowMs: now,
+    });
+    assert.equal(gate.requiredTier, 'high', prompt.task);
+    assert.equal(gate.allowed, false, prompt.task);
+  }
+
+  const standardLow = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'low' },
+    nowMs: now,
+  });
+  assert.equal(standardLow.requiredTier, 'mid');
+  assert.equal(standardLow.allowed, false);
+
+  const standardMid = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'mid' },
+    nowMs: now,
+  });
+  assert.equal(standardMid.allowed, true);
+  assert.equal(standardMid.effectiveTier, 'mid');
+
+  const explicitWeak = evaluateCandidateTierAndLanguage({
+    prompt: standardEnglish,
+    evidence: { ...baseEvidence, tier: 'high', explicitWeak: true },
+    nowMs: now,
+  });
+  assert.equal(explicitWeak.effectiveTier, 'low');
+  assert.equal(explicitWeak.allowed, false);
+
+  const unknownNeverPromoted = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: {
+      ...baseEvidence,
+      tier: 'unknown',
+      explicitWeak: true,
+      upstreamModelId: 'allam-2-7b',
+    },
+    nowMs: now,
+  });
+  assert.equal(unknownNeverPromoted.effectiveTier, 'unknown');
+  assert.equal(unknownNeverPromoted.allowed, false);
+  assert.equal(unknownNeverPromoted.reason, 'tier_unknown');
+
+  const caseNormalized = evaluateCandidateTierAndLanguage({
+    prompt: easyEnglish,
+    evidence: {
+      ...baseEvidence,
+      tier: 'mid',
+      supportedLanguages: ['EN'],
+    },
+    nowMs: now,
+  });
+  assert.equal(caseNormalized.allowed, true);
+  assert.equal(caseNormalized.effectiveTier, 'mid');
+});
+
+test('tier and language gate fails closed on conflicting, missing, invalid, future, and expired evidence', () => {
+  const now = 1_000_000;
+  const prompt = classifyRoutingPrompt({ text: 'hello' });
+  const baseEvidence: RoutingCandidateEvidence = {
+    tier: 'high',
+    supportedLanguages: ['en'],
+    verifiedAtMs: now - 10_000,
+    expiresAtMs: now + 60_000,
+    upstreamModelId: 'org/model',
+  };
+  const gate = (evidence: Partial<RoutingCandidateEvidence>) =>
+    evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...baseEvidence, ...evidence },
+      nowMs: now,
+    });
+
+  assert.equal(gate({ conflicting: true }).reason, 'evidence_conflicting');
+  assert.equal(gate({ tier: 'unknown' as const }).reason, 'tier_unknown');
+  assert.equal(gate({ supportedLanguages: null }).reason, 'supported_languages_missing');
+  assert.equal(gate({ supportedLanguages: [] }).reason, 'supported_languages_missing');
+  assert.equal(gate({ verifiedAtMs: null }).reason, 'verified_at_missing');
+  assert.equal(gate({ verifiedAtMs: Number.NaN }).reason, 'verified_at_invalid');
+  assert.equal(gate({ verifiedAtMs: now + 1 }).reason, 'verified_at_future');
+  assert.equal(gate({ expiresAtMs: null }).reason, 'expires_at_missing');
+  assert.equal(gate({ expiresAtMs: Number.NaN }).reason, 'expires_at_invalid');
+  assert.equal(gate({ expiresAtMs: now }).reason, 'evidence_expired');
+  assert.equal(gate({ expiresAtMs: now - 1 }).reason, 'evidence_expired');
+  assert.equal(
+    gate({ verifiedAtMs: now - 1_000, expiresAtMs: now - 5_000, conflicting: false }).reason,
+    'evidence_expired',
+  );
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt, evidence: baseEvidence, nowMs: Number.NaN }).reason,
+    'now_invalid',
+  );
+
+  const unknownPrompt = classifyRoutingPrompt({ text: 'привет' });
+  const unknownLanguage = evaluateCandidateTierAndLanguage({
+    prompt: unknownPrompt,
+    evidence: baseEvidence,
+    nowMs: now,
+  });
+  assert.equal(unknownLanguage.allowed, false);
+  assert.equal(unknownLanguage.reason, 'language_unknown');
+
+  const mixedPrompt = classifyRoutingPrompt({ text: '안녕 React 컴포넌트' });
+  const missingOne = evaluateCandidateTierAndLanguage({
+    prompt: mixedPrompt,
+    evidence: { ...baseEvidence, supportedLanguages: ['ko'] },
+    nowMs: now,
+  });
+  assert.equal(missingOne.allowed, false);
+  assert.equal(missingOne.reason, 'language_unsupported');
+});
+
+test('rolling reliability summary handles empty prior, exact smoothed score, band, and quarantine integer boundaries', () => {
+  const now = 1_000_000;
+  assert.equal(ROLLING_RELIABILITY_WINDOW_MS, 300_000);
+  assert.equal(ROLLING_RELIABILITY_MAX_ATTEMPTS, 20);
+
+  const empty = summarizeRollingReliability([], now);
+  assert.equal(empty.n, 0);
+  assert.equal(empty.ok, 0);
+  assert.equal(empty.timeout, 0);
+  assert.equal(empty.rateLimited429, 0);
+  assert.equal(empty.server5xx, 0);
+  assert.equal(empty.otherFailure, 0);
+  assert.equal(empty.score, 0.5);
+  assert.equal(empty.status, 'unknown');
+  assert.equal(empty.band, 5);
+  assert.equal(empty.quarantined, false);
+  assert.equal(empty.p50Ms, null);
+  assert.equal(empty.p95Ms, null);
+  assert.equal(empty.latencyBucket, 'unknown');
+  assert.deepEqual(summarizeRollingReliability(undefined, now), empty);
+
+  const expiredAndFuture = [
+    { at: now - 300_001, outcome: 'ok' as const, durationMs: 100 },
+    { at: now + 1, outcome: 'ok' as const, durationMs: 100 },
+  ];
+  assert.equal(summarizeRollingReliability(expiredAndFuture, now).n, 0);
+  assert.equal(summarizeRollingReliability(expiredAndFuture, now).status, 'unknown');
+
+  const keptBoundaries = [
+    { at: now - 300_000, outcome: 'ok' as const, durationMs: 100 },
+    { at: now, outcome: 'timeout' as const, durationMs: 9999 },
+  ];
+  const boundarySummary = summarizeRollingReliability(keptBoundaries, now);
+  assert.equal(boundarySummary.n, 2);
+  assert.equal(boundarySummary.ok, 1);
+  assert.equal(boundarySummary.timeout, 1);
+
+  const mixedSamples: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'ok', durationMs: 200 },
+    { at: now - 3_000, outcome: 'ok', durationMs: 300 },
+    { at: now - 4_000, outcome: 'ok', durationMs: 400 },
+    { at: now - 5_000, outcome: 'timeout', durationMs: 5000 },
+    { at: now - 6_000, outcome: 'rate_limited_429', durationMs: 1000 },
+    { at: now - 7_000, outcome: 'server_5xx', durationMs: 2000 },
+    { at: now - 8_000, outcome: 'other_failure', durationMs: 3000 },
+  ];
+  const mixed = summarizeRollingReliability(mixedSamples, now);
+  assert.equal(mixed.n, 8);
+  assert.equal(mixed.ok, 4);
+  assert.equal(mixed.timeout, 1);
+  assert.equal(mixed.rateLimited429, 1);
+  assert.equal(mixed.server5xx, 1);
+  assert.equal(mixed.otherFailure, 1);
+  const expected =
+    (mixed.ok + 2) / (mixed.n + 4) -
+    (2 * mixed.timeout + mixed.rateLimited429 + mixed.server5xx + mixed.otherFailure) /
+      (mixed.n + 4);
+  assert.equal(mixed.score, expected);
+  assert.equal(mixed.band, Math.floor(10 * mixed.score));
+  assert.equal(mixed.status, 'known');
+
+  const n4Ok0 = summarizeRollingReliability(
+    Array.from({ length: 4 }, (_, index) => ({
+      at: now - index,
+      outcome: 'timeout' as const,
+    })),
+    now,
+  );
+  assert.equal(n4Ok0.n, 4);
+  assert.equal(n4Ok0.quarantined, false);
+
+  const n5Ok0 = summarizeRollingReliability(
+    Array.from({ length: 5 }, (_, index) => ({
+      at: now - index,
+      outcome: 'timeout' as const,
+    })),
+    now,
+  );
+  assert.equal(n5Ok0.n, 5);
+  assert.equal(n5Ok0.ok, 0);
+  assert.equal(n5Ok0.quarantined, true);
+
+  const n5Ok1 = summarizeRollingReliability(
+    [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        at: now - index,
+        outcome: 'timeout' as const,
+      })),
+      { at: now - 10, outcome: 'ok' as const, durationMs: 100 },
+    ],
+    now,
+  );
+  assert.equal(n5Ok1.n, 5);
+  assert.equal(n5Ok1.ok, 1);
+  assert.ok(n5Ok1.score < 0.2);
+  assert.equal(n5Ok1.quarantined, false);
+
+  const n6Ok1 = summarizeRollingReliability(
+    [
+      ...Array.from({ length: 5 }, (_, index) => ({
+        at: now - index,
+        outcome: 'timeout' as const,
+      })),
+      { at: now - 10, outcome: 'ok' as const, durationMs: 100 },
+    ],
+    now,
+  );
+  assert.equal(n6Ok1.quarantined, true);
+});
+
+test('rolling reliability percentiles use successful durations only, nearest rank, ceil to 100ms, and latency buckets', () => {
+  const now = 1_000_000;
+  const withFailures: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'ok', durationMs: 250 },
+    { at: now - 3_000, outcome: 'ok', durationMs: 333 },
+    { at: now - 4_000, outcome: 'timeout', durationMs: 999_999 },
+    { at: now - 5_000, outcome: 'server_5xx', durationMs: 888_888 },
+    { at: now - 6_000, outcome: 'other_failure', durationMs: 777_777 },
+  ];
+  const summary = summarizeRollingReliability(withFailures, now);
+  assert.equal(summary.ok, 3);
+  assert.equal(summary.p50Ms, 300);
+  assert.equal(summary.p95Ms, 400);
+  assert.equal(summary.latencyBucket, 'le_1s');
+
+  const even = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 101 },
+      { at: now - 2, outcome: 'ok', durationMs: 250 },
+      { at: now - 3, outcome: 'ok', durationMs: 351 },
+      { at: now - 4, outcome: 'ok', durationMs: 999 },
+    ],
+    now,
+  );
+  assert.equal(even.p50Ms, 300);
+  assert.equal(even.p95Ms, 1000);
+
+  const belowThree = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 100 },
+      { at: now - 2, outcome: 'ok', durationMs: 200 },
+      { at: now - 3, outcome: 'timeout', durationMs: 30_000 },
+      { at: now - 4, outcome: 'rate_limited_429', durationMs: 40_000 },
+    ],
+    now,
+  );
+  assert.equal(belowThree.p50Ms, null);
+  assert.equal(belowThree.p95Ms, null);
+  assert.equal(belowThree.latencyBucket, 'unknown');
+
+  const missingDuration = summarizeRollingReliability(
+    [
+      { at: now - 1, outcome: 'ok', durationMs: 100 },
+      { at: now - 2, outcome: 'ok', durationMs: 200 },
+      { at: now - 3, outcome: 'ok', durationMs: null },
+      { at: now - 4, outcome: 'timeout', durationMs: 5000 },
+    ],
+    now,
+  );
+  assert.equal(missingDuration.ok, 3);
+  assert.equal(missingDuration.p50Ms, null);
+  assert.equal(missingDuration.p95Ms, null);
+  assert.equal(missingDuration.latencyBucket, 'unknown');
+
+  assert.equal(bucketRollingLatency(null), 'unknown');
+  assert.equal(bucketRollingLatency(Number.NaN), 'unknown');
+  assert.equal(bucketRollingLatency(-1), 'unknown');
+  assert.equal(bucketRollingLatency(1000), 'le_1s');
+  assert.equal(bucketRollingLatency(1001), 'le_2s');
+  assert.equal(bucketRollingLatency(2000), 'le_2s');
+  assert.equal(bucketRollingLatency(2001), 'le_4s');
+  assert.equal(bucketRollingLatency(4000), 'le_4s');
+  assert.equal(bucketRollingLatency(4001), 'gt_4s');
+
+  const slowSummary = summarizeRollingReliability(
+    Array.from({ length: 3 }, (_, index) => ({
+      at: now - index,
+      outcome: 'ok' as const,
+      durationMs: 5000,
+    })),
+    now,
+  );
+  assert.equal(slowSummary.latencyBucket, 'gt_4s');
+
+  const buckets: Array<ReturnType<typeof bucketRollingLatency>> = [
+    'gt_4s',
+    'le_4s',
+    'le_1s',
+    'unknown',
+    'le_2s',
+  ];
+  assert.deepEqual([...buckets].sort(compareRollingLatencyBuckets), [
+    'le_1s',
+    'le_2s',
+    'unknown',
+    'le_4s',
+    'gt_4s',
+  ]);
+  assert.ok(compareRollingLatencyBuckets('le_2s', 'unknown') < 0);
+  assert.ok(compareRollingLatencyBuckets('unknown', 'le_4s') < 0);
+});
+
+test('rolling window append is pure, discards expired and future samples, and keeps at most 20 newest attempts', () => {
+  const now = 1_000_000;
+  let window: readonly RollingAttemptSample[] = [];
+  for (let index = 0; index < 25; index++) {
+    const sample: RollingAttemptSample = {
+      at: now - (25 - index) * 1000,
+      outcome: index % 5 === 0 ? 'timeout' : 'ok',
+      durationMs: index % 5 === 0 ? 9000 : 100 + index,
+    };
+    const before = window;
+    window = appendRollingAttempt(window, sample, now);
+    assert.ok(window.length <= 20);
+    assert.equal(before.length, Math.min(index, 20));
+    assert.equal(window.at(-1), sample);
+  }
+  assert.equal(window.length, 20);
+  assert.equal(window[0]?.at, now - 20_000);
+  assert.equal(window.at(-1)?.at, now - 1_000);
+  assert.equal(summarizeRollingReliability(window, now).n, 20);
+
+  const sorted = [...window].sort((left, right) => left.at - right.at);
+  assert.deepEqual(window, sorted);
+
+  const expired = { at: now - 300_001, outcome: 'ok' as const, durationMs: 100 };
+  const future = { at: now + 1, outcome: 'ok' as const, durationMs: 100 };
+  const boundary = { at: now - 300_000, outcome: 'ok' as const, durationMs: 100 };
+  const afterExpired = appendRollingAttempt(window, expired, now);
+  assert.deepEqual(afterExpired, window);
+  const afterFuture = appendRollingAttempt(window, future, now);
+  assert.deepEqual(afterFuture, window);
+  const afterBoundary = appendRollingAttempt(
+    [
+      { at: now - 300_001, outcome: 'ok', durationMs: 100 },
+      { at: now + 1, outcome: 'ok', durationMs: 100 },
+    ],
+    boundary,
+    now,
+  );
+  assert.deepEqual(afterBoundary, [boundary]);
+
+  const unsortedExisting: RollingAttemptSample[] = [
+    { at: now - 1_000, outcome: 'ok', durationMs: 100 },
+    { at: now - 300_001, outcome: 'ok', durationMs: 100 },
+    { at: now - 2_000, outcome: 'timeout', durationMs: 2000 },
+  ];
+  const appended = appendRollingAttempt(unsortedExisting, future, now);
+  assert.deepEqual(appended, [unsortedExisting[2], unsortedExisting[0]]);
 });
