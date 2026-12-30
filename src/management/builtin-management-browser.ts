@@ -679,7 +679,7 @@ const script = `(function () {
         canSend: options.canSend, enabled: options.enabled, navigate: options.navigate, canOpen: options.canOpen,
         t: function (key, vars) { return i18n.t(key, key, vars); },
         now: function () { return Date.now(); },
-        storage: { get: safeStorageGet, set: safeStorageSet, remove: safeStorageRemove },
+        storage: { get: key => localStorage.getItem(key), set: safeStorageSet, remove: safeStorageRemove },
         origin: PAGE_ORIGIN,
         request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
@@ -757,7 +757,7 @@ const script = `(function () {
       playgroundSession.clear();
       playgroundSession = createPlaygroundSession(
         playgroundPrincipal,
-        { get: safeStorageGet, set: safeStorageSet, remove: safeStorageRemove },
+        { get: key => localStorage.getItem(key), set: safeStorageSet, remove: safeStorageRemove },
         PAGE_ORIGIN,
       );
     }

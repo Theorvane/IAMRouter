@@ -44,13 +44,7 @@ export function PlaygroundView(props: PlaygroundViewProps) {
       t: (key, vars) => latest.current.t(key as TranslationKey, vars),
       now: () => Date.now(),
       storage: {
-        get: (key) => {
-          try {
-            return localStorage.getItem(key);
-          } catch {
-            return null;
-          }
-        },
+        get: (key) => localStorage.getItem(key),
         set: (key, value) => {
           try {
             localStorage.setItem(key, value);

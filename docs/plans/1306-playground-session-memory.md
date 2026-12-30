@@ -34,6 +34,8 @@
 
 ## TDD plan
 
+- Round 2 tests cover swallowed removal with writable and blocked fallback, conflicting deletes and retry, labeled API keys and live skip notices. Verify erasure, warn on uncertainty, check revisions before local deletion and offer explicit reload.
+
 - Round 1 regressions (#1307) cover stale writers across revocation and renewed consent, held requests during clear/dispose, failed deletion rewrites, unavailable storage, credential-like text, remounts and invalid or replaced identities. Check the current saved revision before updates, remove before rewriting survivors, verify writes, skip entire sensitive chats and hydrate live conversations once.
 
 - First behavior-focused test and expected red result: add Memory tests to `test/playground-panel.test.ts`; initial run fails because no opt-in control/persistence exists and default runs may write preferences.
@@ -55,3 +57,4 @@
 - Static/offline checks: `npm run typecheck` passed; changed-file `biome check` clean; `npm run lint` exits 0 with repository baseline warnings/infos only; `python3 scripts/check.py` passed planning/link/contract/secret scan; `npm run compatibility:check` passed all six pinned OpenRouter schema checks; `git diff --check` passed.
 - Bundle budget: served `/management.js` measured `1,024,293` bytes (`< 1,048,576`, `24,283` bytes headroom) after OpenAI-compatible/Shadcn edits and Biome formatting. Zero new DB migrations, zero billing/quota/reservation changes and zero retired `openrouter` changes.
 - Round 1 (#1307) red evidence included 14 new panel failures, a served-browser account replacement failure and a missing storage-loss notice. After the fixes all 111 tests across Playground, i18n, Shadcn and the built-in dashboard passed. The formatted script measured 1,045,446 bytes (3,130 bytes spare).
+- Round 2 (#1307) reproduced 14 initial failures plus failed-delete visibility and blocked readback/re-enable cases. The final Playground, i18n and Shadcn run passed 109/109. Formatted script size was 1,047,293 bytes (1,283 spare).

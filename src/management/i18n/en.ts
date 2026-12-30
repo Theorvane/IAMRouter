@@ -1712,6 +1712,9 @@ export const en = {
   'playground.memoryNote': 'Browser-local only; cleared on off, delete, or sign-out.',
   'playground.memorySkipped': 'Chats with possible credentials were not saved.',
   'playground.memoryFailed': 'Browser storage unavailable. Memory is off.',
+  'playground.memoryErase': 'Could not confirm deletion. Clear browser data.',
+  'playground.memoryConflict': 'Delete failed. Reload saved chats and retry.',
+  'playground.memoryReload': 'Reload saved chats (replaces drafts)',
   'playground.memoryChanged':
     'Saved data changed or became unavailable. Memory is off in this tab.',
   'playground.memory': 'Save chats in this browser',

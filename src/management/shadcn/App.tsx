@@ -135,13 +135,7 @@ function ManagementShadcnShell({
       createPlaygroundSession(
         currentPrincipalId,
         {
-          get: (key) => {
-            try {
-              return localStorage.getItem(key);
-            } catch {
-              return null;
-            }
-          },
+          get: (key) => localStorage.getItem(key),
           set: (key, value) => {
             try {
               localStorage.setItem(key, value);

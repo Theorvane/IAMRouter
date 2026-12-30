@@ -2249,6 +2249,10 @@ test('#1306 losing storage access turns off memory with a notice', async () => {
 
 for (const [field, marker] of [
   ['title', 'sk-example-placeholder'],
+  ['title', 'apiKey: EXAMPLE_PLACEHOLDER'],
+  ['message', 'API_KEY=EXAMPLE_PLACEHOLDER'],
+  ['attachment', 'api_key=EXAMPLE_PLACEHOLDER'],
+  ['system', 'apiKey: EXAMPLE_PLACEHOLDER'],
   ['message', 'Authorization: Bearer placeholder'],
   ['message', 'Bearer placeholder'],
   ['attachment', 'x-api-key: placeholder'],
@@ -2294,4 +2298,102 @@ test('#1306 remount preserves the active chat and its draft', async () => {
   await flush();
   assert.equal(again.get('input').value, 'Still editing');
   assert.match(again.text(), /Saved/u);
+});
+
+for (const action of ['memory-toggle', 'delete:c1', 'memory-clear', 'session clear']) {
+  for (const writable of [true, false]) {
+    test(`#1306 verifies ${action} when removal is ignored (writable=${writable})`, async () => {
+      const f = fixture();
+      await flush();
+      f.click('memory-toggle');
+      await f.say('Saved text');
+      f.storage.delete = () => false;
+      if (!writable) f.storage.set = () => f.storage;
+      if (action === 'session clear') f.session.clear();
+      else {
+        f.click(action);
+        if (action === 'delete:c1') f.click(action);
+      }
+      if (!writable) {
+        assert.match(f.text(), /could not confirm/i);
+        assert.match(JSON.stringify([...f.storage]), /Saved text/u);
+        if (action === 'delete:c1') assert.ok(f.find('open:c1'));
+        return;
+      }
+      assert.doesNotMatch(JSON.stringify([...f.storage]), /Saved text|optIn/u);
+      const again = fixture({ storage: f.storage });
+      await flush();
+      assert.equal(again.get('memory-toggle').attributes['aria-checked'], 'false');
+      again.click('memory-toggle');
+      assert.equal(again.get('memory-toggle').attributes['aria-checked'], 'true');
+    });
+  }
+}
+
+test('#1306 conflicting delete keeps the chat visible until reload and retry', async () => {
+  const a = fixture();
+  await flush();
+  a.click('memory-toggle');
+  await a.say('Saved text');
+  const b = fixture({ storage: a.storage });
+  await flush();
+  a.choose('two');
+  const newer = [...a.storage];
+  b.click('delete:c1');
+  b.click('delete:c1');
+  assert.deepEqual([...a.storage], newer);
+  assert.ok(b.find('open:c1'));
+  assert.match(b.text(), /delete failed/i);
+  b.click('memory-reload');
+  assert.equal(b.session.active()?.target, 'two');
+  assert.deepEqual([...a.storage], newer);
+  b.click('delete:c1');
+  b.click('delete:c1');
+  assert.equal(a.storage.size, 0);
+  b.click('memory-toggle');
+  assert.equal(b.get('memory-toggle').attributes['aria-checked'], 'true');
+});
+
+test('#1306 model changes refresh the skip notice in both directions', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Safe chat');
+  f.type('system', 'Cookie: example=value');
+  f.choose('two');
+  assert.doesNotMatch(JSON.stringify([...f.storage]), /Safe chat/u);
+  assert.match(f.text(), /credentials/i);
+  f.type('system', 'Safe instructions');
+  f.choose('one');
+  assert.match(JSON.stringify([...f.storage]), /Safe chat/u);
+  assert.doesNotMatch(f.text(), /credentials/i);
+});
+
+test('#1306 re-enabling cannot overwrite a revision that became unreadable', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Saved text');
+  const newer = [...f.storage];
+  f.storage.get = () => {
+    throw new Error('blocked');
+  };
+  f.choose('two');
+  f.click('memory-toggle');
+  assert.deepEqual([...f.storage], newer);
+  assert.equal(f.get('memory-toggle').attributes['aria-checked'], 'false');
+});
+
+test('#1306 blocked readback still attempts an empty replacement and warns', async () => {
+  const f = fixture();
+  await flush();
+  f.click('memory-toggle');
+  await f.say('Saved text');
+  f.storage.delete = () => false;
+  f.storage.get = () => {
+    throw new Error('blocked');
+  };
+  f.click('memory-toggle');
+  assert.doesNotMatch(JSON.stringify([...f.storage]), /Saved text/u);
+  assert.match(f.text(), /could not confirm/i);
 });

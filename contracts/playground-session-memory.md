@@ -4,6 +4,8 @@ Issue `#1306` (`THE-290` PR 4). Plan: [1306-playground-session-memory](../docs/p
 
 ## Contract
 
+- **Erasure and conflicts:** Verify removal, try an empty replacement if needed and warn when neither can be confirmed. A conflicting delete keeps the chat visible and offers reload before retry. Labeled API key assignments count as credential patterns. Update the notice when eligibility changes.
+
 - **Consent and failures:** Only nonblank string identities qualify. Account replacement clears the old session. Updates require the current saved revision. Deletion removes the record before rewriting survivors. Unverified writes turn memory off and show a notice.
 - **Live state:** Hydrate conversations once per session. Skip entire chats containing recognizable credential patterns in titles, instructions, messages or attachments with a local notice. This heuristic cannot identify arbitrary secrets. Keep live drafts and requests intact.
 

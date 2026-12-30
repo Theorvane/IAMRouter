@@ -1690,6 +1690,9 @@ export const ko: LocaleDictionary = {
   'playground.memoryNote': '이 브라우저에만 저장되며 끄기·삭제·로그아웃 시 지워집니다.',
   'playground.memorySkipped': '인증 정보가 의심되는 대화는 저장하지 않았습니다.',
   'playground.memoryFailed': '브라우저 저장소를 사용할 수 없어 메모리가 꺼졌습니다.',
+  'playground.memoryErase': '삭제를 확인할 수 없습니다. 브라우저 데이터를 지워 주세요.',
+  'playground.memoryConflict': '삭제 실패. 저장된 대화를 다시 불러온 뒤 재시도하세요.',
+  'playground.memoryReload': '저장된 대화 다시 불러오기 (초안 대체)',
   'playground.memoryChanged':
     '저장된 데이터가 변경되었거나 접근할 수 없어 이 탭의 메모리가 꺼졌습니다.',
   'playground.memory': '이 브라우저에 대화 저장',
