@@ -645,3 +645,50 @@ for (const [media, modality] of [
     });
   }
 }
+
+const capabilityFillers = Array.from({ length: 31 }, (_, i) => `feature_${i}`);
+for (const media of ['audio', 'video', 'image']) {
+  for (const flag of [`${media}_generation`, `text_to_${media}`]) {
+    test(`health rejects ${flag} first or last across the 32-token boundary`, () => {
+      for (const count of [30, 31]) {
+        const prefix = [media, ...capabilityFillers.slice(0, count)];
+        for (const capabilities of [
+          [flag, ...prefix],
+          [...prefix, flag],
+        ]) {
+          const result = classifyModelHealthModality('gpt-4o', {
+            input_modalities: ['text', media],
+            output_modalities: ['text'],
+            capabilities,
+          });
+          assert.equal(isEligibleForChatRouting(result, true), false);
+        }
+      }
+    });
+  }
+}
+
+test('health declines incomplete capability arrays even with a chat token', () => {
+  const prefix = ['chat', 'audio', ...capabilityFillers.slice(0, 30)];
+  const eligible = (capabilities: string[]) =>
+    isEligibleForChatRouting(classifyModelHealthModality('opaque', { capabilities }));
+  assert.equal(eligible(prefix), true);
+  assert.equal(eligible([...prefix, 'benign']), false);
+  assert.equal(eligible([...prefix, 'audio_generation']), false);
+  assert.equal(eligible([...prefix.slice(0, 31), 'audio_generation']), false);
+  assert.equal(eligible(Array<string>(256).fill('chat')), true);
+  assert.equal(eligible(Array<string>(257).fill('chat')), false);
+});
+
+test('health fails closed on benign capability overflow despite declared text output', () => {
+  const capabilities = [...capabilityFillers, 'extra'];
+  const classify = (values: unknown) =>
+    classifyModelHealthModality('gpt-4o', { output_modalities: ['text'], capabilities: values });
+  assert.equal(classify(capabilities).chatEligibleByDefault, true);
+  assert.equal(classify([...capabilities, 'extra2']).chatEligibleByDefault, false);
+  assert.equal(
+    classify({ ...Object.fromEntries(capabilities.map((token) => [token, true])), chat: false })
+      .chatEligibleByDefault,
+    false,
+  );
+});

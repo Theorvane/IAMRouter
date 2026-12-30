@@ -821,3 +821,62 @@ test('provider completion and classification tasks override exact NVIDIA IDs and
     }
   }
 });
+
+const capabilityFillers = Array.from({ length: 31 }, (_, i) => `feature_${i}`);
+for (const [id, media, flag] of [
+  ['poolside/laguna-xs-2.1', 'audio', 'audio_generation'],
+  ['thinkingmachines/inkling-2-mini', 'audio', 'text_to_audio'],
+  ['thinkingmachines/inkling-2-small', 'video', 'video_generation'],
+  ['nvidia/cosmos-reason2-8b', 'video', 'text_to_video'],
+] as const) {
+  test(`NVIDIA rejects ${flag} first or last across the 32-token boundary`, () => {
+    for (const count of [30, 31]) {
+      const prefix = [media, ...capabilityFillers.slice(0, count)];
+      for (const capabilities of [
+        [flag, ...prefix],
+        [...prefix, flag],
+      ]) {
+        const entry = {
+          id,
+          input_modalities: ['text', media],
+          output_modalities: ['text'],
+          capabilities,
+        };
+        const result = classifyCatalogEntry('openai', id, entry, 'nvidia');
+        assert.equal(result.classificationSource, 'provider');
+        assert.equal(isModelChatEligible(result, id), false);
+        const parsed = parseModelCatalog('openai', { data: [entry] });
+        assert.equal(parsed?.models[0]?.chat, false);
+        assert.ok(!JSON.stringify(parsed).includes('feature_'));
+      }
+    }
+  });
+}
+
+test('provider declines incomplete capability arrays before explicit chat and exact-ID grants', () => {
+  const prefix = ['chat', 'audio', ...capabilityFillers.slice(0, 30)];
+  for (const id of ['opaque', 'poolside/laguna-xs-2.1']) {
+    const eligible = (capabilities: string[]) =>
+      isModelChatEligible(classifyCatalogEntry('openai', id, { capabilities }, 'nvidia'), id);
+    assert.equal(eligible(prefix), true);
+    assert.equal(eligible([...prefix, 'benign']), false);
+    assert.equal(eligible([...prefix, 'audio_generation']), false);
+    assert.equal(eligible([...prefix.slice(0, 31), 'audio_generation']), false);
+    assert.equal(eligible(Array<string>(256).fill('chat')), true);
+    assert.equal(eligible(Array<string>(257).fill('chat')), false);
+  }
+});
+
+test('benign capability overflow cannot fall through to NVIDIA exact-ID promotion', () => {
+  const id = 'poolside/laguna-xs-2.1';
+  const capabilities = [...capabilityFillers, 'extra'];
+  const classify = (values: unknown) =>
+    classifyCatalogEntry('openai', id, { capabilities: values }, 'nvidia');
+  assert.equal(classify(capabilities).modality, 'chat');
+  assert.notEqual(classify([...capabilities, 'extra2']).modality, 'chat');
+  assert.notEqual(
+    classify({ ...Object.fromEntries(capabilities.map((token) => [token, true])), chat: false })
+      .modality,
+    'chat',
+  );
+});

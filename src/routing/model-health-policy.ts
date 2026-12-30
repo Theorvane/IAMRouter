@@ -361,13 +361,32 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function normalizeTokens(value: unknown, distinct = false): readonly string[] | undefined {
+/** Both classifiers must decline chat when a capability list cannot be read in full.
+ * Bound raw work even for duplicates and never retain a 33rd distinct token.
+ */
+export function normalizeCapabilityTokens(
+  value: unknown,
+): readonly string[] | 'overflow' | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (value.length > 256) return 'overflow';
+  const tokens = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
+    const token = item.trim().toLowerCase();
+    if (!token || token.length > 64 || tokens.has(token)) continue;
+    if (tokens.size === 32) return 'overflow';
+    tokens.add(token);
+  }
+  return tokens.size ? Object.freeze([...tokens]) : undefined;
+}
+
+function normalizeTokens(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: string[] = [];
   for (const item of value) {
     if (typeof item !== 'string' || /[\p{Cc}\p{Cf}]/u.test(item)) continue;
     const trimmed = item.trim().toLowerCase();
-    if (trimmed && trimmed.length <= 64 && (!distinct || !out.includes(trimmed))) out.push(trimmed);
+    if (trimmed && trimmed.length <= 64) out.push(trimmed);
     if (out.length >= 32) break;
   }
   return out.length > 0 ? out : undefined;
@@ -685,8 +704,9 @@ function classifyMetadata(
   metadata: Record<string, unknown>,
   modelId?: string,
 ): ModalityClassificationResult | undefined {
-  // Match the provider's limit of 32 distinct capability tokens.
-  const tokens = normalizeTokens(metadata.capabilities, true);
+  const tokens = normalizeCapabilityTokens(metadata.capabilities);
+  if (tokens === 'overflow')
+    return modalityResult('other', 'metadata', 'metadata_capability_list_too_large');
   const caps = tokens
     ? Object.fromEntries(tokens.map((token) => [token, true]))
     : asRecord(metadata.capabilities);

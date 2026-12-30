@@ -1,6 +1,7 @@
 import {
   classifyModelHealthModality,
   type HealthModelModality,
+  normalizeCapabilityTokens,
 } from '../routing/model-health-policy.ts';
 import type { SelfServiceDialect } from './self-service-dialect.ts';
 
@@ -276,7 +277,7 @@ export function sanitizeIoModalityList(value: unknown): readonly CanonicalIoModa
   return out.length > 0 ? Object.freeze(out) : undefined;
 }
 
-/** Internal token normalizer for capabilities/endpoints; never returned in API payloads. */
+/** Internal token normalizer for endpoints; never returned in API payloads. */
 function normalizeInternalTokenList(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const seen = new Set<string>();
@@ -584,7 +585,8 @@ function classifyFromCapabilities(
   inputOnly: readonly CanonicalIoModality[],
 ): ModelClassification | undefined {
   if (Array.isArray(capabilities)) {
-    const list = normalizeInternalTokenList(capabilities);
+    const list = normalizeCapabilityTokens(capabilities);
+    if (list === 'overflow') return buildClassification('unknown', 'provider');
     if (!list) return undefined;
     const set = new Set(list);
     // Explicit non-chat generation capabilities win first.
