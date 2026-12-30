@@ -668,17 +668,15 @@ export async function readOverviewSummary(
             ? `SELECT account_id, provider_kind, label, enabled, billing_tier,
                       quota_unit, quota_limit, quota_reset_policy, cooldown_until_ms
                FROM management_provider_accounts
-               WHERE enabled = true
                ORDER BY account_id ASC LIMIT 256`
             : `SELECT account_id, provider_kind, label, enabled
                FROM management_provider_accounts
-               WHERE enabled = true
                ORDER BY account_id ASC LIMIT 256`,
           [],
         );
 
-        const accounts = (acctRes.rows as ProviderAccountQuotaRowDb[]).filter(
-          (row) => row.enabled === true && isProviderAccountKind(row.provider_kind),
+        const accounts = (acctRes.rows as ProviderAccountQuotaRowDb[]).filter((row) =>
+          isProviderAccountKind(row.provider_kind),
         );
 
         const runtimeCooldownByProvider = new Map<string, number>();
@@ -696,18 +694,10 @@ export async function readOverviewSummary(
           }
         }
 
-        const countPerKind = new Map<string, number>();
-        for (const row of accounts) {
-          const kind = row.provider_kind as ProviderAccountKind;
-          countPerKind.set(kind, (countPerKind.get(kind) ?? 0) + 1);
-        }
         const accountTierById = new Map<string, ProviderBillingTier>();
-        const kindTiersByProvider = new Map<string, Set<ProviderBillingTier>>();
-
         for (const row of accounts) {
           const accountId = String(row.account_id ?? '');
           const providerKind = row.provider_kind as ProviderAccountKind;
-          const label = String(row.label ?? accountId);
           const catalog = getStoredProviderCatalogEntry(providerKind);
           const tier =
             row.billing_tier === 'free' ||
@@ -717,9 +707,36 @@ export async function readOverviewSummary(
               ? row.billing_tier
               : (catalog?.billingTier ?? 'payg');
           accountTierById.set(accountId, tier);
-          const kindTiers = kindTiersByProvider.get(providerKind) ?? new Set<ProviderBillingTier>();
-          kindTiers.add(tier);
-          kindTiersByProvider.set(providerKind, kindTiers);
+        }
+        const attributedUsageRows = parsedUsageRows.map((row) => {
+          const actualIdentity = row.actualProviderId?.trim();
+          const candidateIdentity = row.candidateId?.trim();
+          const accountId =
+            (actualIdentity && accountTierById.has(actualIdentity) ? actualIdentity : null) ??
+            (candidateIdentity && accountTierById.has(candidateIdentity)
+              ? candidateIdentity
+              : null);
+          const tier = accountId === null ? 'payg' : (accountTierById.get(accountId) ?? 'payg');
+          return { ...row, accountId, tier };
+        });
+        const tiersByProvider = new Map<string, ProviderBillingTier[]>();
+        for (const row of attributedUsageRows) {
+          const tiers = tiersByProvider.get(row.providerKey) ?? [];
+          tiers.push(row.tier);
+          tiersByProvider.set(row.providerKey, tiers);
+        }
+        for (const [providerKey, tiers] of tiersByProvider) {
+          usageTierByProvider.set(providerKey, combineUsageTiers(tiers));
+        }
+
+        for (const row of accounts) {
+          if (row.enabled !== true) continue;
+          const accountId = String(row.account_id ?? '');
+          const providerKind = row.provider_kind as ProviderAccountKind;
+          const label = String(row.label ?? accountId);
+          const catalog = getStoredProviderCatalogEntry(providerKind);
+          const tier = accountTierById.get(accountId);
+          if (tier === undefined) continue;
 
           const quotaLimit =
             hasQuotaCols && row.quota_limit !== undefined
@@ -741,7 +758,6 @@ export async function readOverviewSummary(
 
           const windowStartMs = computeQuotaWindowStartMs(resetPolicy, now);
           const resetAtMs = computeNextResetMs(resetPolicy, now);
-          const sameKindCount = countPerKind.get(providerKind) ?? 1;
           const isTokenUnit = isTokenQuotaUnit(quotaUnit);
           const isRequestUnit =
             quotaUnit === 'RPD' ||
@@ -751,11 +767,8 @@ export async function readOverviewSummary(
 
           let used = 0;
           if (isTokenUnit || isRequestUnit) {
-            for (const u of parsedUsageRows) {
-              if (u.occurredAt < windowStartMs) continue;
-              const exactAccountMatch = u.candidateId === accountId;
-              const kindMatch = sameKindCount === 1 && u.providerKey === providerKind;
-              if (!exactAccountMatch && !kindMatch) continue;
+            for (const u of attributedUsageRows) {
+              if (u.occurredAt < windowStartMs || u.accountId !== accountId) continue;
               used += isTokenUnit ? u.totalTokens : 1;
             }
           }
@@ -792,36 +805,6 @@ export async function readOverviewSummary(
             cooldownUntilMs: activeCooldown,
             status: statusEval.status,
           });
-        }
-
-        const tiersByProvider = new Map<string, ProviderBillingTier[]>();
-        for (const row of parsedUsageRows) {
-          const actualIdentity = row.actualProviderId?.trim();
-          const candidateIdentity = row.candidateId?.trim();
-          const accountTier =
-            (actualIdentity ? accountTierById.get(actualIdentity) : undefined) ??
-            (candidateIdentity ? accountTierById.get(candidateIdentity) : undefined);
-          let rowTier: ProviderBillingTier;
-          if (accountTier !== undefined) {
-            rowTier = accountTier;
-          } else {
-            const kindTiers = kindTiersByProvider.get(row.providerKey);
-            if (kindTiers === undefined || kindTiers.size === 0) {
-              rowTier = getStoredProviderCatalogEntry(row.providerKey)?.billingTier ?? 'payg';
-            } else if (kindTiers.size === 1) {
-              rowTier = [...kindTiers][0] ?? 'payg';
-            } else if ([...kindTiers].every((tier) => tier === 'free' || tier === 'account')) {
-              rowTier = kindTiers.has('free') ? 'free' : 'account';
-            } else {
-              rowTier = 'payg';
-            }
-          }
-          const tiers = tiersByProvider.get(row.providerKey) ?? [];
-          tiers.push(rowTier);
-          tiersByProvider.set(row.providerKey, tiers);
-        }
-        for (const [providerKey, tiers] of tiersByProvider) {
-          usageTierByProvider.set(providerKey, combineUsageTiers(tiers));
         }
       }
     }

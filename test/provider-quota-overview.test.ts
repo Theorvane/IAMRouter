@@ -486,6 +486,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         provider: string,
         tokens: number,
         occurredAtMs: number,
+        accountId?: string,
       ) => {
         await db.query(
           `INSERT INTO usage_records (request_id, attempt_id, principal_id, occurred_at_ms, record)
@@ -504,7 +505,7 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
               modelAlias: `${provider}/default`,
               routeKind: 'managed',
               upstreamModelId: 'model-1',
-              selectedCandidateId: `cand-${provider}`,
+              selectedCandidateId: accountId ?? `cand-${provider}`,
               actualInferenceProviderId: provider,
               occurredAt: occurredAtMs,
               latencyMs: 250,
@@ -522,13 +523,34 @@ test('native free-tier provider onboarding, encrypted custody, quota caps, coold
         );
       };
 
-      await insertUsage('req-g-1', adminPrincipal, 'google', 88400, now - 60_000);
-      await insertUsage('req-q-1', adminPrincipal, 'groq', 49700, now - 50_000);
-      await insertUsage('req-q-2', adminPrincipal, 'groq', 10000, now - 40_000);
-      await insertUsage('req-o-1', adminPrincipal, 'openrouter', 27600, now - 30_000);
-      await insertUsage('req-oa-1', adminPrincipal, 'openai', 80000, now - 20_000);
-      await insertUsage('req-an-1', adminPrincipal, 'anthropic', 18400, now - 10_000);
-      await insertUsage('req-m-1', memberPrincipal, 'groq', 1200, now - 5_000);
+      await insertUsage('req-g-1', adminPrincipal, 'google', 88400, now - 60_000, 'acct-gemini-01');
+      await insertUsage('req-q-1', adminPrincipal, 'groq', 49700, now - 50_000, 'acct-groq-main');
+      await insertUsage('req-q-2', adminPrincipal, 'groq', 10000, now - 40_000, 'acct-groq-main');
+      await insertUsage(
+        'req-o-1',
+        adminPrincipal,
+        'openrouter',
+        27600,
+        now - 30_000,
+        'acct-or-free-01',
+      );
+      await insertUsage(
+        'req-oa-1',
+        adminPrincipal,
+        'openai',
+        80000,
+        now - 20_000,
+        'acct-openai-cap',
+      );
+      await insertUsage(
+        'req-an-1',
+        adminPrincipal,
+        'anthropic',
+        18400,
+        now - 10_000,
+        'acct-anthropic-payg',
+      );
+      await insertUsage('req-m-1', memberPrincipal, 'groq', 1200, now - 5_000, 'acct-groq-main');
 
       // Admin Overview: sees global usage, free capacity pool, and quota-limited accounts (excluding unlimited Anthropic!)
       const adminOverviewRes = await httpCall(port, '/management/v1/overview', {
@@ -945,12 +967,13 @@ function overviewGoogleAccount(
   accountId: string,
   billingTier: 'free' | 'payg' | 'capped',
   quota: { unit?: string; limit?: string | null; resetPolicy?: string } = {},
+  enabled = true,
 ) {
   return {
     account_id: accountId,
     provider_kind: 'google',
     label: accountId,
-    enabled: true,
+    enabled,
     billing_tier: billingTier,
     quota_unit: quota.unit ?? null,
     quota_limit: quota.limit ?? null,
@@ -1016,6 +1039,11 @@ test('Google Overview usage tier follows contributing accounts across ID order a
     limit: '1500',
     resetPolicy: 'midnight_pt',
   });
+  const legacy0 = overviewGoogleAccount('google-0', 'free', {
+    unit: 'RPD',
+    limit: '1500',
+    resetPolicy: 'midnight_pt',
+  });
 
   const trailingLegacy = await readGoogleOverview(
     [payg, legacyZ],
@@ -1032,14 +1060,7 @@ test('Google Overview usage tier follows contributing accounts across ID order a
   assert.equal(trailingLegacy.googlePool?.limit, 1500);
 
   const leadingLegacy = await readGoogleOverview(
-    [
-      payg,
-      overviewGoogleAccount('google-0', 'free', {
-        unit: 'RPD',
-        limit: '1500',
-        resetPolicy: 'midnight_pt',
-      }),
-    ],
+    [payg, legacy0],
     [
       overviewGoogleUsage({
         requestId: 'google-payg-0',
@@ -1079,4 +1100,113 @@ test('Google Overview usage tier follows contributing accounts across ID order a
   assert.equal(freeOnly.usage.billingTier, 'free');
   assert.equal(freeOnly.usage.isFreeTier, true);
   assert.equal(freeOnly.legacyQuotas[0]?.used, 1);
+
+  const googleOrders = [
+    { legacyId: 'google-z', legacy: legacyZ, accounts: [payg, legacyZ] },
+    { legacyId: 'google-0', legacy: legacy0, accounts: [payg, legacy0] },
+  ] as const;
+  for (const { legacyId, legacy, accounts } of googleOrders) {
+    const distinctFree = await readGoogleOverview(accounts, [
+      overviewGoogleUsage({
+        requestId: `google-distinct-free-${legacyId}`,
+        accountId: legacyId,
+        actualInferenceProviderId: legacyId,
+        selectedCandidateId: `model/${legacyId}/gemini-3-flash`,
+      }),
+    ]);
+    assert.equal(distinctFree.usage.billingTier, 'free');
+    assert.equal(distinctFree.usage.isFreeTier, true);
+    assert.equal(distinctFree.legacyQuotas.length, 1);
+    assert.equal(distinctFree.legacyQuotas[0]?.accountId, legacyId);
+    assert.equal(distinctFree.legacyQuotas[0]?.used, 1);
+    assert.equal(distinctFree.legacyQuotas[0]?.remaining, 1499);
+    assert.equal(distinctFree.legacyQuotas[0]?.limit, 1500);
+    assert.equal(distinctFree.body.providerUsage.freePool.totalUsed, 1);
+    assert.equal(distinctFree.body.providerUsage.freePool.totalCapacity, 1500);
+
+    const distinctMixed = await readGoogleOverview(accounts, [
+      overviewGoogleUsage({
+        requestId: `google-distinct-mixed-payg-${legacyId}`,
+        accountId: 'google-b',
+        actualInferenceProviderId: 'google-b',
+        selectedCandidateId: 'model/google-b/gemini-3-flash',
+      }),
+      overviewGoogleUsage({
+        requestId: `google-distinct-mixed-free-${legacyId}`,
+        accountId: legacyId,
+        actualInferenceProviderId: legacyId,
+        selectedCandidateId: `model/${legacyId}/gemini-3-flash`,
+      }),
+    ]);
+    assert.equal(distinctMixed.usage.tokens, 20);
+    assert.equal(distinctMixed.usage.requests, 2);
+    assert.equal(distinctMixed.usage.billingTier, 'payg');
+    assert.equal(distinctMixed.usage.isFreeTier, false);
+    assert.equal(distinctMixed.legacyQuotas.length, 1);
+    assert.equal(distinctMixed.legacyQuotas[0]?.accountId, legacyId);
+    assert.equal(distinctMixed.legacyQuotas[0]?.used, 1);
+    assert.equal(distinctMixed.legacyQuotas[0]?.remaining, 1499);
+    assert.equal(distinctMixed.body.providerUsage.freePool.totalUsed, 1);
+    assert.equal(distinctMixed.body.providerUsage.freePool.totalCapacity, 1500);
+
+    const disabledPayg = await readGoogleOverview(
+      [overviewGoogleAccount('google-b', 'payg', {}, false), legacy],
+      [
+        overviewGoogleUsage({
+          requestId: `google-disabled-payg-${legacyId}`,
+          accountId: 'google-b',
+          actualInferenceProviderId: 'google-b',
+          selectedCandidateId: 'model/google-b/gemini-3-flash',
+        }),
+      ],
+    );
+    assert.equal(disabledPayg.usage.billingTier, 'payg');
+    assert.equal(disabledPayg.usage.isFreeTier, false);
+    assert.equal(disabledPayg.legacyQuotas.length, 1);
+    assert.equal(disabledPayg.legacyQuotas[0]?.accountId, legacyId);
+    assert.equal(disabledPayg.legacyQuotas[0]?.used, 0);
+    assert.equal(disabledPayg.body.providerUsage.freePool.totalUsed, 0);
+
+    const unknownAccount = await readGoogleOverview(
+      [legacy],
+      [
+        overviewGoogleUsage({
+          requestId: `google-unknown-account-${legacyId}`,
+          accountId: 'google-unknown',
+          actualInferenceProviderId: 'google-unknown',
+          selectedCandidateId: 'model/google-unknown/gemini-3-flash',
+        }),
+      ],
+    );
+    assert.equal(unknownAccount.usage.billingTier, 'payg');
+    assert.equal(unknownAccount.usage.isFreeTier, false);
+    assert.equal(unknownAccount.legacyQuotas.length, 1);
+    assert.equal(unknownAccount.legacyQuotas[0]?.accountId, legacyId);
+    assert.equal(unknownAccount.legacyQuotas[0]?.used, 0);
+    assert.equal(unknownAccount.body.providerUsage.freePool.totalUsed, 0);
+
+    const disabledFreeIdle = await readGoogleOverview(
+      [
+        overviewGoogleAccount(
+          legacyId,
+          'free',
+          { unit: 'RPD', limit: '1500', resetPolicy: 'midnight_pt' },
+          false,
+        ),
+      ],
+      [
+        overviewGoogleUsage({
+          requestId: `google-disabled-free-${legacyId}`,
+          accountId: legacyId,
+          actualInferenceProviderId: legacyId,
+          selectedCandidateId: `model/${legacyId}/gemini-3-flash`,
+        }),
+      ],
+    );
+    assert.equal(disabledFreeIdle.usage.billingTier, 'free');
+    assert.equal(disabledFreeIdle.usage.isFreeTier, true);
+    assert.equal(disabledFreeIdle.legacyQuotas.length, 0);
+    assert.equal(disabledFreeIdle.body.providerUsage.freePool.totalCapacity, 0);
+    assert.equal(disabledFreeIdle.body.providerUsage.freePool.totalUsed, 0);
+  }
 });
