@@ -15,7 +15,7 @@ interface ActorRequest {
 
 interface IssueRequest extends ActorRequest {
   readonly principalId: string;
-  readonly expiresAt: number;
+  readonly expiresAt: number | 'never';
 }
 
 interface RevokeRequest extends ActorRequest {
@@ -46,10 +46,16 @@ export function createPostgresTokenManagementService(ports: {
   const coordinator = createPostgresTokenManagementCoordinator({
     ...ports,
     resolveMaxLifetimeMs: async (principalId) => {
-      const result = await ports.client.query(
-        'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
-        [principalId],
-      );
+      let result: { readonly rows: readonly unknown[] };
+      try {
+        result = await ports.client.query(
+          'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
+          [principalId],
+        );
+      } catch {
+        throw new TokenManagementUnavailable();
+      }
+      if (!result || !Array.isArray(result.rows)) throw new TokenManagementUnavailable();
       const rows = result.rows;
       if (rows.length === 0) throw new InvalidTokenManagementInput();
       const row = rows[0];
@@ -92,8 +98,12 @@ export function createPostgresTokenManagementService(ports: {
       if (
         !validActorRequest(input) ||
         !validId(input.principalId) ||
-        !Number.isSafeInteger(input.expiresAt) ||
-        input.expiresAt < 0
+        !(
+          input.expiresAt === 'never' ||
+          (typeof input.expiresAt === 'number' &&
+            Number.isSafeInteger(input.expiresAt) &&
+            input.expiresAt >= 0)
+        )
       ) {
         throw new InvalidTokenManagementInput();
       }

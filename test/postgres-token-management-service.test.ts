@@ -23,6 +23,7 @@ async function fixture() {
     '002_proxy_credentials.sql',
     '004_iam_snapshots.sql',
     '008_token_management_decisions.sql',
+    '023_proxy_token_lifetimes.sql',
   ]) {
     await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }

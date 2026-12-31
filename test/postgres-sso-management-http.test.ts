@@ -43,6 +43,7 @@ async function fixture() {
     '004_iam_snapshots.sql',
     '008_token_management_decisions.sql',
     '011_sso_identity_bindings.sql',
+    '023_proxy_token_lifetimes.sql',
   ])
     await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   await db.exec(

@@ -5,6 +5,7 @@ import {
   type DashboardSession,
   mountManagementDashboard,
 } from '../src/management/builtin-management-dashboard.ts';
+import { createI18n } from '../src/management/i18n/index.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
 
 function content(root: FakeNode): string {
@@ -34,6 +35,7 @@ type Reply = { status: number; body?: unknown; text?: string };
 function harness(
   routes: Record<string, Reply | ((body: unknown) => Reply | Promise<Reply>)>,
   capabilities: Partial<DashboardSession['capabilities']> = {},
+  i18n?: DashboardEnv['i18n'],
 ) {
   const root = new FakeNode('div');
   const calls: { path: string; body: unknown }[] = [];
@@ -66,6 +68,7 @@ function harness(
     signOut: () => events.push('signout'),
     download: (filename, text) => downloads.push({ filename, text }),
     copy: async () => {},
+    ...(i18n ? { i18n } : {}),
   };
   const dashboard = mountManagementDashboard(env);
   const session: DashboardSession = {
@@ -241,6 +244,124 @@ test('a token is issued after confirmation and cleared when the view changes', a
   nav(h.root, 'tokens').fire('click');
   assert.doesNotMatch(content(h.root), /ogp_secret_value/);
 });
+
+for (const locale of ['en', 'ko'] as const) {
+  test(`dashboard localized ${locale} presets, Never warning, immutable review and Never inventory display`, async () => {
+    const controller = createI18n({ initialLocale: locale });
+    const i18n = {
+      getLocale: () => controller.getLocale(),
+      setLocale: (next: 'en' | 'ko') => controller.setLocale(next),
+      t: (key: string, fallback: string, vars?: Record<string, string | number>) =>
+        controller.translateDynamic(key, fallback, vars),
+      translateErrorCode: (code: string | undefined) => controller.translateErrorCode(code),
+      subscribe: (fn: (next: 'en' | 'ko') => void) => controller.subscribe(fn),
+    };
+    let listCalls = 0;
+    const h = harness(
+      {
+        ...baseRoutes,
+        '/management/v1/proxy-tokens/list': () => {
+          listCalls++;
+          return {
+            status: 200,
+            body: {
+              object: 'list',
+              scope: 'all',
+              data:
+                listCalls === 1
+                  ? [
+                      {
+                        credentialId: 'finite-cred',
+                        principalId: 'service:ci',
+                        createdAt: 1,
+                        expiresAt: 2000,
+                        revokedAt: null,
+                        status: 'expired',
+                      },
+                    ]
+                  : [
+                      {
+                        credentialId: 'never-cred',
+                        principalId: 'service:ci',
+                        createdAt: 1,
+                        expiresAt: null,
+                        revokedAt: null,
+                        status: 'active',
+                      },
+                      {
+                        credentialId: 'revoked-cred',
+                        principalId: 'service:ci',
+                        createdAt: 1,
+                        expiresAt: null,
+                        revokedAt: 2,
+                        status: 'revoked',
+                      },
+                    ],
+            },
+          };
+        },
+        '/management/v1/proxy-tokens': () => ({
+          status: 201,
+          body: { credentialId: 'never-cred', token: 'ogp_never_secret' },
+        }),
+      },
+      { tokenWrites: true, overview: true },
+      i18n,
+    );
+    h.dashboard.open(h.session);
+    await flush();
+    nav(h.root, 'tokens').fire('click');
+    await flush();
+    const select = all(h.root).find((node) => node.tag === 'select');
+    assert.ok(select);
+    assert.equal(select.value, '7d', 'Never must not be selected by default');
+    const options = all(h.root).filter((node) => node.tag === 'option');
+    assert.ok(
+      options.some(
+        (node) =>
+          node.attributes.value === 'never' &&
+          node.textContent === controller.translateDynamic('tokens.ttlNever', 'Never expires'),
+      ),
+    );
+    const reviewLabel = controller.translateDynamic('tokens.reviewIssuance', 'Review issuance');
+    const confirmLabel = controller.translateDynamic('tokens.confirmIssuance', 'Confirm issuance');
+    const principal = all(h.root).find(
+      (node) => node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+    );
+    assert.ok(principal);
+    principal.value = 'service:ci';
+    select.value = 'never';
+    all(h.root)
+      .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+      ?.fire('submit');
+    assert.equal(listCalls, 1);
+    assert.equal(
+      all(h.root).some((node) => node.tag === 'form' && content(node).includes(reviewLabel)),
+      false,
+      'review snapshot hides editable issuance fields',
+    );
+    const warning = controller.translateDynamic(
+      'tokens.issueConfirmNeverText',
+      'Valid until manually revoked',
+      { principalId: 'service:ci' },
+    );
+    assert.match(content(h.root), new RegExp(warning.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'));
+    assert.equal(
+      h.calls.some((call) => call.path === '/management/v1/proxy-tokens'),
+      false,
+    );
+    byText(h.root, 'button', confirmLabel).fire('click');
+    await flush();
+    const issue = h.calls.find((call) => call.path === '/management/v1/proxy-tokens');
+    assert.deepEqual(issue?.body, { principalId: 'service:ci', expiresAt: 'never' });
+    assert.equal(listCalls, 2, 'inventory refreshes after issuance');
+    const neverLabel = controller.translateDynamic('tokens.neverShort', 'Never');
+    assert.ok(content(h.root).includes(neverLabel));
+    assert.doesNotMatch(content(h.root), /Unknown|unknown/);
+    assert.match(content(h.root), /never-cred/);
+    assert.match(content(h.root), /revoked/);
+  });
+}
 
 test('history exports the current page through the host download', async () => {
   const h = harness({

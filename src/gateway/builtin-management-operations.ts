@@ -190,6 +190,12 @@ function opaque(value: unknown): value is string {
   );
 }
 
+function timestampText(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)$/u.test(value)) return;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
 function exactRecord(
   value: unknown,
   fields: readonly string[],
@@ -665,20 +671,23 @@ export function createBuiltinManagementOperations(
     async issue(actorId: string, requestId: string, input: unknown): Promise<OperationResult> {
       if (!tokens) return { kind: 'error', status: 404 };
       const body = exactRecord(input, ['principalId', 'expiresAt']);
-      if (
-        !body ||
-        !opaque(body.principalId) ||
-        typeof body.expiresAt !== 'number' ||
-        !Number.isSafeInteger(body.expiresAt) ||
-        body.expiresAt < 0
-      )
+      const expiresAt =
+        body?.expiresAt === 'never'
+          ? 'never'
+          : typeof body?.expiresAt === 'number' &&
+              Number.isSafeInteger(body.expiresAt) &&
+              body.expiresAt >= 0
+            ? body.expiresAt
+            : undefined;
+      if (!body || !opaque(body.principalId) || expiresAt === undefined)
         return { kind: 'error', status: 400 };
+      const principalId = body.principalId;
       try {
         const { credentialId, token } = await tokens.issue({
           authenticatedActorId: actorId,
           requestId,
-          principalId: body.principalId,
-          expiresAt: body.expiresAt,
+          principalId,
+          expiresAt,
         });
         return { kind: 'json', status: 201, body: { credentialId, token } };
       } catch (error) {
@@ -998,33 +1007,56 @@ export function createBuiltinManagementOperations(
       }
       try {
         const now = ports.now();
+        if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid clock');
         const res = canManageAll
           ? await ports.client.query(
-              `SELECT credential_id, principal_id, created_at_ms::text, expires_at_ms::text, revoked_at_ms::text
+              `SELECT credential_id, principal_id, created_at_ms::text, expires_at_ms::text, never_expires, revoked_at_ms::text
                FROM proxy_credentials ORDER BY created_at_ms DESC LIMIT 200`,
               [],
             )
           : await ports.client.query(
-              `SELECT credential_id, principal_id, created_at_ms::text, expires_at_ms::text, revoked_at_ms::text
+              `SELECT credential_id, principal_id, created_at_ms::text, expires_at_ms::text, never_expires, revoked_at_ms::text
                FROM proxy_credentials WHERE principal_id = $1 ORDER BY created_at_ms DESC LIMIT 200`,
               [actor.id],
             );
-        const rows = (
-          res.rows as {
-            credential_id: string;
-            principal_id: string;
-            created_at_ms: string;
-            expires_at_ms: string;
-            revoked_at_ms: string | null;
-          }[]
-        ).map((row) => {
-          const expiresAt = Number(row.expires_at_ms);
-          const revokedAt = row.revoked_at_ms === null ? null : Number(row.revoked_at_ms);
-          const status = revokedAt !== null ? 'revoked' : expiresAt <= now ? 'expired' : 'active';
+        if (!Array.isArray(res.rows) || res.rows.length > 200) throw new Error('Invalid rows');
+        const rows = res.rows.map((value) => {
+          const row = exactRecord(value, [
+            'credential_id',
+            'principal_id',
+            'created_at_ms',
+            'expires_at_ms',
+            'never_expires',
+            'revoked_at_ms',
+          ]);
+          if (!row) throw new Error('Invalid row');
+          const credentialId = row.credential_id;
+          const principalId = row.principal_id;
+          const createdAt = timestampText(row.created_at_ms);
+          const expiresAt = row.expires_at_ms === null ? null : timestampText(row.expires_at_ms);
+          const neverExpires = row.never_expires;
+          const revokedAt = row.revoked_at_ms === null ? null : timestampText(row.revoked_at_ms);
+          if (
+            !opaque(credentialId) ||
+            !opaque(principalId) ||
+            createdAt === undefined ||
+            typeof neverExpires !== 'boolean' ||
+            expiresAt === undefined ||
+            (neverExpires ? expiresAt !== null : expiresAt === null || expiresAt <= createdAt) ||
+            revokedAt === undefined ||
+            (revokedAt !== null && revokedAt < createdAt)
+          )
+            throw new Error('Invalid row');
+          const status =
+            revokedAt !== null
+              ? 'revoked'
+              : expiresAt !== null && expiresAt <= now
+                ? 'expired'
+                : 'active';
           return {
-            credentialId: row.credential_id,
-            principalId: row.principal_id,
-            createdAt: Number(row.created_at_ms),
+            credentialId,
+            principalId,
+            createdAt,
             expiresAt,
             revokedAt,
             status,

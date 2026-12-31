@@ -43,10 +43,16 @@ function project(value: unknown, occurredAt: number) {
   const credential = event.operation === 'revoke' ? identifier(event.credentialId) : null;
   if (
     (event.kind === 'token-management-allowed' && target === null) ||
-    (event.operation === 'issue' && event.credentialId !== undefined)
+    (event.operation === 'issue' && event.credentialId !== undefined) ||
+    (event.operation === 'issue' &&
+      event.lifetimeMode !== 'finite' &&
+      event.lifetimeMode !== 'never') ||
+    (event.operation === 'revoke' && event.lifetimeMode !== undefined)
   ) {
     throw new InvalidTokenManagementAuditEvent();
   }
+  const lifetimeMode =
+    event.operation === 'issue' ? (event.lifetimeMode === 'never' ? 'never' : 'finite') : null;
   return {
     occurredAt,
     operation: event.operation,
@@ -55,6 +61,7 @@ function project(value: unknown, occurredAt: number) {
     actorId: identifier(event.actorId),
     targetPrincipalId: target,
     credentialId: credential,
+    lifetimeMode,
     policyVersions: event.policyVersions.map((value: unknown) => {
       const policy = record(value);
       return { id: identifier(policy.id), version: identifier(policy.version) };
@@ -80,8 +87,8 @@ export function createPostgresTokenManagementAuditStore(
         const result = await client.query(
           `INSERT INTO token_management_decisions
              (occurred_at_ms, operation, outcome, request_id, actor_id,
-              target_principal_id, credential_id, policy_versions)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+              target_principal_id, credential_id, lifetime_mode, policy_versions)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
            RETURNING event_id::text AS event_id`,
           [
             projected.occurredAt,
@@ -91,6 +98,7 @@ export function createPostgresTokenManagementAuditStore(
             projected.actorId,
             projected.targetPrincipalId,
             projected.credentialId,
+            projected.lifetimeMode,
             JSON.stringify(projected.policyVersions),
           ],
         );

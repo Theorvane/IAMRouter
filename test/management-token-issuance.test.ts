@@ -51,8 +51,11 @@ function enter(root: Element, principal = 'principal', expiry = '2000000000000')
   const [principalInput, expiryInput] = inputs;
   assert.ok(principalInput);
   assert.ok(expiryInput);
+  const lifetime = nodes(root).find((n) => n.tag === 'select');
+  assert.ok(lifetime);
   principalInput.value = principal;
   expiryInput.value = expiry;
+  lifetime.value = 'custom';
   button(root, 'Review issuance').listeners.click?.();
 }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -88,6 +91,48 @@ test('issuance client exact authorized-port payload and validated result', async
     assert.equal(result.credentialId, 'credential');
     assert.equal(result.token.length, 22);
   }
+});
+
+test('literal never expiry is sent verbatim and survives round-trip validation', async () => {
+  assert.equal(validIssuance('principal', 'never'), true);
+  for (const bad of [null, '100', 'Never', 'never ', true] as unknown[])
+    assert.equal(validIssuance('principal', bad as never), false);
+  let payload: unknown;
+  const result = await issueManagementToken(
+    async (_path, init) => {
+      payload = JSON.parse(String(init.body));
+      return issued();
+    },
+    'principal',
+    'never',
+  );
+  assert.deepEqual(payload, { principalId: 'principal', expiresAt: 'never' });
+  assert.equal(result.state, 'ready');
+});
+
+test('panel presets default to 7 days and Never requires an explicit warning before issuing', async () => {
+  const root = new Element();
+  let sent: unknown;
+  const panel = mountTokenIssuancePanel(root, async (_path, init) => {
+    sent = JSON.parse(String(init.body));
+    return issued();
+  });
+  const select = nodes(root).find((n) => n.tag === 'select');
+  assert.ok(select);
+  assert.equal(select.value, '7d');
+  assert.ok(nodes(root).some((n) => n.tag === 'option' && n.attributes.value === 'never'));
+  const principalInput = nodes(root).filter((n) => n.tag === 'input')[0];
+  assert.ok(principalInput);
+  principalInput.value = 'never-principal';
+  select.value = 'never';
+  button(root, 'Review issuance').listeners.click?.();
+  assert.equal(sent, undefined);
+  assert.match(text(root), /Valid until manually revoked/);
+  button(root, 'Confirm issuance').listeners.click?.();
+  await tick();
+  assert.deepEqual(sent, { principalId: 'never-principal', expiresAt: 'never' });
+  assert.match(text(root), /Never expires/);
+  panel.dispose();
 });
 
 test('input validation matches opaque Unicode IDs and safe millisecond expiry, no invalid calls', async () => {

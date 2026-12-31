@@ -31,6 +31,7 @@ const migrationFiles = [
   '020_iam_management.sql',
   '021_self_service_models.sql',
   '022_jev_selection_evidence.sql',
+  '023_proxy_token_lifetimes.sql',
 ] as const;
 
 export class MigrationSourceUnavailable extends Error {

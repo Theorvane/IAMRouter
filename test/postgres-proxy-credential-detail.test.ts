@@ -17,6 +17,7 @@ const row = (extra = {}) => ({
   principal_id: 'alice',
   created_at_ms: '100',
   expires_at_ms: '300',
+  never_expires: false,
   revoked_at_ms: null,
   ...extra,
 });
@@ -151,9 +152,12 @@ test('detail captures identifiers and trusted observation time before driver awa
 test('migrated lifecycle: issue -> inventory -> detail -> revoke -> fresh detail and verification denial', async () => {
   const db = new PGlite();
   try {
-    await db.exec(
-      await readFile(new URL('../migrations/002_proxy_credentials.sql', import.meta.url), 'utf8'),
-    );
+    for (const name of [
+      '002_proxy_credentials.sql',
+      '008_token_management_decisions.sql',
+      '023_proxy_token_lifetimes.sql',
+    ])
+      await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     const client = {
       query: async (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
     };

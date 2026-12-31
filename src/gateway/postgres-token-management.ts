@@ -31,8 +31,14 @@ export function createPostgresTokenManagementCoordinator(ports: {
         createdAt < 0
       )
         throw new InvalidProxyCredentialInput();
-      if (input.expiresAt <= createdAt || input.expiresAt - createdAt > maximum)
-        throw new InvalidTokenManagementLifetime();
+      if (input.expiresAt !== 'never') {
+        if (
+          !Number.isSafeInteger(input.expiresAt) ||
+          input.expiresAt <= createdAt ||
+          input.expiresAt - createdAt > maximum
+        )
+          throw new InvalidTokenManagementLifetime();
+      }
       return createProxyTokenService({ store, now: () => createdAt }).issue(input);
     },
     revokeToken: tokens.revoke,

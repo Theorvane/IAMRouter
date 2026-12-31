@@ -131,6 +131,7 @@ for (const outcome of ['issued', 'denied', 'audit-failure'] as const) {
       const detached = click(root, 'Prepare token for this account');
       assert.equal(paths.length, before);
       assert.equal(input(root, 'Principal ID').value, 'account-human');
+      input(root, 'Lifetime').value = 'custom';
       input(root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)').value = String(
         jwt.config.now() + 86400000,
       );

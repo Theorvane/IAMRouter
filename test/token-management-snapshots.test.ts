@@ -186,6 +186,7 @@ async function fixture() {
     '002_proxy_credentials.sql',
     '004_iam_snapshots.sql',
     '008_token_management_decisions.sql',
+    '023_proxy_token_lifetimes.sql',
   ])
     await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   await db.exec(`INSERT INTO iam_principals VALUES ('admin', 'human', true), ('service-1', 'service', true), ('service-2', 'service', true);

@@ -2945,6 +2945,61 @@ test('THE-276 authenticated router ID calls preserve alternate-account and fallb
   }
 });
 
+test('self-service runtime accepts and revokes an indefinite proxy credential', async () => {
+  const f = await executionFixture();
+  try {
+    const gateway = createPostgresOwnedChatHandler({
+      connection: f.connection,
+      now: () => 1000,
+      newRequestId: () => randomUUID(),
+      bindingKey: { id: 'test', key: Buffer.alloc(32, 1) },
+      resolveSecret: async () => undefined,
+      loadRuntimeApproval: async () => undefined,
+      readHealth: () => {
+        throw new Error('Legacy health must not be read');
+      },
+      resolveEvidence: async () => undefined,
+      selfServiceRuntime: f.runtime(),
+    });
+    const tokens = createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.connection),
+      now: () => 1000,
+    });
+    const issued = await tokens.issue({
+      principalId: f.principal.id,
+      actorId: f.principal.id,
+      requestId: 'indefinite-issue',
+      expiresAt: 'never',
+    });
+    f.advance(9000);
+    const models = await gateway(
+      new Request('https://gateway.example.com/v1/models', {
+        headers: { authorization: `Bearer ${issued.token}` },
+      }),
+    );
+    assert.equal(models.status, 200, await models.clone().text());
+    assert.equal(
+      await tokens.revoke({
+        credentialId: issued.credentialId,
+        actorId: f.principal.id,
+        requestId: 'indefinite-revoke',
+      }),
+      true,
+    );
+    assert.equal(
+      (
+        await gateway(
+          new Request('https://gateway.example.com/v1/models', {
+            headers: { authorization: `Bearer ${issued.token}` },
+          }),
+        )
+      ).status,
+      401,
+    );
+  } finally {
+    await f.close();
+  }
+});
 async function executionFixture() {
   const f = await fixture();
   let time = 1000;
@@ -3072,7 +3127,7 @@ async function fixture(deferSelfServiceMigration = false) {
   await applyPostgresMigrations(
     connection,
     deferSelfServiceMigration
-      ? sources.filter((source) => !['021', '022'].includes(source.version))
+      ? sources.filter((source) => !['021', '022', '023'].includes(source.version))
       : sources,
     () => 1000,
   );

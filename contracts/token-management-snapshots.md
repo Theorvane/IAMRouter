@@ -1,6 +1,6 @@
 # Token-management operation snapshots
 
-The internal PostgreSQL service captures its validated actor ID, request ID, target/credential ID, and expiry before asynchronous actor resolution. The coordinator captures operation fields and a known-field actor snapshot before any asynchronous owner lookup or decision audit.
+The internal PostgreSQL service captures its validated actor ID, request ID, target/credential ID, and expiry (finite number or literal `"never"`) before asynchronous actor resolution. Decision events include the captured issuance `lifetimeMode` (`finite` or `never`) on both Allow and Deny rows; revocation events omit it so stored lifetime_mode stays null. The coordinator captures operation fields and a known-field actor snapshot before any asynchronous owner lookup or decision audit.
 
 Actor snapshots retain ID, active state, statements (effect/actions/resources), and evaluated policy versions (ID/version). Objects and nested arrays/records are immutable, and extra runtime fields are discarded. Decision events given to the audit port are immutable. Original caller objects remain mutable and later calls inspect their current values.
 

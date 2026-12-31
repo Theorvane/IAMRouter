@@ -55,6 +55,7 @@ function enter(root: Element, label: string, value: string) {
   input.value = value;
 }
 function reviewIssue(root: Element) {
+  enter(root, 'Lifetime', 'custom');
   enter(root, 'Principal ID', 'person');
   enter(root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)', '2000');
   click(root, 'Review issuance');
@@ -434,6 +435,7 @@ test('explicit UTC expiry is reviewed before sending the exact numeric value onc
     expiries.push(JSON.parse(String(init.body)).expiresAt);
     return success('issue');
   });
+  enter(root, 'Lifetime', 'custom');
   enter(root, 'Principal ID', 'person');
   enter(root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)', '2028-02-30T12:34:56Z');
   click(root, 'Review issuance');
@@ -443,6 +445,7 @@ test('explicit UTC expiry is reviewed before sending the exact numeric value onc
     false,
   );
 
+  enter(root, 'Lifetime', 'custom');
   enter(root, 'Principal ID', 'person');
   enter(
     root,

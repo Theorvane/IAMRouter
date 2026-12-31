@@ -16,6 +16,7 @@ const row = (id = 'z', created = '100', extra = {}) => ({
   principal_id: 'alice',
   created_at_ms: created,
   expires_at_ms: '300',
+  never_expires: false,
   revoked_at_ms: null,
   ...extra,
 });
@@ -130,9 +131,12 @@ test('SQL failure is fixed and private', async () => {
 test('migration002 SQL: isolated stable paging, UTF8 tie ordering and fresh revocation', async () => {
   const db = new PGlite();
   try {
-    await db.exec(
-      await readFile(new URL('../migrations/002_proxy_credentials.sql', import.meta.url), 'utf8'),
-    );
+    for (const name of [
+      '002_proxy_credentials.sql',
+      '008_token_management_decisions.sql',
+      '023_proxy_token_lifetimes.sql',
+    ])
+      await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     for (const [id, owner, created, expires] of [
       ['z', 'alice', 100, 300],
       ['é', 'alice', 100, 200],
@@ -200,9 +204,12 @@ test('captures target, time and cursor before SQL await', async () => {
 test('real issue and revoke are discoverable without exposing credentials or writing read events', async () => {
   const db = new PGlite();
   try {
-    await db.exec(
-      await readFile(new URL('../migrations/002_proxy_credentials.sql', import.meta.url), 'utf8'),
-    );
+    for (const name of [
+      '002_proxy_credentials.sql',
+      '008_token_management_decisions.sql',
+      '023_proxy_token_lifetimes.sql',
+    ])
+      await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     const client = {
       query: async (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
     };

@@ -449,6 +449,68 @@ const requestBody = () => ({
   max_tokens: 8,
 });
 
+test('indefinite proxy token authenticates owned chat until explicit revocation', async () => {
+  const f = await fixture();
+  try {
+    let randomByte = 0;
+    const extraTokens = createProxyTokenService({
+      store: createPostgresProxyCredentialStore(f.client),
+      now: () => 1000,
+      random: (bytes) => Buffer.alloc(bytes, ++randomByte),
+    });
+    const expiredFinite = await extraTokens.issue({
+      principalId: 'person',
+      actorId: 'administrator',
+      requestId: 'finite-expired-issue',
+      expiresAt: 2000,
+    });
+    const indefinite = await extraTokens.issue({
+      principalId: 'person',
+      actorId: 'administrator',
+      requestId: 'indefinite-issue',
+      expiresAt: 'never',
+    });
+    f.setNow(5000);
+    assert.equal(
+      (await f.call('/v1/chat/completions', requestBody(), undefined, expiredFinite.token)).status,
+      401,
+    );
+    const accepted = await f.call(
+      '/v1/chat/completions',
+      requestBody(),
+      undefined,
+      indefinite.token,
+    );
+    assert.equal(accepted.status, 200);
+    assert.equal(
+      await extraTokens.revoke({
+        credentialId: indefinite.credentialId,
+        actorId: 'administrator',
+        requestId: 'indefinite-revoke',
+      }),
+      true,
+    );
+    assert.equal(
+      (await f.call('/v1/chat/completions', requestBody(), undefined, indefinite.token)).status,
+      401,
+    );
+    assert.equal(
+      await extraTokens.revoke({
+        credentialId: indefinite.credentialId,
+        actorId: 'administrator',
+        requestId: 'indefinite-revoke-again',
+      }),
+      false,
+    );
+    assert.deepEqual(
+      (await f.db.query('SELECT COUNT(*)::int AS count FROM proxy_credentials')).rows[0],
+      { count: 3 },
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test('independent named model IDs discover and execute their own chains with role filtering and collision rejection', async () => {
   const f = await fixture({ namedRoutes: true });
   try {

@@ -31,16 +31,23 @@ export function createPostgresProxyCredentialStore(
   return {
     async insertIssued(input) {
       try {
+        if (
+          typeof input.neverExpires !== 'boolean' ||
+          (input.neverExpires
+            ? input.expiresAt !== null
+            : input.expiresAt === null || !Number.isSafeInteger(input.expiresAt))
+        )
+          throw new ProxyCredentialUnavailable();
         const result = await client.query(
           `WITH inserted AS (
              INSERT INTO proxy_credentials
-               (credential_id, principal_id, token_digest, created_at_ms, expires_at_ms)
-             VALUES ($1, $2, $3, $4, $5)
+               (credential_id, principal_id, token_digest, created_at_ms, expires_at_ms, never_expires)
+             VALUES ($1, $2, $3, $4, $5, $6)
              RETURNING credential_id, principal_id
            )
            INSERT INTO proxy_credential_events
              (credential_id, principal_id, actor_id, request_id, action, occurred_at_ms)
-           SELECT credential_id, principal_id, $6, $7, 'issued', $4 FROM inserted
+           SELECT credential_id, principal_id, $7, $8, 'issued', $4 FROM inserted
            RETURNING event_id`,
           [
             input.credentialId,
@@ -48,11 +55,13 @@ export function createPostgresProxyCredentialStore(
             input.tokenDigest,
             input.createdAt,
             input.expiresAt,
+            input.neverExpires,
             input.actorId,
             input.requestId,
           ],
         );
-        if (result.rows.length !== 1) throw new ProxyCredentialUnavailable();
+        if (!Array.isArray(result.rows) || result.rows.length !== 1)
+          throw new ProxyCredentialUnavailable();
       } catch {
         throw new ProxyCredentialUnavailable();
       }
@@ -62,22 +71,26 @@ export function createPostgresProxyCredentialStore(
         const result = await client.query(
           `SELECT credential_id, principal_id, token_digest,
                   expires_at_ms::text AS expires_at_ms,
+                  never_expires,
                   revoked_at_ms::text AS revoked_at_ms
            FROM proxy_credentials WHERE credential_id = $1`,
           [credentialId],
         );
+        if (!Array.isArray(result.rows)) throw new ProxyCredentialUnavailable();
         if (result.rows.length === 0) return undefined;
         const row = object(result.rows[0]);
         const expiresAt = timestamp(row?.expires_at_ms);
         const revokedAt = timestamp(row?.revoked_at_ms);
+        const neverExpires = row?.never_expires;
         if (
           result.rows.length !== 1 ||
           typeof row?.credential_id !== 'string' ||
           typeof row.principal_id !== 'string' ||
           typeof row.token_digest !== 'string' ||
+          typeof neverExpires !== 'boolean' ||
           expiresAt === undefined ||
-          expiresAt === null ||
-          revokedAt === undefined
+          revokedAt === undefined ||
+          (neverExpires ? expiresAt !== null : expiresAt === null)
         ) {
           throw new ProxyCredentialUnavailable();
         }
@@ -86,6 +99,7 @@ export function createPostgresProxyCredentialStore(
           principalId: row.principal_id,
           tokenDigest: row.token_digest,
           expiresAt,
+          neverExpires,
           revokedAt,
         };
       } catch {
@@ -98,6 +112,7 @@ export function createPostgresProxyCredentialStore(
           'SELECT principal_id FROM proxy_credentials WHERE credential_id = $1',
           [credentialId],
         );
+        if (!Array.isArray(result.rows)) throw new ProxyCredentialUnavailable();
         if (result.rows.length === 0) return undefined;
         const row = object(result.rows[0]);
         if (
@@ -126,6 +141,7 @@ export function createPostgresProxyCredentialStore(
            RETURNING event_id`,
           [input.credentialId, input.revokedAt, input.actorId, input.requestId],
         );
+        if (!Array.isArray(result.rows)) throw new ProxyCredentialUnavailable();
         return result.rows.length === 1;
       } catch {
         throw new ProxyCredentialUnavailable();

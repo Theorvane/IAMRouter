@@ -5,8 +5,14 @@ export type TokenIssueResult =
   | { readonly state: 'ready'; readonly credentialId: string; readonly token: string }
   | { readonly state: 'invalid_input' | 'unauthenticated' | 'denied' | 'uncertain' | 'cancelled' };
 
-export function validIssuance(principalId: string, expiresAt: number): boolean {
-  return validCredentialId(principalId) && Number.isSafeInteger(expiresAt) && expiresAt >= 0;
+export type TokenIssueExpiry = number | 'never';
+
+export function validIssuance(principalId: string, expiresAt: TokenIssueExpiry): boolean {
+  return (
+    validCredentialId(principalId) &&
+    (expiresAt === 'never' ||
+      (typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt >= 0))
+  );
 }
 function validToken(value: unknown): value is string {
   if (typeof value !== 'string' || !value.length || value.length > 16384) return false;
@@ -23,7 +29,7 @@ function validToken(value: unknown): value is string {
 export async function issueManagementToken(
   request: CatalogRequest,
   principalId: string,
-  expiresAt: number,
+  expiresAt: TokenIssueExpiry,
   signal?: AbortSignal,
 ): Promise<TokenIssueResult> {
   if (!validIssuance(principalId, expiresAt)) return { state: 'invalid_input' };

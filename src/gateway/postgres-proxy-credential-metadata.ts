@@ -29,7 +29,7 @@ export interface CredentialHistoryQuery {
 }
 export interface CredentialHistoryEntry extends CredentialHistoryCursor {
   readonly principalId: string;
-  readonly expiresAt: number;
+  readonly expiresAt: number | null;
   readonly revokedAt: number | null;
   readonly state: 'active' | 'expired' | 'revoked';
 }
@@ -94,6 +94,7 @@ function captureHistory(query: CredentialHistoryQuery): CredentialHistoryQuery {
 const metadataColumns = `credential_id, principal_id,
                 created_at_ms::text AS created_at_ms,
                 expires_at_ms::text AS expires_at_ms,
+                never_expires,
                 revoked_at_ms::text AS revoked_at_ms`;
 
 function projectMetadata(
@@ -104,15 +105,18 @@ function projectMetadata(
   const row = object(value);
   const credentialId = row?.credential_id;
   const createdAt = timestamp(row?.created_at_ms);
-  const expiresAt = timestamp(row?.expires_at_ms);
+  const rawExpiresAt = row?.expires_at_ms;
+  const expiresAt = rawExpiresAt === null ? null : timestamp(rawExpiresAt);
+  const neverExpires = row?.never_expires;
   const rawRevokedAt = row?.revoked_at_ms;
   const revokedAt = rawRevokedAt === null ? null : timestamp(rawRevokedAt);
   if (
     !text(credentialId) ||
     row?.principal_id !== principalId ||
     createdAt === undefined ||
+    typeof neverExpires !== 'boolean' ||
     expiresAt === undefined ||
-    expiresAt <= createdAt ||
+    (neverExpires ? expiresAt !== null : expiresAt === null || expiresAt <= createdAt) ||
     revokedAt === undefined ||
     (revokedAt !== null && revokedAt < createdAt)
   )
@@ -123,7 +127,12 @@ function projectMetadata(
     createdAt,
     expiresAt,
     revokedAt,
-    state: revokedAt !== null ? 'revoked' : expiresAt <= observedAt ? 'expired' : 'active',
+    state:
+      revokedAt !== null
+        ? 'revoked'
+        : expiresAt !== null && expiresAt <= observedAt
+          ? 'expired'
+          : 'active',
   };
 }
 /** PostgreSQL UTF8 COLLATE C compares encoded bytes, not JS UTF16 code units. */

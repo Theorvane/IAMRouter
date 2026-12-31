@@ -4,11 +4,14 @@ import type { CredentialIdentity } from './attachment-authenticator.ts';
 const TOKEN_FORMAT = /^og1_([A-Za-z0-9_-]{22})_([A-Za-z0-9_-]{43})$/u;
 const DIGEST_FORMAT = /^[a-f0-9]{64}$/u;
 
+export type ProxyTokenExpiry = number | 'never';
+
 export interface StoredProxyCredential {
   readonly credentialId: string;
   readonly principalId: string;
   readonly tokenDigest: string;
-  readonly expiresAt: number;
+  readonly expiresAt: number | null;
+  readonly neverExpires: boolean;
   readonly revokedAt: number | null;
 }
 
@@ -18,7 +21,8 @@ export interface ProxyCredentialStore {
     readonly principalId: string;
     readonly tokenDigest: string;
     readonly createdAt: number;
-    readonly expiresAt: number;
+    readonly expiresAt: number | null;
+    readonly neverExpires: boolean;
     readonly actorId: string;
     readonly requestId: string;
   }) => Promise<void>;
@@ -68,7 +72,7 @@ export function createProxyTokenService(ports: {
     readonly principalId: string;
     readonly actorId: string;
     readonly requestId: string;
-    readonly expiresAt: number;
+    readonly expiresAt: ProxyTokenExpiry;
   }) => Promise<{ readonly credentialId: string; readonly token: string }>;
   readonly verifyCredential: (token: string) => Promise<CredentialIdentity | undefined>;
   readonly revoke: (input: {
@@ -85,12 +89,17 @@ export function createProxyTokenService(ports: {
         !validId(input.principalId) ||
         !validId(input.actorId) ||
         !validId(input.requestId) ||
-        !safeTime(createdAt) ||
-        !safeTime(input.expiresAt) ||
-        input.expiresAt <= createdAt
+        !safeTime(createdAt)
       ) {
         throw new InvalidProxyCredentialInput();
       }
+      const neverExpires = input.expiresAt === 'never';
+      if (!neverExpires) {
+        if (!safeTime(input.expiresAt) || input.expiresAt <= createdAt) {
+          throw new InvalidProxyCredentialInput();
+        }
+      }
+      const expiresAt = neverExpires ? null : input.expiresAt;
       const credentialId = random(16).toString('base64url');
       const secret = random(32).toString('base64url');
       if (credentialId.length !== 22 || secret.length !== 43) {
@@ -103,7 +112,8 @@ export function createProxyTokenService(ports: {
           principalId: input.principalId,
           tokenDigest: digest(token).toString('hex'),
           createdAt,
-          expiresAt: input.expiresAt,
+          expiresAt,
+          neverExpires,
           actorId: input.actorId,
           requestId: input.requestId,
         });
@@ -129,7 +139,10 @@ export function createProxyTokenService(ports: {
         credential.credentialId !== credentialId ||
         !validId(credential.principalId) ||
         !DIGEST_FORMAT.test(credential.tokenDigest) ||
-        !safeTime(credential.expiresAt) ||
+        typeof credential.neverExpires !== 'boolean' ||
+        (credential.neverExpires
+          ? credential.expiresAt !== null
+          : credential.expiresAt === null || !safeTime(credential.expiresAt)) ||
         (credential.revokedAt !== null && !safeTime(credential.revokedAt))
       ) {
         throw new ProxyCredentialUnavailable();
@@ -139,8 +152,10 @@ export function createProxyTokenService(ports: {
       const matches = timingSafeEqual(presentedDigest, storedDigest);
       const now = ports.now();
       if (!safeTime(now)) throw new ProxyCredentialUnavailable();
-      if (!matches || credential.revokedAt !== null || now >= credential.expiresAt)
-        return undefined;
+      const expired = credential.neverExpires
+        ? false
+        : credential.expiresAt !== null && now >= credential.expiresAt;
+      if (!matches || credential.revokedAt !== null || expired) return undefined;
       return { credentialId, principalId: credential.principalId, active: true };
     },
     async revoke(input) {

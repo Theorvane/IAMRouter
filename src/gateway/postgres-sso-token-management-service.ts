@@ -20,7 +20,7 @@ interface SsoRequest {
 }
 interface SsoIssueRequest extends SsoRequest {
   readonly principalId: string;
-  readonly expiresAt: number;
+  readonly expiresAt: number | 'never';
 }
 interface SsoRevokeRequest extends SsoRequest {
   readonly credentialId: string;
@@ -69,7 +69,7 @@ export function createPostgresSsoTokenManagementService(ports: {
       let accessToken: string;
       let requestId: string;
       let principalId: string;
-      let expiresAt: number;
+      let expiresAt: number | 'never';
       try {
         const value = request(input, ['accessToken', 'requestId', 'principalId', 'expiresAt']);
         const token = value.accessToken;
@@ -80,9 +80,10 @@ export function createPostgresSsoTokenManagementService(ports: {
           !opaque(token, 16384) ||
           !opaque(id, 256) ||
           !opaque(owner, 256) ||
-          typeof expiry !== 'number' ||
-          !Number.isSafeInteger(expiry) ||
-          expiry < 0
+          !(
+            expiry === 'never' ||
+            (typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry >= 0)
+          )
         )
           throw new InvalidSsoTokenManagementInput();
         accessToken = token;

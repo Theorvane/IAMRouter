@@ -1080,9 +1080,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         !credential ||
         credential.principalId !== principal.id ||
         credential.revokedAt !== null ||
-        credential.expiresAt <= now()
+        credential.neverExpires !== (credential.expiresAt === null)
       )
         throw new SelfServiceError(503);
+      const currentTime = now();
+      if (!Number.isSafeInteger(currentTime) || currentTime < 0) throw new SelfServiceError(503);
+      const expired = credential.neverExpires
+        ? false
+        : credential.expiresAt === null || credential.expiresAt <= currentTime;
+      if (expired) throw new SelfServiceError(503);
     }
   }
   /** Catalog and published aliases; a self-service entry with the same name must stay closed. */
