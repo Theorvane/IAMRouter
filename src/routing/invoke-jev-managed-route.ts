@@ -195,7 +195,7 @@ export type ManagedAttemptAdmission =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly reason: 'cooldown' | 'circuit-open' | 'quota' | 'capability' | 'deadline';
+      readonly reason: 'cooldown' | 'circuit-open' | 'quota' | 'capability' | 'veto' | 'deadline';
       readonly untilMs?: number;
     };
 
@@ -399,6 +399,7 @@ export async function invokeManagedRoute<T>(
   };
   let earlierAttemptPossiblyBilled = false;
   let executedAttemptNumber = 0;
+  let vetoSkips = 0;
   let lastSkipReason: 'cooldown' | 'circuit-open' | 'quota' | 'capability' | undefined;
   const nowMs = () => input.ports.now?.() ?? Date.now();
   for (let index = 0; index < attempts.length; index++) {
@@ -414,7 +415,8 @@ export async function invokeManagedRoute<T>(
     const admission = await input.ports.beforeAttempt?.(candidate);
     if (admission && !admission.allowed) {
       if (admission.reason === 'deadline') break;
-      lastSkipReason = admission.reason;
+      if (admission.reason === 'veto') vetoSkips++;
+      else lastSkipReason = admission.reason;
       input.ports.onAttemptOutcome?.({
         attemptNumber: 0,
         candidate,
@@ -726,6 +728,10 @@ export async function invokeManagedRoute<T>(
       response,
       ...(earlierAttemptPossiblyBilled ? { possiblyBilled: true } : {}),
     };
+  }
+  if (vetoSkips === attempts.length) {
+    const denied = await deny('no-candidates');
+    return denied.status === 'denied' ? { status: 'denied', reason: 'no-eligible-model' } : denied;
   }
   const skippedStatus =
     lastSkipReason === 'cooldown' || lastSkipReason === 'quota'

@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { runGatewayService } from '../src/gateway/gateway-service.ts';
-import { createPostgresLiveGatewayBindings } from '../src/gateway/live-gateway-database-bindings.ts';
+import {
+  createPostgresLiveGatewayBindings,
+  parseLiveGatewayDatabaseConfig,
+} from '../src/gateway/live-gateway-database-bindings.ts';
 import { ownedHealthDestination } from '../src/gateway/owned-runtime-approval.ts';
 import { createPostgresBuiltinJevConfigStore } from '../src/gateway/postgres-builtin-jev-config.ts';
 import { startPostgresDatabaseOwnedRoutingGateway } from '../src/gateway/postgres-gateway-runtime.ts';
@@ -115,6 +118,60 @@ test('encrypted bindings expose only approved provider references and no DB writ
       bindings.runtimeModelCatalog.listPublishedModels(),
       /Owned runtime unavailable/,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test('routing quality enforcement config field is optional boolean and passes through to the self-service runtime', async () => {
+  const f = await fixture();
+  try {
+    const parsed = parseLiveGatewayDatabaseConfig({
+      ...f.config,
+      selfServiceModels: true,
+      routingQualityEnforcementEnabled: true,
+    });
+    assert.equal(parsed.routingQualityEnforcementEnabled, true);
+    assert.equal(
+      parseLiveGatewayDatabaseConfig({ ...f.config, selfServiceModels: true })
+        .routingQualityEnforcementEnabled,
+      undefined,
+    );
+    assert.equal(
+      parseLiveGatewayDatabaseConfig({
+        ...f.config,
+        selfServiceModels: true,
+        routingQualityEnforcementEnabled: false,
+      }).routingQualityEnforcementEnabled,
+      false,
+    );
+    for (const invalid of ['true', 1, null]) {
+      assert.throws(
+        () =>
+          parseLiveGatewayDatabaseConfig({
+            ...f.config,
+            selfServiceModels: true,
+            routingQualityEnforcementEnabled: invalid,
+          }),
+        /Live gateway bindings unavailable/,
+      );
+    }
+    const enabledBindings = await createPostgresLiveGatewayBindings({
+      ...f.sources,
+      config: {
+        ...f.config,
+        selfServiceModels: true,
+        routingQualityEnforcementEnabled: true,
+      },
+    });
+    assert.ok(enabledBindings.selfServiceRuntime);
+    enabledBindings.bindingKey.key.fill(0);
+    const disabledBindings = await createPostgresLiveGatewayBindings({
+      ...f.sources,
+      config: { ...f.config, selfServiceModels: true },
+    });
+    assert.ok(disabledBindings.selfServiceRuntime);
+    disabledBindings.bindingKey.key.fill(0);
   } finally {
     await f.close();
   }
